@@ -951,6 +951,7 @@ FN(k_GetModuleFileNameA) {
 FN(k_GetCommandLineW) { qw_data_import(w, 0, "_wcmdln"); return RD32(g_wcmdln); }
 FN(k_GetCommandLineA) { qw_data_import(w, 0, "_acmdln"); return RD32(g_acmdln); }
 /* GetLocaleInfo values for the program's language (-l): German by default, else US English. */
+uint32_t qw_locale_for;     /* the LCID a caller asks about; 0 and the default LCIDs mean the program's language */
 const char *qw_locale_str(qwin *w, uint32_t type)
 {
     static const char *dn_de[7] = { "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag" };
@@ -958,19 +959,23 @@ const char *qw_locale_str(qwin *w, uint32_t type)
     static const char *mn_de[12] = { "Januar", "Februar", "M\xe4rz", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember" };
     static const char *mn_en[12] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
     static char buf[16];
-    int de = (w->lang & 0x3FF) == 7;
+    uint32_t lcid = qw_locale_for & 0xFFFFu;
+    uint16_t lang = (lcid == 0x407 || lcid == 0x409) ? (uint16_t)lcid : w->lang;   /* an explicit locale answers for itself: msvcrt's setlocale("English") enumerates the locales and compares their names */
+    int de = (lang & 0x3FF) == 7;
+    qw_locale_for = 0;
     type &= 0xFFFFu;
     if (type >= 0x2A && type <= 0x30) return de ? dn_de[type - 0x2A] : dn_en[type - 0x2A];
     if (type >= 0x31 && type <= 0x37) { snprintf(buf, sizeof(buf), "%.*s", de ? 2 : 3, (de ? dn_de : dn_en)[type - 0x31]); return buf; }
     if (type >= 0x38 && type <= 0x43) return de ? mn_de[type - 0x38] : mn_en[type - 0x38];
     if (type >= 0x44 && type <= 0x4F) { snprintf(buf, sizeof(buf), "%.3s", (de ? mn_de : mn_en)[type - 0x44]); return buf; }
     switch (type) {
-    case 0x01: case 0x09: snprintf(buf, sizeof(buf), "%04x", w->lang); return buf;   /* ILANGUAGE, IDEFAULTLANGUAGE */
+    case 0x01: case 0x09: snprintf(buf, sizeof(buf), "%04x", lang); return buf;   /* ILANGUAGE, IDEFAULTLANGUAGE */
     case 0x02: return de ? "Deutsch (Deutschland)" : "English (United States)";
     case 0x03: return de ? "DEU" : "ENU";           /* SABBREVLANGNAME */
     case 0x04: return de ? "Deutsch" : "English";
     case 0x05: case 0x0A: return de ? "49" : "1";   /* ICOUNTRY */
-    case 0x06: case 0x1002: case 0x08: return de ? "Deutschland" : "United States";
+    case 0x1002: return de ? "Germany" : "United States";    /* SENGCOUNTRY */
+    case 0x06: case 0x08: return de ? "Deutschland" : "United States";
     case 0x07: return de ? "DEU" : "USA";
     case 0x0B: return de ? "850" : "437";           /* IDEFAULTCODEPAGE */
     case 0x1004: return "1252";                     /* IDEFAULTANSICODEPAGE */
@@ -1006,7 +1011,8 @@ const char *qw_locale_str(qwin *w, uint32_t type)
 }
 FN(k_GetLocaleInfoW) {
     wchar16 t[64];
-    if (a[1] & 0x20000000u) { if (a[3] < 2) return 0; WR32(a[2], (uint32_t)strtoul(qw_locale_str(w, a[1]), NULL, 10)); return 2; }   /* LOCALE_RETURN_NUMBER */
+    if (a[1] & 0x20000000u) { if (a[3] < 2) return 0; qw_locale_for = a[0]; WR32(a[2], (uint32_t)strtoul(qw_locale_str(w, a[1]), NULL, 10)); return 2; }   /* LOCALE_RETURN_NUMBER */
+    qw_locale_for = a[0];
     a2w(t, qw_locale_str(w, a[1]), 64);
     if (!a[3]) return (uint32_t)wlen16(t) + 1;
     return (uint32_t)qw_wr_wstr(w, a[2], t, (int)a[3]) + 1;
@@ -1400,6 +1406,32 @@ FN(m_strftime) {                                   /* (buf, max, format, tm) in 
     if (!n || n >= a[1]) { if (a[1]) x86_wr8(C, a[0], 0); return 0; }
     for (i = 0; i <= n; i++) x86_wr8(C, a[0] + (uint32_t)i, (uint8_t)out[i]);
     return (uint32_t)n;
+}
+/* 64-bit time_t forms (Visual C++ 2005 and later, as mingw's msvcrt-os). QRX is UTC, so
+ * _localtime64 == _gmtime64. The value is returned in EDX:EAX for the 32-bit ABI, and the x64
+ * bridge zero-extends the 32-bit return into RAX (the time fits in 32 bits until 2038). */
+FN(m_gmtime64) {                                   /* (const __time64_t *) -> static struct tm */
+    if (!a[0]) return 0;
+    if (!g_tm) g_tm = qw_data(w, 36);
+    tm_write(w, g_tm, (int64_t)((uint64_t)RD32(a[0]) | ((uint64_t)RD32(a[0] + 4) << 32)));
+    return g_tm;
+}
+FN(m_time64) {                                     /* (__time64_t *) -> __time64_t by value */
+    uint64_t t = (uint64_t)time(NULL);
+    if (a[0]) { WR32(a[0], (uint32_t)t); WR32(a[0] + 4, (uint32_t)(t >> 32)); }
+    C->r[X86_EDX] = (uint32_t)(t >> 32);
+    return (uint32_t)t;
+}
+FN(m_mktime64) {                                   /* normalises the struct, UTC, 64-bit result */
+    int64_t y = 1900 + (int32_t)RD32(a[0] + 20), mon = (int32_t)RD32(a[0] + 16), t;
+    y += mon >= 0 ? mon / 12 : (mon - 11) / 12;
+    mon = ((mon % 12) + 12) % 12;
+    t = days_from_civil(y, (unsigned)mon + 1, 1) + (int32_t)RD32(a[0] + 12) - 1;
+    t = t * 86400 + (int64_t)(int32_t)RD32(a[0] + 8) * 3600 + (int64_t)(int32_t)RD32(a[0] + 4) * 60 + (int32_t)RD32(a[0]);
+    if (t < 0) { C->r[X86_EDX] = 0xFFFFFFFFu; return 0xFFFFFFFFu; }
+    tm_write(w, a[0], t);
+    C->r[X86_EDX] = (uint32_t)((uint64_t)t >> 32);
+    return (uint32_t)t;
 }
 
 /* _EH_prolog of the Visual C++ runtime (eax = the function's EH handler): builds the frame that
@@ -1945,6 +1977,8 @@ const qhle qw_misc[] = {
     MS("?terminate@@YAXXZ", m_terminate), MS("__doserrno", m_doserrno), MS("__p___argc", m_p_argc), MS("__p___argv", m_p_argv),
     MS("__p__mbctype", m_p_mbctype), MS("_splitpath", m_splitpath), MS("_fullpath", m_fullpath),
     MS("gmtime", m_gmtime), MS("localtime", m_gmtime), MS("mktime", m_mktime), MS("strftime", m_strftime),
+    MS("_gmtime32", m_gmtime), MS("_localtime32", m_gmtime), MS("_mktime32", m_mktime), MS("_time32", m_time),
+    MS("_gmtime64", m_gmtime64), MS("_localtime64", m_gmtime64), MS("_mktime64", m_mktime64), MS("_time64", m_time64),
     MS("_beginthreadex", m_beginthreadex), MS("_beginthread", m_beginthread), MS("_endthread", m_endthread), MS("_endthreadex", m_endthreadex),
     MS("_initterm", m_initterm), MS("_initterm_e", m_initterm_e), MS("_onexit", m_onexit), MS("__dllonexit", m_dllonexit), MS("atexit", m_atexit),
     MS("exit", m_exit), MS("_exit", m__exit), MS("_cexit", m_nop), MS("_c_exit", m_nop), MS("abort", m_abort), MS("_amsg_exit", m_amsg_exit),

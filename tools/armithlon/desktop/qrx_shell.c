@@ -50,6 +50,13 @@
 #define SH_TRACK    0xFF334155u
 
 static struct Window *sh_bar, *sh_menu, *sh_peek, *sh_expo, *sh_mix;
+static struct Window *tb_overlay;      /* qrx_topbar.c: an open menu */
+static void qrx_topbar_tick(void);
+static void qrx_topbar_close(void);
+static void qrx_wb_register(void);
+static void qrx_wb_unregister(void);
+static ULONG qrx_wb_sigmask(void);
+static void qrx_wb_handle(void);
 static struct MsgPort *sh_tport;
 static struct timerequest *sh_treq;
 static int sh_timer_open, sh_timer_busy;
@@ -664,7 +671,8 @@ static struct sh_win sh_wins[SH_MAXWIN];
 static int sh_nwins;
 static int sh_is_ours(struct Window *w)
 {
-    return w == g_desktop || w == sh_bar || w == sh_menu || w == sh_peek || w == sh_expo || w == sh_mix;
+    return w == g_desktop || w == sh_bar || w == sh_menu || w == sh_peek || w == sh_expo || w == sh_mix ||
+           (w && w == tb_overlay);
 }
 static int sh_window_alive(struct Window *w);
 static void sh_collect(void)
@@ -1698,6 +1706,7 @@ static void sh_tick(void)
 static void qrx_shell_open(void)
 {
     if (!g_screen || sh_bar) return;
+    qrx_wb_register();
     sh_sample();
     sh_login();
     sh_bar = OpenWindowTags(NULL, g_screen_borrowed ? WA_PubScreen : WA_CustomScreen, (IPTR)g_screen, WA_Left, 0, WA_Top, g_screen_height - SH_BAR_H,
@@ -1722,6 +1731,8 @@ static void qrx_shell_open(void)
 }
 static void qrx_shell_close(void)
 {
+    qrx_topbar_close();
+    qrx_wb_unregister();
     sh_peek_close();
     if (sh_menu) { CloseWindow(sh_menu); sh_menu = NULL; }
     if (sh_mix) { CloseWindow(sh_mix); sh_mix = NULL; }
@@ -1746,12 +1757,13 @@ static ULONG qrx_shell_sigmask(void)
     if (sh_mix) m |= 1UL << sh_mix->UserPort->mp_SigBit;
     if (sh_expo) m |= 1UL << sh_expo->UserPort->mp_SigBit;
     if (sh_tport) m |= 1UL << sh_tport->mp_SigBit;
-    return m;
+    return m | qrx_wb_sigmask();
 }
 static void qrx_shell_handle(ULONG signals)
 {
     struct IntuiMessage *m;
     (void)signals;
+    qrx_wb_handle();
     while (sh_bar && (m = (struct IntuiMessage *)GetMsg(sh_bar->UserPort))) sh_bar_message(m);
     while (sh_menu && (m = (struct IntuiMessage *)GetMsg(sh_menu->UserPort))) sh_menu_message(m);
     while (sh_mix && (m = (struct IntuiMessage *)GetMsg(sh_mix->UserPort))) sh_mix_message(m);
@@ -1760,6 +1772,7 @@ static void qrx_shell_handle(ULONG signals)
         WaitIO((struct IORequest *)sh_treq);
         sh_timer_busy = 0;
         sh_tick();
+        qrx_topbar_tick();
         sh_timer_send(250000);
     }
 }
@@ -2119,21 +2132,29 @@ static int qrx_shell_set_wallpaper(const char *path)
  * QRX, WIN and MAC are the themes in SYS:Themes (themes/make-themes.py), AMI is bare Intuition.
  * C:Decoration (patched, see aros-qrx/aros-5b5fd4c-qrx-intuition-decor-switch.patch) redecorates
  * the windows that are already open; without it (QRX OS One 32) nothing happens. */
-static int g_decor_applied = -1;
+static char g_decor_applied[80];
 
 static void qrx_decor_apply(void)
 {
     static const char *const theme[] = { "QRX", "WIN", "MAC" };
-    char cmd[64], dir[32];
+    char cmd[80], dir[64];
     BPTR lock, in, out;
 
-    if (g_decor_applied == (int)g_look)
-        return;
     lock = Lock((STRPTR)"C:Decoration", ACCESS_READ);
     if (!lock)
         return;
     UnLock(lock);
-    if (g_look == LOOK_AMIGAOS || (int)g_look < 0 || (int)g_look > 2) {
+    /* a theme chosen in QRX Settings (an imported AROS theme too) wins over the look's */
+    dir[0] = 0;
+    if (g_theme[0]) {
+        snprintf(dir, sizeof(dir), "SYS:Themes/%s", g_theme);
+        lock = Lock((STRPTR)dir, ACCESS_READ);
+        if (lock) UnLock(lock);
+        else dir[0] = 0;
+    }
+    if (dir[0]) {
+        snprintf(cmd, sizeof(cmd), "C:Decoration \"%s\"", dir);
+    } else if (g_look == LOOK_AMIGAOS || (int)g_look < 0 || (int)g_look > 2) {
         strcpy(cmd, "C:Decoration BUILTIN");
     } else {
         snprintf(dir, sizeof(dir), "SYS:Themes/%s", theme[g_look]);
@@ -2143,7 +2164,9 @@ static void qrx_decor_apply(void)
         UnLock(lock);
         snprintf(cmd, sizeof(cmd), "C:Decoration %s", dir);
     }
-    g_decor_applied = (int)g_look;
+    if (!strcmp(cmd, g_decor_applied))
+        return;
+    strcpy(g_decor_applied, cmd);
     in = Open((STRPTR)"NIL:", MODE_OLDFILE);
     out = Open((STRPTR)"NIL:", MODE_NEWFILE);
     /* Decoration detaches itself the first time and only passes the theme on later,
@@ -2153,3 +2176,6 @@ static void qrx_decor_apply(void)
     if (in) Close(in);
     if (out) Close(out);
 }
+
+#include "qrx_topbar.c"
+#include "qrx_wbhandler.c"
