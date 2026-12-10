@@ -344,7 +344,8 @@ FN(x_mktemp) { UNUSED; return a[0]; }
 
 /* ------------------------------------------------------------------ kernel32 */
 FN(x_GetLocaleInfoA) {
-    const char *v = qw_locale_str(w, a[1]);
+    extern uint32_t qw_locale_for;
+    const char *v = (qw_locale_for = a[0], qw_locale_str(w, a[1]));
     uint32_t L = (uint32_t)strlen(v);
     if (a[1] & 0x20000000u) { if (a[3] < 4) return 0; WR32(a[2], (uint32_t)strtoul(v, NULL, 10)); return 4; }   /* LOCALE_RETURN_NUMBER */
     if (!a[3]) return L + 1;
@@ -643,7 +644,7 @@ const qhle qw_extra[] = {
     K("GetEnvironmentStringsW", x_GetEnvironmentStringsW, 0), K("FreeEnvironmentStringsW", x_ok1, 1), K("FreeEnvironmentStringsA", x_ok1, 1),
     K("SetHandleCount", x_SetHandleCount, 1), K("GetOEMCP", x_GetOEMCP, 0), K("GetStringTypeA", x_GetStringTypeA, 5),
     K("GetStringTypeW", x_GetStringTypeW, 4), K("LCMapStringA", x_LCMapStringA, 6), K("LCMapStringW", x_LCMapStringW, 6),
-    K("CompareStringA", x_CompareStringA, 6), K("CompareStringW", x_CompareStringW, 6), K("IsBadCodePtr", x_ok0, 1), K("IsBadWritePtr", x_ok0, 2),
+    K("CompareStringA", x_CompareStringA, 6), K("CompareStringW", x_CompareStringW, 6), K("IsBadCodePtr", x_ok0, 1), U("IsWindowUnicode", x_ok0, 1), U("SetLayeredWindowAttributes", x_ok1, 4), U("UpdateLayeredWindow", x_ok1, 9), K("GetConsoleCP", x_ok0, 0), K("IsBadWritePtr", x_ok0, 2),
     K("DebugBreak", x_ok0, 0), K("lstrcatA", x_lstrcatA, 2), K("FileTimeToSystemTime", x_FileTimeToSystemTime, 2),
     K("CreateThread", x_CreateThread, 6), K("ExitThread", x_ExitThread, 1),
     ADV("GetUserNameA", x_GetUserNameA, 2), ADV("RegDeleteKeyA", x_ok0, 2), ADV("RegEnumKeyExA", x_RegNotFound, 8),
