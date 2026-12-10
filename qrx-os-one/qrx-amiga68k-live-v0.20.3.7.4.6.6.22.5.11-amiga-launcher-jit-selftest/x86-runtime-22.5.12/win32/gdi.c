@@ -749,6 +749,24 @@ FN(g_SelectObject) {
     }
     return old;
 }
+static uint32_t g_SelectClipRgn(qwin *w, uint32_t *a);
+/* GetCurrentObject(hdc, type): what is selected, else the stock default */
+FN(g_GetCurrentObject) {
+    qdc *d = DCP(w, a[0]);
+    uint32_t h = 0, b[1];
+    if (!d) return 0;
+    switch (a[1]) {
+    case 1: h = d->pen; b[0] = 7; break;          /* OBJ_PEN: BLACK_PEN */
+    case 2: h = d->brush; b[0] = 0; break;        /* OBJ_BRUSH: WHITE_BRUSH */
+    case 5: h = d->pal; b[0] = 15; break;         /* OBJ_PAL: DEFAULT_PALETTE */
+    case 6: h = d->font; b[0] = 13; break;        /* OBJ_FONT: SYSTEM_FONT */
+    case 7: return d->bitmap ? d->bitmap : I2H(31);   /* OBJ_BITMAP */
+    default: return 0;
+    }
+    return h ? h : g_GetStockObject(w, b);
+}
+/* ExtSelectClipRgn(hdc, rgn, mode): RGN_COPY (5) as SelectClipRgn; the others keep the clip */
+FN(g_ExtSelectClipRgn) { if (a[2] == 5 || !a[1]) return g_SelectClipRgn(w, a); UNUSED; return 2; }
 static uint32_t g_realized;                 /* the palette in the system palette */
 static void dib_forget(uint32_t h);
 FN(g_DeleteObject) {
@@ -1608,7 +1626,7 @@ const qhle qw_gdi32[] = {
     G("MoveToEx", g_MoveToEx, 4), G("LineTo", g_LineTo, 3), G("Rectangle", g_Rectangle, 5), G("Ellipse", g_Ellipse, 5), G("RoundRect", g_RoundRect, 7),
     G("Polygon", g_Polygon, 3), G("Polyline", g_Polyline, 3), G("GetDeviceCaps", g_GetDeviceCaps, 2), G("SetViewportOrgEx", g_SetViewportOrgEx, 4), G("SetWindowOrgEx", g_SetWindowOrgEx, 4), G("OffsetViewportOrgEx", g_OffsetViewportOrgEx, 4), G("OffsetWindowOrgEx", g_OffsetWindowOrgEx, 4), G("GetViewportOrgEx", g_GetViewportOrgEx, 2), G("GetWindowOrgEx", g_GetWindowOrgEx, 2),
     G("SaveDC", g_SaveDC, 1), G("RestoreDC", g_RestoreDC, 2), G("CreateRectRgn", g_CreateRectRgn, 4), G("ExtCreateRegion", g_ExtCreateRegion, 3), G("TranslateCharsetInfo", g_TranslateCharsetInfo, 3), G("GetRegionData", g_GetRegionData, 3), G("CreateRectRgnIndirect", g_CreateRectRgnIndirect, 1), G("FillRgn", g_FillRgn, 3),
-    G("SelectClipRgn", g_SelectClipRgn, 2), G("IntersectClipRect", g_IntersectClipRect, 5),
+    G("SelectClipRgn", g_SelectClipRgn, 2), G("GetCurrentObject", g_GetCurrentObject, 2), G("ExtSelectClipRgn", g_ExtSelectClipRgn, 3), G("IntersectClipRect", g_IntersectClipRect, 5),
     G("CreatePatternBrush", g_CreatePatternBrush, 1), G("CreateDIBPatternBrush", g_CreateDIBPatternBrush, 2), G("CreateDIBPatternBrushPt", g_CreateDIBPatternBrush, 2), G("SetBrushOrgEx", g_SetBrushOrgEx, 4), G("ExcludeClipRect", g_ExcludeClipRect, 5),
     G("CreatePalette", qw_gdi_CreatePalette, 1), G("SelectPalette", g_SelectPalette, 3), G("RealizePalette", qw_gdi_RealizePalette, 1),
     U("FillRect", u_FillRect, 3), U("FrameRect", u_FrameRect, 3), U("InvertRect", u_InvertRect, 2), U("DrawFocusRect", u_DrawFocusRect, 2),

@@ -298,6 +298,19 @@ const qhle *qw_find_hle(const char *dll, const char *name)
     if (dll && (!dllcmp("crtdll", dll) || !dllcmp("msvcrt40", dll) || !dllcmp("msvcrt20", dll))) return qw_find_hle("msvcrt", name);
     /* the Visual C++ 2002-2008 runtimes, when a program or plug-in does not bring its own */
     if (dll && (!dllcmp("msvcr70", dll) || !dllcmp("msvcr71", dll) || !dllcmp("msvcr80", dll) || !dllcmp("msvcr90", dll))) return qw_find_hle("msvcrt", name);
+    /* ntdll exports the C runtime's memory and string functions (cdecl, as msvcrt's) and
+       the heap under its Rtl names */
+    if (dll && !dllcmp("ntdll", dll)) {
+        if (!strcmp(name, "RtlAllocateHeap")) return qw_find_hle("kernel32", "HeapAlloc");
+        if (!strcmp(name, "RtlReAllocateHeap")) return qw_find_hle("kernel32", "HeapReAlloc");
+        if (!strcmp(name, "RtlSizeHeap")) return qw_find_hle("kernel32", "HeapSize");
+        if (!strncmp(name, "mem", 3) || !strncmp(name, "str", 3) || !strncmp(name, "wcs", 3) || !strncmp(name, "_wcs", 4) || !strncmp(name, "_str", 4)
+            || !strncmp(name, "to", 2) || !strncmp(name, "is", 2) || !strcmp(name, "sprintf") || !strcmp(name, "swprintf") || !strcmp(name, "_snprintf")
+            || !strcmp(name, "_snwprintf") || !strcmp(name, "_vsnprintf") || !strcmp(name, "atoi") || !strcmp(name, "atol") || !strcmp(name, "qsort") || !strcmp(name, "bsearch")
+            || !strcmp(name, "_itoa") || !strcmp(name, "_ultoa") || !strcmp(name, "_wtoi") || !strcmp(name, "abs") || !strcmp(name, "_memicmp") || !strcmp(name, "_alldiv")
+            || !strcmp(name, "_allmul") || !strcmp(name, "_allrem") || !strcmp(name, "_aulldiv") || !strcmp(name, "_aullrem") || !strcmp(name, "_allshl") || !strcmp(name, "_allshr") || !strcmp(name, "_aullshr"))
+            return qw_find_hle("msvcrt", name);
+    }
     /* SHFOLDER.DLL, the redistributable for SHGetFolderPath on old Windows, is shell32's */
     if (dll && !dllcmp("shfolder", dll)) return qw_find_hle("shell32", name);
     return strstr(name, "::") ? qw_find_dx(name) : NULL;      /* COM methods (dx.c) */

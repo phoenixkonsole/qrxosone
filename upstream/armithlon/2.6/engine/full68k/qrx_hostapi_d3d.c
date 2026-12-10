@@ -180,12 +180,14 @@ static void fill_caps(x86cpu *c,uint32_t caps){
        transform and lighting as a GeForce2 has it (no vertex shaders): 3DMark2001 then draws its
        game tests with the fixed-function pipeline instead of shaders. */
     x86_wr32(c,caps+28,0x000807C0u|0x00010000u);
+    x86_wr32(c,caps+32,0x000008F2u);          /* PrimitiveMiscCaps: MASKZ, CULLNONE/CW/CCW, COLORWRITEENABLE, BLENDOP */
     x86_wr32(c,caps+36,0x00000020u|0x00000002u);
     x86_wr32(c,caps+40,0xFFu);                /* ZCmpCaps */
     x86_wr32(c,caps+44,0x1FFFu);              /* SrcBlendCaps */
     x86_wr32(c,caps+48,0x1FFFu);              /* DestBlendCaps */
     x86_wr32(c,caps+52,0xFFu);                /* AlphaCmpCaps */
-    x86_wr32(c,caps+60,0x00000005u);          /* TextureCaps: PERSPECTIVE, ALPHA */
+    x86_wr32(c,caps+56,0x00084208u);          /* ShadeCaps: colour, specular and alpha Gouraud, Gouraud fog */
+    x86_wr32(c,caps+60,0x00004005u);          /* TextureCaps: PERSPECTIVE, ALPHA, MIPMAP */
     x86_wr32(c,caps+64,0x03030303u);          /* TextureFilterCaps: point and linear */
     x86_wr32(c,caps+76,0x0000001Fu);          /* TextureAddressCaps */
     x86_wr32(c,caps+88,2048u);x86_wr32(c,caps+92,2048u);   /* MaxTextureWidth, Height */
@@ -970,7 +972,7 @@ DF(Buffer_Lock9){
     return D3D_OK;
 }
 static unsigned fmt_bytes(uint32_t f){
-    switch(f){case 21:case 22:return 4;case 23:case 25:case 26:return 2;case 50:return 1;default:return 0;}
+    switch(f){case 21:case 22:return 4;case 23:case 25:case 26:case 60:return 2;case 50:return 1;default:return 0;}
 }
 /* DXTC: FOURCC 'DXT1'..'DXT5', 4x4 blocks of 8 (DXT1) or 16 bytes. 3DMark2001's default
    settings ask for DXT1 and DXT3; they are decoded to RGBA when they reach the GPU. */
@@ -1100,6 +1102,9 @@ static void texture_upload(x86cpu *c,D3DObj *o){
         case 25:{uint32_t v=x86_rd16(c,o->mem+i*2u);al=(v>>15)?255:0;r=((v>>10)&31)*255/31;g=((v>>5)&31)*255/31;b=(v&31)*255/31;break;}
         case 26:{uint32_t v=x86_rd16(c,o->mem+i*2u);al=(v>>12)*17;r=((v>>8)&15)*17;g=((v>>4)&15)*17;b=(v&15)*17;break;}
         case 50:r=g=b=x86_rd8(c,o->mem+i);break;
+        /* V8U8, a bump map: signed du/dv. The fixed-function pipe here has no BUMPENVMAP;
+           the map reaches the GPU as a normal-map-like colour (0 -> 128). */
+        case 60:{uint32_t v=x86_rd16(c,o->mem+i*2u);r=(uint8_t)((int8_t)(v&255u)+128);g=(uint8_t)((int8_t)(v>>8)+128);b=255;break;}
         default:break;
         }
         d[0]=(uint8_t)r;d[1]=(uint8_t)g;d[2]=(uint8_t)b;d[3]=(uint8_t)al;

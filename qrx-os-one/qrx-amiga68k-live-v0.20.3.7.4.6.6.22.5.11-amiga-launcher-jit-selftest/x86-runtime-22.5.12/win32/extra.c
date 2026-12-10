@@ -181,6 +181,57 @@ FN(x_GetWindowInfo) {
 FN(x_SetThreadExecutionState) { UNUSED; return 0x80000000u; }   /* the previous state: ES_CONTINUOUS */
 /* BeginUpdateResource: programs' resources are not rewritten (an installer's affiliate plug-in
    stamps its own .exe so); it fails as for a file that is in use */
+/* imagehlp MapAndLoad(name, dllpath, LOADED_IMAGE *, dotdll, readonly): the file read into memory
+   as a mapped view, its NT headers and section table found; UnMapAndLoad lets it go. The
+   Reflexive Arcade wrapper looks at its game's image so. */
+FN(x_MapAndLoad) {
+    uint32_t li = a[2], b[16], f, size, mem, got = qw_alloc(w, 4), nt, i, nm;
+    char name[300];
+    if (!a[0] || !li) { qw_free(w, got); return 0; }
+    memset(b, 0, sizeof(b)); b[0] = a[0]; b[1] = 0x80000000u; b[2] = 1; b[4] = 3; b[5] = 0x80;
+    f = hcall(w, "kernel32", "CreateFileA", b);
+    if (f == 0xFFFFFFFFu && a[3]) {                        /* "name" -> "name.dll" */
+        uint32_t k = 0;
+        while (k < 290 && (name[k] = (char)x86_rd8(C, a[0] + k)) != 0) k++;
+        name[k] = 0;
+        if (!strchr(name, '.')) { strcat(name, ".dll"); nm = qw_alloc(w, 300); for (k = 0; k <= strlen(name); k++) x86_wr8(C, nm + k, (uint8_t)name[k]); b[0] = nm; f = hcall(w, "kernel32", "CreateFileA", b); qw_free(w, nm); }
+    }
+    if (f == 0xFFFFFFFFu) { qw_free(w, got); return 0; }
+    memset(b, 0, sizeof(b)); b[0] = f; size = hcall(w, "kernel32", "GetFileSize", b);
+    mem = size && size < 0x10000000u ? qw_alloc(w, size) : 0;
+    memset(b, 0, sizeof(b)); b[0] = f; b[1] = mem; b[2] = size; b[3] = got;
+    if (!mem || !hcall(w, "kernel32", "ReadFile", b) || x86_rd16(C, mem) != 0x5A4D || RD32(mem + 60) + 248 > size || RD32(mem + RD32(mem + 60)) != 0x4550) {
+        memset(b, 0, sizeof(b)); b[0] = f; hcall(w, "kernel32", "CloseHandle", b);
+        if (mem) qw_free(w, mem);
+        qw_free(w, got);
+        w->last_error = 193;                               /* ERROR_BAD_EXE_FORMAT */
+        return 0;
+    }
+    qw_free(w, got);
+    nt = mem + RD32(mem + 60);
+    for (i = 0; i < 48; i += 4) WR32(li + i, 0);
+    nm = qw_alloc(w, 300);
+    for (i = 0; i < 299 && x86_rd8(C, a[0] + i); i++) x86_wr8(C, nm + i, x86_rd8(C, a[0] + i));
+    x86_wr8(C, nm + i, 0);
+    WR32(li, nm); WR32(li + 4, f); WR32(li + 8, mem); WR32(li + 12, nt);
+    WR32(li + 16, nt + 24 + x86_rd16(C, nt + 20));                                      /* LastRvaSection */
+    WR32(li + 20, x86_rd16(C, nt + 6));                                                 /* NumberOfSections */
+    WR32(li + 24, nt + 24 + x86_rd16(C, nt + 20));                                      /* Sections */
+    WR32(li + 28, x86_rd16(C, nt + 22));                                                /* Characteristics */
+    x86_wr8(C, li + 34, a[4] ? 1 : 0);                                                  /* fReadOnly */
+    WR32(li + 36, li + 36); WR32(li + 40, li + 36);                                     /* Links: an empty list */
+    WR32(li + 44, size);
+    return 1;
+}
+FN(x_UnMapAndLoad) {
+    uint32_t li = a[0], b[16];
+    if (!li) return 0;
+    memset(b, 0, sizeof(b)); b[0] = RD32(li + 4); if (b[0]) hcall(w, "kernel32", "CloseHandle", b);
+    if (RD32(li + 8)) qw_free(w, RD32(li + 8));
+    if (RD32(li)) qw_free(w, RD32(li));
+    WR32(li + 8, 0);
+    return 1;
+}
 FN(x_BeginUpdateResource) { UNUSED; w->last_error = 32; return 0; }
 FN(x_UpdateResource) { UNUSED; w->last_error = 6; return 0; }
 /* (MSGBOXPARAMSA *): as MessageBoxA with the owner, text, caption and style */
@@ -520,6 +571,35 @@ FN(x_CompareStringA) {
     (void)w;
     return n1 == n2 ? 2 : (n1 < n2 ? 1 : 3);
 }
+FN(x_CompareStringW) {
+    uint32_t n1 = a[3], n2 = a[5], i;
+    if (n1 == 0xFFFFFFFFu) for (n1 = 0; x86_rd16(C, a[2] + n1 * 2); n1++) {}
+    if (n2 == 0xFFFFFFFFu) for (n2 = 0; x86_rd16(C, a[4] + n2 * 2); n2++) {}
+    for (i = 0; i < n1 && i < n2; i++) {
+        unsigned x = x86_rd16(C, a[2] + i * 2), y = x86_rd16(C, a[4] + i * 2);
+        if (a[1] & 1) { if ((x >= 'a' && x <= 'z') || (x >= 0xE0 && x <= 0xFE && x != 0xF7)) x -= 32; if ((y >= 'a' && y <= 'z') || (y >= 0xE0 && y <= 0xFE && y != 0xF7)) y -= 32; }
+        if (x != y) return x < y ? 1 : 3;
+    }
+    (void)w;
+    return n1 == n2 ? 2 : (n1 < n2 ? 1 : 3);
+}
+/* EnumResourceLanguages(module, type, name, proc, lparam): one language, US English, when the
+   resource is there. FindResource takes (module, name, type). */
+static uint32_t enum_res_lang(qwin *w, uint32_t *a, const char *find)
+{
+    uint32_t b[16] = { 0 }, args[5];
+    int ok;
+    b[0] = a[0]; b[1] = a[2]; b[2] = a[1];
+    if (!hcall(w, "kernel32", find, b)) { w->last_error = 1813; return 0; }    /* ERROR_RESOURCE_TYPE_NOT_FOUND */
+    args[0] = a[0]; args[1] = a[1]; args[2] = a[2]; args[3] = 0x409; args[4] = a[4];
+    x86_call(C, a[3], 5, args, &ok);
+    return 1;
+}
+FN(x_EnumResourceLanguagesA) { return enum_res_lang(w, a, "FindResourceA"); }
+FN(x_EnumResourceLanguagesW) { return enum_res_lang(w, a, "FindResourceW"); }
+FN(x_ConvertDefaultLocale) { UNUSED; return a[0] == 0 || a[0] == 0x400 || a[0] == 0x800 ? 0x409u : a[0]; }
+FN(x_GetTextCharsetInfo) { uint32_t i; UNUSED; if (a[1]) for (i = 0; i < 24; i += 4) WR32(a[1] + i, 0); return 0; }   /* ANSI_CHARSET */
+FN(x_gdi_error) { UNUSED; return 0xFFFFFFFFu; }
 FN(x_lstrcatA) {
     uint32_t e = a[0], i = 0;
     uint8_t c;
@@ -557,13 +637,13 @@ FN(x_DeviceIoControl) { UNUSED; return 0; }
 #define M(n, f) { "msvcrt", n, -1, f }
 #define W_(n, f, c) { "winmm", n, c, f }
 const qhle qw_extra[] = {
-    M("_chdrive", x_chdrive), K("BeginUpdateResourceA", x_BeginUpdateResource, 2), K("BeginUpdateResourceW", x_BeginUpdateResource, 2),
+    M("_chdrive", x_chdrive), { "imagehlp", "MapAndLoad", 5, x_MapAndLoad }, { "imagehlp", "UnMapAndLoad", 1, x_UnMapAndLoad }, K("BeginUpdateResourceA", x_BeginUpdateResource, 2), K("BeginUpdateResourceW", x_BeginUpdateResource, 2),
     K("UpdateResourceA", x_UpdateResource, 6), K("UpdateResourceW", x_UpdateResource, 6), K("EndUpdateResourceA", x_UpdateResource, 2), K("EndUpdateResourceW", x_UpdateResource, 2),
     U("MessageBoxIndirectA", x_MessageBoxIndirectA, 1), U("MessageBoxIndirectW", x_MessageBoxIndirectW, 1), M("_heapmin", x_ok0), G("CreateHatchBrush", x_CreateHatchBrush, 2), G("SetPolyFillMode", x_SetPolyFillMode, 2), U("GetTabbedTextExtentA", x_GetTabbedTextExtentA, 5), U("GetWindowInfo", x_GetWindowInfo, 2), K("SetThreadExecutionState", x_SetThreadExecutionState, 1), M("_getdrive", x_getdrive), U("GetIconInfo", x_GetIconInfo, 2),
     K("GetEnvironmentStringsW", x_GetEnvironmentStringsW, 0), K("FreeEnvironmentStringsW", x_ok1, 1), K("FreeEnvironmentStringsA", x_ok1, 1),
     K("SetHandleCount", x_SetHandleCount, 1), K("GetOEMCP", x_GetOEMCP, 0), K("GetStringTypeA", x_GetStringTypeA, 5),
     K("GetStringTypeW", x_GetStringTypeW, 4), K("LCMapStringA", x_LCMapStringA, 6), K("LCMapStringW", x_LCMapStringW, 6),
-    K("CompareStringA", x_CompareStringA, 6), K("CompareStringW", x_ok0, 6), K("IsBadCodePtr", x_ok0, 1), K("IsBadWritePtr", x_ok0, 2),
+    K("CompareStringA", x_CompareStringA, 6), K("CompareStringW", x_CompareStringW, 6), K("IsBadCodePtr", x_ok0, 1), K("IsBadWritePtr", x_ok0, 2),
     K("DebugBreak", x_ok0, 0), K("lstrcatA", x_lstrcatA, 2), K("FileTimeToSystemTime", x_FileTimeToSystemTime, 2),
     K("CreateThread", x_CreateThread, 6), K("ExitThread", x_ExitThread, 1),
     ADV("GetUserNameA", x_GetUserNameA, 2), ADV("RegDeleteKeyA", x_ok0, 2), ADV("RegEnumKeyExA", x_RegNotFound, 8),
@@ -583,7 +663,10 @@ const qhle qw_extra[] = {
 
     K("ExpandEnvironmentStringsA", x_ExpandEnvironmentStringsA, 3), K("ExpandEnvironmentStringsW", x_ExpandEnvironmentStringsW, 3), K("GetEnvironmentVariableA", x_GetEnvironmentVariableA, 3), K("GetEnvironmentVariableW", x_GetEnvironmentVariableW, 3),
     K("SetEnvironmentVariableA", x_SetEnvironmentVariableA, 2), K("SetEnvironmentVariableW", x_SetEnvironmentVariableW, 2), K("FormatMessageA", x_ok0, 7), K("GetLocaleInfoA", x_GetLocaleInfoA, 4),
-    K("GetCPInfo", x_GetCPInfo, 2), K("IsDBCSLeadByte", x_ok0, 1), K("GetFileInformationByHandle", x_ok0, 2),
+    K("GetCPInfo", x_GetCPInfo, 2), K("ConvertDefaultLocale", x_ConvertDefaultLocale, 1), K("EnumResourceLanguagesA", x_EnumResourceLanguagesA, 5), K("EnumResourceLanguagesW", x_EnumResourceLanguagesW, 5), G("GetTextCharsetInfo", x_GetTextCharsetInfo, 3),
+    G("GetFontData", x_gdi_error, 5), G("GetOutlineTextMetricsW", x_ok0, 3), G("GetOutlineTextMetricsA", x_ok0, 3), U("EnableScrollBar", x_ok1, 3), U("GetScrollBarInfo", x_ok0, 3),
+    { "imm32", "ImmGetCompositionStringW", 4, x_ok0 }, { "imm32", "ImmIsIME", 1, x_ok0 }, { "imm32", "ImmLockIMC", 1, x_ok0 }, { "imm32", "ImmUnlockIMC", 1, x_ok0 },
+    { "imm32", "ImmSetCompositionFontW", 2, x_ok0 }, { "imm32", "ImmSetCompositionWindow", 2, x_ok0 }, K("IsDBCSLeadByte", x_ok0, 1), K("GetFileInformationByHandle", x_ok0, 2),
     U("MapVirtualKeyExA", x_ok0, 3),
     K("IsDBCSLeadByteEx", x_ok0, 2), K("SetHandleInformation", x_ok1, 3), K("SetPriorityClass", x_ok1, 2),
     K("CreatePipe", x_ok0, 4), K("CreateProcessA", x_ok0, 10),

@@ -195,6 +195,7 @@ WA(w_WritePrivateProfileStringW, "kernel32", "WritePrivateProfileStringA", "s.s.
 WA(w_GetShortPathNameW, "kernel32", "GetShortPathNameA", "s.b2..")
 WA(w_GetSystemDirectoryW, "kernel32", "GetSystemDirectoryA", "b1..")
 WA(w_GetWindowsDirectoryW, "kernel32", "GetWindowsDirectoryA", "b1..")
+WA(w_GetNumberFormatW, "kernel32", "GetNumberFormatA", "....s...b5..")
 WA(w_GetTempFileNameW, "kernel32", "GetTempFileNameA", "s.s...B.")
 WA(w_GetVolumeInformationW, "kernel32", "GetVolumeInformationA", "s.b2........b7..")
 WA(w_SearchPathW, "kernel32", "SearchPathA", "s.s.s...b3..")
@@ -217,6 +218,7 @@ FN(w_GetTickCount64) { uint32_t b[1] = { 0 }; w->cpu.r[X86_EDX] = 0; (void)a; re
 FN(w_TzSpecificLocalTimeToSystemTime) { uint32_t i; UNUSED; for (i = 0; i < 16; i += 4) WR32(a[2] + i, RD32(a[1] + i)); return 1; }   /* QRX keeps UTC */
 FN(w_fail0) { UNUSED; return 0; }
 FN(w_ok1) { UNUSED; return 1; }
+FN(w_GetWindowsDirectoryA_fwd) { return call_a(w, "kernel32", "GetWindowsDirectoryA", a); }
 FN(w_invalid) { UNUSED; return 0xFFFFFFFFu; }
 FN(w_efail) { UNUSED; return 0x80004005u; }
 FN(w_rpc_unavailable) { UNUSED; return 1722u; }      /* RPC_S_SERVER_UNAVAILABLE: no custom action server */
@@ -232,6 +234,171 @@ FN(w_RtlGetVersion) {                               /* OSVERSIONINFOW: Windows X
     return 0;
 }
 FN(w_RtlFreeHeap) { uint32_t b[3]; b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; return call_a(w, "kernel32", "HeapFree", b); }
+/* RtlCreateHeap(flags, base, reserve, commit, lock, params): a heap of kernel32's */
+FN(w_RtlCreateHeap) { uint32_t b[3]; b[0] = a[0] & 0x5u; b[1] = a[3]; b[2] = a[1] ? a[2] : 0; return call_a(w, "kernel32", "HeapCreate", b); }
+FN(w_RtlDestroyHeap) { uint32_t b[1]; b[0] = a[0]; call_a(w, "kernel32", "HeapDestroy", b); return 0; }
+/* UNICODE_STRING / ANSI_STRING: Length, MaximumLength (16 bits each), Buffer */
+FN(w_RtlInitUnicodeString) {
+    uint32_t n = 0;
+    if (a[1]) while (x86_rd16(C, a[1] + n * 2)) n++;
+    x86_wr16(C, a[0], (uint16_t)(n * 2)); x86_wr16(C, a[0] + 2, (uint16_t)(a[1] ? n * 2 + 2 : 0)); WR32(a[0] + 4, a[1]);
+    return 0;
+}
+FN(w_RtlInitAnsiString) {
+    uint32_t n = 0;
+    if (a[1]) while (x86_rd8(C, a[1] + n)) n++;
+    x86_wr16(C, a[0], (uint16_t)n); x86_wr16(C, a[0] + 2, (uint16_t)(a[1] ? n + 1 : 0)); WR32(a[0] + 4, a[1]);
+    return 0;
+}
+FN(w_RtlFreeUnicodeString) {
+    uint32_t b[3];
+    if (RD32(a[0] + 4)) { b[0] = 0x00150000u; b[1] = 0; b[2] = RD32(a[0] + 4); call_a(w, "kernel32", "HeapFree", b); }
+    WR32(a[0], 0); WR32(a[0] + 4, 0);
+    return 0;
+}
+/* more of ntdll's string and time helpers (msi.dll of ReactOS) */
+static uint32_t us_len(qwin *w, uint32_t u) { return x86_rd16(C, u); }
+static uint32_t us_max(qwin *w, uint32_t u) { return x86_rd16(C, u + 2); }
+static uint32_t us_buf(qwin *w, uint32_t u) { return RD32(u + 4); }
+static uint16_t up16(uint16_t c) { return (c >= 'a' && c <= 'z') || (c >= 0xE0 && c <= 0xFE && c != 0xF7) ? (uint16_t)(c - 32) : c; }
+static uint32_t us_alloc(qwin *w, uint32_t u, uint32_t bytes)
+{
+    uint32_t g = qw_alloc(w, bytes + 2u), i;
+    if (!g) return 0;
+    for (i = 0; i < bytes + 2u; i++) x86_wr8(C, g + i, 0);
+    x86_wr16(C, u, 0); x86_wr16(C, u + 2, (uint16_t)(bytes + 2u)); WR32(u + 4, g);
+    return g;
+}
+FN(w_RtlQueryEnvironmentVariable_U) {        /* (env, name, value) -> NTSTATUS */
+    uint32_t n = us_len(w, a[1]) / 2u, t = zbuf(w, n * 2u + 2u), b[3], r, i, cap = us_max(w, a[2]) / 2u;
+    if (!t) return 0xC0000017u;
+    for (i = 0; i < n; i++) x86_wr16(C, t + i * 2u, x86_rd16(C, us_buf(w, a[1]) + i * 2u));
+    b[0] = t; b[1] = us_buf(w, a[2]); b[2] = cap;
+    r = call_a(w, "kernel32", "GetEnvironmentVariableW", b);
+    qw_free(w, t);
+    if (!r) return 0xC0000100u;                               /* STATUS_VARIABLE_NOT_FOUND */
+    if (r >= cap) { x86_wr16(C, a[2], (uint16_t)(r * 2u)); return 0xC0000023u; }
+    x86_wr16(C, a[2], (uint16_t)(r * 2u));
+    return 0;
+}
+FN(w_RtlSetEnvironmentVariable) {            /* (env, name, value) */
+    uint32_t n = us_len(w, a[1]) / 2u, v = a[2] ? us_len(w, a[2]) / 2u : 0, t = zbuf(w, n * 2u + 2u), t2 = zbuf(w, v * 2u + 2u), b[2], i;
+    for (i = 0; i < n; i++) x86_wr16(C, t + i * 2u, x86_rd16(C, us_buf(w, a[1]) + i * 2u));
+    for (i = 0; i < v; i++) x86_wr16(C, t2 + i * 2u, x86_rd16(C, us_buf(w, a[2]) + i * 2u));
+    b[0] = t; b[1] = a[2] ? t2 : 0;
+    call_a(w, "kernel32", "SetEnvironmentVariableW", b);
+    qw_free(w, t); qw_free(w, t2);
+    return 0;
+}
+FN(w_RtlEqualUnicodeString) {                /* (s1, s2, case-insensitive) */
+    uint32_t n = us_len(w, a[0]), i;
+    if (n != us_len(w, a[1])) return 0;
+    for (i = 0; i < n; i += 2) {
+        uint16_t x = x86_rd16(C, us_buf(w, a[0]) + i), y = x86_rd16(C, us_buf(w, a[1]) + i);
+        if (a[2]) { x = up16(x); y = up16(y); }
+        if (x != y) return 0;
+    }
+    return 1;
+}
+FN(w_RtlPrefixUnicodeString) {               /* (prefix, s, case-insensitive) */
+    uint32_t n = us_len(w, a[0]), i;
+    if (n > us_len(w, a[1])) return 0;
+    for (i = 0; i < n; i += 2) {
+        uint16_t x = x86_rd16(C, us_buf(w, a[0]) + i), y = x86_rd16(C, us_buf(w, a[1]) + i);
+        if (a[2]) { x = up16(x); y = up16(y); }
+        if (x != y) return 0;
+    }
+    return 1;
+}
+FN(w_RtlCopyUnicodeString) {                 /* (dst, src) */
+    uint32_t n = a[1] ? us_len(w, a[1]) : 0, m = us_max(w, a[0]), i;
+    if (n > m) n = m & ~1u;
+    for (i = 0; i < n; i++) x86_wr8(C, us_buf(w, a[0]) + i, x86_rd8(C, us_buf(w, a[1]) + i));
+    if (n + 2 <= m) x86_wr16(C, us_buf(w, a[0]) + n, 0);
+    x86_wr16(C, a[0], (uint16_t)n);
+    return 0;
+}
+static uint32_t us_append(qwin *w, uint32_t dst, uint32_t src, uint32_t n)
+{
+    uint32_t L = us_len(w, dst), m = us_max(w, dst), i;
+    if (L + n > m) return 0xC0000023u;
+    for (i = 0; i < n; i++) x86_wr8(C, us_buf(w, dst) + L + i, x86_rd8(C, src + i));
+    if (L + n + 2 <= m) x86_wr16(C, us_buf(w, dst) + L + n, 0);
+    x86_wr16(C, dst, (uint16_t)(L + n));
+    return 0;
+}
+FN(w_RtlAppendUnicodeStringToString) { return a[1] ? us_append(w, a[0], us_buf(w, a[1]), us_len(w, a[1])) : 0; }
+FN(w_RtlAppendUnicodeToString) {
+    uint32_t n = 0;
+    if (!a[1]) return 0;
+    while (x86_rd16(C, a[1] + n)) n += 2;
+    return us_append(w, a[0], a[1], n);
+}
+FN(w_RtlCreateUnicodeString) {               /* (dst, PCWSTR) -> BOOLEAN */
+    uint32_t n = 0, g, i;
+    while (x86_rd16(C, a[1] + n)) n += 2;
+    if (!(g = us_alloc(w, a[0], n))) return 0;
+    for (i = 0; i < n; i++) x86_wr8(C, g + i, x86_rd8(C, a[1] + i));
+    x86_wr16(C, a[0], (uint16_t)n);
+    return 1;
+}
+FN(w_RtlCreateUnicodeStringFromAsciiz) {     /* (dst, PCSTR) -> BOOLEAN */
+    uint32_t n = 0, g, i;
+    while (x86_rd8(C, a[1] + n)) n++;
+    if (!(g = us_alloc(w, a[0], n * 2u))) return 0;
+    for (i = 0; i < n; i++) x86_wr16(C, g + i * 2u, x86_rd8(C, a[1] + i));
+    x86_wr16(C, a[0], (uint16_t)(n * 2u));
+    return 1;
+}
+FN(w_RtlAnsiStringToUnicodeString) {         /* (dst, ANSI_STRING src, allocate) */
+    uint32_t n = us_len(w, a[1]), g, i;
+    if (a[2]) { if (!(g = us_alloc(w, a[0], n * 2u))) return 0xC0000017u; }
+    else { g = us_buf(w, a[0]); if (n * 2u > us_max(w, a[0])) return 0xC0000023u; }
+    for (i = 0; i < n; i++) x86_wr16(C, g + i * 2u, x86_rd8(C, us_buf(w, a[1]) + i));
+    if (n * 2u + 2u <= us_max(w, a[0])) x86_wr16(C, g + n * 2u, 0);
+    x86_wr16(C, a[0], (uint16_t)(n * 2u));
+    return 0;
+}
+FN(w_RtlUnicodeStringToAnsiString) {         /* (dst ANSI_STRING, src, allocate) */
+    uint32_t n = us_len(w, a[1]) / 2u, g, i;
+    if (a[2]) { if (!(g = qw_alloc(w, n + 1u))) return 0xC0000017u; x86_wr16(C, a[0] + 2, (uint16_t)(n + 1u)); WR32(a[0] + 4, g); }
+    else { g = us_buf(w, a[0]); if (n + 1u > us_max(w, a[0])) return 0x80000005u; }
+    for (i = 0; i < n; i++) x86_wr8(C, g + i, narrow(x86_rd16(C, us_buf(w, a[1]) + i * 2u)));
+    x86_wr8(C, g + n, 0);
+    x86_wr16(C, a[0], (uint16_t)n);
+    return 0;
+}
+FN(w_RtlUnicodeToMultiByteN) {               /* (out, max, *written, in, bytes) */
+    uint32_t n = a[4] / 2u, i;
+    if (n > a[1]) n = a[1];
+    for (i = 0; i < n; i++) x86_wr8(C, a[0] + i, narrow(x86_rd16(C, a[3] + i * 2u)));
+    if (a[2]) WR32(a[2], n);
+    return 0;
+}
+FN(w_RtlUnicodeToMultiByteSize) { UNUSED; if (a[0]) WR32(a[0], a[2] / 2u); return 0; }
+FN(w_RtlTimeToSecondsSince1970) {            /* (LARGE_INTEGER *, ULONG *) -> BOOLEAN */
+    uint64_t t = (uint64_t)RD32(a[0]) | (uint64_t)RD32(a[0] + 4) << 32, e = 116444736000000000ull;
+    if (t < e) return 0;
+    t = (t - e) / 10000000ull;
+    if (t > 0xFFFFFFFFull) return 0;
+    WR32(a[1], (uint32_t)t);
+    return 1;
+}
+FN(w_RtlSecondsSince1970ToTime) {
+    uint64_t t = (uint64_t)a[0] * 10000000ull + 116444736000000000ull;
+    WR32(a[1], (uint32_t)t); WR32(a[1] + 4, (uint32_t)(t >> 32));
+    return 0;
+}
+/* RTL_BITMAP: SizeOfBitMap, Buffer */
+FN(w_RtlInitializeBitMap) { UNUSED; WR32(a[0], a[2]); WR32(a[0] + 4, a[1]); return 0; }
+static int bm_get(qwin *w, uint32_t bm, uint32_t i) { return (x86_rd8(C, RD32(bm + 4) + (i >> 3)) >> (i & 7)) & 1; }
+FN(w_RtlSetBits) {
+    uint32_t i, p;
+    for (i = a[1]; i < a[1] + a[2]; i++) { p = RD32(a[0] + 4) + (i >> 3); x86_wr8(C, p, (uint8_t)(x86_rd8(C, p) | (1u << (i & 7)))); }
+    return 0;
+}
+FN(w_RtlAreBitsSet) { uint32_t i; for (i = a[1]; i < a[1] + a[2]; i++) if (!bm_get(w, a[0], i)) return 0; return 1; }
+FN(w_RtlAreBitsClear) { uint32_t i; for (i = a[1]; i < a[1] + a[2]; i++) if (bm_get(w, a[0], i)) return 0; return 1; }
 FN(w_RtlComputeCrc32) {
     uint32_t crc = ~a[0], i;
     int k;
@@ -435,6 +602,8 @@ const qhle qw_wbridge[] = {
     K("GetLogicalDriveStringsW", w_GetLogicalDriveStringsW, 2), K("GetPrivateProfileStringW", w_GetPrivateProfileStringW, 6),
     K("WritePrivateProfileStringW", w_WritePrivateProfileStringW, 4), K("GetShortPathNameW", w_GetShortPathNameW, 3), K("GetLongPathNameW", w_GetShortPathNameW, 3),
     K("GetSystemDirectoryW", w_GetSystemDirectoryW, 2), K("GetWindowsDirectoryW", w_GetWindowsDirectoryW, 2),
+    K("GetSystemWindowsDirectoryW", w_GetWindowsDirectoryW, 2), K("GetSystemWindowsDirectoryA", w_GetWindowsDirectoryA_fwd, 2), K("GetNumberFormatW", w_GetNumberFormatW, 6),
+    K("FormatMessageW", w_fail0, 7),
     K("GetTempFileNameW", w_GetTempFileNameW, 4), K("GetVolumeInformationW", w_GetVolumeInformationW, 8), K("SearchPathW", w_SearchPathW, 6),
     K("CreateFileMappingW", w_CreateFileMappingW, 6), K("GetSystemWow64DirectoryW", w_GetSystemWow64DirectoryW, 2),
     K("IsWow64Process", w_IsWow64Process, 2), K("Wow64DisableWow64FsRedirection", w_Wow64Disable, 1), K("Wow64RevertWow64FsRedirection", w_ok1, 1),
@@ -444,14 +613,28 @@ const qhle qw_wbridge[] = {
     K("FindActCtxSectionGuid", w_fail0, 5), K("QueryActCtxW", w_fail0, 7), K("ReleaseActCtx", w_ok1, 1),
     K("CreateNamedPipeW", w_invalid, 8), K("ConnectNamedPipe", w_fail0, 2),
     { "ntdll", "RtlGetVersion", 1, w_RtlGetVersion }, { "ntdll", "RtlFreeHeap", 3, w_RtlFreeHeap },
+    { "ntdll", "RtlQueryEnvironmentVariable_U", 3, w_RtlQueryEnvironmentVariable_U }, { "ntdll", "RtlSetEnvironmentVariable", 3, w_RtlSetEnvironmentVariable },
+    { "ntdll", "RtlEqualUnicodeString", 3, w_RtlEqualUnicodeString }, { "ntdll", "RtlPrefixUnicodeString", 3, w_RtlPrefixUnicodeString },
+    { "ntdll", "RtlCopyUnicodeString", 2, w_RtlCopyUnicodeString }, { "ntdll", "RtlAppendUnicodeStringToString", 2, w_RtlAppendUnicodeStringToString },
+    { "ntdll", "RtlAppendUnicodeToString", 2, w_RtlAppendUnicodeToString }, { "ntdll", "RtlCreateUnicodeString", 2, w_RtlCreateUnicodeString },
+    { "ntdll", "RtlCreateUnicodeStringFromAsciiz", 2, w_RtlCreateUnicodeStringFromAsciiz }, { "ntdll", "RtlAnsiStringToUnicodeString", 3, w_RtlAnsiStringToUnicodeString },
+    { "ntdll", "RtlUnicodeStringToAnsiString", 3, w_RtlUnicodeStringToAnsiString }, { "ntdll", "RtlUnicodeToMultiByteN", 5, w_RtlUnicodeToMultiByteN },
+    { "ntdll", "RtlUnicodeToMultiByteSize", 3, w_RtlUnicodeToMultiByteSize }, { "ntdll", "RtlTimeToSecondsSince1970", 2, w_RtlTimeToSecondsSince1970 },
+    { "ntdll", "RtlSecondsSince1970ToTime", 2, w_RtlSecondsSince1970ToTime }, { "ntdll", "RtlInitializeBitMap", 3, w_RtlInitializeBitMap },
+    { "ntdll", "RtlSetBits", 3, w_RtlSetBits }, { "ntdll", "RtlAreBitsSet", 3, w_RtlAreBitsSet }, { "ntdll", "RtlAreBitsClear", 3, w_RtlAreBitsClear },
+    /* apphelp.dll, the shim engine: no compatibility database, every program runs as it is */
+    { "apphelp", "SdbInitDatabase", 2, w_fail0 }, { "apphelp", "SdbReleaseDatabase", 1, w_fail0 }, { "apphelp", "SE_DynamicShim", 4, w_fail0 },
+    { "apphelp", "ApphelpCheckRunAppEx", 14, w_ok1 }, { "apphelp", "ApphelpCheckRunApp", 9, w_ok1 },
+    { "ntdll", "RtlCreateHeap", 6, w_RtlCreateHeap }, { "ntdll", "RtlDestroyHeap", 1, w_RtlDestroyHeap }, { "ntdll", "RtlInitUnicodeString", 2, w_RtlInitUnicodeString },
+    { "ntdll", "RtlInitAnsiString", 2, w_RtlInitAnsiString }, { "ntdll", "RtlFreeUnicodeString", 1, w_RtlFreeUnicodeString }, { "ntdll", "RtlFreeAnsiString", 1, w_RtlFreeUnicodeString },
     { "ntdll", "RtlComputeCrc32", 3, w_RtlComputeCrc32 }, { "ntdll", "RtlImageNtHeader", 1, w_RtlImageNtHeader },
     { "ntdll", "RtlImageDirectoryEntryToData", 4, w_RtlImageDirectoryEntryToData },
     { "ntdll", "NtCreateSection", 7, w_efail }, { "ntdll", "NtQuerySection", 5, w_efail },
     { "dbghelp", "ImageRvaToVa", 4, w_ImageRvaToVa }, { "imagehlp", "ImageRvaToVa", 4, w_ImageRvaToVa },
     { "user32", "CharLowerW", 1, w_CharLowerW }, { "user32", "FlashWindow", 2, w_fail0 }, { "user32", "FlashWindowEx", 1, w_fail0 }, { "user32", "MessageBoxExW", 5, w_MessageBoxExW },
     { "user32", "MsgWaitForMultipleObjectsEx", 5, w_MsgWaitForMultipleObjectsEx },
-    { "msvcrt", "_makepath", 5, w_makepath }, { "msvcrt", "_wcslwr", 1, w_wcslwr }, { "msvcrt", "_wcsupr", 1, w_wcsupr }, { "msvcrt", "_wcsnicmp", 3, w_wcsnicmp },
-    { "msvcrt", "wcsstr", 2, w_wcsstr }, { "msvcrt", "wcstol", 3, w_wcstol }, { "msvcrt", "iswctype", 2, w_iswctype },
+    { "msvcrt", "_makepath", -1, w_makepath }, { "msvcrt", "_wcslwr", -1, w_wcslwr }, { "msvcrt", "_wcsupr", -1, w_wcsupr }, { "msvcrt", "_wcsnicmp", -1, w_wcsnicmp },
+    { "msvcrt", "wcsstr", -1, w_wcsstr }, { "msvcrt", "wcstol", -1, w_wcstol }, { "msvcrt", "iswctype", -1, w_iswctype },
     { "shell32", "SHGetFileInfoW", 5, w_SHGetFileInfoW },
     { "user32", "CharPrevW", 2, w_CharPrevW }, { "kernel32", "SetDefaultDllDirectories", 1, w_ok1 }, { "kernel32", "AddDllDirectory", 1, w_ok1 },
     { "shlwapi", "PathStripToRootW", 1, w_PathStripToRootW }, { "shlwapi", "StrFormatByteSizeW", 4, w_StrFormatByteSizeW },
