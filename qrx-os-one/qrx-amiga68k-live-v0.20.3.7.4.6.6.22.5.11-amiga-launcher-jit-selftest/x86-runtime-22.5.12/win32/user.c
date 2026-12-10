@@ -2756,7 +2756,7 @@ FN(u_BeginPaint) {
     for (i = 0; i < 64; i += 4) WR32(a[1] + (uint32_t)i, 0);
     WR32(a[1], hdc);
     draw_border(w, x);
-    if (x->erase) { uint32_t r = win_send(w, x->h, WM_ERASEBKGND, hdc, 0); WR32(a[1] + 4, r ? 0 : 1); }
+    if (x->erase) { uint32_t r; x->erase = 0; r = win_send(w, x->h, WM_ERASEBKGND, hdc, 0); WR32(a[1] + 4, r ? 0 : 1); }   /* cleared first, as Windows does: a handler that calls BeginPaint itself must not get the message again */
     x = W(w, a[0]);
     if (x) {
         WR32(a[1] + 8, 0); WR32(a[1] + 12, 0); WR32(a[1] + 16, (uint32_t)x->cw); WR32(a[1] + 20, (uint32_t)x->ch);

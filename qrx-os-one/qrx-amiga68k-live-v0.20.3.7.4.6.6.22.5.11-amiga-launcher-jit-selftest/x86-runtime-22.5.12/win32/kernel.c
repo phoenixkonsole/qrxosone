@@ -951,6 +951,7 @@ FN(k_GetModuleFileNameA) {
 FN(k_GetCommandLineW) { qw_data_import(w, 0, "_wcmdln"); return RD32(g_wcmdln); }
 FN(k_GetCommandLineA) { qw_data_import(w, 0, "_acmdln"); return RD32(g_acmdln); }
 /* GetLocaleInfo values for the program's language (-l): German by default, else US English. */
+uint32_t qw_locale_for;     /* the LCID a caller asks about; 0 and the default LCIDs mean the program's language */
 const char *qw_locale_str(qwin *w, uint32_t type)
 {
     static const char *dn_de[7] = { "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag" };
@@ -958,19 +959,23 @@ const char *qw_locale_str(qwin *w, uint32_t type)
     static const char *mn_de[12] = { "Januar", "Februar", "M\xe4rz", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember" };
     static const char *mn_en[12] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
     static char buf[16];
-    int de = (w->lang & 0x3FF) == 7;
+    uint32_t lcid = qw_locale_for & 0xFFFFu;
+    uint16_t lang = (lcid == 0x407 || lcid == 0x409) ? (uint16_t)lcid : w->lang;   /* an explicit locale answers for itself: msvcrt's setlocale("English") enumerates the locales and compares their names */
+    int de = (lang & 0x3FF) == 7;
+    qw_locale_for = 0;
     type &= 0xFFFFu;
     if (type >= 0x2A && type <= 0x30) return de ? dn_de[type - 0x2A] : dn_en[type - 0x2A];
     if (type >= 0x31 && type <= 0x37) { snprintf(buf, sizeof(buf), "%.*s", de ? 2 : 3, (de ? dn_de : dn_en)[type - 0x31]); return buf; }
     if (type >= 0x38 && type <= 0x43) return de ? mn_de[type - 0x38] : mn_en[type - 0x38];
     if (type >= 0x44 && type <= 0x4F) { snprintf(buf, sizeof(buf), "%.3s", (de ? mn_de : mn_en)[type - 0x44]); return buf; }
     switch (type) {
-    case 0x01: case 0x09: snprintf(buf, sizeof(buf), "%04x", w->lang); return buf;   /* ILANGUAGE, IDEFAULTLANGUAGE */
+    case 0x01: case 0x09: snprintf(buf, sizeof(buf), "%04x", lang); return buf;   /* ILANGUAGE, IDEFAULTLANGUAGE */
     case 0x02: return de ? "Deutsch (Deutschland)" : "English (United States)";
     case 0x03: return de ? "DEU" : "ENU";           /* SABBREVLANGNAME */
     case 0x04: return de ? "Deutsch" : "English";
     case 0x05: case 0x0A: return de ? "49" : "1";   /* ICOUNTRY */
-    case 0x06: case 0x1002: case 0x08: return de ? "Deutschland" : "United States";
+    case 0x1002: return de ? "Germany" : "United States";    /* SENGCOUNTRY */
+    case 0x06: case 0x08: return de ? "Deutschland" : "United States";
     case 0x07: return de ? "DEU" : "USA";
     case 0x0B: return de ? "850" : "437";           /* IDEFAULTCODEPAGE */
     case 0x1004: return "1252";                     /* IDEFAULTANSICODEPAGE */
@@ -1006,7 +1011,8 @@ const char *qw_locale_str(qwin *w, uint32_t type)
 }
 FN(k_GetLocaleInfoW) {
     wchar16 t[64];
-    if (a[1] & 0x20000000u) { if (a[3] < 2) return 0; WR32(a[2], (uint32_t)strtoul(qw_locale_str(w, a[1]), NULL, 10)); return 2; }   /* LOCALE_RETURN_NUMBER */
+    if (a[1] & 0x20000000u) { if (a[3] < 2) return 0; qw_locale_for = a[0]; WR32(a[2], (uint32_t)strtoul(qw_locale_str(w, a[1]), NULL, 10)); return 2; }   /* LOCALE_RETURN_NUMBER */
+    qw_locale_for = a[0];
     a2w(t, qw_locale_str(w, a[1]), 64);
     if (!a[3]) return (uint32_t)wlen16(t) + 1;
     return (uint32_t)qw_wr_wstr(w, a[2], t, (int)a[3]) + 1;
