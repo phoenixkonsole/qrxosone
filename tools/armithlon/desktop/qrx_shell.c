@@ -2132,21 +2132,29 @@ static int qrx_shell_set_wallpaper(const char *path)
  * QRX, WIN and MAC are the themes in SYS:Themes (themes/make-themes.py), AMI is bare Intuition.
  * C:Decoration (patched, see aros-qrx/aros-5b5fd4c-qrx-intuition-decor-switch.patch) redecorates
  * the windows that are already open; without it (QRX OS One 32) nothing happens. */
-static int g_decor_applied = -1;
+static char g_decor_applied[80];
 
 static void qrx_decor_apply(void)
 {
     static const char *const theme[] = { "QRX", "WIN", "MAC" };
-    char cmd[64], dir[32];
+    char cmd[80], dir[64];
     BPTR lock, in, out;
 
-    if (g_decor_applied == (int)g_look)
-        return;
     lock = Lock((STRPTR)"C:Decoration", ACCESS_READ);
     if (!lock)
         return;
     UnLock(lock);
-    if (g_look == LOOK_AMIGAOS || (int)g_look < 0 || (int)g_look > 2) {
+    /* a theme chosen in QRX Settings (an imported AROS theme too) wins over the look's */
+    dir[0] = 0;
+    if (g_theme[0]) {
+        snprintf(dir, sizeof(dir), "SYS:Themes/%s", g_theme);
+        lock = Lock((STRPTR)dir, ACCESS_READ);
+        if (lock) UnLock(lock);
+        else dir[0] = 0;
+    }
+    if (dir[0]) {
+        snprintf(cmd, sizeof(cmd), "C:Decoration \"%s\"", dir);
+    } else if (g_look == LOOK_AMIGAOS || (int)g_look < 0 || (int)g_look > 2) {
         strcpy(cmd, "C:Decoration BUILTIN");
     } else {
         snprintf(dir, sizeof(dir), "SYS:Themes/%s", theme[g_look]);
@@ -2156,7 +2164,9 @@ static void qrx_decor_apply(void)
         UnLock(lock);
         snprintf(cmd, sizeof(cmd), "C:Decoration %s", dir);
     }
-    g_decor_applied = (int)g_look;
+    if (!strcmp(cmd, g_decor_applied))
+        return;
+    strcpy(g_decor_applied, cmd);
     in = Open((STRPTR)"NIL:", MODE_OLDFILE);
     out = Open((STRPTR)"NIL:", MODE_NEWFILE);
     /* Decoration detaches itself the first time and only passes the theme on later,

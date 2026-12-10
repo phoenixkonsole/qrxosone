@@ -26,6 +26,8 @@
 #include <proto/diskfont.h>
 #include <proto/exec.h>
 #include <proto/graphics.h>
+/* (qrx_mos_gui.c: Text() with every glyph bit kept inside its raster) */
+extern void qrx_mos_safe_text(struct RastPort *rp, CONST_STRPTR s, ULONG n);
 #endif
 
 #ifndef MEMF_CLEAR
@@ -161,7 +163,7 @@ static uint32_t make_glyph(qrx_mos_t *m, ofont_t *f, unsigned ch)
     SetAPen(&rp, 1);
     SetDrMd(&rp, JAM1);
     Move(&rp, 0, f->tf->tf_Baseline);
-    Text(&rp, (CONST_STRPTR)&c, 1);
+    qrx_mos_safe_text(&rp, (CONST_STRPTR)&c, 1);
     mod = ((w + 15u) / 16u) * 2u;
     g = qrx_mos_alloc(m, 36, MEMF_CLEAR);
     bits = qrx_mos_alloc(m, mod * h + 2u, MEMF_CLEAR);
@@ -232,10 +234,8 @@ int qrx_os4_font_text(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, 
     bh = tf->tf_YSize;
     if (!bw || bw > 8192u || !bh)
         return 0;
-    /* Text() on a RastPort without a layer is not clipped: italic and bold reach past
-     * TextLength, kerning before the start; a narrow bitmap let them write over the memory next
-     * to it (Amelinium's headings broke a window's gadget list). A margin of the font's height on
-     * both sides, drawn at pad, the mask read from there. */
+    /* italic and bold reach past TextLength, kerning before the start: a margin of the font's
+     * height on both sides, drawn at pad, the mask read from there */
     pad = bh + 16u;
     if (!(bm = AllocBitMap(bw + 2u * pad, bh, 1, BMF_CLEAR, NULL)))
         return 0;
@@ -247,7 +247,7 @@ int qrx_os4_font_text(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, 
     SetAPen(&rp, 1);
     SetDrMd(&rp, JAM1);
     Move(&rp, (WORD)pad, tf->tf_Baseline);
-    Text(&rp, (CONST_STRPTR)s, n);
+    qrx_mos_safe_text(&rp, (CONST_STRPTR)s, n);
     for (y = 0; y < bh; y++)
         for (x = 0; x < bw; x++)
             mk[y * bw + x] = ReadPixel(&rp, (LONG)(x + pad), (LONG)y) != 0;
