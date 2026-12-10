@@ -6,7 +6,9 @@ apps.tsv            one row per app+version+system (App, Version, Kategorie,
 amiganews-*.tsv     amiga-news.de releases and who tests them
 Sessions report their tables; merge them into apps.tsv, then run this script.
 """
-import csv, glob, os, sys, datetime
+import csv, glob, io, os, sys, datetime
+from PIL import Image as PILImage
+from openpyxl.drawing.image import Image as XLImage
 from openpyxl import Workbook
 from openpyxl.styles import Font, PatternFill, Alignment
 from openpyxl.utils import get_column_letter
@@ -20,6 +22,7 @@ SYSTEMS = ['AmigaOS 3.x (68k)', 'Vampire 68080 (AmigaOS 3.x)', 'AmigaOS 4 (PPC)'
            'AROS (i386/x86_64/ARM/m68k)', 'Windows (32/64)', 'Linux (x86/x86_64)', 'Mac OS Classic',
            'Mac OS X (PPC)', 'DOS', 'other']
 F = 'Arial'
+REPO = 'https://github.com/phoenixkonsole/qrxosone/blob/claude/qrx-22.5.11/'
 
 def session_for(r):
     s, q = r['Original-System'], r['Quelle']
@@ -50,11 +53,11 @@ def main():
     wb = Workbook()
     ws = wb.active; ws.title = 'Kompatibilität'
     head(ws, ['App Name', 'Kategorie', 'Betriebssystem', 'Status der Kompatibilität', 'Version', 'Runner',
-              'Notiz', 'Quelle', 'Zuständige Session', 'Stand'], [34, 22, 28, 24, 12, 18, 70, 40, 34, 12])
+              'Notiz', 'Quelle', 'Zuständige Session', 'Stand', 'Screenshot (QRXDesktop)', 'Screenshot-Datei'], [34, 22, 28, 24, 12, 18, 70, 40, 34, 12, 46, 40])
     today = datetime.date.today().isoformat()
     for r in rows:
         ws.append([r['App'], r['Kategorie'], r['Original-System'], r['Status'], r['Version'], r['Runner'],
-                   r['Notiz'], r['Quelle'], r.get('Session') or session_for(r), r.get('Stand') or today])
+                   r['Notiz'], r['Quelle'], r.get('Session') or session_for(r), r.get('Stand') or today, '' if r.get('Screenshot') else 'fehlt – Session liefert nach', r.get('Screenshot', '')])
     n = ws.max_row
     for row in ws.iter_rows(min_row=2):
         for c in row:
@@ -62,7 +65,17 @@ def main():
         for c in row: c.font = Font(name=F, size=10); c.alignment = Alignment(vertical='top', wrap_text=c.column in (7,))
         st = row[3].value
         if st in FILL: row[3].fill = PatternFill('solid', fgColor=FILL[st])
-    ws.auto_filter.ref = f'A1:J{n}'
+    root = os.path.join(D, '..', '..')
+    for i, r in enumerate(rows, 2):
+        p = r.get('Screenshot')
+        if not p or not os.path.exists(os.path.join(root, p)): continue
+        im = PILImage.open(os.path.join(root, p)).convert('RGB'); im.thumbnail((320, 200))
+        buf = io.BytesIO(); im.save(buf, 'JPEG', quality=80); buf.seek(0)
+        xi = XLImage(buf); xi.width, xi.height = im.size
+        ws.add_image(xi, f'K{i}')
+        ws.row_dimensions[i].height = im.size[1] * 0.75 + 6
+        c = ws.cell(i, 12); c.hyperlink = REPO + p; c.style = 'Hyperlink'; c.font = Font(name=F, size=10, color='0563C1', underline='single'); c.alignment = Alignment(vertical='top')
+    ws.auto_filter.ref = f'A1:L{n}'
     dv = DataValidation(type='list', formula1='"' + ','.join(STATUS) + '"', allow_blank=True)
     ws.add_data_validation(dv); dv.add(f'D2:D{max(n, 2000)}')
 

@@ -1,445 +1,445 @@
-App	Version	Kategorie	Original-System	Runner	Status	Notiz	Quelle
-AmiBinkD	-	Kommunikation (FidoNet-Mailer)	AmigaOS 3.x (68k)	QRXOS3	läuft	Server und Client tauschen Datei über BinkP im Gast	docs/AMINET_2026-11-28.md (Liste bis 28.11., comm)
-WhatsAmi	-	Kommunikation (WhatsApp)	AmigaOS 3.x (68k)	QRXOS3	läuft	volles Fenster, AmiSSL 5; Verbindung nur wegen DNS-Sperre der Testumgebung nicht geprüft	docs/AMINET_2026-11-28.md (Liste bis 28.11., comm)
-amigent	-	Werkzeug (Remote-Desktop/KI)	AmigaOS 3.x (68k)	QRXOS3	läuft	Amiga-Hälfte (amigentd, amigent-status); PC-Hälfte nicht installierbar	docs/AMINET_2026-11-28.md (comm/net)
-AmiMatters	-	Kommunikation (Mattermost)	AmigaOS 3.x (68k)	QRXOS3	läuft	Login, Kanäle, Senden gegen Testserver; getcolor.gadget/Picasso96API-Einstellungen offen	docs/AMINET_2026-11-28.md (comm/net)
-AmiNFSv3	-	Werkzeug (NFS-Handler)	AmigaOS 3.x (68k)	QRXOS3	läuft	nfs-handler als AROS-Gerät, Lesen/Schreiben gegen Test-NFSv3-Server	docs/AMINET_2026-11-28.md (comm/net)
-AmiRocket	-	Kommunikation (Rocket.Chat)	AmigaOS 3.x (68k)	QRXOS3	läuft	gegen Rocket.Chat-Testserver; ohne WebSocket Polling	docs/AMINET_2026-11-28.md (comm/net)
-AmiScord	-	Kommunikation (Discord)	AmigaOS 3.x (68k)	QRXOS3	läuft	gegen Discord-Testserver, MUI-MCCs als Zune-Klassen	docs/AMINET_2026-11-28.md (comm/net)
-asynergyc (asynergycOS3)	-	Werkzeug (Synergy-Client)	AmigaOS 3.x (68k)	QRXOS3	läuft	gegen Synergy-1.6-Testserver	docs/AMINET_2026-11-28.md (comm/net)
-bebboget	-	Werkzeug (HTTPS-Download)	AmigaOS 3.x (68k)	QRXOS3	läuft	TLS 1.3, Dateien bitgleich	docs/AMINET_2026-11-28.md (comm/net); docs/QRXOS3.md
-bebbossh	1.50	Werkzeug (SSH2-Suite)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	ssh/scp/keygen ok; bebbosshd: Befehlsausgabe kommt nicht zurück, Passwort-Login antwortet nicht	docs/AMINET_2026-11-28.md (comm/net)
-LumiGram (68k)	-	Kommunikation (Telegram)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Hauptfenster mit Zune; Telegram-Anmeldung nicht prüfbar	docs/AMINET_2026-11-28.md (comm/net)
-Amigram-68000	-	Kommunikation (Telegram, Text)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	bis Telefonnummer-Abfrage; Telegram aus Testumgebung nicht erreichbar	docs/AMINET_2026-11-28.md (comm/tcp)
-Amigram (68020)	-	Kommunikation (Telegram)	AmigaOS 3.x (68k)	QRXOS3	läuft	bis Login-Seite	docs/AMINET_2026-11-28.md (comm/tcp)
-BitSkim	-	Werkzeug (LAN-Dateifreigabe)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Hauptfenster, lauscht; Übertragung nicht geprüft	docs/AMINET_2026-11-28.md (comm/tcp)
-ACISTerm	0.1beta	Kommunikation (BBS-Terminal)	AmigaOS 3.x (68k)	QRXOS3	läuft	Telnet zu Test-BBS, ANSI	docs/AMINET_2026-11-28.md (comm/term)
-DefBrowser	-	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	setzt AWeb als Standard über openurl.library 7.18	docs/AMINET_2026-11-28.md (comm/www)
-wla_dx	10.8	Entwicklung (Cross-Assembler)	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nicht geladen (13 MB)	docs/AMINET_2026-11-28.md (dev)
-Another World 20th Anniversary (AGA/RTG)	1.1	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	startet, braucht Original-Spieldaten (nicht im Archiv)	docs/AMINET_2026-11-28.md (game); docs/AMIGANEWS_2026-12-02.md
-WootWoot	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	braucht OGLES2	docs/AMINET_2026-11-28.md (game)
-Operation Backstab (Demo)	-	Spiel (Demo, ADF/WHDLoad)	AmigaOS 3.x (68k)	Classic (32-Bit-Instanz)	ungetestet-geplant	braucht Chipsatz/Kickstart, nicht in HLE-Schicht	docs/AMINET_2026-11-28.md (game); docs/AMIGANEWS_2026-12-02.md
-SpeedManiax Demo 8	-	Spiel (Demo, ADF)	AmigaOS 3.x (68k)	Classic (32-Bit-Instanz)	ungetestet-geplant	nur ADF	docs/AMINET_2026-11-28.md (game)
-Bruce (bruce-amiga)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Menü und Spiel mit Tastatur/Joystick	docs/AMINET_2026-11-28.md (game); docs/QRXOS3.md
-BlockQuest AGA	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Host: Menü+3D-Welt; Gast nur Menü geprüft	docs/AMINET_2026-11-28.md (game)
-BlockQuest HAM7	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	nur auf dem Host geprüft (Menü in HAM7)	docs/AMINET_2026-11-28.md (game)
-BlockQuest RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	640x480x24, New game erzeugt Welt	docs/AMINET_2026-11-28.md (game)
-AmiDuke AGA	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Host: startet, braucht kommerzielles duke3d.grp	docs/AMINET_2026-11-28.md (game)
-AmiDuke RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Host: startet, braucht kommerzielles duke3d.grp	docs/AMINET_2026-11-28.md (game)
-Doom3-Amiga	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nicht geladen (16 MB)	docs/AMINET_2026-11-28.md (game)
-G-WARS	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nicht geladen	docs/AMINET_2026-11-28.md (game)
-GLQuake R200	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Demo in 3D ~12 fps über minigl auf GL-Tür, Shareware-id1	docs/AMINET_2026-11-28.md (game)
-RTCW PiStorm	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	blockiert: braucht RTCW-1.41-Daten; Renderer (minigl) läuft	docs/AMINET_2026-11-28.md (game)
-OpenDUNE AGA	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Host: startet, braucht Dune-2-Daten	docs/AMINET_2026-11-28.md (game)
-OpenDUNE RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Host: startet, braucht Dune-2-Daten	docs/AMINET_2026-11-28.md (game)
-La noche más corta	-	Spiel (Textadventure)	AmigaOS 3.x (68k)	QRXOS3	läuft	Titel, Bilder, Texteingabe	docs/AMINET_2026-11-28.md (game); docs/QRXOS3.md
-a-graph	-	Grafik	AmigaOS 3.x (68k)	QRXOS3	läuft	RTG-Screen, Editor mit Ebenen	docs/AMINET_2026-11-28.md (gfx)
-Grafx2	2.9	Grafik	AmigaOS 3.x (68k)	QRXOS3	läuft	Hauptfenster, Palette, Info-Dialog	docs/AMINET_2026-11-28.md (gfx)
-LumiSnap	-	Grafik (Screenshots)	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	startet, TheBar.mcc fehlt	docs/AMINET_2026-11-28.md (gfx)
-AMPlayer	-	Multimedia	AmigaOS 3.x (68k)	QRXOS3	läuft	Hauptfenster mit Bedienleiste	docs/AMINET_2026-11-28.md (gfx)
-CrylicShow	-	Grafik (Bildbetrachter)	AmigaOS 3.x (68k)	QRXOS3	läuft	Fenster öffnet; Bild laden nicht geprüft	docs/AMINET_2026-11-28.md (gfx)
-AmiArcadia (68k)	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft	Hauptfenster und Tip of the Day; led.image fehlt (älterer Stand: Tipptext leer, ohne ROM keine Emulation)	docs/AMINET_2026-11-28.md (misc)
-AmiGameBoyCE	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft	Einstellungsfenster/Hauptfenster; xpk nur für gepackte ROMs	docs/AMINET_2026-11-28.md (misc)
-AmiMSX5	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft	Einstellungsfenster	docs/AMINET_2026-11-28.md (misc)
-AmiNeoGeo	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft	GUI; ROMs/BIOS nicht dabei	docs/AMINET_2026-11-28.md (misc)
-Wzonka-Lad	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft	Bedienfenster; Ton über AHI blieb in älterem Test stumm, kein ROM	docs/AMINET_2026-11-28.md (misc)
-JMRIController	-	Werkzeug (Modellbahn)	AmigaOS 3.x (68k)	QRXOS3	läuft	MUI-Hauptfenster; braucht JMRI-Server	docs/AMINET_2026-11-28.md (misc)
-AmbianceMC	-	Multimedia (Mediacenter)	AmigaOS 3.x (68k)	QRXOS3	läuft	Oberfläche per Cursortasten	docs/AMINET_2026-11-28.md (mus)
-Amify	-	Multimedia (Spotify)	AmigaOS 3.x (68k)	QRXOS3	läuft	bis Kopplung; braucht Spotify Premium/Netz	docs/AMINET_2026-11-28.md (mus)
-oybED	-	Texteditor	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	MUI-Fenster nur ~75x170 Pixel	docs/AMINET_2026-11-28.md (text)
-AmiSnip	1.3	Werkzeug (Commodity)	AmigaOS 3.x (68k)	QRXOS3	läuft	mit --cx-popup Auswahlmodus; früher lösten Hotkeys nichts aus	docs/AMINET_2026-11-28.md (util); docs/AMIGANEWS_2026-12-02.md
-GoMenuHint	-	Werkzeug (Commodity)	AmigaOS 3.x (68k)	QRXOS3	läuft	wartet auf rechte Amiga-Taste	docs/AMINET_2026-11-28.md (util)
-Herald	-	Werkzeug (Benachrichtigungen)	AmigaOS 3.x (68k)	QRXOS3	läuft	HeraldPrefs-Fenster	docs/AMINET_2026-11-28.md (util)
-Lupa	-	Werkzeug (Suche)	AmigaOS 3.x (68k)	QRXOS3	läuft	Suchfenster mit --cx-popup	docs/AMINET_2026-11-28.md (util)
-LittleFile	-	Dateimanager	AmigaOS 3.x (68k)	QRXOS3	läuft	eigener Bildschirm, Laufwerksliste	docs/AMINET_2026-11-28.md (util)
-PDFDatatype	-	Datatype	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)
-IconLib	46.4	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)
-IdentifyDev	-	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)
-Identify (IdentifyUsr: ListExp, Guru, Function)	-	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	ListExp meldet falsch A1000/0 Byte (ExecBase ohne AttnFlags/MemList)	docs/AMINET_2026-11-28.md (util)
-mpegv	-	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)
-ptable	20261127	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)
-Hangar	0.24.0	Werkzeug (Paketmanager)	AmigaOS 3.x (68k)	QRXOS3	läuft	MUI via Zune; server not found (kein Netz), Textinputscroll.mcc fehlt	docs/AMINET_2026-11-28.md (util); docs/AMIGANEWS_2026-12-02.md; docs/QRXOS3.md
-ZodiTV	-	Multimedia (Streaming)	AmigaOS 3.x (68k)	QRXOS3	läuft	MUI-Hauptfenster; Wiedergabe braucht externen Player	docs/AMINET_2026-11-28.md (util)
-amibench	2.0	Benchmark	AmigaOS 3.x (68k)	QRXOS3	läuft	komplett inkl. FPU-Test	docs/AMINET_2026-11-28.md (util)
-StoneBench	-	Benchmark	AmigaOS 3.x (68k)	QRXOS3	läuft	37 Tests; Newschool/Oldschool brauchen Custom-Chips	docs/AMINET_2026-11-28.md (util)
-Trasfondo	-	Werkzeug (Monitor)	AmigaOS 3.x (68k)	QRXOS3	läuft	TrasfondoPanel mit Uhr/Kalender	docs/AMINET_2026-11-28.md (util)
-ltx-ccon (CCon)	-	Werkzeug (Konsole)	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)
-Amatrix	-	Kommunikation (Matrix)	AmigaOS 3.x (68k)	QRXOS3	läuft	Haupt- und Login-Fenster; Menüauswahl nicht geprüft	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-amiagent	0.15.0	Werkzeug (Fernsteuerung)	AmigaOS 3.x (68k)	QRXOS3	läuft	amimon-mui öffnet Fenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-AmiCloud	-	Werkzeug (Cloud)	AmigaOS 3.x (68k)	QRXOS3	läuft	AmiCloudPrefs-Fenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-AmiNetXDuo	1.0.0-rc7	Netzwerk (TCP/IP-Stack)	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	nicht anwendbar: eigener Stack für echte Netzhardware	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-AmiOwnCloud	-	Werkzeug (Cloud-Sync)	AmigaOS 3.x (68k)	QRXOS3	läuft	Prefs-Fenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-LMChat	-	Kommunikation (KI-Chat)	AmigaOS 3.x (68k)	QRXOS3	läuft	Zune-Oberfläche; ohne LM-Studio-Server Send error	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-OWB-m68k (Odyssey)	-	Browser	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	MUI-Klassen entstehen, kein Fenster (in Arbeit)	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Tachyon	-	Browser	AmigaOS 3.x (68k)	QRXOS3	läuft	Fenster mit Bildleiste	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Greetings from Remanence	-	Demo	AmigaOS 3.x (68k)	QRXOS3	läuft	Copperliste/OCS-Anzeige, Sprites	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/QRXOS3.md
-AmiDevIDE	-	Entwicklung (IDE)	AmigaOS 3.x (68k)	QRXOS3	läuft	Hauptfenster mit Projektbaum	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-AmiVCS	-	Entwicklung (Versionsverwaltung)	AmigaOS 3.x (68k)	QRXOS3	läuft	amivcs-gui öffnet Fenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-REDPILL Game Creator	-	Entwicklung (Spiele-Editor)	AmigaOS 3.x (68k)	QRXOS3	läuft	Titel und Editor über Copper-Splits	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/QRXOS3.md
-TinyDev	-	Entwicklung (IDE)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Scout startet nicht, Tastatur ungetestet	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-devtest	2.0	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	CLI-Hilfe; Gerätetests brauchen Blockgerät	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/AMIGANEWS_2026-12-02.md
-WBFFcontrol	-	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	meldet korrekt fehlendes Gotek	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Dawson's Monster Smash	0.2	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	spielbar, maggie.library als Software-Renderer, Ton	docs/AMINET_2026-11-28.md (Vampire 68080)
-Dangerous Dave	1.1	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Titel und Attract-Modus	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/QRXOS3.md
-Mundialito 3 (Demo)	-	Spiel (Demo, ADF)	AmigaOS 3.x (68k)	Classic (32-Bit-Instanz)	ungetestet-geplant	nur ADF-Bootdiskette, nicht in HLE-Schicht	docs/AMIGANEWS_2026-12-02.md; docs/AMINET_2026-11-28.md
-Abadia Extensum RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Intro läuft	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-AmiQuake RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	blockiert: braucht id1/pak0.pak	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-AmiQuake2 RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	blockiert: braucht baseq2/pak0.pak	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-OpenLara (Tomb Raider)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Titelmenü mit Paula-Ton; Spielen nicht getestet	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-tfquake	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	blockiert: braucht gfx.wad/pak0.pak	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-ZZHalfLife	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	blockiert: braucht Half-Life-Daten	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-ATcadMax	-	CAD	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Bildschirm bleibt grau	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-AmiPCEngine	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Screen Options leer	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-LayView	-	Werkzeug (Layout-Viewer)	AmigaOS 3.x (68k)	QRXOS3	läuft	Menüauswahl nicht geprüft	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-ProTracker	4.1	Musik (Tracker)	AmigaOS 3.x (68k)	QRXOS3	läuft	eigener Bildschirm	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-MDGME060	-	Musik (Player)	AmigaOS 3.x (68k)	QRXOS3	läuft	GUI	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-CrylicEdit	1.4	Texteditor	AmigaOS 3.x (68k)	QRXOS3	läuft	Editorfenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/AMIGANEWS_2026-12-02.md; docs/QRXOS3.md
-PiStormBoot	-	Werkzeug (Boot-Menü)	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	braucht PiStorm/Emu68-Hardware	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-PSBShot	-	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	Shell und GUI; Bilder nur auf echtem Amiga	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-nvman	-	Werkzeug (CLI)	AmigaOS 3.x (68k)	QRXOS3	läuft	nonvolatile.library HLE	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-DiffMaster	-	Werkzeug (Vergleich)	AmigaOS 3.x (68k)	QRXOS3	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-FindPlus	-	Werkzeug (Suche)	AmigaOS 3.x (68k)	QRXOS3	läuft	ReAction-Hauptfenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-markdown.datatype	1.0	Datatype	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	als 🟡 geführt: HLE-datatypes.library lädt keine fremden 68k-Klassen	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/AMIGANEWS_2026-12-02.md
-webp.datatype (m68k)	-	Datatype	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	als 🟡 geführt: 68k-Datatype-Klassen nicht ladbar, WebP fehlt im HLE	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-AmiSSL (OS3)	6.2	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	läuft	Teil der Distribution (SYS:Libs68k)	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-freetype2.library	2.15.0	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	läuft	ft2info/ft2color ok; ft2dfont braucht Outline-Schrift	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-harfbuzz.library	15.1.0	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	läuft	hbinfo/hbshape	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Zune68	-	Bibliothek (MUI-Ersatz)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Beispiele ok; MUI_GetClass fehlt, TheBarDemo braucht TheBar.mcc	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-OpenMUI (up-opmui)	2026.11.19	Bibliothek (MUI-Ersatz)	AmigaOS 3.x (68k)	QRXOS3	läuft	Beispiele; eigene muimaster.library wird nicht geladen	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-WBWinCloser	1.0b	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-UAEClock	-	Werkzeug (Uhr)	AmigaOS 3.x (68k)	QRXOS3	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-AAText	-	Werkzeug (Antialiasing)	AmigaOS 3.x (68k)	QRXOS3	läuft	AATextManager-GUI	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Beam68	0.2	Werkzeug (Launcher)	AmigaOS 3.x (68k)	QRXOS3	läuft	Launcher-Fenster per --cx-popup	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-SkinPatch	1.3	Werkzeug (Skins)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	SkinPrefs läuft; Patch wirkt nicht auf AROS-Fenster; 1.4 nicht auf Aminet	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/AMIGANEWS_2026-12-02.md
-EdgeSnap (m68k-amigaos)	-	Werkzeug (Commodity)	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nicht geladen (404)	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-VampireDemo2D	0.6h2	Demo (AMMX/SAGA)	AmigaOS 3.x (68k)	QRXOS3	läuft	68080-Modus, mit Ton	docs/AMINET_2026-11-28.md (Vampire 68080)
-detect_vampire	1.1	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	meldet Vampire	docs/AMINET_2026-11-28.md (Vampire 68080)
-CopyMemAIO	5.0	Werkzeug/Benchmark	AmigaOS 3.x (68k)	QRXOS3	läuft	CMBench/MemTest/BenchCM laufen durch	docs/AMINET_2026-11-28.md (Vampire 68080)
-befehl (Akronyme Analogiker, Evoke 2018)	-	Demo	AmigaOS 3.x (68k)	QRXOS3	läuft	ganz durch, mit Musik	docs/AMINET_2026-11-28.md (Vampire 68080)
-ZeldaROTH (AMMX-libSDL)	0.99	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Titel und Spielerauswahl, AHI-Musik	docs/AMINET_2026-11-28.md (Vampire 68080); docs/QRXOS3.md
-Jake and Peppy	0.90	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Titelbild; Spielen nicht getestet, ohne Ton	docs/AMINET_2026-11-28.md (Vampire 68080)
-DOpus4Vamp	-	Dateimanager	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Listen und Knöpfe; InitGels, popupmenu/inovamusic.library fehlen	docs/AMINET_2026-11-28.md (Vampire 68080)
-VampireWazp3D (Warp3D)	-	Bibliothek (3D)	AmigaOS 3.x (68k)	QRXOS3	läuft	lädt, Prefs-Fenster; mit Warp3D-Spiel nicht getestet	docs/AMINET_2026-11-28.md (Vampire 68080)
-ApolloExplorer	1.0.12	Werkzeug (Datei-Server)	AmigaOS 3.x (68k)	QRXOS3	läuft	Server lauscht; Verbindung von außen nicht getestet	docs/AMINET_2026-11-28.md (Vampire 68080)
-Neon Blast	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Download (itch.io) gesperrt	docs/AMIGANEWS_2026-12-02.md
-Mass Fraction	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Download (itch.io) gesperrt	docs/AMIGANEWS_2026-12-02.md
-FireFront (RTG)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Download (itch.io) gesperrt	docs/AMIGANEWS_2026-12-02.md
-Bloody Rocks	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Quelle nicht erreichbar	docs/AMIGANEWS_2026-12-02.md
-Flashback 25th Anniversary (AGA/RTG)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Release nicht erreichbar, braucht Spieldaten	docs/AMIGANEWS_2026-12-02.md
-Race or Destroy (AGA)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt; AGA	docs/AMIGANEWS_2026-12-02.md
-Pancho Rossrooba	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Quelle nicht erreichbar	docs/AMIGANEWS_2026-12-02.md
-The Aviator	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt	docs/AMIGANEWS_2026-12-02.md
-Spirit of Eternal Racer (Demo)	0.6	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt	docs/AMIGANEWS_2026-12-02.md
-WiZONK! Magic Arena / Wizonk+	2.0	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt	docs/AMIGANEWS_2026-12-02.md
-Fate's Hand	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt	docs/AMIGANEWS_2026-12-02.md
-Titan Force (AGA/RTG/MiniGL)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Quelle nicht erreichbar	docs/AMIGANEWS_2026-12-02.md
-Super Bikes (AGA, Demo)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt; AGA	docs/AMIGANEWS_2026-12-02.md
-Velox	0.1.6	Browser	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nur GitHub-Release, nicht erreichbar	docs/AMIGANEWS_2026-12-02.md
-Velox	0.1.5	Browser	AmigaOS 3.x (68k)	QRXOS3	läuft	GUI im QRXDesktop, HTML/CSS-Layout, PNG	docs/QRXOS3.md (State 2026-12-02)
-Santatron 2024	1.0.5	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt	docs/AMIGANEWS_2026-12-02.md
-AmiBlitz	3.14.0	Entwicklung	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	läuft bis CLI-Hilfe	docs/AMIGANEWS_2026-12-02.md
-AmiBlitz	3.15.0	Entwicklung	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nur GitHub-Release, nicht erreichbar	docs/AMIGANEWS_2026-12-02.md
-BDTZ: The Platform (Demo)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt	docs/AMIGANEWS_2026-12-02.md
-Moonlight-Amiga	0.3.38	Werkzeug (Streaming)	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	braucht PiStorm32	docs/AMIGANEWS_2026-12-02.md
-Directory Opus	5.104	Dateimanager	AmigaOS 3.x (68k)	nativ (AROS m68k, FS-UAE)	läuft	eigener Screen + Lister (32-Bit-QRX OS One)	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt (4)
-HippoPlayer	2.67	Musik (Player)	AmigaOS 3.x (68k)	nativ (AROS m68k, FS-UAE)	läuft mit Einschränkungen	lädt Modul; Audioausgabe nicht geprüft	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt (4)
-AmigaGPT	3.4.0	Kommunikation (KI)	AmigaOS 3.x (68k)	nativ (AROS m68k, FS-UAE)	läuft nicht	MUI-Custom-Class fehlt (MUI+AmiSSL nicht in AROS)	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt (4)
-Colors	1.0	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	läuft	Host und QRX OS One 64	docs/QRXOS4.md (State 2026-11-29)
-Fortune	1.0	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	läuft	-	docs/QRXOS4.md (State 2026-11-29)
-D	2.2	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	braucht reactive.library	docs/QRXOS4.md (State 2026-11-29)
-iTimeCalc	1.1	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	Pre-Release-SDK (IExec abweichend), nicht unterstützt	docs/QRXOS4.md (State 2026-11-29)
-Animal Keeper	0.2	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	ohne Ton	docs/QRXOS4.md (State 2026-11-29)
-Hollywood Player	11.0	Laufzeit (Applets)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	HollyMan.hwa ok; AsyncFX.hwa bricht ab; kein Ton	docs/QRXOS4.md (State 2026-11-29)
-5inarow	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	brauchte ReAction-Klassen (Stand 29.11.)	docs/QRXOS4.md (State 2026-11-29)
-MineSweeper (2007)	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	braucht minigl.library	docs/QRXOS4.md (State 2026-11-29)
-Quasar	0.9.2	Browser (WebKit)	AmigaOS 4 (PPC)	QRXOS4	läuft	Startseite und Seiten über HTTP	docs/QRXOS4.md (Quasar); docs/AMIGANEWS_2026-12-02.md
-Game of Life (Allegro 4)	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	langsam (Klicks brauchen Sekunden)	docs/QRXOS4.md (Allegro)
-Odyssey (odyssey4)	-	Browser (WebKit)	AmigaOS 4 (PPC)	QRXOS4	läuft	startet per Name/Workbench bis Startseite (09.12.); amiga-news-Liste nennt noch kein Fenster	docs/QRXOS4.md (Started by name); docs/AMIGANEWS_2026-12-02.md
-plasma	1.0	Demo	AmigaOS 4 (PPC)	QRXOS4	läuft	~5 Bilder/s	docs/QRXOS4.md (Games and demos)
-BoingDemo	-	Demo	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	kein Ton	docs/QRXOS4.md (Games and demos)
-LBreakout2	2.5beta	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft	bis Hauptmenü	docs/QRXOS4.md (Games and demos)
-OpenTyrian	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	nur auf dem Host bis Titelmenü	docs/QRXOS4.md (Games and demos)
-MilkyTracker SDL2	-	Musik (Tracker)	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	Fenster braucht minigl.library	docs/QRXOS4.md (Games and demos)
-Hurrican	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	braucht Warp3D	docs/QRXOS4.md (Games and demos)
-AmiCommander	0.27.50	Dateimanager	AmigaOS 4 (PPC)	QRXOS4	läuft	-	docs/QRXOS4.md (amiga-news releases)
-FjordSwarm	-	Kommunikation (BitTorrent)	AmigaOS 4 (PPC)	QRXOS4	läuft	-	docs/QRXOS4.md (amiga-news releases)
-VagaFileManager	-	Dateimanager	AmigaOS 4 (PPC)	QRXOS4	läuft	-	docs/QRXOS4.md (amiga-news releases)
-Formbrod	-	Multimedia (Video-Editor)	AmigaOS 4 (PPC)	QRXOS4	läuft	Speedbar-Toolbar funktioniert	docs/QRXOS4.md (amiga-news releases)
-WebKitty	-	Browser (WebKit)	AmigaOS 4 (PPC)	QRXOS4	läuft	Startseite gezeichnet	docs/QRXOS4.md (amiga-news releases); docs/AMIGANEWS_2026-12-02.md
-Amigram (OS4)	0.7	Kommunikation (Telegram)	AmigaOS 4 (PPC)	QRXOS4	läuft	bis Login-Seite; Telegram nicht erreichbar	docs/QRXOS4.md; docs/AMINET_2026-11-28.md (comm/tcp)
-OpenD2K	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	bis Datenseite; braucht Dune-2000-Daten	docs/QRXOS4.md (amiga-news releases)
-LibreSprite	-	Grafik	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Startbild erst nach 10 Minuten	docs/QRXOS4.md (amiga-news releases)
-7-Zip	26.06	Werkzeug (Archiv)	AmigaOS 4 (PPC)	QRXOS4	läuft	GUI listet Archiv	docs/QRXOS4.md (amiga-news releases)
-AmiArcadia (OS4)	37.0	Emulator	AmigaOS 4 (PPC)	QRXOS4	läuft	Hauptfenster und Tip of the Day; Aminet-Liste meldete älter: Hauptfenster fehlt, texteditor.gadget fehlt	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md; docs/AMINET_2026-11-28.md
-The Battle for Wesnoth	1.19.28	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Titelbild; Reste beim skalierten Neuzeichnen, --nosound	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md
-Video Vortex	2.0	Multimedia	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	MUI-Royale-Fenster; meldet kein Internet (kein DNS)	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md
-Installer LG (OS4)	-	Installer	AmigaOS 4 (PPC)	QRXOS4	läuft	Zune-Fenster	docs/QRXOS4.md (amiga-news releases)
-Accord	1.1.3	Kommunikation (Discord)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	bis Login-Fenster; Login braucht DNS	docs/QRXOS4.md (amiga-news releases)
-LumiGram (OS4)	0.4	Kommunikation (Telegram)	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	Hauptfenster, verbindet, dann Absturz (NULL-Zeiger)	docs/QRXOS4.md; docs/AMINET_2026-11-28.md (comm/net)
-Vault	1.30	Werkzeug (App-Katalog)	AmigaOS 4 (PPC)	QRXOS4	läuft	Katalog per HTTPS, Kategorien, Logos	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md
-Amelinium	1.9.0	Browser/E-Mail	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	HTTPS-Seite ok; JS-Demoseite bringt Fensterrahmen-Zeichnung zu Fall	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md
-PuTTY	1.0	Kommunikation (SSH)	AmigaOS 4 (PPC)	QRXOS4	läuft	SSH-Sitzung, Host-Key, Login, ANSI	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md (second round)
-Pragtical	3.15.0	Entwicklung (Code-Editor)	AmigaOS 4 (PPC)	QRXOS4	läuft	Welcome-Fenster; 3.12.5 laut amiga-news ebenfalls	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-V-MPlayer	-	Multimedia	AmigaOS 4 (PPC)	QRXOS4	läuft	spielt Video mit -vo wpa	docs/QRXOS4.md (second round)
-Sandra's Game	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft	Menü	docs/QRXOS4.md (second round); docs/AMIGANEWS_2026-12-02.md
-Aveterna (OS4)	-	Spiel (online)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Fenster zeichnet; Spiel braucht Server	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-Mupen64Plus	-	Emulator (N64)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Homebrew-ROMs (goose64 27 fps); Plugin-Fehler bei Rice/Cube	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-Abadia Extensum (OS4)	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	endet beim Start (no task left to run, Host)	docs/AMIGANEWS_2026-12-02.md
-CADCraft	-	CAD	AmigaOS 4 (PPC)	QRXOS4	läuft	OpenGL ES 3.1 (wgpu) über GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-DeckCraft	-	Büro (Präsentation)	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-DesignCraft	-	Büro (DTP)	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-EffectCraft	-	Multimedia (VFX)	AmigaOS 4 (PPC)	QRXOS4	läuft	erster Start dauert Minuten	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-GridCraft	-	Büro (Tabellen)	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-PdfCraft	-	Büro (PDF)	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-PhotoCraft	-	Grafik	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-SolidCraft	-	CAD (3D)	AmigaOS 4 (PPC)	QRXOS4	läuft	fragt beim ersten Start nach Shader-Übersetzung	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-SoundCraft	-	Musik (DAW)	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-VectorCraft	-	Grafik (Vektor)	AmigaOS 4 (PPC)	QRXOS4	läuft	erster Start dauert Minuten	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-WordCraft	-	Büro (Text)	AmigaOS 4 (PPC)	QRXOS4	läuft	erster Start dauert Minuten	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md
-AFA-Viewer	-	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	läuft	-	docs/AMIGANEWS_2026-12-02.md
-ArcEdit	-	Werkzeug (Archiv)	AmigaOS 4 (PPC)	QRXOS4	läuft	CLI startet (braucht Argumente)	docs/AMIGANEWS_2026-12-02.md
-EdgeSnap (OS4)	-	Werkzeug (Commodity)	AmigaOS 4 (PPC)	QRXOS4	läuft	als Hintergrundprogramm	docs/AMIGANEWS_2026-12-02.md
-FileBrowser (Demo)	-	Bibliothek (ListBrowser-Klasse)	AmigaOS 4 (PPC)	QRXOS4	läuft	Demo läuft	docs/AMIGANEWS_2026-12-02.md
-SFTPHandler	-	Dateisystem-Handler	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	QRXOS4 lädt keine Handler	docs/AMIGANEWS_2026-12-02.md
-WebDAVHandler	-	Dateisystem-Handler	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	QRXOS4 lädt keine Handler	docs/AMIGANEWS_2026-12-02.md
-a1222_audioctrl	-	Werkzeug (Mixer)	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	braucht A1222-Hardware	docs/AMIGANEWS_2026-12-02.md
-LumiGram (MorphOS)	0.4	Kommunikation (Telegram)	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	Hauptfenster; Anmeldung nicht prüfbar	docs/AMINET_2026-11-28.md (comm/net)
-Amigram (MorphOS)	0.7	Kommunikation (Telegram)	MorphOS (PPC)	QRXMorphOS	läuft	bis Login-Seite	docs/AMINET_2026-11-28.md (comm/tcp)
-Papio-Design (Folios, Pixelios, Graphos, Momento)	-	Grafik/DTP-Suite	MorphOS (PPC)	QRXMorphOS	läuft	Startleiste und Komponenten laden Demodateien	docs/AMINET_2026-11-28.md (gfx); docs/QRXMORPHOS.md
-Papio-Music (Amplitude, Arrangio, Composito, Pulsio, Resonance)	-	Musik-Suite	MorphOS (PPC)	QRXMorphOS	läuft	erster Start dekodiert Samples ~2,5 min	docs/AMINET_2026-11-28.md (mus); docs/QRXMORPHOS.md
-Papio-Office (Cardex, Diapos)	-	Büro-Suite	MorphOS (PPC)	QRXMorphOS	läuft	Cardex mit CSV, Diapos mit PPTX	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/QRXMORPHOS.md
-Papio-Files (EasyFiles)	-	Dateimanager	MorphOS (PPC)	QRXMorphOS	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Papio-3D (Forma)	-	3D-Modellierung	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	Requester/Forma mit Vase.obj; multimedia.class, clipboard.library V53 fehlen	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-AmiArcadia (MorphOS)	-	Emulator	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	Need arexx.class (ReAction fehlt)	docs/AMINET_2026-11-28.md (misc)
-Easy2Install	-	Werkzeug (Paketmanager)	MorphOS (PPC)	QRXMorphOS	läuft	Paketliste aus dem Netz bleibt im Test leer	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Abadia Extensum (MorphOS)	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	Titelbild und Musik, sdl2 als HLE	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-A7Xpg	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	powersdl/tinygl als HLE, Ton	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Gunroar	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	Titel und Demo	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-PARSEC47	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	Demo-Modus	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-PolyPanzer	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	Menü 62-69 FPS, Gefecht nur ~2 FPS	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Titanion	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Torus Trooper	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-TUMIKI Fighters	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Lorraine	-	Emulator (Amiga)	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	braucht Kickstart-ROM	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-MorphOS-CDPlayer	-	Multimedia	MorphOS (PPC)	QRXMorphOS	läuft	Oberfläche; ohne CD-Laufwerk „no CD“	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-neatvi	-	Texteditor	MorphOS (PPC)	QRXMorphOS	läuft	im Konsolenfenster, ixemul als HLE	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-EdgeSnap (MorphOS)	-	Werkzeug (Commodity)	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	Prefs ok; Einrasten fremder Fenster nicht möglich, 7 Stapeltests scheitern	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-webp.datatype (MorphOS)	-	Datatype	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Wayfarer	13.1	Browser	MorphOS (PPC)	QRXMorphOS	läuft nicht	Starter läuft; verschlüsselter Container braucht MorphOS objdata.library	docs/QRXMORPHOS.md (Wayfarer)
-BlueFox	-	Browser (UXP/Gecko)	MorphOS (PPC)	QRXMorphOS	läuft	Oberfläche, Startseite, Eingaben, WebAudio; langsam	docs/QRXMORPHOS.md (BlueFox)
-WhatsAmi (AROS x86_64)	-	Kommunikation (WhatsApp)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	Hauptfenster; Verbindung nicht prüfbar (DNS)	docs/AMINET_2026-11-28.md (comm/misc); docs/QRXAROS86.md
-WhatsAmi (AROS AArch64)	-	Kommunikation (WhatsApp)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	bis DNS-Abfrage	docs/AMINET_2026-11-28.md (comm/misc)
-Amigram (AROS AArch64)	-	Kommunikation (Telegram)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	in Arbeit: Fenster und Login-Bild, Verbindung nicht prüfbar	docs/AMINET_2026-11-28.md (comm/tcp)
-Amigram (AROS i386)	-	Kommunikation (Telegram)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	in Arbeit: Login-Bild; connect/send/recv ok	docs/AMINET_2026-11-28.md (comm/tcp)
-Amigram (AROS x86_64)	-	Kommunikation (Telegram)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	in Arbeit: Login-Bild; Telegram-Antwort nicht prüfbar	docs/AMINET_2026-11-28.md (comm/tcp)
-InstallerLG (AROS i386)	-	Installer	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft	Probelauf bis Installation complete	docs/AMINET_2026-11-28.md (util)
-EdgeSnap (AROS AArch64)	-	Werkzeug (Commodity)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft	alle Prüfungen, Einrasten fremder Fenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-EdgeSnap (AROS i386)	-	Werkzeug (Commodity)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft	alle Prüfungen	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-EdgeSnap (AROS x86_64)	-	Werkzeug (Commodity)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft	Prefs vollständig, Exchange, ARexx	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-FABasic (aarch64-aros)	-	Entwicklung (BASIC)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	in AROS-Archives-Liste, ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)
-Sandra's Game (i386-aros)	-	Spiel	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)
-Homeworld (x86_64-aros)	-	Spiel	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)
-VCMI (x86_64-aros)	-	Spiel	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)
-Adjust_HSL (x86_64-aros)	-	Grafik	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)
-anzip (x86_64-aros)	-	Werkzeug (Archiv)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)
-arZip (x86_64-aros)	-	Werkzeug (Archiv)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)
-QuickCalc (aarch64-aros)	-	Werkzeug (Rechner)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)
-QuickCalc (x86_64-aros)	-	Werkzeug (Rechner)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)
-InstallerLG (x86_64-aros)	-	Installer	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)
-targa.datatype (aarch64-aros)	-	Datatype	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)
-Amelinium (AROS)	-	Browser/E-Mail	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)
-aos-linphone (Testversion)	-	Kommunikation (VoIP)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	offen	docs/AMIGANEWS_2026-12-02.md
-Amelinium (Aminet, Multi-Arch)	-	Browser/E-Mail	other	-	ungetestet-geplant	VAR-Archiv (hunk, ppc, i386, x86_64, aarch64); OS4-Fassung siehe eigene Zeile	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Aveterna (Aminet, Multi-Arch)	-	Spiel (online)	other	-	ungetestet-geplant	VAR-Archiv; OS4-Fassung siehe eigene Zeile	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
-Final Reality	1.01	Benchmark	Windows (32/64)	qrx-win32	läuft	vollständig inkl. InstallShield-3-Setup; 83,68 Reality Marks	docs/armithlon/retro-benchmarks-2026-11.md
-3DMark99 MAX	-	Benchmark	Windows (32/64)	qrx-win32	läuft	vollständig inkl. Setup; 1146 3DMarks (Echtzeit)	docs/armithlon/retro-benchmarks-2026-11.md
-3DMark2000	-	Benchmark	Windows (32/64)	qrx-win32	läuft	alle 22 Tests; 639 3DMarks	docs/armithlon/retro-benchmarks-2026-11.md
-3DMark2001 SE	-	Benchmark	Windows (32/64)	qrx-win32	läuft	IS6-Setup über COM; 535 3DMarks	docs/armithlon/retro-benchmarks-2026-11.md
-Unreal	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	Quelle gesperrt	docs/armithlon/retro-benchmarks-2026-11.md
-Expendable	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	Quelle gesperrt	docs/armithlon/retro-benchmarks-2026-11.md
-SiSoft Sandra 2001	-	Benchmark	Windows (32/64)	qrx-win32	ungetestet-geplant	Quelle gesperrt	docs/armithlon/retro-benchmarks-2026-11.md
-Super PI	-	Benchmark	Windows (32/64)	qrx-win32	ungetestet-geplant	Quelle gesperrt	docs/armithlon/retro-benchmarks-2026-11.md
-Incoming	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	nächster Schritt	docs/armithlon/retro-benchmarks-2026-11.md (Nächste Schritte)
-Forsaken	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	nächster Schritt	docs/armithlon/retro-benchmarks-2026-11.md (Nächste Schritte)
-Motocross Madness	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	Mac-Sammlung, noch nicht geprüft	docs/armithlon/retro-benchmarks-2026-11.md (Nächste Schritte)
-GLQuake (MinGW-Build) + Quake Shareware	-	Spiel	Windows (32/64)	qrx-win32	läuft	timedemo 32,7 fps (Host); auch im EC64-Gast	docs/armithlon/retro-benchmarks-2026-11.md (3D-Spieledemos)
-Quake II Demo	3.14	Spiel	Windows (32/64)	qrx-win32	läuft	ref_soft 1,9 fps, ref_gl 9,6 fps, 3dfxgl 3,1 fps	docs/armithlon/retro-benchmarks-2026-11.md (3D-Spieledemos)
-Quake III Arena Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	timedemo 2,2 fps	docs/armithlon/retro-benchmarks-2026-11.md (3D-Spieledemos)
-Tomb Raider II (2 Demos)	-	Spiel	Windows (32/64)	qrx-win32	läuft	spielt in 3D; Level dunkel (Gamma)	docs/armithlon/retro-benchmarks-2026-11.md; docs/armithlon/performance-2026-11-03.md
-Turok Demo (Direct3D)	1.01	Spiel	Windows (32/64)	qrx-win32	läuft	Intro, Menü, Level	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Turok 3Dfx Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	über Glide 2	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Turok 2 Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	Glide 3, Level mit HUD	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Need for Speed II SE (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	12-01: Rennen über Glide; 12-09 mit eigenem Installer: Race startet nicht	docs/armithlon/retro-benchmarks-2026-11.md
-MDK Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	~30 fps mit QRX_HL_REALTIME	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Daytona USA Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	Rennen	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Virtua Fighter 2 Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	Kampf Runde 1	docs/armithlon/retro-benchmarks-2026-11.md; docs/armithlon/performance-2026-11-03.md
-Virtua Squad Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	Stage 1	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Monster Truck Madness 2 (Trial)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Demo-Modus mit Rennen, Menü	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Monster Truck Madness (Trial)	-	Spiel	Windows (32/64)	qrx-win32	läuft	Rennen (DISPDIB/Mode X)	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Hellbender (Trial)	-	Spiel	Windows (32/64)	qrx-win32	läuft	fliegt, Cockpit	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Shadows of the Empire (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	rendert über Execute Buffers bis Level Hoth	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Rogue Squadron (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	bis erste Mission spielbar	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Sega Rally (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	Rennen Forest	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Descent 3 Demo 2	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	OpenGL/Glide bis TelCom-Briefing, ohne Launcher	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Fury3 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	bis in den Flug	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Gex (Trial)	-	Spiel	Windows (32/64)	qrx-win32	läuft	erstes Level	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)
-Microsoft Soccer (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Menühintergrund schwarz	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos 1995–2000)
-Diablo (Demo/Spawn, 1996)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	spielbar, Dialoge grau; früher Stopp bei exp1:	docs/armithlon/retro-benchmarks-2026-11.md; docs/armithlon/performance-2026-11-03.md
-NBA Jam Extreme (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	~28 fps	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)
-Final Fantasy VII (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Absturz im Spielcode 0x43079c	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)
-Blood II (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	korrekt, aber ~2 fps	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)
-Age of Empires (Trial)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	~120 fps; Klicks auf untere Knopfleiste kommen nicht an	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)
-Earthworm Jim SE (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	DOS-ARJ-SFX, über WORMLOAD spielbar	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)
-Road Rash (1996, deutsch)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	~28 fps; MIDI-Fehler ohne AWE32	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)
-MS International Football 2000 (Trial)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Hauptmenü 60 fps, Menüauswahl reagiert nicht	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)
-Red Faction (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	im Level	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Project Eden (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	im Level	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Out of the Park Baseball 3 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	-	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Kohan (Demo)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	schwarzes Bild (Render-Thread)	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Star Wars: Battle for Naboo (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	16-Bit-IS3-Installer kopiert keine Dateien	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Tony Hawk's Pro Skater 3 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	spielbar, Schatten zu hell	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Hyperspace Delivery Boy (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	bis Hauptmenü geprüft	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Moonbase Commander (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	bis Titelbild geprüft	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Space Empires IV Gold (Demo)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Menü, hängt danach	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Dungeon Siege (Demo)	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	Archiv nicht erreichbar	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Smugglers 3 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	spielbar	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-ThinkTanks (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Signaturprüfung schlägt fehl (nicht umgangen)	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Candy Crisis (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Kopierschutz-Wrapper (nicht umgangen)	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Der Herr der Ringe: Die Rückkehr des Königs (Demo)	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	-	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Live for Speed (Demo)	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	-	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Ford Racing 3 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	spielbar; Shader fehlen	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Jets'n'Guns 2 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	spielbar	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Gish (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	OpenGL-Menü, Spielerauswahl	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Crimsonland (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Reflexive-Kopierschutz lehnt ab	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Street Hacker (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	braucht .NET	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Geneforge 3 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	spielbar (Tutorial)	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Lugaru (Demo)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Absturz beim Laden des Tutorials	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Weird Worlds (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	spielbar	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Coffee Tycoon (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Packer bricht ab	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Cosmic Bugs (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Reflexive-Signatur passt nicht (nicht umgangen)	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)
-Barrow Hill (Demo)	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	NSIS-Installation vollständig, Spiel nicht gestartet	docs/armithlon/retro-benchmarks-2026-11.md (2006)
-Gunwing (Demo)	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	Inno-Installation vollständig, Spiel nicht gestartet	docs/armithlon/retro-benchmarks-2026-11.md (2006)
-Kudos (Demo)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	D3D7-Menü, Texte/Hintergrund fehlen	docs/armithlon/retro-benchmarks-2026-11.md (2006)
-Mad Tracks (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Ausnahme nach D3D9-Start	docs/armithlon/retro-benchmarks-2026-11.md (2006)
-ÜberPong (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Installer hängt bei Datei 24/25	docs/armithlon/retro-benchmarks-2026-11.md (2006)
-MX vs ATV Unleashed (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	IS10.5/MSI bis erster Dialog (ReactOS msi.dll)	docs/armithlon/retro-benchmarks-2026-11.md (2006)
-CrystalMark Retro (CPU-Teil)	2.1	Benchmark	Windows (32/64)	qrx-win32	läuft	Tests 1-6, Pi-Engine unter qemu	docs/armithlon/raspberry-pi-image.md (Benchmark-Programme)
-Doom95	-	Spiel	Windows (32/64)	qrx-win32	läuft	timedemo ~47 fps, spielbar mit Tastatur, Ton	docs/armithlon/performance-2026-11-03.md (Doom95)
-Grand Theft Auto (GTA 1)	-	Spiel	Windows (32/64)	qrx-win32	läuft	spielbar ~70 fps, Netzwerkspiel über eigenes DirectPlay (nicht kompatibel zu echtem)	docs/armithlon/performance-2026-11-03.md (GTA 1)
-Sonic CD	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Level-Demo 30 fps; Spielen/Ton nicht geprüft	docs/armithlon/performance-2026-11-03.md (Sonic CD)
-Jazz Jackrabbit 2 (Shareware)	-	Spiel	Windows (32/64)	qrx-win32	läuft	über eigenen Installer bis erstes Level, 60 fps; Netzwerkspiel nicht	docs/armithlon/performance-2026-11-03.md (Jazz Jackrabbit 2)
-Max Payne (Demo)	1.05	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Ladebildschirm, stoppt nach 12 Frames	docs/armithlon/performance-2026-11-03.md (Max Payne)
-SimCity 3000 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Nullzeiger in DLL, Fault bei 78711d9b	docs/armithlon/performance-2026-11-03.md
-The Gungan Frontier (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Menü bis 61 fps; nicht weiter gespielt	docs/armithlon/performance-2026-11-03.md
-Pit Droids (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Menü; nicht weiter gespielt	docs/armithlon/performance-2026-11-03.md
-Sonic & Knuckles (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Intro ~38 fps; nicht gespielt	docs/armithlon/performance-2026-11-03.md
-Freddi Fish (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	Intro und Ton (via .W32-Starter); auch 64-Bit-Host-Build	docs/armithlon/performance-2026-11-03.md; docs/armithlon/qrx64-umstieg.md
-islepro (Inno Setup 2.0.18)	-	Installer	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Wizard bis Lizenzseite, Text leer, nicht fertig installiert	docs/armithlon/performance-2026-11-03.md
-MS Puzzle Collection	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Fflush.exe ok; Ratpoker.exe ohne Fenster in Umfrage	docs/armithlon/qrx64-umstieg.md; benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt
-Norse by Norse West (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	31 fps, ohne Eingabe geprüft (Umfrage 11/2026)	docs/armithlon/performance-2026-11-03.md; benchmarks/armithlon-m1-2026-11-03/demo-survey.txt
-Baseball 2001 (BB2001)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Page Fault (Umfrage 03.11.)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt
-Diablo II (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Installer zeigt nichts (Umfrage 03.11.)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt; docs/armithlon/performance-2026-11-03.md
-Halo (Trial, Windows)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Page Fault (Umfrage 03.11.)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt
-Max Payne 2 (Demo-Setup)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Setup zeigt nichts (Umfrage 03.11.)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt
-Worms 2 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	16-Bit-Setup, no PE header (Umfrage 03.11.)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt
-Abe's Oddysee (Demo, abeodd)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Fenster bleibt schwarz (Umfrage 04.11.)	docs/armithlon/performance-2026-11-03.md; benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt
-Age of Empires II (Demo, japanisch)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	öffnet Fenster 511x378 (Stand 11.11.)	docs/armithlon/performance-2026-11-03.md
-beavislg (BBLOOGIE.EXE)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	kein Fenster / fehlende API #6 (Umfrage)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt
-bossw13 (bos.exe)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	fehlende Funktion OpenMutexA, nicht erneut getestet	docs/armithlon/performance-2026-11-03.md
-bunghole (DXMEDIA.EXE)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	kein Fenster in 44 s (Umfrage)	docs/armithlon/performance-2026-11-03.md
-ch2setup (charlie2.exe)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Bild bis Stopp/Warten (Umfrage)	docs/armithlon/performance-2026-11-03.md; benchmarks/armithlon-m1-2026-11-03/demo-survey.txt
-Claw (Demo, clawdins)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	startet 16-Bit-InstallShield-Setup (nicht unterstützt)	docs/armithlon/performance-2026-11-03.md
-Curse (Demo, cursedemo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Page Fault (Umfrage)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt
-dnmp_demo_101	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	kein Fenster in 44 s (Umfrage)	docs/armithlon/performance-2026-11-03.md
-Fighter Tactics (Demo, ft2dem95/ft2dem31)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Fenster schwarz; 16-Bit-Setup no PE header	docs/armithlon/performance-2026-11-03.md
-gmdemins	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Entpacken/16-Bit-Setup scheitert	docs/armithlon/performance-2026-11-03.md
-Jam X (Demo, jamxdemo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Setup no PE header	docs/armithlon/performance-2026-11-03.md
-mj97	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	kein Fenster (Hook Typ 5)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt
-MS Casino (Trial)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	kein Fenster in 44 s	docs/armithlon/performance-2026-11-03.md
-Nebula Fighter (nfighter)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	erstes Bild/schwarz, wartet	docs/armithlon/performance-2026-11-03.md; benchmarks/armithlon-m1-2026-11-03/demo-survey.txt
-nevdemo_full (NEVDEMO.EXE)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	25-28 fps, ohne Eingabe	docs/armithlon/performance-2026-11-03.md
-Pinball (Demo, pbdemo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Titelbild, ohne Eingabe	docs/armithlon/performance-2026-11-03.md
-Raptor (Shareware)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	erstes Bild, wartet auf Eingabe (nicht weiter geprüft)	docs/armithlon/performance-2026-11-03.md
-SCDemo	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	stoppt bei erster Meldung	docs/armithlon/performance-2026-11-03.md
-Sonic 3D (Demo, s3d_demo)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Bild bis Stopp (Umfrage)	docs/armithlon/performance-2026-11-03.md
-calc.exe (ReactOS 0.4.15)	0.4.15	Werkzeug	Windows (32/64)	qrx-win32	läuft	7/7 Prüfungen, live mit Maus/Tastatur	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt; x86-runtime-22.5.12/X86-RUNTIME-22.5.12.txt
-winmine.exe (ReactOS 0.4.15)	0.4.15	Spiel	Windows (32/64)	qrx-win32	läuft	Brett, Menüs, Klicks	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt
-sol.exe (ReactOS 0.4.15)	0.4.15	Spiel	Windows (32/64)	qrx-win32	läuft	Austeilen, Ziehen, live	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt
-spider.exe (ReactOS 0.4.15)	0.4.15	Spiel	Windows (32/64)	qrx-win32	läuft	Dialog und Austeilen	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt
-PrBoom-plus (+ Freedoom)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	richtige Frames; auf FS-UAE-68k Diashow (6-7 s/Frame)	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt; docs/QRX86_COMPATIBILITY_MATRIX.md
-Spotify (Windows x64)	-	Multimedia	Windows (32/64)	qrx-win64	läuft mit Einschränkungen	bis Login-Seite; Abspielen nicht geprüft, im Gast ~70x langsamer	docs/QRX_WIN64.md
-GX1 (galac15)	-	Spiel	DOS	qrx-win32	läuft nicht	DOS-Programm, wird nicht ausgeführt	docs/armithlon/performance-2026-11-03.md
-BusyBox (i386, static)	1.36.1	Werkzeug	Linux (x86/x86_64)	qrx-i386	läuft	27 Befehlszeilen identisch zu nativ, auch im AROS-68k-Gast	x86-runtime-22.5.12/X86-RUNTIME-22.5.12.txt; qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt
-GNU-Werkzeuge Ubuntu 24.04 (ls, sort, grep, sed, find, awk, gzip, xz, tar, md5sum, sha256sum)	-	Werkzeug	Linux (x86/x86_64)	qrx-x64	läuft	Ausgabe = nativ	docs/QRX86_64_LINUX.md (Prüfung)
-bash	-	Werkzeug (Shell)	Linux (x86/x86_64)	qrx-x64	läuft	Pipelines, Jobs, Subshells = nativ	docs/QRX86_64_LINUX.md
-perl	-	Entwicklung	Linux (x86/x86_64)	qrx-x64	läuft	= nativ	docs/QRX86_64_LINUX.md
-python3	-	Entwicklung	Linux (x86/x86_64)	qrx-x64	läuft	inkl. TLS, subprocess, multiprocessing; auch als AArch64	docs/QRX86_64_LINUX.md
-git	-	Entwicklung	Linux (x86/x86_64)	qrx-x64	läuft	init/add/commit/log/status = nativ	docs/QRX86_64_LINUX.md
-make	-	Entwicklung	Linux (x86/x86_64)	qrx-x64	läuft	= nativ	docs/QRX86_64_LINUX.md
-xdpyinfo	-	Werkzeug (X11)	Linux (x86/x86_64)	qrx-x64	läuft	Xvfb	docs/QRX86_64_LINUX.md (Grafik)
-glxinfo	-	Werkzeug (OpenGL)	Linux (x86/x86_64)	qrx-x64	läuft	OpenGL 4.5 llvmpipe	docs/QRX86_64_LINUX.md (Grafik)
-glxgears	-	Demo (OpenGL)	Linux (x86/x86_64)	qrx-x64	läuft	~13 fps	docs/QRX86_64_LINUX.md (Grafik)
-vulkaninfo	-	Werkzeug (Vulkan)	Linux (x86/x86_64)	qrx-x64	läuft	Vulkan 1.4.318 lavapipe	docs/QRX86_64_LINUX.md (Grafik)
-chrome-headless-shell	-	Browser	Linux (x86/x86_64)	qrx-x64	läuft	PNG byte-identisch zu nativ (12 s statt 0,5 s)	docs/QRX86_64_LINUX.md (Chromium)
-Chromium (chrome, X11)	-	Browser	Linux (x86/x86_64)	qrx-x64	läuft	Fenster mit Seite+JS, auch Multiprozess (~60 s)	docs/QRX86_64_LINUX.md (Chromium)
-Spotify für Linux	1.3.8.620	Multimedia	Linux (x86/x86_64)	qrx-x64	läuft mit Einschränkungen	bis Login-Seite mit eigenem X-Server/D-Bus; Abspielen nicht geprüft	docs/QRX86_64_LINUX.md (Spotify)
-ThunderCat for AROS (Firefox)	153.8.0	Browser	Linux (x86/x86_64)	nativ (Port)	läuft	App Store, m68k64; kein DRM/WebRTC; Quellport plattformübergreifend	docs/armithlon/qrx-appstore.md; tools/armithlon/spidermonkey/README.md
-ThunderRaven for AROS (Thunderbird)	153.8.0	Kommunikation (E-Mail)	Linux (x86/x86_64)	nativ (Port)	läuft mit Einschränkungen	Mail-Fenster; OpenPGP/OTR fehlen, kein Ton	tools/armithlon/thunderraven/README.md; docs/armithlon/qrx-appstore.md
-Blender	2.79b	3D/Grafik	Linux (x86/x86_64)	nativ (Port)	läuft	68k-AROS (32 Bit), UI über GL-Tür; nur mit eingespielten Eingaben bedient	docs/BLENDER_AROS68K.md; tools/blender/README.md; docs/armithlon/qrx-appstore.md
-GIMP	3.2.8	Grafik	Linux (x86/x86_64)	nativ (Port)	läuft	m68k64; einige Plug-ins (RAW, mail) melden sich nicht an	docs/armithlon/gimp-qrx64.md; docs/armithlon/qrx-appstore.md
-KittyPlay (VLC)	1.0 (VLC 3.0.24)	Multimedia	Linux (x86/x86_64)	nativ (Port)	läuft	MP3/H.264/AVI/WebM bis Ende; Eingaben nicht geprüft	tools/vlc/README.md; tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv
-PawHub (GitHub Desktop)	1.0 (3.7.1)	Entwicklung (Git)	Linux (x86/x86_64)	nativ (Port)	läuft mit Einschränkungen	API PASS im Gast; HTTPS-Remotes, Hooks, LFS offen	tools/pawhub/README.md; docs/armithlon/qrx-appstore.md
-ARES AV (ClamAV)	1.0 (ClamAV 1.5.4)	Werkzeug (Antivirus)	Linux (x86/x86_64)	nativ (Port)	läuft	volle Signaturen im Gast nicht gemessen	tools/aresav/README.md; tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv
-PawCast (OBS Studio)	1.0 (OBS 32.2.2)	Multimedia (Streaming)	Linux (x86/x86_64)	nativ (Port)	läuft	Vorschau 20 fps, Aufnahme; Start 8-10 min	tools/obs/README.md; tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv
-PawSlic3 (PrusaSlicer)	2.9.7	3D-Druck	Linux (x86/x86_64)	nativ (Port)	läuft	Slicen per CLI, Oberfläche; Bedienung per Maus nicht getestet	tools/pawslic3/README.md; docs/armithlon/qrx-appstore.md
-PawOffice (LibreOffice)	26.8.3.1	Büro	Linux (x86/x86_64)	nativ (Port)	läuft	Writer im Fenster, Konvertierung headless	tools/pawoffice/README.md; docs/armithlon/qrx-appstore.md
-PawCAD (FreeCAD)	1.1.3	CAD	Linux (x86/x86_64)	nativ (Port)	läuft	m68k64, 3D über GL-Tür	tools/freecad/README.md; tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv
-Code - OSS	1.148.0	Entwicklung (Editor)	Linux (x86/x86_64)	nativ (Port)	läuft mit Einschränkungen	Server-API PASS im Gast; Oberfläche in ThunderCat nicht gemessen, Webviews fehlen	tools/code-oss/README.md
-Aura (llama.cpp)	b12843	KI-Assistent	Linux (x86/x86_64)	nativ (Port)	läuft	lokal mit Qwen2.5 0.5B; seltener Absturz beim Laden (vermutlich behoben)	tools/llama/README.md; docs/armithlon/raspberry-pi-image.md
-tor	0.4.9.9	Netzwerk	Linux (x86/x86_64)	nativ (Port)	läuft	68k-AROS, echtes Tor-Netz getestet	docs/tor-browser-machbarkeit-2026-11.md
-Tor Browser	16.0	Browser	Linux (x86/x86_64)	nativ (Port)	läuft nicht	nicht portiert (Machbarkeitsstudie rät ab)	docs/tor-browser-machbarkeit-2026-11.md
-Escape Velocity	1.0.5	Spiel	Mac OS Classic	Executor	läuft	68k-Code; PPC-Teil bricht ab	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-StarCraft (Demo)	-	Spiel	Mac OS Classic	Executor	startet, nicht nutzbar	grauer Bildschirm (PPC)	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-Diablo (Spawn)	-	Spiel	Mac OS Classic	Executor	startet, nicht nutzbar	mit --ppc Absturz	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-Warcraft II (Demo)	1.2	Spiel	Mac OS Classic	Executor	startet, nicht nutzbar	braucht Thread Manager	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-Marathon	-	Spiel	Mac OS Classic	Executor	läuft nicht	Absturz beim Start	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-Marathon 2 (Demo)	-	Spiel	Mac OS Classic	Executor	läuft nicht	Abbruch beim Start	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-Glider PRO	1.1.2	Spiel	Mac OS Classic	Executor	startet, nicht nutzbar	Hilfsprogramme laufen, Spiel bricht ab	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-SimCity 2000 (Demo)	-	Spiel	Mac OS Classic	Executor	läuft nicht	Absturz; Arsenic-Archiv nicht entpackbar	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-Xmas Lemmings (Demo)	-	Spiel	Mac OS Classic	Executor	läuft nicht	Absturz beim Start	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-Myth (Demo)	-	Spiel	Mac OS Classic	Executor	läuft nicht	Installer verlangt PowerPC	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-Netscape Navigator	3.03	Browser	Mac OS Classic	Executor	läuft mit Einschränkungen	nur Installer-Startbild	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-Internet Explorer	4.01	Browser	Mac OS Classic	Executor	läuft mit Einschränkungen	Installer-Lizenzdialog mit --system=7.5.5	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-Acrobat Reader	3.02	Anwendung	Mac OS Classic	Executor	läuft mit Einschränkungen	nur in Linux-Referenz, im Gast startet es nicht	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-QuickTime	2.5	Multimedia	Mac OS Classic	Executor	läuft mit Einschränkungen	Installer-Willkommen mit --system=7.5.5	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-StuffIt Expander	4.0.2	Werkzeug	Mac OS Classic	Executor	läuft	Archiv als Argument wird nicht übergeben	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-Civilization II (Demo)	-	Spiel	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)
-Internet Explorer	5.1.7	Browser	Mac OS Classic	Executor	läuft nicht	68k: PowerMac only; --ppc Absturz	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-iCab	3.0.5	Browser	Mac OS Classic	Executor	läuft	PPC über PowerCore; Drag Manager fehlt	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-Unreal Tournament (Demo)	3.48	Spiel	Mac OS Classic	Executor	startet, nicht nutzbar	verlangt 105 MB	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-Acrobat Reader	4/5	Anwendung	Mac OS Classic	Executor	startet, nicht nutzbar	Installer verlangt System 7.1.2 (mit 7.5.5 weiter)	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-QuickTime	4	Multimedia	Mac OS Classic	Executor	läuft mit Einschränkungen	nur Linux-Referenz, im Gast nicht	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-QuickTime	5	Multimedia	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-RealPlayer	8	Multimedia	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-Opera (Mac OS)	6	Browser	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-Netscape	7	Browser	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-Quake III Arena (Demo)	-	Spiel	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-Bugdom	-	Spiel	Mac OS Classic	Executor	ungetestet-geplant	geladen, QD3D-Brücke vorhanden	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-Nanosaur	-	Spiel	Mac OS Classic	Executor	läuft	spielbar über QD3D-Tür; PPC-Tür für Intro	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-Otto Matic (Demo)	-	Spiel	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-Escape Velocity Nova	-	Spiel	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-Diablo II (Demo, Mac)	-	Spiel	Mac OS Classic	Executor	ungetestet-geplant	noch nicht gefunden	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)
-Acrobat Reader (PPC)	4.0	Anwendung	Mac OS Classic	QRXAppRun	startet, nicht nutzbar	nach 2 NewRoutineDescriptor app-interner PPC-Fehler	docs/QRXPPC_ROADMAP.md (P2.3)
-StuffIt Expander (UnStuffEnginePPC)	5.5	Werkzeug	Mac OS Classic	QRXAppRun	startet, nicht nutzbar	PPC-Engine-Fragment läuft (Exit 0); App selbst 68k, abgelehnt	docs/QRXPPC_ROADMAP.md (P2.3); docs/QRXPPC_EXPANDER_IMPORTS.md
-Halo (Demo)	-	Spiel	Mac OS X (PPC)	qrx-darwin	läuft	spielbar ~7 fps llvmpipe; nicht im Repo	docs/MACOS_APPS_CHECKLIST.md (Mac OS X); docs/QRXDARWIN.md
-VLC	0.8/0.9	Multimedia	Mac OS X (PPC)	qrx-darwin	ungetestet-geplant	-	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)
-Opera	10.00 Beta 1 / 9.62	Browser	Mac OS X (PPC)	qrx-darwin	läuft mit Einschränkungen	in Arbeit: Browserfenster, Seiten, Eingaben, Menüs; Fensterhöhe beim ersten Start offen; 10.63 (Cocoa) braucht M6	docs/MACOS_APPS_CHECKLIST.md (Mac OS X); docs/QRXDARWIN.md
-Adobe Reader	7	Anwendung	Mac OS X (PPC)	qrx-darwin	läuft nicht	Mach-O, geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)
-QuickTime Player	7.6.9	Multimedia	Mac OS X (PPC)	qrx-darwin	läuft nicht	Cocoa: braucht ObjC-Laufzeit, AppKit, QTKit	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)
-Internet Explorer (OS X)	5.2	Browser	Mac OS X (PPC)	qrx-darwin	läuft nicht	geladen; Mach-O/Carbon	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)
-Firefox	2	Browser	Mac OS X (PPC)	qrx-darwin	läuft nicht	App ❌; Hilfsprogramm xpicleanup läuft vollständig	docs/MACOS_APPS_CHECKLIST.md (Mac OS X); docs/QRXDARWIN.md
-iCab (OS X)	3	Browser	Mac OS X (PPC)	qrx-darwin	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)
-Nanosaur 2 (Demo)	-	Spiel	Mac OS X (PPC)	qrx-darwin	läuft	spielbar, ~25 fps llvmpipe	docs/MACOS_APPS_CHECKLIST.md (Mac OS X); docs/QRXDARWIN.md
-Unreal Tournament 2004 (Demo)	-	Spiel	Mac OS X (PPC)	qrx-darwin	ungetestet-geplant	-	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)
-Safari	5.0.6	Browser	Mac OS X (PPC)	qrx-darwin	ungetestet-geplant	1818 Systemfunktionen fehlen, braucht M6	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)
-iTunes	10.6.3	Multimedia	Mac OS X (PPC)	qrx-darwin	ungetestet-geplant	1464 Systemfunktionen fehlen, braucht M6	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)
+App	Version	Kategorie	Original-System	Runner	Status	Notiz	Quelle	Screenshot
+AmiBinkD	-	Kommunikation (FidoNet-Mailer)	AmigaOS 3.x (68k)	QRXOS3	läuft	Server und Client tauschen Datei über BinkP im Gast	docs/AMINET_2026-11-28.md (Liste bis 28.11., comm)	
+WhatsAmi	-	Kommunikation (WhatsApp)	AmigaOS 3.x (68k)	QRXOS3	läuft	volles Fenster, AmiSSL 5; Verbindung nur wegen DNS-Sperre der Testumgebung nicht geprüft	docs/AMINET_2026-11-28.md (Liste bis 28.11., comm)	
+amigent	-	Werkzeug (Remote-Desktop/KI)	AmigaOS 3.x (68k)	QRXOS3	läuft	Amiga-Hälfte (amigentd, amigent-status); PC-Hälfte nicht installierbar	docs/AMINET_2026-11-28.md (comm/net)	docs/aminet/amigent-status-qrxos3.png
+AmiMatters	-	Kommunikation (Mattermost)	AmigaOS 3.x (68k)	QRXOS3	läuft	Login, Kanäle, Senden gegen Testserver; getcolor.gadget/Picasso96API-Einstellungen offen	docs/AMINET_2026-11-28.md (comm/net)	docs/aminet/amimatters-mattermost-qrxos3-qrxdesktop.png
+AmiNFSv3	-	Werkzeug (NFS-Handler)	AmigaOS 3.x (68k)	QRXOS3	läuft	nfs-handler als AROS-Gerät, Lesen/Schreiben gegen Test-NFSv3-Server	docs/AMINET_2026-11-28.md (comm/net)	docs/aminet/aminfsv3-nfs-qrxos3-qrxdesktop.png
+AmiRocket	-	Kommunikation (Rocket.Chat)	AmigaOS 3.x (68k)	QRXOS3	läuft	gegen Rocket.Chat-Testserver; ohne WebSocket Polling	docs/AMINET_2026-11-28.md (comm/net)	docs/aminet/amirocket-rocketchat-qrxos3-qrxdesktop.png
+AmiScord	-	Kommunikation (Discord)	AmigaOS 3.x (68k)	QRXOS3	läuft	gegen Discord-Testserver, MUI-MCCs als Zune-Klassen	docs/AMINET_2026-11-28.md (comm/net)	docs/aminet/amiscord-discord-qrxos3-qrxdesktop.png
+asynergyc (asynergycOS3)	-	Werkzeug (Synergy-Client)	AmigaOS 3.x (68k)	QRXOS3	läuft	gegen Synergy-1.6-Testserver	docs/AMINET_2026-11-28.md (comm/net)	docs/aminet/asynergyc-synergy-qrxos3-qrxdesktop.png
+bebboget	-	Werkzeug (HTTPS-Download)	AmigaOS 3.x (68k)	QRXOS3	läuft	TLS 1.3, Dateien bitgleich	docs/AMINET_2026-11-28.md (comm/net); docs/QRXOS3.md	
+bebbossh	1.50	Werkzeug (SSH2-Suite)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	ssh/scp/keygen ok; bebbosshd: Befehlsausgabe kommt nicht zurück, Passwort-Login antwortet nicht	docs/AMINET_2026-11-28.md (comm/net)	
+LumiGram (68k)	-	Kommunikation (Telegram)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Hauptfenster mit Zune; Telegram-Anmeldung nicht prüfbar	docs/AMINET_2026-11-28.md (comm/net)	docs/aminet/lumigram-os3-qrxos3-qrxdesktop.png
+Amigram-68000	-	Kommunikation (Telegram, Text)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	bis Telefonnummer-Abfrage; Telegram aus Testumgebung nicht erreichbar	docs/AMINET_2026-11-28.md (comm/tcp)	
+Amigram (68020)	-	Kommunikation (Telegram)	AmigaOS 3.x (68k)	QRXOS3	läuft	bis Login-Seite	docs/AMINET_2026-11-28.md (comm/tcp)	
+BitSkim	-	Werkzeug (LAN-Dateifreigabe)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Hauptfenster, lauscht; Übertragung nicht geprüft	docs/AMINET_2026-11-28.md (comm/tcp)	docs/aminet/bitskim-qrxos3-qrxdesktop.png
+ACISTerm	0.1beta	Kommunikation (BBS-Terminal)	AmigaOS 3.x (68k)	QRXOS3	läuft	Telnet zu Test-BBS, ANSI	docs/AMINET_2026-11-28.md (comm/term)	docs/aminet/acisterm-qrxos3-qrxdesktop.png
+DefBrowser	-	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	setzt AWeb als Standard über openurl.library 7.18	docs/AMINET_2026-11-28.md (comm/www)	docs/aminet/defbrowser-aweb-qrxos3-qrxdesktop.png
+wla_dx	10.8	Entwicklung (Cross-Assembler)	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nicht geladen (13 MB)	docs/AMINET_2026-11-28.md (dev)	
+Another World 20th Anniversary (AGA/RTG)	1.1	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	startet, braucht Original-Spieldaten (nicht im Archiv)	docs/AMINET_2026-11-28.md (game); docs/AMIGANEWS_2026-12-02.md	
+WootWoot	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	braucht OGLES2	docs/AMINET_2026-11-28.md (game)	
+Operation Backstab (Demo)	-	Spiel (Demo, ADF/WHDLoad)	AmigaOS 3.x (68k)	Classic (32-Bit-Instanz)	ungetestet-geplant	braucht Chipsatz/Kickstart, nicht in HLE-Schicht	docs/AMINET_2026-11-28.md (game); docs/AMIGANEWS_2026-12-02.md	
+SpeedManiax Demo 8	-	Spiel (Demo, ADF)	AmigaOS 3.x (68k)	Classic (32-Bit-Instanz)	ungetestet-geplant	nur ADF	docs/AMINET_2026-11-28.md (game)	
+Bruce (bruce-amiga)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Menü und Spiel mit Tastatur/Joystick	docs/AMINET_2026-11-28.md (game); docs/QRXOS3.md	docs/aminet/bruce-qrxos3-qrxdesktop.png
+BlockQuest AGA	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Host: Menü+3D-Welt; Gast nur Menü geprüft	docs/AMINET_2026-11-28.md (game)	docs/aminet/blockquest-qrxos3.png
+BlockQuest HAM7	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	nur auf dem Host geprüft (Menü in HAM7)	docs/AMINET_2026-11-28.md (game)	docs/aminet/blockquest-qrxos3.png
+BlockQuest RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	640x480x24, New game erzeugt Welt	docs/AMINET_2026-11-28.md (game)	docs/aminet/blockquest-qrxos3.png
+AmiDuke AGA	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Host: startet, braucht kommerzielles duke3d.grp	docs/AMINET_2026-11-28.md (game)	
+AmiDuke RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Host: startet, braucht kommerzielles duke3d.grp	docs/AMINET_2026-11-28.md (game)	
+Doom3-Amiga	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nicht geladen (16 MB)	docs/AMINET_2026-11-28.md (game)	
+G-WARS	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nicht geladen	docs/AMINET_2026-11-28.md (game)	
+GLQuake R200	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Demo in 3D ~12 fps über minigl auf GL-Tür, Shareware-id1	docs/AMINET_2026-11-28.md (game)	docs/aminet/glquaker200-minigl-qrxos3-qrxdesktop.png
+RTCW PiStorm	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	blockiert: braucht RTCW-1.41-Daten; Renderer (minigl) läuft	docs/AMINET_2026-11-28.md (game)	
+OpenDUNE AGA	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Host: startet, braucht Dune-2-Daten	docs/AMINET_2026-11-28.md (game)	
+OpenDUNE RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Host: startet, braucht Dune-2-Daten	docs/AMINET_2026-11-28.md (game)	
+La noche más corta	-	Spiel (Textadventure)	AmigaOS 3.x (68k)	QRXOS3	läuft	Titel, Bilder, Texteingabe	docs/AMINET_2026-11-28.md (game); docs/QRXOS3.md	
+a-graph	-	Grafik	AmigaOS 3.x (68k)	QRXOS3	läuft	RTG-Screen, Editor mit Ebenen	docs/AMINET_2026-11-28.md (gfx)	docs/aminet/a-graph-qrxos3.png
+Grafx2	2.9	Grafik	AmigaOS 3.x (68k)	QRXOS3	läuft	Hauptfenster, Palette, Info-Dialog	docs/AMINET_2026-11-28.md (gfx)	docs/aminet/grafx2-qrxos3-qrxdesktop.png
+LumiSnap	-	Grafik (Screenshots)	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	startet, TheBar.mcc fehlt	docs/AMINET_2026-11-28.md (gfx)	docs/screenshots/qrxos3-lumisnap.png
+AMPlayer	-	Multimedia	AmigaOS 3.x (68k)	QRXOS3	läuft	Hauptfenster mit Bedienleiste	docs/AMINET_2026-11-28.md (gfx)	docs/aminet/batch-2026-12-09-qrxos3.png
+CrylicShow	-	Grafik (Bildbetrachter)	AmigaOS 3.x (68k)	QRXOS3	läuft	Fenster öffnet; Bild laden nicht geprüft	docs/AMINET_2026-11-28.md (gfx)	docs/aminet/crylicshow-amify-qrxos3.png
+AmiArcadia (68k)	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft	Hauptfenster und Tip of the Day; led.image fehlt (älterer Stand: Tipptext leer, ohne ROM keine Emulation)	docs/AMINET_2026-11-28.md (misc)	
+AmiGameBoyCE	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft	Einstellungsfenster/Hauptfenster; xpk nur für gepackte ROMs	docs/AMINET_2026-11-28.md (misc)	docs/aminet/batch2-2026-12-09-qrxos3.png
+AmiMSX5	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft	Einstellungsfenster	docs/AMINET_2026-11-28.md (misc)	docs/aminet/batch-2026-12-09-qrxos3.png
+AmiNeoGeo	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft	GUI; ROMs/BIOS nicht dabei	docs/AMINET_2026-11-28.md (misc)	docs/aminet/batch-2026-12-09-qrxos3.png
+Wzonka-Lad	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft	Bedienfenster; Ton über AHI blieb in älterem Test stumm, kein ROM	docs/AMINET_2026-11-28.md (misc)	docs/aminet/batch-2026-12-09-qrxos3.png
+JMRIController	-	Werkzeug (Modellbahn)	AmigaOS 3.x (68k)	QRXOS3	läuft	MUI-Hauptfenster; braucht JMRI-Server	docs/AMINET_2026-11-28.md (misc)	docs/aminet/batch2-2026-12-09-qrxos3.png
+AmbianceMC	-	Multimedia (Mediacenter)	AmigaOS 3.x (68k)	QRXOS3	läuft	Oberfläche per Cursortasten	docs/AMINET_2026-11-28.md (mus)	docs/aminet/ambiancemc-qrxos3.png
+Amify	-	Multimedia (Spotify)	AmigaOS 3.x (68k)	QRXOS3	läuft	bis Kopplung; braucht Spotify Premium/Netz	docs/AMINET_2026-11-28.md (mus)	docs/aminet/crylicshow-amify-qrxos3.png
+oybED	-	Texteditor	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	MUI-Fenster nur ~75x170 Pixel	docs/AMINET_2026-11-28.md (text)	docs/screenshots/qrxos3-oybed.png
+AmiSnip	1.3	Werkzeug (Commodity)	AmigaOS 3.x (68k)	QRXOS3	läuft	mit --cx-popup Auswahlmodus; früher lösten Hotkeys nichts aus	docs/AMINET_2026-11-28.md (util); docs/AMIGANEWS_2026-12-02.md	docs/aminet/batch-2026-12-09-qrxos3.png
+GoMenuHint	-	Werkzeug (Commodity)	AmigaOS 3.x (68k)	QRXOS3	läuft	wartet auf rechte Amiga-Taste	docs/AMINET_2026-11-28.md (util)	
+Herald	-	Werkzeug (Benachrichtigungen)	AmigaOS 3.x (68k)	QRXOS3	läuft	HeraldPrefs-Fenster	docs/AMINET_2026-11-28.md (util)	docs/aminet/batch-2026-12-09-qrxos3.png
+Lupa	-	Werkzeug (Suche)	AmigaOS 3.x (68k)	QRXOS3	läuft	Suchfenster mit --cx-popup	docs/AMINET_2026-11-28.md (util)	docs/aminet/batch-2026-12-09-qrxos3.png
+LittleFile	-	Dateimanager	AmigaOS 3.x (68k)	QRXOS3	läuft	eigener Bildschirm, Laufwerksliste	docs/AMINET_2026-11-28.md (util)	docs/aminet/littlefile-qrxos3.png
+PDFDatatype	-	Datatype	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)	
+IconLib	46.4	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)	
+IdentifyDev	-	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)	
+Identify (IdentifyUsr: ListExp, Guru, Function)	-	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	ListExp meldet falsch A1000/0 Byte (ExecBase ohne AttnFlags/MemList)	docs/AMINET_2026-11-28.md (util)	
+mpegv	-	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)	
+ptable	20261127	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)	
+Hangar	0.24.0	Werkzeug (Paketmanager)	AmigaOS 3.x (68k)	QRXOS3	läuft	MUI via Zune; server not found (kein Netz), Textinputscroll.mcc fehlt	docs/AMINET_2026-11-28.md (util); docs/AMIGANEWS_2026-12-02.md; docs/QRXOS3.md	docs/aminet/hangar-qrxos3-mui.png
+ZodiTV	-	Multimedia (Streaming)	AmigaOS 3.x (68k)	QRXOS3	läuft	MUI-Hauptfenster; Wiedergabe braucht externen Player	docs/AMINET_2026-11-28.md (util)	docs/aminet/zoditv-qrxos3.png
+amibench	2.0	Benchmark	AmigaOS 3.x (68k)	QRXOS3	läuft	komplett inkl. FPU-Test	docs/AMINET_2026-11-28.md (util)	docs/aminet/amigram-68k-qrxos3-qrxdesktop.png
+StoneBench	-	Benchmark	AmigaOS 3.x (68k)	QRXOS3	läuft	37 Tests; Newschool/Oldschool brauchen Custom-Chips	docs/AMINET_2026-11-28.md (util)	docs/aminet/stonebench-qrxos3.png
+Trasfondo	-	Werkzeug (Monitor)	AmigaOS 3.x (68k)	QRXOS3	läuft	TrasfondoPanel mit Uhr/Kalender	docs/AMINET_2026-11-28.md (util)	docs/aminet/batch2-2026-12-09-qrxos3.png
+ltx-ccon (CCon)	-	Werkzeug (Konsole)	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)	
+Amatrix	-	Kommunikation (Matrix)	AmigaOS 3.x (68k)	QRXOS3	läuft	Haupt- und Login-Fenster; Menüauswahl nicht geprüft	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+amiagent	0.15.0	Werkzeug (Fernsteuerung)	AmigaOS 3.x (68k)	QRXOS3	läuft	amimon-mui öffnet Fenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+AmiCloud	-	Werkzeug (Cloud)	AmigaOS 3.x (68k)	QRXOS3	läuft	AmiCloudPrefs-Fenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+AmiNetXDuo	1.0.0-rc7	Netzwerk (TCP/IP-Stack)	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	nicht anwendbar: eigener Stack für echte Netzhardware	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+AmiOwnCloud	-	Werkzeug (Cloud-Sync)	AmigaOS 3.x (68k)	QRXOS3	läuft	Prefs-Fenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+LMChat	-	Kommunikation (KI-Chat)	AmigaOS 3.x (68k)	QRXOS3	läuft	Zune-Oberfläche; ohne LM-Studio-Server Send error	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxos3-lmchat.png
+OWB-m68k (Odyssey)	-	Browser	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	MUI-Klassen entstehen, kein Fenster (in Arbeit)	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+Tachyon	-	Browser	AmigaOS 3.x (68k)	QRXOS3	läuft	Fenster mit Bildleiste	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+Greetings from Remanence	-	Demo	AmigaOS 3.x (68k)	QRXOS3	läuft	Copperliste/OCS-Anzeige, Sprites	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/QRXOS3.md	docs/screenshots/qrxos3-ocs-greetings.png
+AmiDevIDE	-	Entwicklung (IDE)	AmigaOS 3.x (68k)	QRXOS3	läuft	Hauptfenster mit Projektbaum	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+AmiVCS	-	Entwicklung (Versionsverwaltung)	AmigaOS 3.x (68k)	QRXOS3	läuft	amivcs-gui öffnet Fenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+REDPILL Game Creator	-	Entwicklung (Spiele-Editor)	AmigaOS 3.x (68k)	QRXOS3	läuft	Titel und Editor über Copper-Splits	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/QRXOS3.md	docs/screenshots/qrxos3-ocs-redpill.png
+TinyDev	-	Entwicklung (IDE)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Scout startet nicht, Tastatur ungetestet	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxos3-tinydev.png
+devtest	2.0	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	CLI-Hilfe; Gerätetests brauchen Blockgerät	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/AMIGANEWS_2026-12-02.md	
+WBFFcontrol	-	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	meldet korrekt fehlendes Gotek	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+Dawson's Monster Smash	0.2	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	spielbar, maggie.library als Software-Renderer, Ton	docs/AMINET_2026-11-28.md (Vampire 68080)	docs/aminet/monstersmash-maggie-qrxos3.png
+Dangerous Dave	1.1	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Titel und Attract-Modus	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/QRXOS3.md	docs/screenshots/qrxos3-ocs-dangerousdave.png
+Mundialito 3 (Demo)	-	Spiel (Demo, ADF)	AmigaOS 3.x (68k)	Classic (32-Bit-Instanz)	ungetestet-geplant	nur ADF-Bootdiskette, nicht in HLE-Schicht	docs/AMIGANEWS_2026-12-02.md; docs/AMINET_2026-11-28.md	
+Abadia Extensum RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Intro läuft	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+AmiQuake RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	blockiert: braucht id1/pak0.pak	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+AmiQuake2 RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	blockiert: braucht baseq2/pak0.pak	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+OpenLara (Tomb Raider)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Titelmenü mit Paula-Ton; Spielen nicht getestet	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+tfquake	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	blockiert: braucht gfx.wad/pak0.pak	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+ZZHalfLife	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	blockiert: braucht Half-Life-Daten	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+ATcadMax	-	CAD	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Bildschirm bleibt grau	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+AmiPCEngine	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Screen Options leer	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxos3-amipcengine.png
+LayView	-	Werkzeug (Layout-Viewer)	AmigaOS 3.x (68k)	QRXOS3	läuft	Menüauswahl nicht geprüft	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+ProTracker	4.1	Musik (Tracker)	AmigaOS 3.x (68k)	QRXOS3	läuft	eigener Bildschirm	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+MDGME060	-	Musik (Player)	AmigaOS 3.x (68k)	QRXOS3	läuft	GUI	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+CrylicEdit	1.4	Texteditor	AmigaOS 3.x (68k)	QRXOS3	läuft	Editorfenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/AMIGANEWS_2026-12-02.md; docs/QRXOS3.md	docs/screenshots/qrxos3-skinprefs-crylicedit.png
+PiStormBoot	-	Werkzeug (Boot-Menü)	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	braucht PiStorm/Emu68-Hardware	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+PSBShot	-	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	Shell und GUI; Bilder nur auf echtem Amiga	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/aminet/psbshot-qrxos3.png
+nvman	-	Werkzeug (CLI)	AmigaOS 3.x (68k)	QRXOS3	läuft	nonvolatile.library HLE	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+DiffMaster	-	Werkzeug (Vergleich)	AmigaOS 3.x (68k)	QRXOS3	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+FindPlus	-	Werkzeug (Suche)	AmigaOS 3.x (68k)	QRXOS3	läuft	ReAction-Hauptfenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxos3-findplus.png
+markdown.datatype	1.0	Datatype	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	als 🟡 geführt: HLE-datatypes.library lädt keine fremden 68k-Klassen	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/AMIGANEWS_2026-12-02.md	
+webp.datatype (m68k)	-	Datatype	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	als 🟡 geführt: 68k-Datatype-Klassen nicht ladbar, WebP fehlt im HLE	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+AmiSSL (OS3)	6.2	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	läuft	Teil der Distribution (SYS:Libs68k)	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+freetype2.library	2.15.0	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	läuft	ft2info/ft2color ok; ft2dfont braucht Outline-Schrift	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+harfbuzz.library	15.1.0	Bibliothek	AmigaOS 3.x (68k)	QRXOS3	läuft	hbinfo/hbshape	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+Zune68	-	Bibliothek (MUI-Ersatz)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Beispiele ok; MUI_GetClass fehlt, TheBarDemo braucht TheBar.mcc	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxos3-openmui-notify.png
+OpenMUI (up-opmui)	2026.11.19	Bibliothek (MUI-Ersatz)	AmigaOS 3.x (68k)	QRXOS3	läuft	Beispiele; eigene muimaster.library wird nicht geladen	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxos3-openmui-notify.png
+WBWinCloser	1.0b	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+UAEClock	-	Werkzeug (Uhr)	AmigaOS 3.x (68k)	QRXOS3	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+AAText	-	Werkzeug (Antialiasing)	AmigaOS 3.x (68k)	QRXOS3	läuft	AATextManager-GUI	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+Beam68	0.2	Werkzeug (Launcher)	AmigaOS 3.x (68k)	QRXOS3	läuft	Launcher-Fenster per --cx-popup	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxos3-beam68.png
+SkinPatch	1.3	Werkzeug (Skins)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	SkinPrefs läuft; Patch wirkt nicht auf AROS-Fenster; 1.4 nicht auf Aminet	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/AMIGANEWS_2026-12-02.md	docs/screenshots/qrxos3-skinprefs-crylicedit.png
+EdgeSnap (m68k-amigaos)	-	Werkzeug (Commodity)	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nicht geladen (404)	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+VampireDemo2D	0.6h2	Demo (AMMX/SAGA)	AmigaOS 3.x (68k)	QRXOS3	läuft	68080-Modus, mit Ton	docs/AMINET_2026-11-28.md (Vampire 68080)	docs/aminet/vampiredemo2d-qrxos3.png
+detect_vampire	1.1	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	meldet Vampire	docs/AMINET_2026-11-28.md (Vampire 68080)	docs/aminet/vampiredemo2d-qrxos3.png
+CopyMemAIO	5.0	Werkzeug/Benchmark	AmigaOS 3.x (68k)	QRXOS3	läuft	CMBench/MemTest/BenchCM laufen durch	docs/AMINET_2026-11-28.md (Vampire 68080)	docs/aminet/vampiredemo2d-qrxos3.png
+befehl (Akronyme Analogiker, Evoke 2018)	-	Demo	AmigaOS 3.x (68k)	QRXOS3	läuft	ganz durch, mit Musik	docs/AMINET_2026-11-28.md (Vampire 68080)	
+ZeldaROTH (AMMX-libSDL)	0.99	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Titel und Spielerauswahl, AHI-Musik	docs/AMINET_2026-11-28.md (Vampire 68080); docs/QRXOS3.md	docs/aminet/zeldaroth-qrxos3.png
+Jake and Peppy	0.90	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Titelbild; Spielen nicht getestet, ohne Ton	docs/AMINET_2026-11-28.md (Vampire 68080)	docs/aminet/jakeandpeppy-qrxos3.png
+DOpus4Vamp	-	Dateimanager	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Listen und Knöpfe; InitGels, popupmenu/inovamusic.library fehlen	docs/AMINET_2026-11-28.md (Vampire 68080)	docs/aminet/dopus4vamp-wazp3d-qrxos3.png
+VampireWazp3D (Warp3D)	-	Bibliothek (3D)	AmigaOS 3.x (68k)	QRXOS3	läuft	lädt, Prefs-Fenster; mit Warp3D-Spiel nicht getestet	docs/AMINET_2026-11-28.md (Vampire 68080)	
+ApolloExplorer	1.0.12	Werkzeug (Datei-Server)	AmigaOS 3.x (68k)	QRXOS3	läuft	Server lauscht; Verbindung von außen nicht getestet	docs/AMINET_2026-11-28.md (Vampire 68080)	
+Neon Blast	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Download (itch.io) gesperrt	docs/AMIGANEWS_2026-12-02.md	
+Mass Fraction	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Download (itch.io) gesperrt	docs/AMIGANEWS_2026-12-02.md	
+FireFront (RTG)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Download (itch.io) gesperrt	docs/AMIGANEWS_2026-12-02.md	
+Bloody Rocks	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Quelle nicht erreichbar	docs/AMIGANEWS_2026-12-02.md	
+Flashback 25th Anniversary (AGA/RTG)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Release nicht erreichbar, braucht Spieldaten	docs/AMIGANEWS_2026-12-02.md	
+Race or Destroy (AGA)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt; AGA	docs/AMIGANEWS_2026-12-02.md	
+Pancho Rossrooba	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Quelle nicht erreichbar	docs/AMIGANEWS_2026-12-02.md	
+The Aviator	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt	docs/AMIGANEWS_2026-12-02.md	
+Spirit of Eternal Racer (Demo)	0.6	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt	docs/AMIGANEWS_2026-12-02.md	
+WiZONK! Magic Arena / Wizonk+	2.0	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt	docs/AMIGANEWS_2026-12-02.md	
+Fate's Hand	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt	docs/AMIGANEWS_2026-12-02.md	
+Titan Force (AGA/RTG/MiniGL)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	Quelle nicht erreichbar	docs/AMIGANEWS_2026-12-02.md	
+Super Bikes (AGA, Demo)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt; AGA	docs/AMIGANEWS_2026-12-02.md	
+Velox	0.1.6	Browser	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nur GitHub-Release, nicht erreichbar	docs/AMIGANEWS_2026-12-02.md	docs/screenshots/qrxos3-velox-qrxdesktop.png
+Velox	0.1.5	Browser	AmigaOS 3.x (68k)	QRXOS3	läuft	GUI im QRXDesktop, HTML/CSS-Layout, PNG	docs/QRXOS3.md (State 2026-12-02)	docs/screenshots/qrxos3-velox-qrxdesktop.png
+Santatron 2024	1.0.5	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt	docs/AMIGANEWS_2026-12-02.md	
+AmiBlitz	3.14.0	Entwicklung	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	läuft bis CLI-Hilfe	docs/AMIGANEWS_2026-12-02.md	
+AmiBlitz	3.15.0	Entwicklung	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nur GitHub-Release, nicht erreichbar	docs/AMIGANEWS_2026-12-02.md	
+BDTZ: The Platform (Demo)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	itch.io gesperrt	docs/AMIGANEWS_2026-12-02.md	
+Moonlight-Amiga	0.3.38	Werkzeug (Streaming)	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	braucht PiStorm32	docs/AMIGANEWS_2026-12-02.md	
+Directory Opus	5.104	Dateimanager	AmigaOS 3.x (68k)	nativ (AROS m68k, FS-UAE)	läuft	eigener Screen + Lister (32-Bit-QRX OS One)	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt (4)	
+HippoPlayer	2.67	Musik (Player)	AmigaOS 3.x (68k)	nativ (AROS m68k, FS-UAE)	läuft mit Einschränkungen	lädt Modul; Audioausgabe nicht geprüft	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt (4)	
+AmigaGPT	3.4.0	Kommunikation (KI)	AmigaOS 3.x (68k)	nativ (AROS m68k, FS-UAE)	läuft nicht	MUI-Custom-Class fehlt (MUI+AmiSSL nicht in AROS)	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt (4)	
+Colors	1.0	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	läuft	Host und QRX OS One 64	docs/QRXOS4.md (State 2026-11-29)	
+Fortune	1.0	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	läuft	-	docs/QRXOS4.md (State 2026-11-29)	
+D	2.2	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	braucht reactive.library	docs/QRXOS4.md (State 2026-11-29)	
+iTimeCalc	1.1	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	Pre-Release-SDK (IExec abweichend), nicht unterstützt	docs/QRXOS4.md (State 2026-11-29)	
+Animal Keeper	0.2	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	ohne Ton	docs/QRXOS4.md (State 2026-11-29)	docs/qrxos4-animalkeeper.png
+Hollywood Player	11.0	Laufzeit (Applets)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	HollyMan.hwa ok; AsyncFX.hwa bricht ab; kein Ton	docs/QRXOS4.md (State 2026-11-29)	docs/qrxos4-hollywood-hollyman.png
+5inarow	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	brauchte ReAction-Klassen (Stand 29.11.)	docs/QRXOS4.md (State 2026-11-29)	
+MineSweeper (2007)	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	braucht minigl.library	docs/QRXOS4.md (State 2026-11-29)	
+Quasar	0.9.2	Browser (WebKit)	AmigaOS 4 (PPC)	QRXOS4	läuft	Startseite und Seiten über HTTP	docs/QRXOS4.md (Quasar); docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-quasar-host-headless.png
+Game of Life (Allegro 4)	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	langsam (Klicks brauchen Sekunden)	docs/QRXOS4.md (Allegro)	
+Odyssey (odyssey4)	-	Browser (WebKit)	AmigaOS 4 (PPC)	QRXOS4	läuft	startet per Name/Workbench bis Startseite (09.12.); amiga-news-Liste nennt noch kein Fenster	docs/QRXOS4.md (Started by name); docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-odyssey.png
+plasma	1.0	Demo	AmigaOS 4 (PPC)	QRXOS4	läuft	~5 Bilder/s	docs/QRXOS4.md (Games and demos)	docs/qrxos4-desktop-plasma.png
+BoingDemo	-	Demo	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	kein Ton	docs/QRXOS4.md (Games and demos)	docs/qrxos4-desktop-boingdemo.png
+LBreakout2	2.5beta	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft	bis Hauptmenü	docs/QRXOS4.md (Games and demos)	docs/qrxos4-desktop-lbreakout2.png
+OpenTyrian	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	nur auf dem Host bis Titelmenü	docs/QRXOS4.md (Games and demos)	docs/qrxos4-opentyrian-headless.png
+MilkyTracker SDL2	-	Musik (Tracker)	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	Fenster braucht minigl.library	docs/QRXOS4.md (Games and demos)	
+Hurrican	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	braucht Warp3D	docs/QRXOS4.md (Games and demos)	
+AmiCommander	0.27.50	Dateimanager	AmigaOS 4 (PPC)	QRXOS4	läuft	-	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-amicommander.png
+FjordSwarm	-	Kommunikation (BitTorrent)	AmigaOS 4 (PPC)	QRXOS4	läuft	-	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-fjordswarm-vfm.png
+VagaFileManager	-	Dateimanager	AmigaOS 4 (PPC)	QRXOS4	läuft	-	docs/QRXOS4.md (amiga-news releases)	
+Formbrod	-	Multimedia (Video-Editor)	AmigaOS 4 (PPC)	QRXOS4	läuft	Speedbar-Toolbar funktioniert	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-formbrod.png
+WebKitty	-	Browser (WebKit)	AmigaOS 4 (PPC)	QRXOS4	läuft	Startseite gezeichnet	docs/QRXOS4.md (amiga-news releases); docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-webkitty.png
+Amigram (OS4)	0.7	Kommunikation (Telegram)	AmigaOS 4 (PPC)	QRXOS4	läuft	bis Login-Seite; Telegram nicht erreichbar	docs/QRXOS4.md; docs/AMINET_2026-11-28.md (comm/tcp)	docs/qrxos4-desktop-amigram.png
+OpenD2K	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	bis Datenseite; braucht Dune-2000-Daten	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-opend2k.png
+LibreSprite	-	Grafik	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Startbild erst nach 10 Minuten	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-libresprite.png
+7-Zip	26.06	Werkzeug (Archiv)	AmigaOS 4 (PPC)	QRXOS4	läuft	GUI listet Archiv	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-7zip.png
+AmiArcadia (OS4)	37.0	Emulator	AmigaOS 4 (PPC)	QRXOS4	läuft	Hauptfenster und Tip of the Day; Aminet-Liste meldete älter: Hauptfenster fehlt, texteditor.gadget fehlt	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md; docs/AMINET_2026-11-28.md	docs/qrxos4-desktop-amiarcadia.png
+The Battle for Wesnoth	1.19.28	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Titelbild; Reste beim skalierten Neuzeichnen, --nosound	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-wesnoth.png
+Video Vortex	2.0	Multimedia	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	MUI-Royale-Fenster; meldet kein Internet (kein DNS)	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-videovortex.png
+Installer LG (OS4)	-	Installer	AmigaOS 4 (PPC)	QRXOS4	läuft	Zune-Fenster	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-installerlg.png
+Accord	1.1.3	Kommunikation (Discord)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	bis Login-Fenster; Login braucht DNS	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-accord.png
+LumiGram (OS4)	0.4	Kommunikation (Telegram)	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	Hauptfenster, verbindet, dann Absturz (NULL-Zeiger)	docs/QRXOS4.md; docs/AMINET_2026-11-28.md (comm/net)	docs/qrxos4-desktop-lumigram.png
+Vault	1.30	Werkzeug (App-Katalog)	AmigaOS 4 (PPC)	QRXOS4	läuft	Katalog per HTTPS, Kategorien, Logos	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-vault.png
+Amelinium	1.9.0	Browser/E-Mail	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	HTTPS-Seite ok; JS-Demoseite bringt Fensterrahmen-Zeichnung zu Fall	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-amelinium-about.png
+PuTTY	1.0	Kommunikation (SSH)	AmigaOS 4 (PPC)	QRXOS4	läuft	SSH-Sitzung, Host-Key, Login, ANSI	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md (second round)	docs/qrxos4-desktop-putty.png
+Pragtical	3.15.0	Entwicklung (Code-Editor)	AmigaOS 4 (PPC)	QRXOS4	läuft	Welcome-Fenster; 3.12.5 laut amiga-news ebenfalls	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	docs/qrxos4-desktop-pragtical.png
+V-MPlayer	-	Multimedia	AmigaOS 4 (PPC)	QRXOS4	läuft	spielt Video mit -vo wpa	docs/QRXOS4.md (second round)	docs/qrxos4-desktop-vmplayer.png
+Sandra's Game	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft	Menü	docs/QRXOS4.md (second round); docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-sandrasgame.png
+Aveterna (OS4)	-	Spiel (online)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Fenster zeichnet; Spiel braucht Server	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	docs/qrxos4-desktop-aveterna.png
+Mupen64Plus	-	Emulator (N64)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Homebrew-ROMs (goose64 27 fps); Plugin-Fehler bei Rice/Cube	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	docs/qrxos4-desktop-mupen64plus-mandelbrot.png
+Abadia Extensum (OS4)	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	endet beim Start (no task left to run, Host)	docs/AMIGANEWS_2026-12-02.md	docs/screenshots/qrxmos-abadia.png
+CADCraft	-	CAD	AmigaOS 4 (PPC)	QRXOS4	läuft	OpenGL ES 3.1 (wgpu) über GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	
+DeckCraft	-	Büro (Präsentation)	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	docs/qrxos4-desktop-deckcraft.png
+DesignCraft	-	Büro (DTP)	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	
+EffectCraft	-	Multimedia (VFX)	AmigaOS 4 (PPC)	QRXOS4	läuft	erster Start dauert Minuten	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	
+GridCraft	-	Büro (Tabellen)	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	
+PdfCraft	-	Büro (PDF)	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	
+PhotoCraft	-	Grafik	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	docs/qrxos4-desktop-photocraft-es31.png
+SolidCraft	-	CAD (3D)	AmigaOS 4 (PPC)	QRXOS4	läuft	fragt beim ersten Start nach Shader-Übersetzung	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	
+SoundCraft	-	Musik (DAW)	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	
+VectorCraft	-	Grafik (Vektor)	AmigaOS 4 (PPC)	QRXOS4	läuft	erster Start dauert Minuten	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	
+WordCraft	-	Büro (Text)	AmigaOS 4 (PPC)	QRXOS4	läuft	erster Start dauert Minuten	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	
+AFA-Viewer	-	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	läuft	-	docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-afaviewer.png
+ArcEdit	-	Werkzeug (Archiv)	AmigaOS 4 (PPC)	QRXOS4	läuft	CLI startet (braucht Argumente)	docs/AMIGANEWS_2026-12-02.md	
+EdgeSnap (OS4)	-	Werkzeug (Commodity)	AmigaOS 4 (PPC)	QRXOS4	läuft	als Hintergrundprogramm	docs/AMIGANEWS_2026-12-02.md	docs/aminet/edgesnapprefs-3arch-qrxaros86.png
+FileBrowser (Demo)	-	Bibliothek (ListBrowser-Klasse)	AmigaOS 4 (PPC)	QRXOS4	läuft	Demo läuft	docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-filebrowser.png
+SFTPHandler	-	Dateisystem-Handler	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	QRXOS4 lädt keine Handler	docs/AMIGANEWS_2026-12-02.md	
+WebDAVHandler	-	Dateisystem-Handler	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	QRXOS4 lädt keine Handler	docs/AMIGANEWS_2026-12-02.md	
+a1222_audioctrl	-	Werkzeug (Mixer)	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	braucht A1222-Hardware	docs/AMIGANEWS_2026-12-02.md	
+LumiGram (MorphOS)	0.4	Kommunikation (Telegram)	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	Hauptfenster; Anmeldung nicht prüfbar	docs/AMINET_2026-11-28.md (comm/net)	
+Amigram (MorphOS)	0.7	Kommunikation (Telegram)	MorphOS (PPC)	QRXMorphOS	läuft	bis Login-Seite	docs/AMINET_2026-11-28.md (comm/tcp)	docs/aminet/amigram-mos-0.7-qrxdesktop.png
+Papio-Design (Folios, Pixelios, Graphos, Momento)	-	Grafik/DTP-Suite	MorphOS (PPC)	QRXMorphOS	läuft	Startleiste und Komponenten laden Demodateien	docs/AMINET_2026-11-28.md (gfx); docs/QRXMORPHOS.md	docs/screenshots/qrxmos-pixelios.png
+Papio-Music (Amplitude, Arrangio, Composito, Pulsio, Resonance)	-	Musik-Suite	MorphOS (PPC)	QRXMorphOS	läuft	erster Start dekodiert Samples ~2,5 min	docs/AMINET_2026-11-28.md (mus); docs/QRXMORPHOS.md	docs/screenshots/qrxmos-arrangio.png
+Papio-Office (Cardex, Diapos)	-	Büro-Suite	MorphOS (PPC)	QRXMorphOS	läuft	Cardex mit CSV, Diapos mit PPTX	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/QRXMORPHOS.md	docs/screenshots/qrxmos-cardex.png
+Papio-Files (EasyFiles)	-	Dateimanager	MorphOS (PPC)	QRXMorphOS	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-easyfiles.png
+Papio-3D (Forma)	-	3D-Modellierung	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	Requester/Forma mit Vase.obj; multimedia.class, clipboard.library V53 fehlen	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-papio3d.png
+AmiArcadia (MorphOS)	-	Emulator	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	Need arexx.class (ReAction fehlt)	docs/AMINET_2026-11-28.md (misc)	
+Easy2Install	-	Werkzeug (Paketmanager)	MorphOS (PPC)	QRXMorphOS	läuft	Paketliste aus dem Netz bleibt im Test leer	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-easy2install.png
+Abadia Extensum (MorphOS)	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	Titelbild und Musik, sdl2 als HLE	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-abadia.png
+A7Xpg	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	powersdl/tinygl als HLE, Ton	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-a7xpg-titanion-tumiki.png
+Gunroar	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	Titel und Demo	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-gunroar.png
+PARSEC47	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	Demo-Modus	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+PolyPanzer	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	Menü 62-69 FPS, Gefecht nur ~2 FPS	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-polypanzer.png
+Titanion	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-a7xpg-titanion-tumiki.png
+Torus Trooper	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-torustrooper.png
+TUMIKI Fighters	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-a7xpg-titanion-tumiki.png
+Lorraine	-	Emulator (Amiga)	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	braucht Kickstart-ROM	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+MorphOS-CDPlayer	-	Multimedia	MorphOS (PPC)	QRXMorphOS	läuft	Oberfläche; ohne CD-Laufwerk „no CD“	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-cdplayer.png
+neatvi	-	Texteditor	MorphOS (PPC)	QRXMorphOS	läuft	im Konsolenfenster, ixemul als HLE	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-neatvi.png
+EdgeSnap (MorphOS)	-	Werkzeug (Commodity)	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	Prefs ok; Einrasten fremder Fenster nicht möglich, 7 Stapeltests scheitern	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/aminet/edgesnapprefs-3arch-qrxaros86.png
+webp.datatype (MorphOS)	-	Datatype	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	
+Wayfarer	13.1	Browser	MorphOS (PPC)	QRXMorphOS	läuft nicht	Starter läuft; verschlüsselter Container braucht MorphOS objdata.library	docs/QRXMORPHOS.md (Wayfarer)	
+BlueFox	-	Browser (UXP/Gecko)	MorphOS (PPC)	QRXMorphOS	läuft	Oberfläche, Startseite, Eingaben, WebAudio; langsam	docs/QRXMORPHOS.md (BlueFox)	docs/screenshots/qrxmorphos-bluefox-by-name.png
+WhatsAmi (AROS x86_64)	-	Kommunikation (WhatsApp)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	Hauptfenster; Verbindung nicht prüfbar (DNS)	docs/AMINET_2026-11-28.md (comm/misc); docs/QRXAROS86.md	docs/aminet/whatsami-aros64-qrxaros86.png
+WhatsAmi (AROS AArch64)	-	Kommunikation (WhatsApp)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	bis DNS-Abfrage	docs/AMINET_2026-11-28.md (comm/misc)	docs/aminet/whatsami-aros64-qrxaros86.png
+Amigram (AROS AArch64)	-	Kommunikation (Telegram)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	in Arbeit: Fenster und Login-Bild, Verbindung nicht prüfbar	docs/AMINET_2026-11-28.md (comm/tcp)	
+Amigram (AROS i386)	-	Kommunikation (Telegram)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	in Arbeit: Login-Bild; connect/send/recv ok	docs/AMINET_2026-11-28.md (comm/tcp)	
+Amigram (AROS x86_64)	-	Kommunikation (Telegram)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	in Arbeit: Login-Bild; Telegram-Antwort nicht prüfbar	docs/AMINET_2026-11-28.md (comm/tcp)	
+InstallerLG (AROS i386)	-	Installer	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft	Probelauf bis Installation complete	docs/AMINET_2026-11-28.md (util)	docs/aminet/installerlg-aros-qrxdesktop.png
+EdgeSnap (AROS AArch64)	-	Werkzeug (Commodity)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft	alle Prüfungen, Einrasten fremder Fenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/aminet/edgesnapprefs-3arch-qrxaros86.png
+EdgeSnap (AROS i386)	-	Werkzeug (Commodity)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft	alle Prüfungen	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/aminet/edgesnapprefs-3arch-qrxaros86.png
+EdgeSnap (AROS x86_64)	-	Werkzeug (Commodity)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft	Prefs vollständig, Exchange, ARexx	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/aminet/edgesnapprefs-3arch-qrxaros86.png
+FABasic (aarch64-aros)	-	Entwicklung (BASIC)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	in AROS-Archives-Liste, ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)	
+Sandra's Game (i386-aros)	-	Spiel	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)	
+Homeworld (x86_64-aros)	-	Spiel	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)	
+VCMI (x86_64-aros)	-	Spiel	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)	
+Adjust_HSL (x86_64-aros)	-	Grafik	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)	
+anzip (x86_64-aros)	-	Werkzeug (Archiv)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)	
+arZip (x86_64-aros)	-	Werkzeug (Archiv)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)	
+QuickCalc (aarch64-aros)	-	Werkzeug (Rechner)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)	
+QuickCalc (x86_64-aros)	-	Werkzeug (Rechner)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)	
+InstallerLG (x86_64-aros)	-	Installer	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)	docs/aminet/installerlg-aros-qrxdesktop.png
+targa.datatype (aarch64-aros)	-	Datatype	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)	
+Amelinium (AROS)	-	Browser/E-Mail	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	ohne Status	docs/AMIGANEWS_2026-12-02.md (AROS-Archives)	
+aos-linphone (Testversion)	-	Kommunikation (VoIP)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	offen	docs/AMIGANEWS_2026-12-02.md	
+Amelinium (Aminet, Multi-Arch)	-	Browser/E-Mail	other	-	ungetestet-geplant	VAR-Archiv (hunk, ppc, i386, x86_64, aarch64); OS4-Fassung siehe eigene Zeile	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/qrxos4-desktop-amelinium-about.png
+Aveterna (Aminet, Multi-Arch)	-	Spiel (online)	other	-	ungetestet-geplant	VAR-Archiv; OS4-Fassung siehe eigene Zeile	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/qrxos4-desktop-aveterna.png
+Final Reality	1.01	Benchmark	Windows (32/64)	qrx-win32	läuft	vollständig inkl. InstallShield-3-Setup; 83,68 Reality Marks	docs/armithlon/retro-benchmarks-2026-11.md	docs/armithlon/screenshots/finalreality-qrxwin32-3d.png
+3DMark99 MAX	-	Benchmark	Windows (32/64)	qrx-win32	läuft	vollständig inkl. Setup; 1146 3DMarks (Echtzeit)	docs/armithlon/retro-benchmarks-2026-11.md	
+3DMark2000	-	Benchmark	Windows (32/64)	qrx-win32	läuft	alle 22 Tests; 639 3DMarks	docs/armithlon/retro-benchmarks-2026-11.md	docs/armithlon/screenshots/3dmark2000-qrxwin32-score.png
+3DMark2001 SE	-	Benchmark	Windows (32/64)	qrx-win32	läuft	IS6-Setup über COM; 535 3DMarks	docs/armithlon/retro-benchmarks-2026-11.md	docs/armithlon/screenshots/3dmark2001-qrxwin32-is6-license.png
+Unreal	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	Quelle gesperrt	docs/armithlon/retro-benchmarks-2026-11.md	
+Expendable	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	Quelle gesperrt	docs/armithlon/retro-benchmarks-2026-11.md	
+SiSoft Sandra 2001	-	Benchmark	Windows (32/64)	qrx-win32	ungetestet-geplant	Quelle gesperrt	docs/armithlon/retro-benchmarks-2026-11.md	
+Super PI	-	Benchmark	Windows (32/64)	qrx-win32	ungetestet-geplant	Quelle gesperrt	docs/armithlon/retro-benchmarks-2026-11.md	
+Incoming	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	nächster Schritt	docs/armithlon/retro-benchmarks-2026-11.md (Nächste Schritte)	
+Forsaken	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	nächster Schritt	docs/armithlon/retro-benchmarks-2026-11.md (Nächste Schritte)	
+Motocross Madness	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	Mac-Sammlung, noch nicht geprüft	docs/armithlon/retro-benchmarks-2026-11.md (Nächste Schritte)	
+GLQuake (MinGW-Build) + Quake Shareware	-	Spiel	Windows (32/64)	qrx-win32	läuft	timedemo 32,7 fps (Host); auch im EC64-Gast	docs/armithlon/retro-benchmarks-2026-11.md (3D-Spieledemos)	
+Quake II Demo	3.14	Spiel	Windows (32/64)	qrx-win32	läuft	ref_soft 1,9 fps, ref_gl 9,6 fps, 3dfxgl 3,1 fps	docs/armithlon/retro-benchmarks-2026-11.md (3D-Spieledemos)	
+Quake III Arena Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	timedemo 2,2 fps	docs/armithlon/retro-benchmarks-2026-11.md (3D-Spieledemos)	
+Tomb Raider II (2 Demos)	-	Spiel	Windows (32/64)	qrx-win32	läuft	spielt in 3D; Level dunkel (Gamma)	docs/armithlon/retro-benchmarks-2026-11.md; docs/armithlon/performance-2026-11-03.md	
+Turok Demo (Direct3D)	1.01	Spiel	Windows (32/64)	qrx-win32	läuft	Intro, Menü, Level	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	
+Turok 3Dfx Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	über Glide 2	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	
+Turok 2 Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	Glide 3, Level mit HUD	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	
+Need for Speed II SE (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	12-01: Rennen über Glide; 12-09 mit eigenem Installer: Race startet nicht	docs/armithlon/retro-benchmarks-2026-11.md	
+MDK Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	~30 fps mit QRX_HL_REALTIME	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	
+Daytona USA Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	Rennen	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	
+Virtua Fighter 2 Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	Kampf Runde 1	docs/armithlon/retro-benchmarks-2026-11.md; docs/armithlon/performance-2026-11-03.md	
+Virtua Squad Demo	-	Spiel	Windows (32/64)	qrx-win32	läuft	Stage 1	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	
+Monster Truck Madness 2 (Trial)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Demo-Modus mit Rennen, Menü	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	docs/armithlon/screenshots/mtm2-menu-qrxwin32.png
+Monster Truck Madness (Trial)	-	Spiel	Windows (32/64)	qrx-win32	läuft	Rennen (DISPDIB/Mode X)	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	docs/armithlon/screenshots/mtm2-menu-qrxwin32.png
+Hellbender (Trial)	-	Spiel	Windows (32/64)	qrx-win32	läuft	fliegt, Cockpit	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	
+Shadows of the Empire (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	rendert über Execute Buffers bis Level Hoth	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	docs/armithlon/screenshots/shadows-hoth-qrxwin32.png
+Rogue Squadron (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	bis erste Mission spielbar	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	docs/armithlon/screenshots/rogue-menu-qrxwin32.png
+Sega Rally (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	Rennen Forest	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	docs/armithlon/screenshots/segarally-race-qrxwin32.png
+Descent 3 Demo 2	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	OpenGL/Glide bis TelCom-Briefing, ohne Launcher	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	
+Fury3 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	bis in den Flug	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	
+Gex (Trial)	-	Spiel	Windows (32/64)	qrx-win32	läuft	erstes Level	docs/armithlon/retro-benchmarks-2026-11.md (Mac-Sammlung)	docs/armithlon/screenshots/gex-level-qrxwin32.png
+Microsoft Soccer (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Menühintergrund schwarz	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos 1995–2000)	
+Diablo (Demo/Spawn, 1996)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	spielbar, Dialoge grau; früher Stopp bei exp1:	docs/armithlon/retro-benchmarks-2026-11.md; docs/armithlon/performance-2026-11-03.md	
+NBA Jam Extreme (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	~28 fps	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)	docs/armithlon/screenshots/nbajam-extreme-qrxwin32.png
+Final Fantasy VII (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Absturz im Spielcode 0x43079c	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)	
+Blood II (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	korrekt, aber ~2 fps	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)	
+Age of Empires (Trial)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	~120 fps; Klicks auf untere Knopfleiste kommen nicht an	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)	docs/armithlon/screenshots/aoe-trial-qrxwin32.png
+Earthworm Jim SE (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	DOS-ARJ-SFX, über WORMLOAD spielbar	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)	docs/armithlon/screenshots/ewj-se-qrxwin32.png
+Road Rash (1996, deutsch)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	~28 fps; MIDI-Fehler ohne AWE32	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)	docs/armithlon/screenshots/roadrash-qrxwin32.png
+MS International Football 2000 (Trial)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Hauptmenü 60 fps, Menüauswahl reagiert nicht	docs/armithlon/retro-benchmarks-2026-11.md (Zehn Demos)	docs/armithlon/screenshots/msif2000-trial-qrxwin32.png
+Red Faction (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	im Level	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Project Eden (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	im Level	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Out of the Park Baseball 3 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	-	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Kohan (Demo)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	schwarzes Bild (Render-Thread)	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Star Wars: Battle for Naboo (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	16-Bit-IS3-Installer kopiert keine Dateien	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Tony Hawk's Pro Skater 3 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	spielbar, Schatten zu hell	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	docs/armithlon/screenshots/thps3-foundry-qrxwin32.png
+Hyperspace Delivery Boy (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	bis Hauptmenü geprüft	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Moonbase Commander (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	bis Titelbild geprüft	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Space Empires IV Gold (Demo)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Menü, hängt danach	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Dungeon Siege (Demo)	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	Archiv nicht erreichbar	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Smugglers 3 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	spielbar	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+ThinkTanks (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Signaturprüfung schlägt fehl (nicht umgangen)	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Candy Crisis (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Kopierschutz-Wrapper (nicht umgangen)	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Der Herr der Ringe: Die Rückkehr des Königs (Demo)	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	-	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Live for Speed (Demo)	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	-	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Ford Racing 3 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	spielbar; Shader fehlen	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	docs/armithlon/screenshots/fordracing3-race-qrxwin32.png
+Jets'n'Guns 2 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	spielbar	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	docs/armithlon/screenshots/jetsnguns2-level-qrxwin32.png
+Gish (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	OpenGL-Menü, Spielerauswahl	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Crimsonland (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Reflexive-Kopierschutz lehnt ab	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Street Hacker (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	braucht .NET	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Geneforge 3 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	spielbar (Tutorial)	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	docs/armithlon/screenshots/geneforge3-ingame-qrxwin32.png
+Lugaru (Demo)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Absturz beim Laden des Tutorials	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Weird Worlds (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	spielbar	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	docs/armithlon/screenshots/weirdworlds-ingame-qrxwin32.png
+Coffee Tycoon (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Packer bricht ab	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Cosmic Bugs (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Reflexive-Signatur passt nicht (nicht umgangen)	docs/armithlon/retro-benchmarks-2026-11.md (2001–2005)	
+Barrow Hill (Demo)	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	NSIS-Installation vollständig, Spiel nicht gestartet	docs/armithlon/retro-benchmarks-2026-11.md (2006)	
+Gunwing (Demo)	-	Spiel	Windows (32/64)	qrx-win32	ungetestet-geplant	Inno-Installation vollständig, Spiel nicht gestartet	docs/armithlon/retro-benchmarks-2026-11.md (2006)	
+Kudos (Demo)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	D3D7-Menü, Texte/Hintergrund fehlen	docs/armithlon/retro-benchmarks-2026-11.md (2006)	
+Mad Tracks (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Ausnahme nach D3D9-Start	docs/armithlon/retro-benchmarks-2026-11.md (2006)	
+ÜberPong (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Installer hängt bei Datei 24/25	docs/armithlon/retro-benchmarks-2026-11.md (2006)	
+MX vs ATV Unleashed (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	IS10.5/MSI bis erster Dialog (ReactOS msi.dll)	docs/armithlon/retro-benchmarks-2026-11.md (2006)	
+CrystalMark Retro (CPU-Teil)	2.1	Benchmark	Windows (32/64)	qrx-win32	läuft	Tests 1-6, Pi-Engine unter qemu	docs/armithlon/raspberry-pi-image.md (Benchmark-Programme)	
+Doom95	-	Spiel	Windows (32/64)	qrx-win32	läuft	timedemo ~47 fps, spielbar mit Tastatur, Ton	docs/armithlon/performance-2026-11-03.md (Doom95)	
+Grand Theft Auto (GTA 1)	-	Spiel	Windows (32/64)	qrx-win32	läuft	spielbar ~70 fps, Netzwerkspiel über eigenes DirectPlay (nicht kompatibel zu echtem)	docs/armithlon/performance-2026-11-03.md (GTA 1)	
+Sonic CD	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Level-Demo 30 fps; Spielen/Ton nicht geprüft	docs/armithlon/performance-2026-11-03.md (Sonic CD)	
+Jazz Jackrabbit 2 (Shareware)	-	Spiel	Windows (32/64)	qrx-win32	läuft	über eigenen Installer bis erstes Level, 60 fps; Netzwerkspiel nicht	docs/armithlon/performance-2026-11-03.md (Jazz Jackrabbit 2)	
+Max Payne (Demo)	1.05	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Ladebildschirm, stoppt nach 12 Frames	docs/armithlon/performance-2026-11-03.md (Max Payne)	
+SimCity 3000 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Nullzeiger in DLL, Fault bei 78711d9b	docs/armithlon/performance-2026-11-03.md	
+The Gungan Frontier (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Menü bis 61 fps; nicht weiter gespielt	docs/armithlon/performance-2026-11-03.md	
+Pit Droids (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Menü; nicht weiter gespielt	docs/armithlon/performance-2026-11-03.md	
+Sonic & Knuckles (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Intro ~38 fps; nicht gespielt	docs/armithlon/performance-2026-11-03.md	
+Freddi Fish (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft	Intro und Ton (via .W32-Starter); auch 64-Bit-Host-Build	docs/armithlon/performance-2026-11-03.md; docs/armithlon/qrx64-umstieg.md	
+islepro (Inno Setup 2.0.18)	-	Installer	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Wizard bis Lizenzseite, Text leer, nicht fertig installiert	docs/armithlon/performance-2026-11-03.md	
+MS Puzzle Collection	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Fflush.exe ok; Ratpoker.exe ohne Fenster in Umfrage	docs/armithlon/qrx64-umstieg.md; benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt	
+Norse by Norse West (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	31 fps, ohne Eingabe geprüft (Umfrage 11/2026)	docs/armithlon/performance-2026-11-03.md; benchmarks/armithlon-m1-2026-11-03/demo-survey.txt	
+Baseball 2001 (BB2001)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Page Fault (Umfrage 03.11.)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt	
+Diablo II (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Installer zeigt nichts (Umfrage 03.11.)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt; docs/armithlon/performance-2026-11-03.md	
+Halo (Trial, Windows)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Page Fault (Umfrage 03.11.)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt	
+Max Payne 2 (Demo-Setup)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Setup zeigt nichts (Umfrage 03.11.)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt	
+Worms 2 (Demo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	16-Bit-Setup, no PE header (Umfrage 03.11.)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt	
+Abe's Oddysee (Demo, abeodd)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Fenster bleibt schwarz (Umfrage 04.11.)	docs/armithlon/performance-2026-11-03.md; benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt	
+Age of Empires II (Demo, japanisch)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	öffnet Fenster 511x378 (Stand 11.11.)	docs/armithlon/performance-2026-11-03.md	
+beavislg (BBLOOGIE.EXE)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	kein Fenster / fehlende API #6 (Umfrage)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt	
+bossw13 (bos.exe)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	fehlende Funktion OpenMutexA, nicht erneut getestet	docs/armithlon/performance-2026-11-03.md	
+bunghole (DXMEDIA.EXE)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	kein Fenster in 44 s (Umfrage)	docs/armithlon/performance-2026-11-03.md	
+ch2setup (charlie2.exe)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Bild bis Stopp/Warten (Umfrage)	docs/armithlon/performance-2026-11-03.md; benchmarks/armithlon-m1-2026-11-03/demo-survey.txt	
+Claw (Demo, clawdins)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	startet 16-Bit-InstallShield-Setup (nicht unterstützt)	docs/armithlon/performance-2026-11-03.md	
+Curse (Demo, cursedemo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Page Fault (Umfrage)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt	
+dnmp_demo_101	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	kein Fenster in 44 s (Umfrage)	docs/armithlon/performance-2026-11-03.md	
+Fighter Tactics (Demo, ft2dem95/ft2dem31)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Fenster schwarz; 16-Bit-Setup no PE header	docs/armithlon/performance-2026-11-03.md	
+gmdemins	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Entpacken/16-Bit-Setup scheitert	docs/armithlon/performance-2026-11-03.md	
+Jam X (Demo, jamxdemo)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	Setup no PE header	docs/armithlon/performance-2026-11-03.md	
+mj97	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	kein Fenster (Hook Typ 5)	benchmarks/armithlon-m1-2026-11-03/windows-games-survey.txt	
+MS Casino (Trial)	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	kein Fenster in 44 s	docs/armithlon/performance-2026-11-03.md	
+Nebula Fighter (nfighter)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	erstes Bild/schwarz, wartet	docs/armithlon/performance-2026-11-03.md; benchmarks/armithlon-m1-2026-11-03/demo-survey.txt	
+nevdemo_full (NEVDEMO.EXE)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	25-28 fps, ohne Eingabe	docs/armithlon/performance-2026-11-03.md	
+Pinball (Demo, pbdemo)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Titelbild, ohne Eingabe	docs/armithlon/performance-2026-11-03.md	
+Raptor (Shareware)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	erstes Bild, wartet auf Eingabe (nicht weiter geprüft)	docs/armithlon/performance-2026-11-03.md	
+SCDemo	-	Spiel	Windows (32/64)	qrx-win32	läuft nicht	stoppt bei erster Meldung	docs/armithlon/performance-2026-11-03.md	
+Sonic 3D (Demo, s3d_demo)	-	Spiel	Windows (32/64)	qrx-win32	startet, nicht nutzbar	Bild bis Stopp (Umfrage)	docs/armithlon/performance-2026-11-03.md	
+calc.exe (ReactOS 0.4.15)	0.4.15	Werkzeug	Windows (32/64)	qrx-win32	läuft	7/7 Prüfungen, live mit Maus/Tastatur	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt; x86-runtime-22.5.12/X86-RUNTIME-22.5.12.txt	
+winmine.exe (ReactOS 0.4.15)	0.4.15	Spiel	Windows (32/64)	qrx-win32	läuft	Brett, Menüs, Klicks	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt	
+sol.exe (ReactOS 0.4.15)	0.4.15	Spiel	Windows (32/64)	qrx-win32	läuft	Austeilen, Ziehen, live	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt	
+spider.exe (ReactOS 0.4.15)	0.4.15	Spiel	Windows (32/64)	qrx-win32	läuft	Dialog und Austeilen	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt	
+PrBoom-plus (+ Freedoom)	-	Spiel	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	richtige Frames; auf FS-UAE-68k Diashow (6-7 s/Frame)	qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt; docs/QRX86_COMPATIBILITY_MATRIX.md	
+Spotify (Windows x64)	-	Multimedia	Windows (32/64)	qrx-win64	läuft mit Einschränkungen	bis Login-Seite; Abspielen nicht geprüft, im Gast ~70x langsamer	docs/QRX_WIN64.md	docs/qrx-win64-spotify-login.png
+GX1 (galac15)	-	Spiel	DOS	qrx-win32	läuft nicht	DOS-Programm, wird nicht ausgeführt	docs/armithlon/performance-2026-11-03.md	
+BusyBox (i386, static)	1.36.1	Werkzeug	Linux (x86/x86_64)	qrx-i386	läuft	27 Befehlszeilen identisch zu nativ, auch im AROS-68k-Gast	x86-runtime-22.5.12/X86-RUNTIME-22.5.12.txt; qrx-os-one/…-jit-selftest/TESTREPORT-22.5.12.txt	
+GNU-Werkzeuge Ubuntu 24.04 (ls, sort, grep, sed, find, awk, gzip, xz, tar, md5sum, sha256sum)	-	Werkzeug	Linux (x86/x86_64)	qrx-x64	läuft	Ausgabe = nativ	docs/QRX86_64_LINUX.md (Prüfung)	
+bash	-	Werkzeug (Shell)	Linux (x86/x86_64)	qrx-x64	läuft	Pipelines, Jobs, Subshells = nativ	docs/QRX86_64_LINUX.md	
+perl	-	Entwicklung	Linux (x86/x86_64)	qrx-x64	läuft	= nativ	docs/QRX86_64_LINUX.md	
+python3	-	Entwicklung	Linux (x86/x86_64)	qrx-x64	läuft	inkl. TLS, subprocess, multiprocessing; auch als AArch64	docs/QRX86_64_LINUX.md	
+git	-	Entwicklung	Linux (x86/x86_64)	qrx-x64	läuft	init/add/commit/log/status = nativ	docs/QRX86_64_LINUX.md	qrx-os-one/qrx-amiga68k-live-v0.20.3.7.4.6.6.22.5.11-amiga-launcher-jit-selftest/test-evidence-22.5.12/x86-68060/clock-digital.png
+make	-	Entwicklung	Linux (x86/x86_64)	qrx-x64	läuft	= nativ	docs/QRX86_64_LINUX.md	
+xdpyinfo	-	Werkzeug (X11)	Linux (x86/x86_64)	qrx-x64	läuft	Xvfb	docs/QRX86_64_LINUX.md (Grafik)	
+glxinfo	-	Werkzeug (OpenGL)	Linux (x86/x86_64)	qrx-x64	läuft	OpenGL 4.5 llvmpipe	docs/QRX86_64_LINUX.md (Grafik)	
+glxgears	-	Demo (OpenGL)	Linux (x86/x86_64)	qrx-x64	läuft	~13 fps	docs/QRX86_64_LINUX.md (Grafik)	docs/qrx-x64-glxgears.png
+vulkaninfo	-	Werkzeug (Vulkan)	Linux (x86/x86_64)	qrx-x64	läuft	Vulkan 1.4.318 lavapipe	docs/QRX86_64_LINUX.md (Grafik)	
+chrome-headless-shell	-	Browser	Linux (x86/x86_64)	qrx-x64	läuft	PNG byte-identisch zu nativ (12 s statt 0,5 s)	docs/QRX86_64_LINUX.md (Chromium)	docs/qrx-x64-chromium-headless.png
+Chromium (chrome, X11)	-	Browser	Linux (x86/x86_64)	qrx-x64	läuft	Fenster mit Seite+JS, auch Multiprozess (~60 s)	docs/QRX86_64_LINUX.md (Chromium)	docs/qrx-x64-chromium-headless.png
+Spotify für Linux	1.3.8.620	Multimedia	Linux (x86/x86_64)	qrx-x64	läuft mit Einschränkungen	bis Login-Seite mit eigenem X-Server/D-Bus; Abspielen nicht geprüft	docs/QRX86_64_LINUX.md (Spotify)	docs/qrx-x64-spotify-linux-login.png
+ThunderCat for AROS (Firefox)	153.8.0	Browser	Linux (x86/x86_64)	nativ (Port)	läuft	App Store, m68k64; kein DRM/WebRTC; Quellport plattformübergreifend	docs/armithlon/qrx-appstore.md; tools/armithlon/spidermonkey/README.md	docs/armithlon/screenshots/thundercat-qrx64.png
+ThunderRaven for AROS (Thunderbird)	153.8.0	Kommunikation (E-Mail)	Linux (x86/x86_64)	nativ (Port)	läuft mit Einschränkungen	Mail-Fenster; OpenPGP/OTR fehlen, kein Ton	tools/armithlon/thunderraven/README.md; docs/armithlon/qrx-appstore.md	
+Blender	2.79b	3D/Grafik	Linux (x86/x86_64)	nativ (Port)	läuft	68k-AROS (32 Bit), UI über GL-Tür; nur mit eingespielten Eingaben bedient	docs/BLENDER_AROS68K.md; tools/blender/README.md; docs/armithlon/qrx-appstore.md	
+GIMP	3.2.8	Grafik	Linux (x86/x86_64)	nativ (Port)	läuft	m68k64; einige Plug-ins (RAW, mail) melden sich nicht an	docs/armithlon/gimp-qrx64.md; docs/armithlon/qrx-appstore.md	
+KittyPlay (VLC)	1.0 (VLC 3.0.24)	Multimedia	Linux (x86/x86_64)	nativ (Port)	läuft	MP3/H.264/AVI/WebM bis Ende; Eingaben nicht geprüft	tools/vlc/README.md; tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv	
+PawHub (GitHub Desktop)	1.0 (3.7.1)	Entwicklung (Git)	Linux (x86/x86_64)	nativ (Port)	läuft mit Einschränkungen	API PASS im Gast; HTTPS-Remotes, Hooks, LFS offen	tools/pawhub/README.md; docs/armithlon/qrx-appstore.md	docs/armithlon/screenshots/pawhub-changes-diff.png
+ARES AV (ClamAV)	1.0 (ClamAV 1.5.4)	Werkzeug (Antivirus)	Linux (x86/x86_64)	nativ (Port)	läuft	volle Signaturen im Gast nicht gemessen	tools/aresav/README.md; tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv	docs/armithlon/screenshots/aresav-overview.png
+PawCast (OBS Studio)	1.0 (OBS 32.2.2)	Multimedia (Streaming)	Linux (x86/x86_64)	nativ (Port)	läuft	Vorschau 20 fps, Aufnahme; Start 8-10 min	tools/obs/README.md; tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv	
+PawSlic3 (PrusaSlicer)	2.9.7	3D-Druck	Linux (x86/x86_64)	nativ (Port)	läuft	Slicen per CLI, Oberfläche; Bedienung per Maus nicht getestet	tools/pawslic3/README.md; docs/armithlon/qrx-appstore.md	docs/armithlon/screenshots/pawslic3-desktop-stl.png
+PawOffice (LibreOffice)	26.8.3.1	Büro	Linux (x86/x86_64)	nativ (Port)	läuft	Writer im Fenster, Konvertierung headless	tools/pawoffice/README.md; docs/armithlon/qrx-appstore.md	docs/screenshots/pawoffice-writer-qrxdesktop.png
+PawCAD (FreeCAD)	1.1.3	CAD	Linux (x86/x86_64)	nativ (Port)	läuft	m68k64, 3D über GL-Tür	tools/freecad/README.md; tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv	docs/armithlon/screenshots/pawcad-gui-start-2026-11-29.png
+Code - OSS	1.148.0	Entwicklung (Editor)	Linux (x86/x86_64)	nativ (Port)	läuft mit Einschränkungen	Server-API PASS im Gast; Oberfläche in ThunderCat nicht gemessen, Webviews fehlen	tools/code-oss/README.md	
+Aura (llama.cpp)	b12843	KI-Assistent	Linux (x86/x86_64)	nativ (Port)	läuft	lokal mit Qwen2.5 0.5B; seltener Absturz beim Laden (vermutlich behoben)	tools/llama/README.md; docs/armithlon/raspberry-pi-image.md	tools/llama/aura/art/aura-logo.png
+tor	0.4.9.9	Netzwerk	Linux (x86/x86_64)	nativ (Port)	läuft	68k-AROS, echtes Tor-Netz getestet	docs/tor-browser-machbarkeit-2026-11.md	docs/screenshots/qrxmos-torustrooper.png
+Tor Browser	16.0	Browser	Linux (x86/x86_64)	nativ (Port)	läuft nicht	nicht portiert (Machbarkeitsstudie rät ab)	docs/tor-browser-machbarkeit-2026-11.md	
+Escape Velocity	1.0.5	Spiel	Mac OS Classic	Executor	läuft	68k-Code; PPC-Teil bricht ab	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	docs/screenshots/macos-executor-escape-velocity-qrxdesktop.png
+StarCraft (Demo)	-	Spiel	Mac OS Classic	Executor	startet, nicht nutzbar	grauer Bildschirm (PPC)	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+Diablo (Spawn)	-	Spiel	Mac OS Classic	Executor	startet, nicht nutzbar	mit --ppc Absturz	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+Warcraft II (Demo)	1.2	Spiel	Mac OS Classic	Executor	startet, nicht nutzbar	braucht Thread Manager	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+Marathon	-	Spiel	Mac OS Classic	Executor	läuft nicht	Absturz beim Start	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+Marathon 2 (Demo)	-	Spiel	Mac OS Classic	Executor	läuft nicht	Abbruch beim Start	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+Glider PRO	1.1.2	Spiel	Mac OS Classic	Executor	startet, nicht nutzbar	Hilfsprogramme laufen, Spiel bricht ab	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+SimCity 2000 (Demo)	-	Spiel	Mac OS Classic	Executor	läuft nicht	Absturz; Arsenic-Archiv nicht entpackbar	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+Xmas Lemmings (Demo)	-	Spiel	Mac OS Classic	Executor	läuft nicht	Absturz beim Start	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+Myth (Demo)	-	Spiel	Mac OS Classic	Executor	läuft nicht	Installer verlangt PowerPC	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+Netscape Navigator	3.03	Browser	Mac OS Classic	Executor	läuft mit Einschränkungen	nur Installer-Startbild	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+Internet Explorer	4.01	Browser	Mac OS Classic	Executor	läuft mit Einschränkungen	Installer-Lizenzdialog mit --system=7.5.5	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+Acrobat Reader	3.02	Anwendung	Mac OS Classic	Executor	läuft mit Einschränkungen	nur in Linux-Referenz, im Gast startet es nicht	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+QuickTime	2.5	Multimedia	Mac OS Classic	Executor	läuft mit Einschränkungen	Installer-Willkommen mit --system=7.5.5	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	docs/screenshots/macos-executor-nanosaur-ingame-qrxdesktop.png
+StuffIt Expander	4.0.2	Werkzeug	Mac OS Classic	Executor	läuft	Archiv als Argument wird nicht übergeben	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+Civilization II (Demo)	-	Spiel	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 8)	
+Internet Explorer	5.1.7	Browser	Mac OS Classic	Executor	läuft nicht	68k: PowerMac only; --ppc Absturz	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	
+iCab	3.0.5	Browser	Mac OS Classic	Executor	läuft	PPC über PowerCore; Drag Manager fehlt	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	
+Unreal Tournament (Demo)	3.48	Spiel	Mac OS Classic	Executor	startet, nicht nutzbar	verlangt 105 MB	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	
+Acrobat Reader	4/5	Anwendung	Mac OS Classic	Executor	startet, nicht nutzbar	Installer verlangt System 7.1.2 (mit 7.5.5 weiter)	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	
+QuickTime	4	Multimedia	Mac OS Classic	Executor	läuft mit Einschränkungen	nur Linux-Referenz, im Gast nicht	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	docs/screenshots/macos-executor-nanosaur-ingame-qrxdesktop.png
+QuickTime	5	Multimedia	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	docs/screenshots/macos-executor-nanosaur-ingame-qrxdesktop.png
+RealPlayer	8	Multimedia	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	
+Opera (Mac OS)	6	Browser	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	
+Netscape	7	Browser	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	
+Quake III Arena (Demo)	-	Spiel	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	
+Bugdom	-	Spiel	Mac OS Classic	Executor	ungetestet-geplant	geladen, QD3D-Brücke vorhanden	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	
+Nanosaur	-	Spiel	Mac OS Classic	Executor	läuft	spielbar über QD3D-Tür; PPC-Tür für Intro	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	docs/screenshots/macos-executor-nanosaur-ingame-qrxdesktop.png
+Otto Matic (Demo)	-	Spiel	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	
+Escape Velocity Nova	-	Spiel	Mac OS Classic	Executor	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	
+Diablo II (Demo, Mac)	-	Spiel	Mac OS Classic	Executor	ungetestet-geplant	noch nicht gefunden	docs/MACOS_APPS_CHECKLIST.md (Mac OS 9)	
+Acrobat Reader (PPC)	4.0	Anwendung	Mac OS Classic	QRXAppRun	startet, nicht nutzbar	nach 2 NewRoutineDescriptor app-interner PPC-Fehler	docs/QRXPPC_ROADMAP.md (P2.3)	
+StuffIt Expander (UnStuffEnginePPC)	5.5	Werkzeug	Mac OS Classic	QRXAppRun	startet, nicht nutzbar	PPC-Engine-Fragment läuft (Exit 0); App selbst 68k, abgelehnt	docs/QRXPPC_ROADMAP.md (P2.3); docs/QRXPPC_EXPANDER_IMPORTS.md	
+Halo (Demo)	-	Spiel	Mac OS X (PPC)	qrx-darwin	läuft	spielbar ~7 fps llvmpipe; nicht im Repo	docs/MACOS_APPS_CHECKLIST.md (Mac OS X); docs/QRXDARWIN.md	
+VLC	0.8/0.9	Multimedia	Mac OS X (PPC)	qrx-darwin	ungetestet-geplant	-	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)	
+Opera	10.00 Beta 1 / 9.62	Browser	Mac OS X (PPC)	qrx-darwin	läuft mit Einschränkungen	in Arbeit: Browserfenster, Seiten, Eingaben, Menüs; Fensterhöhe beim ersten Start offen; 10.63 (Cocoa) braucht M6	docs/MACOS_APPS_CHECKLIST.md (Mac OS X); docs/QRXDARWIN.md	
+Adobe Reader	7	Anwendung	Mac OS X (PPC)	qrx-darwin	läuft nicht	Mach-O, geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)	
+QuickTime Player	7.6.9	Multimedia	Mac OS X (PPC)	qrx-darwin	läuft nicht	Cocoa: braucht ObjC-Laufzeit, AppKit, QTKit	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)	
+Internet Explorer (OS X)	5.2	Browser	Mac OS X (PPC)	qrx-darwin	läuft nicht	geladen; Mach-O/Carbon	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)	
+Firefox	2	Browser	Mac OS X (PPC)	qrx-darwin	läuft nicht	App ❌; Hilfsprogramm xpicleanup läuft vollständig	docs/MACOS_APPS_CHECKLIST.md (Mac OS X); docs/QRXDARWIN.md	docs/armithlon/screenshots/firefox-appstore-qrxos64.png
+iCab (OS X)	3	Browser	Mac OS X (PPC)	qrx-darwin	ungetestet-geplant	geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)	
+Nanosaur 2 (Demo)	-	Spiel	Mac OS X (PPC)	qrx-darwin	läuft	spielbar, ~25 fps llvmpipe	docs/MACOS_APPS_CHECKLIST.md (Mac OS X); docs/QRXDARWIN.md	benchmarks/qrxdarwin-2026-12-08/nanosaur2-level1-flight.png
+Unreal Tournament 2004 (Demo)	-	Spiel	Mac OS X (PPC)	qrx-darwin	ungetestet-geplant	-	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)	
+Safari	5.0.6	Browser	Mac OS X (PPC)	qrx-darwin	ungetestet-geplant	1818 Systemfunktionen fehlen, braucht M6	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)	
+iTunes	10.6.3	Multimedia	Mac OS X (PPC)	qrx-darwin	ungetestet-geplant	1464 Systemfunktionen fehlen, braucht M6	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)	
