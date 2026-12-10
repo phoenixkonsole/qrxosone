@@ -91,7 +91,8 @@ ZZHalfLife	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	blockiert: braucht Half
 ATcadMax	-	CAD	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Bildschirm bleibt grau	docs/AMINET_2026-11-28.md (Liste bis 21.11.)			
 AmiPCEngine	-	Emulator	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Screen Options leer	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxos3-amipcengine.png		
 LayView	-	Werkzeug (Layout-Viewer)	AmigaOS 3.x (68k)	QRXOS3	läuft	Menüauswahl nicht geprüft	docs/AMINET_2026-11-28.md (Liste bis 21.11.)			
-ProTracker	4.1	Musik (Tracker)	AmigaOS 3.x (68k)	QRXOS3	läuft	eigener Bildschirm	docs/AMINET_2026-11-28.md (Liste bis 21.11.)			
+ProTracker	4.1	Musik (Tracker)	AmigaOS 3.x (68k)	QRXOS3	läuft	eigener Bildschirm	docs/AMINET_2026-11-28.md (Liste bis 21.11.)
+ProTracker (Windows)	4.1.2	Musik (Tracker)	Windows (32/64)	qrx-win64	läuft mit Einschränkungen	UI rendert vollständig auf qrx-win64 (Pattern-Editor, Analyzer, Datum/Zeit), sauberer Exit; Audio/waveOut headless nicht geprüft; mingw-x64-Eigenbau aus Quelle (offizielles MSVC-Release GitHub-gated), statisch gelinkt; fehlende CRT-Zeitfunktionen (_time64/_localtime64/_gmtime64/_mktime64) in qrx-win64 ergänzt	amiga-news 12-00011; hamdiozkan/protracker4	docs/compat/screenshots/protracker4-win-qrx-win64.png	session_01CUCDaz29v65p9oX3bNFxS2	2026-12-10
 MDGME060	-	Musik (Player)	AmigaOS 3.x (68k)	QRXOS3	läuft	GUI	docs/AMINET_2026-11-28.md (Liste bis 21.11.)			
 CrylicEdit	1.4	Texteditor	AmigaOS 3.x (68k)	QRXOS3	läuft	Editorfenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/AMIGANEWS_2026-12-02.md; docs/QRXOS3.md	docs/screenshots/qrxos3-skinprefs-crylicedit.png		
 PiStormBoot	-	Werkzeug (Boot-Menü)	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	braucht PiStorm/Emu68-Hardware	docs/AMINET_2026-11-28.md (Liste bis 21.11.)			
