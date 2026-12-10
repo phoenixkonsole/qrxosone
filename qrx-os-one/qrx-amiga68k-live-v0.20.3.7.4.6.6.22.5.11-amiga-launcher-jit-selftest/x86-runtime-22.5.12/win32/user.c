@@ -3014,6 +3014,35 @@ FN(u_GetSystemMetrics) {
     }
 }
 FN(u_GetDesktopWindow) { UNUSED; return 0x0000FFF0u; }
+/* A single interactive window station (WinSta0) and desktop (Default): Chromium treats a
+   NULL process window station as fatal (IMMEDIATE_CRASH), so hand back valid pseudo-handles. */
+FN(u_GetProcessWindowStation) { UNUSED; return 0x0000FFE0u; }
+FN(u_GetThreadDesktop) { UNUSED; return 0x0000FFE1u; }
+/* GetUserObjectInformationW(hObj, nIndex, pvInfo, nLength, lpnLengthNeeded): Chromium probes the
+   window station for its name (must be "WinSta0") and WSF_VISIBLE to confirm an interactive session. */
+FN(u_GetUserObjectInformationW) {
+    int is_desk = (a[0] == 0x0000FFE1u);
+    switch (a[1]) {
+    case 1:                                              /* UOI_FLAGS: USEROBJECTFLAGS{fInherit,fReserved,dwFlags} */
+        if (a[2]) { WR32(a[2], 0); WR32(a[2] + 4, 0); WR32(a[2] + 8, 1 /*WSF_VISIBLE*/); }
+        if (a[4]) WR32(a[4], 12);
+        return 1;
+    case 2: case 3: {                                    /* UOI_NAME / UOI_TYPE */
+        const char *s = a[1] == 3 ? (is_desk ? "Desktop" : "WindowStation") : (is_desk ? "Default" : "WinSta0");
+        wchar16 wb[16]; a2w(wb, s, 16);
+        uint32_t need = (uint32_t)(strlen(s) + 1) * 2u;
+        if (a[4]) WR32(a[4], need);
+        if (!a[2] || a[3] < need) { w->last_error = 122 /*ERROR_INSUFFICIENT_BUFFER*/; return 0; }
+        qw_wr_wstr(w, a[2], wb, (int)(a[3] / 2));
+        return 1; }
+    default:
+        if (a[4]) WR32(a[4], 0);
+        return 1;
+    }
+}
+FN(u_SetProcessWindowStation) { UNUSED; return 1; }
+FN(u_CloseWindowStation) { UNUSED; return 1; }
+FN(u_CloseDesktop) { UNUSED; return 1; }
 /* GetWindowPlacement(hwnd, WINDOWPLACEMENT { length, flags, showCmd, ptMin, ptMax, rcNormal }) */
 FN(u_GetWindowPlacement) {
     qwnd *x = W(w, a[0]);
@@ -4075,6 +4104,9 @@ const qhle qw_user32[] = {
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),
     U("AdjustWindowRectEx", u_AdjustWindowRectEx, 4), U("ClientToScreen", u_ClientToScreen, 2), U("ScreenToClient", u_ScreenToClient, 2),
     U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("GetWindowPlacement", u_GetWindowPlacement, 2), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
+    U("GetProcessWindowStation", u_GetProcessWindowStation, 0), U("GetThreadDesktop", u_GetThreadDesktop, 1),
+    U("GetUserObjectInformationW", u_GetUserObjectInformationW, 5), U("GetUserObjectInformationA", u_GetUserObjectInformationW, 5),
+    U("SetProcessWindowStation", u_SetProcessWindowStation, 1), U("CloseWindowStation", u_CloseWindowStation, 1), U("CloseDesktop", u_CloseDesktop, 1),
     U("GetParent", u_GetParent, 1), U("GetAncestor", u_GetAncestor, 2), U("GetWindow", u_GetWindow, 2), U("GetTopWindow", u_GetTopWindow, 1), U("IsWindow", u_IsWindow, 1), U("IsWindowVisible", u_IsWindowVisible, 1),
     U("IsWindowEnabled", u_IsWindowEnabled, 1), U("IsChild", u_IsChild, 2), U("IsIconic", u_IsIconic, 1), U("IsZoomed", u_IsIconic, 1),
     U("EnableWindow", u_EnableWindow, 2), U("GetDlgItem", u_GetDlgItem, 2), U("GetDlgCtrlID", u_GetDlgCtrlID, 1),
