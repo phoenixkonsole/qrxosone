@@ -1075,3 +1075,12 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
   notification. LumiSnap's "Screen" button now takes a screenshot.
 - Diagnostics (QRX_MOS_MUILOG): the guest's event handlers, HandleEvent results, NewInput return
   IDs; QRX_MOS_MUITREE also prints each object's input mode.
+
+## Zune Scrollgroup: FreeHoriz/FreeVert (2026-12-10)
+
+- Zune ignored MUIA_Scrollgroup_FreeHoriz/FreeVert. oybED's tab bar, a Scrollgroup that only
+  scrolls sideways around a Virtgroup at most 12 pixels high, took half the window. In a direction
+  that is not free, the Scrollgroup now takes the contents' default size, at most their maximum
+  (plus the other direction's scroller), and never shows a scroller there. Both stay TRUE by
+  default. Patch: tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-scrollgroup-free.patch, applied by
+  build-linux.sh.
