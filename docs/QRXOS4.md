@@ -264,9 +264,15 @@ proxy), the page and its favicon request arrive, the tab shows the page's title 
 links and buttons). Amelinium renders the page into a struct BitMap of its own (depth 32, Planes[0]
 its ARGB pixels) and draws its bold and spaced-out headings there with Text(); QRXOS4 now takes
 such a bitmap as one of its soft bitmaps (Text, TextLength, RectFill, pens, fonts draw into it),
-before that the headings were blocks. Clicking "JavaScript demo" loads the page, but while it is
-laid out AROS' intuition.library faults in input.device's task while drawing the window border
-(WinDecorClass WDM_DRAW_WINBORDER, bus fault; under investigation). Window titles given to
+before that the headings were blocks. Clicking "JavaScript demo" loads the local page (`file://PROGDIR:jsdemo.html`); in one of three
+runs it is laid out and drawn completely (`docs/qrxos4-desktop-amelinium-jsdemo.png`, this
+Amelinium_OS4 build has JavaScript off), in two the system stops while it is laid out with a bus
+fault at varying places (intuition's WDM_DRAW_WINBORDER in input.device's task, layers, a disk
+library in QRXOS4's task). The pointers there hold foreign data (`0x3030303030303043`, i.e. the
+text "0000000C", or a pixel colour 0x006688BB): host memory is overwritten. Amelinium's PowerPC
+code cannot do that itself (the interpreter checks every access against the guest memory), so it
+is a host function given bad arguments (open; the last calls before it are ItemAddress,
+ClearMenuStrip and ResetMenuStrip, BltTemplate, SetWindowTitles). Window titles given to
 SetWindowTitles are now copied, as Intuition draws from them later. What AmiSSL needed:
 
 - the AmigaOS base-relative relocations R_PPC_AMIGAOS_BREL* (210-213): relative to the data
