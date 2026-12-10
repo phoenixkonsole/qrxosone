@@ -2413,6 +2413,7 @@ FN(u_RegisterClassExW) {
     if (!c) c = add_class(w, n);
     if (!c) return 0;
     c->style = RD32(a[0] + 4); c->wndproc = RD32(a[0] + 8); c->cbcls = RD32(a[0] + 12); c->cbwnd = RD32(a[0] + 16);
+    memset(c->extra, 0, sizeof(c->extra));
     c->ansi = qw_reg_ansi;
     /* a superclass of ComboBox (Delphi's TComboBox, Inno Setup's setup types) is still a
        combo box: its CB_ messages work on the list */
@@ -2755,7 +2756,7 @@ FN(u_BeginPaint) {
     for (i = 0; i < 64; i += 4) WR32(a[1] + (uint32_t)i, 0);
     WR32(a[1], hdc);
     draw_border(w, x);
-    if (x->erase) { uint32_t r = win_send(w, x->h, WM_ERASEBKGND, hdc, 0); WR32(a[1] + 4, r ? 0 : 1); }
+    if (x->erase) { uint32_t r; x->erase = 0; r = win_send(w, x->h, WM_ERASEBKGND, hdc, 0); WR32(a[1] + 4, r ? 0 : 1); }   /* cleared first, as Windows does: a handler that calls BeginPaint itself must not get the message again */
     x = W(w, a[0]);
     if (x) {
         WR32(a[1] + 8, 0); WR32(a[1] + 12, 0); WR32(a[1] + 16, (uint32_t)x->cw); WR32(a[1] + 20, (uint32_t)x->ch);
@@ -3014,6 +3015,35 @@ FN(u_GetSystemMetrics) {
     }
 }
 FN(u_GetDesktopWindow) { UNUSED; return 0x0000FFF0u; }
+/* A single interactive window station (WinSta0) and desktop (Default): Chromium treats a
+   NULL process window station as fatal (IMMEDIATE_CRASH), so hand back valid pseudo-handles. */
+FN(u_GetProcessWindowStation) { UNUSED; return 0x0000FFE0u; }
+FN(u_GetThreadDesktop) { UNUSED; return 0x0000FFE1u; }
+/* GetUserObjectInformationW(hObj, nIndex, pvInfo, nLength, lpnLengthNeeded): Chromium probes the
+   window station for its name (must be "WinSta0") and WSF_VISIBLE to confirm an interactive session. */
+FN(u_GetUserObjectInformationW) {
+    int is_desk = (a[0] == 0x0000FFE1u);
+    switch (a[1]) {
+    case 1:                                              /* UOI_FLAGS: USEROBJECTFLAGS{fInherit,fReserved,dwFlags} */
+        if (a[2]) { WR32(a[2], 0); WR32(a[2] + 4, 0); WR32(a[2] + 8, 1 /*WSF_VISIBLE*/); }
+        if (a[4]) WR32(a[4], 12);
+        return 1;
+    case 2: case 3: {                                    /* UOI_NAME / UOI_TYPE */
+        const char *s = a[1] == 3 ? (is_desk ? "Desktop" : "WindowStation") : (is_desk ? "Default" : "WinSta0");
+        wchar16 wb[16]; a2w(wb, s, 16);
+        uint32_t need = (uint32_t)(strlen(s) + 1) * 2u;
+        if (a[4]) WR32(a[4], need);
+        if (!a[2] || a[3] < need) { w->last_error = 122 /*ERROR_INSUFFICIENT_BUFFER*/; return 0; }
+        qw_wr_wstr(w, a[2], wb, (int)(a[3] / 2));
+        return 1; }
+    default:
+        if (a[4]) WR32(a[4], 0);
+        return 1;
+    }
+}
+FN(u_SetProcessWindowStation) { UNUSED; return 1; }
+FN(u_CloseWindowStation) { UNUSED; return 1; }
+FN(u_CloseDesktop) { UNUSED; return 1; }
 /* GetWindowPlacement(hwnd, WINDOWPLACEMENT { length, flags, showCmd, ptMin, ptMax, rcNormal }) */
 FN(u_GetWindowPlacement) {
     qwnd *x = W(w, a[0]);
@@ -3432,13 +3462,22 @@ FN(u_SetWindowWord) { return wword(w, a[0], (int32_t)a[1], 1, (uint16_t)a[2]); }
 FN(u_GetClassLongW) {
     qwnd *x = W(w, a[0]);
     if (!x || !x->cls) return 0;
-    switch ((int32_t)a[1]) { case -10: return x->cls->brush; case -14: return x->cls->icon; case -24: return x->cls->wndproc; case -26: return x->cls->style; default: return 0; }
+    if ((int32_t)a[1] >= 0) return (a[1] & 3) || a[1] + 4 > x->cls->cbcls || a[1] >= 128 ? 0 : x->cls->extra[a[1] / 4];
+    switch ((int32_t)a[1]) { case -10: return x->cls->brush; case -12: return x->cls->cursor; case -14: return x->cls->icon; case -16: return x->cls->hinst;
+    case -18: return x->cls->cbwnd; case -20: return x->cls->cbcls; case -24: return x->cls->wndproc; case -26: return x->cls->style;
+    case -32: return x->cls->atom; default: return 0; }
 }
 FN(u_SetClassLongW) {
     qwnd *x = W(w, a[0]);
     uint32_t o = 0;
     if (!x || !x->cls) return 0;
-    if ((int32_t)a[1] == -10) { o = x->cls->brush; x->cls->brush = a[2]; }
+    if ((int32_t)a[1] >= 0) {                          /* the class's extra bytes */
+        if ((a[1] & 3) || a[1] + 4 > x->cls->cbcls || a[1] >= 128) { w->last_error = 1413; return 0; }   /* ERROR_INVALID_INDEX */
+        o = x->cls->extra[a[1] / 4]; x->cls->extra[a[1] / 4] = a[2];
+    }
+    else if ((int32_t)a[1] == -10) { o = x->cls->brush; x->cls->brush = a[2]; }
+    else if ((int32_t)a[1] == -12) { o = x->cls->cursor; x->cls->cursor = a[2]; }
+    else if ((int32_t)a[1] == -24) { o = x->cls->wndproc; x->cls->wndproc = a[2]; }
     else if ((int32_t)a[1] == -14 || (int32_t)a[1] == -34) { o = x->cls->icon; x->cls->icon = a[2]; }
     return o;
 }
@@ -4075,6 +4114,9 @@ const qhle qw_user32[] = {
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),
     U("AdjustWindowRectEx", u_AdjustWindowRectEx, 4), U("ClientToScreen", u_ClientToScreen, 2), U("ScreenToClient", u_ScreenToClient, 2),
     U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("GetWindowPlacement", u_GetWindowPlacement, 2), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
+    U("GetProcessWindowStation", u_GetProcessWindowStation, 0), U("GetThreadDesktop", u_GetThreadDesktop, 1),
+    U("GetUserObjectInformationW", u_GetUserObjectInformationW, 5), U("GetUserObjectInformationA", u_GetUserObjectInformationW, 5),
+    U("SetProcessWindowStation", u_SetProcessWindowStation, 1), U("CloseWindowStation", u_CloseWindowStation, 1), U("CloseDesktop", u_CloseDesktop, 1),
     U("GetParent", u_GetParent, 1), U("GetAncestor", u_GetAncestor, 2), U("GetWindow", u_GetWindow, 2), U("GetTopWindow", u_GetTopWindow, 1), U("IsWindow", u_IsWindow, 1), U("IsWindowVisible", u_IsWindowVisible, 1),
     U("IsWindowEnabled", u_IsWindowEnabled, 1), U("IsChild", u_IsChild, 2), U("IsIconic", u_IsIconic, 1), U("IsZoomed", u_IsIconic, 1),
     U("EnableWindow", u_EnableWindow, 2), U("GetDlgItem", u_GetDlgItem, 2), U("GetDlgCtrlID", u_GetDlgCtrlID, 1),
@@ -4115,7 +4157,7 @@ const qhle qw_user32[] = {
     U("GetWindowTextLengthA", u_GetWindowTextLengthW, 1), U("SetWindowsHookExA", u_SetWindowsHookEx, 4),
     U("GetWindowLongPtrW", u_GetWindowLongW, 2), U("SetWindowLongPtrW", u_SetWindowLongW, 3),
     U("GetClassLongW", u_GetClassLongW, 2), U("SetClassLongW", u_SetClassLongW, 3),
-    U("TrackMouseEvent", u_TrackMouseEvent, 1),
+    U("TrackMouseEvent", u_TrackMouseEvent, 1), { "comctl32", "_TrackMouseEvent", 1, u_TrackMouseEvent },
     U("CreateDialogParamW", u_CreateDialogParamW, 5), U("CreateDialogIndirectParamW", u_CreateDialogIndirectParamW, 5), U("CreateDialogIndirectParamA", u_CreateDialogIndirectParamW, 5), U("DialogBoxIndirectParamA", u_DialogBoxIndirectParamW, 5),
     U("DialogBoxParamW", u_DialogBoxParamW, 5), U("DialogBoxIndirectParamW", u_DialogBoxIndirectParamW, 5), U("EndDialog", u_EndDialog, 2),
     U("GetNextDlgTabItem", u_GetNextDlgTabItem, 3), U("GetNextDlgGroupItem", u_GetNextDlgGroupItem, 3), U("MapDialogRect", u_MapDialogRect, 2), U("GetDialogBaseUnits", u_GetDialogBaseUnits, 0),

@@ -995,6 +995,65 @@ Was dafür in qrx-win32 dazukam:
 Offen sind Kudos (Texte/Hintergrund, Maus), Mad Tracks (Ausnahme nach dem D3D9-Start), ÜberPong
 (letzte Datei) und MX vs ATV (Absturz im ersten Dialog, dann der eigentliche MSI-Lauf).
 
+## Windows-Spieledemos 2007/2008 und MSI-Pakete (Stand 2026-12-10)
+
+Kopiergeschützte Titel (Armadillo und ähnliche Wrapper) werden nicht umgangen und sind hier
+weggelassen.
+
+| Demo | Setup | Installation | Spiel |
+|---|---|---|---|
+| Sam & Max Season One (2007) | NSIS | vollständig | Büro und Figuren werden korrekt gezeichnet (D3D8, vs.1.1) |
+| Delicious 2 Deluxe (2007) | eigenes Setup | vollständig | braucht ein eingebettetes IE-WebBrowser-Control (offen) |
+| Dumbass Drivers! (2008) | Zip | – | spielbar, Fahren funktioniert |
+| Noitu Love 2 (2008) | Zip | – | spielbar, Level 1 startet |
+| World of Goo (2008) | NSIS | vollständig | Titelbild mit Maus-Hover; Einstieg in ein Level noch offen |
+| BC Kings (2008) | Bootstrapper + MSI | vollständig über ReactOS-`msiexec` (Welcome, Lizenz, Zielordner, Kopieren, Fertig) | Profil anlegen, Hauptmenü, Kampagnenkarte mit etwa 40 fps |
+
+Was dafür in qrx-win32 dazukam:
+
+- **MSI-Pakete laufen durch.** `ShellExecute` auf eine `.msi` startet `msiexec /i` aus ReactOS.
+  - `storage.c` liest OLE-Verbunddateien von der Platte (FAT, Mini-FAT, Verzeichnisbaum,
+    `EnumElements`, `Stat` mit Namen und CLSID).
+  - Alle msvcrt-Einträge in `wbridge.c` sind jetzt cdecl. Vorher räumten sie den Stapel des
+    Aufrufers ab, und der Vergleich in `bsearch` sprang in den falschen Rahmen zurück.
+  - `apphelp` ist HLE (keine Kompatibilitäts-Shims). Dazu kommen `RtlCreateHeap`, die
+    `Rtl…UnicodeString`-Familie, Bitmaps, `CompareStringW`, `GetCurrentObject`,
+    `ExtSelectClipRgn` und `EnumResourceLanguages`.
+  - Im Skript sind Mauskoordinaten relativ zum Dialogfenster. Der Lizenzdialog (riched20)
+    braucht etwa eine Minute.
+- **Fensterklassen:** `cbClsExtra`-Bytes werden gespeichert, `GetClassLong`/`SetClassLong` mit
+  positivem Index lesen und schreiben sie. BC Kings legt dort seinen Objektzeiger ab.
+- **Direct3D 8:** `PrimitiveMiscCaps`, `ShadeCaps`, Mipmap-Bit in `TextureCaps` und das Format
+  V8U8.
+
+Offen bei BC Kings: Im Profilmenü zeigen zwei Vordergrund-Texturen ihre grüne Schlüsselfarbe,
+und der Text der Dialoge ist sehr dunkel. Nach dem Start der ersten Mission lädt das Spiel die
+Intro-Zwischensequenz und bleibt dann auf dem Ladebild stehen.
+
+## Windows-Spieledemos 2009 (Stand 2026-12-10)
+
+| Demo (2009) | Setup | Installation | Spiel |
+|---|---|---|---|
+| Space Quest 5.5 (AGS) | Zip | – | läuft: Intro, Dialoge, kyrillische Schrift |
+| Time Gentlemen, Please! (AGS) | Inno Setup 5.2 | vollständig | Titel und Lade-Menü mit dem DirectDraw-Treiber von AGS; der D3D9-Treiber verlangt Pixel-Shader, die qrx-win32 noch nicht ausführt |
+| Machinarium (Flash-Projektor) | NSIS 2.45 | vollständig | Fenster öffnet sich, Inhalt bleibt schwarz (offen) |
+| Peggle World of Warcraft Edition | PopCap-Installer | vollständig | startet, Bild noch schwarz (offen) |
+| Emotigeddon | MSI | `msiexec` zeigt noch keinen Dialog (offen) | – |
+
+Fehler, die diese Demos aufgedeckt haben:
+
+- `BeginPaint` löscht das Erase-Flag jetzt vor `WM_ERASEBKGND`, wie Windows. Machinariums Handler
+  ruft dort selbst `BeginPaint`, das endete in einer Rekursion bis zum Stapelüberlauf.
+- `GetLocaleInfo` antwortet für eine ausdrücklich genannte LCID (0x407, 0x409) mit deren Namen.
+  `setlocale("English")` der msvcrt zählt die Locales auf und vergleicht die Namen. Vorher kam
+  für 0x409 „German“ zurück, und Peggle brach mit `std::runtime_error` ab. `LOCALE_SENGCOUNTRY`
+  liefert „Germany“ statt „Deutschland“.
+- Neu sind `IsWindowUnicode`, `SetLayeredWindowAttributes`, `UpdateLayeredWindow` und
+  `GetConsoleCP`.
+- Bekannt: Im PopCap-Installer reagiert „I Agree“ nicht auf einen Mausklick des Testskripts, nur
+  auf `clickid 1014`. Die Buttons sind im Dialog ohne `WS_VISIBLE` angelegt und werden später
+  eingeblendet.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die

@@ -97,6 +97,7 @@ typedef struct qclass {
     uint32_t menuid;
     int builtin;                      /* 1 BUTTON 2 STATIC 3 EDIT 4 DIALOG 5 LISTBOX 6 SCROLLBAR */
     int ansi;                         /* registered with RegisterClass(Ex)A: its procedure takes ANSI text */
+    uint32_t extra[32];               /* the class's extra bytes (cbClsExtra, up to 128) */
 } qclass;
 
 /* Window text: long enough for a licence in an EDIT control or a dialog's paragraphs (was 256,

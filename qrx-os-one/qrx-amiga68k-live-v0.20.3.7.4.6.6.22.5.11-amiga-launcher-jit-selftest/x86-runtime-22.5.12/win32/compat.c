@@ -502,7 +502,23 @@ static int find_exe(qwin *w, const char *name, char *host, size_t hmax, char *wi
     } else snprintf(dir, sizeof(dir), "C:\\");
     if ((k = try_exe(w, dir, name, host, hmax, win, wmax))) return k;
     if ((k = try_exe(w, "C:\\WINDOWS\\SYSTEM", name, host, hmax, win, wmax))) return k;
-    return try_exe(w, "C:\\WINDOWS", name, host, hmax, win, wmax);
+    if ((k = try_exe(w, "C:\\WINDOWS", name, host, hmax, win, wmax))) return k;
+    {   /* last, the ReactOS programs QRX runs as they are (msiexec.exe for .msi packages) */
+        const char *ros = getenv("QRX_REACTOS_DIR");
+        const char *b = strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name;
+        int ext = strchr(b, '.') != NULL;
+#ifdef __AROS__
+        if (!ros) ros = "SYS:WINDOWS/ReactOS";
+#endif
+        if (!ros || !*ros || strchr(name, '\\')) return 0;
+        snprintf(host, hmax, "%s/%s%s", ros, b, ext ? "" : ".exe");
+#ifdef __AROS__
+        if (ros[strlen(ros) - 1] == ':') snprintf(host, hmax, "%s%s%s", ros, b, ext ? "" : ".exe");
+#endif
+        if (exe_kind(host) != 1) return 0;
+        snprintf(win, wmax, "C:\\WINDOWS\\SYSTEM32\\%s%s", b, ext ? "" : ".exe");
+        return 1;
+    }
 }
 /* The program a command line names: an unquoted one may contain spaces, as on Windows. */
 static int find_cmd(qwin *w, const char *cmd, char *host, size_t hmax, char *win, size_t wmax)
@@ -624,6 +640,27 @@ static uint32_t sh_exec(qwin *w, uint32_t pfile, uint32_t pparams, uint32_t pdir
         struct stat st;
         qw_fs_map(w, file, host, sizeof(host));
         if (file[0] && !stat(host, &st) && S_ISDIR(st.st_mode)) { qw_log(w, "ShellExecute: folder %s (no Explorer window)", file); return 42; }
+    }
+    {   /* a Windows Installer package opens with msiexec /i, as its file type says */
+        size_t L = strlen(file);
+        if (L > 4 && !strcasecmp(file + L - 4, ".msi")) {
+            char full[600];
+            if (strchr(file, ':') || file[0] == '\\') snprintf(full, sizeof(full), "%s", file);
+            else {
+                char cur[600];
+                if (dir[0]) snprintf(cur, sizeof(cur), "%s", dir); else qw_fs_cwd_win(w, cur, sizeof(cur));
+                L = strlen(cur);
+                snprintf(full, sizeof(full), "%s%s%s", cur, L && cur[L - 1] == '\\' ? "" : "\\", file);
+            }
+            qw_fs_map(w, full, host, sizeof(host));
+            if (access(host, 0)) return 2;
+            snprintf(cmd, sizeof(cmd), "msiexec.exe /i \"%s\"%s%s", full, params[0] ? " " : "", params);
+            i = proc_create(w, NULL, cmd, dir[0] ? dir : NULL, 0, keep);
+            if (i < 0) return 2;
+            if (!keep) g_p[i].used = 0;
+            *proc = i;
+            return 33;
+        }
     }
     k = find_exe(w, file, host, sizeof(host), win, sizeof(win));
     if (!k) return 2;                                              /* file not found */
@@ -4803,7 +4840,8 @@ const qhle qw_compat[] = {
     { "msacm32", "acmMetrics", 3, c_acmMetrics }, { "msacm32", "acmGetVersion", 0, c_acmGetVersion }, { "msacm32", "acmStreamOpen", 8, c_acmStreamOpen }, { "msacm32", "acmStreamClose", 2, c_acmStreamClose }, { "msacm32", "acmStreamReset", 2, c_acmStreamReset }, { "msacm32", "acmDriverEnum", 3, c_acmDriverEnum }, { "msacm32", "acmStreamSize", 4, c_acmStreamSize },
     { "msacm32", "acmStreamPrepareHeader", 3, c_acmStreamPrepareHeader }, { "msacm32", "acmStreamUnprepareHeader", 3, c_acmStreamUnprepareHeader }, { "msacm32", "acmStreamConvert", 3, c_acmStreamConvert },
     { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },
-    { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA },
+    { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA }, { "user32", "RegisterClipboardFormatW", 1, c_RegisterClipboardFormatA },
+    { "user32", "InsertMenuW", 5, c_ok1 },
     { "lz32", "LZOpenFileA", 3, c_LZOpenFileA }, { "lz32", "LZRead", 3, c_LZRead }, { "lz32", "LZSeek", 3, c_LZSeek },
     { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "version", "VerFindFileA", 8, c_VerFindFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "user32", "SetWindowRgn", 3, c_ok1 }, { "advapi32", "IsValidSecurityDescriptor", 1, c_ok1 }, { "advapi32", "RegConnectRegistryA", 3, c_RegConnectRegistryA },
     { "gdi32", "DeleteMetaFile", 1, c_ok1 }, { "gdi32", "SetMetaFileBitsEx", 2, c_ok0 }, { "ole32", "CoReleaseMarshalData", 1, c_ok0 },
@@ -4824,6 +4862,6 @@ const qhle qw_compat[] = {
     { "ole32", "CoRevokeClassObject", 1, c_ok0 },
     /* ole32 */
     { "ole32", "CoLoadLibrary", 2, c_CoLoadLibrary }, { "ole32", "CoFreeLibrary", 1, c_CoFreeLibrary },
-    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "OleInitialize", 1, c_ok0 }, { "ole32", "OleCreate", 7, c_OleCreate }, { "ole32", "OleSetContainedObject", 2, c_ok0 }, { "ole32", "OleUninitialize", 0, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
+    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "RegisterDragDrop", 2, c_ok0 }, { "ole32", "RevokeDragDrop", 1, c_ok0 }, { "ole32", "OleInitialize", 1, c_ok0 }, { "ole32", "OleCreate", 7, c_OleCreate }, { "ole32", "OleSetContainedObject", 2, c_ok0 }, { "ole32", "OleUninitialize", 0, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
     { NULL, NULL, 0, NULL }
 };

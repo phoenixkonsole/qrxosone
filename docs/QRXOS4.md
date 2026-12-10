@@ -235,7 +235,7 @@ the host and in QRX OS One 64 (2 cores):
 | LibreSprite | SDL, large C++ program | Runs in QRX OS One 64 with the PowerPC JIT behind the board door: its home screen after 10 minutes, the window as large as the screen (`docs/qrxos4-desktop-libresprite.png`) |
 | 7-Zip 26.06 with UI | newlib, ReAction | Runs on the desktop and lists an archive (`docs/qrxos4-desktop-7zip.png`): its GUI starts itself as the worker through dos SystemTagList, which QRXOS4 now runs (an AmigaOS 4 program through QRXOS4, SYS_Output as the worker's output file, `qrx_os4_system.c`); newlib's wide characters (wmemcpy, wcstombs, mbstowcs...), isatty, sysconf; unknown volumes like T: are the system's own in QRX OS One |
 | AmiArcadia 37.0 | ReAction, emulator | The Aminet archive (misc/emu/AmiArcadia-OS4.lha, with its data) runs on the desktop: main window and "Tip of the Day" (`docs/qrxos4-desktop-amiarcadia.png`); intuition GetDefaultPubScreen, exec GetHead/GetTail/GetSucc/GetPred and DeletePort, newlib strlwr/strupr added |
-| The Battle for Wesnoth | SDL 3, C++ | In QRX OS One 64 (with `--nosound`; its SDL audio thread otherwise mixes without pause) it finds its data and gets to its window: SDL asks for a borderless 1024x768 window on its own screen (WA_CustomScreen), which AROS refuses (open). It needed AmiSSL 5, iconv, random state, fstat, pixman-1/clib4 in LIBS: and "PROGDIR:/name" read as PROGDIR:name |
+| The Battle for Wesnoth | SDL 3, C++ | In QRX OS One 64 (with `--nosound`; its SDL audio thread otherwise mixes without pause) it finds its data and gets to its window: SDL asks for a borderless 1024x768 window on its own screen (WA_CustomScreen); that was first refused, then fixed (graphics `GetBitMapAttr` V54 attributes answered 0, see the table of amiga-news fixes): it shows its title screen (`docs/qrxos4-desktop-wesnoth.png`); a scaled redraw leaves remnants (open). It needed AmiSSL 5, iconv, random state, fstat, pixman-1/clib4 in LIBS: and "PROGDIR:/name" read as PROGDIR:name |
 | Video Vortex 2.0 | Hollywood, MUI Royale, hURL | Runs on the desktop with its MUI Royale window (`docs/qrxos4-desktop-videovortex.png`): Hollywood's linked plugins load through elf.library from memory; it then reports no internet connection, because this environment resolves no host names (no DNS, DNS over HTTPS refused) |
 | Installer LG | MUI | Runs on the desktop: its Zune window with the radio buttons and Proceed/Abort (`docs/qrxos4-desktop-installerlg.png`) |
 | Accord 1.1.3 | MUI, Discord client, libcurl/OpenSSL built in | Runs on the desktop to its login window (`docs/qrxos4-desktop-accord.png`); logging in needs Discord's servers by name (no DNS here) |
@@ -264,9 +264,15 @@ proxy), the page and its favicon request arrive, the tab shows the page's title 
 links and buttons). Amelinium renders the page into a struct BitMap of its own (depth 32, Planes[0]
 its ARGB pixels) and draws its bold and spaced-out headings there with Text(); QRXOS4 now takes
 such a bitmap as one of its soft bitmaps (Text, TextLength, RectFill, pens, fonts draw into it),
-before that the headings were blocks. Clicking "JavaScript demo" loads the page, but while it is
-laid out AROS' intuition.library faults in input.device's task while drawing the window border
-(WinDecorClass WDM_DRAW_WINBORDER, bus fault; under investigation). Window titles given to
+before that the headings were blocks. Clicking "JavaScript demo" loads the local page (`file://PROGDIR:jsdemo.html`); in one of three
+runs it is laid out and drawn completely (`docs/qrxos4-desktop-amelinium-jsdemo.png`, this
+Amelinium_OS4 build has JavaScript off), in two the system stops while it is laid out with a bus
+fault at varying places (intuition's WDM_DRAW_WINBORDER in input.device's task, layers, a disk
+library in QRXOS4's task). The pointers there hold foreign data (`0x3030303030303043`, i.e. the
+text "0000000C", or a pixel colour 0x006688BB): host memory is overwritten. Amelinium's PowerPC
+code cannot do that itself (the interpreter checks every access against the guest memory), so it
+is a host function given bad arguments (open; the last calls before it are ItemAddress,
+ClearMenuStrip and ResetMenuStrip, BltTemplate, SetWindowTitles). Window titles given to
 SetWindowTitles are now copied, as Intuition draws from them later. What AmiSSL needed:
 
 - the AmigaOS base-relative relocations R_PPC_AMIGAOS_BREL* (210-213): relative to the data

@@ -1572,6 +1572,36 @@ static uint64_t g_move(qa_ctx *q)
     qa_wr16(q, A(0) + L->RastPort_cp_y, (uint16_t)A(2));
     return 0;
 }
+/* QRX OS One 64: COMPLEMENT drawing into the screen's own bitmap (a commodity's drag frame, as
+ * EdgeSnap's preview) is done on the native public screen too; drawn twice it is gone again, so
+ * no colours are involved and nothing is left behind */
+static int scr_complement(qa_ctx *q, uint64_t rp, int rect, int x0, int y0, int x1, int y1)
+{
+#ifdef __AROS__
+    gui_t *g = G(q);
+    uint64_t bm = qa_rdptr(q, rp + L->RastPort_BitMap);
+    struct Screen *scr;
+    struct RastPort r;
+    if (!g->screen || !bm || bm != qa_rdptr(q, g->screen + L->Screen_RastPort + L->RastPort_BitMap)) return 0;
+    if (!(qa_rd8(q, rp + L->RastPort_DrawMode) & 2) || !(scr = LockPubScreen(NULL))) return 0;
+    r = scr->RastPort;
+    r.Layer = NULL;
+    SetDrMd(&r, COMPLEMENT);
+    SetWriteMask(&r, 0xFF);
+    if (rect) {
+        if (x0 < 0) x0 = 0;
+        if (y0 < 0) y0 = 0;
+        if (x1 >= scr->Width) x1 = scr->Width - 1;
+        if (y1 >= scr->Height) y1 = scr->Height - 1;
+        if (x0 <= x1 && y0 <= y1) RectFill(&r, x0, y0, x1, y1);
+    } else { Move(&r, x0, y0); Draw(&r, x1, y1); }
+    UnlockPubScreen(NULL, scr);
+    return 1;
+#else
+    (void)q; (void)rp; (void)rect; (void)x0; (void)y0; (void)x1; (void)y1;
+    return 0;
+#endif
+}
 static uint64_t g_draw(qa_ctx *q)
 {
     uint64_t rp = A(0);
@@ -1580,6 +1610,7 @@ static uint64_t g_draw(qa_ctx *q)
     pens_t p;
     rp_pens(q, rp, &p);
     if (s) line(s, x0, y0, SA(1), SA(2), p.cfg);
+    scr_complement(q, rp, 0, x0, y0, SA(1), SA(2));
     qa_wr16(q, rp + L->RastPort_cp_x, (uint16_t)A(1));
     qa_wr16(q, rp + L->RastPort_cp_y, (uint16_t)A(2));
     return 0;
@@ -1605,6 +1636,7 @@ static uint64_t g_rectfill(qa_ctx *q)
     surf_t *s = surf_of_rp(q, A(0));
     pens_t p;
     rp_pens(q, A(0), &p);
+    scr_complement(q, A(0), 1, SA(1), SA(2), SA(3), SA(4));
     if (s) {
         if ((p.mode & 2)) {                                          /* COMPLEMENT */
             int x, y;

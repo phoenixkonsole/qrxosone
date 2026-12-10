@@ -198,7 +198,25 @@ FN(cr_DestroyKey) { uint32_t i = a[0] - KEY_BASE; if (i < NKEY) g_key[i].used = 
 /* CryptVerifySignature(hash, sig, siglen, pubkey, description, flags): the signature is a
  * little-endian number; s^e mod n, read big-endian, must be 00 01 FF..FF 00 [DigestInfo] hash
  * (CRYPT_NOHASHOID 1 leaves the DigestInfo out). */
-FN(cr_VerifySignature) {
+static uint32_t verify_sig(qwin *w, uint32_t *a, int wide_desc);
+/* The description, when there is one, goes into the hash first as the Base Provider does it: as
+   UTF-16 without its end (the A form widens it). The Reflexive Arcade wrapper signs its DLL so. */
+FN(cr_VerifySignatureA) {
+    qhash *s = hash_of(a[0]);
+    uint32_t i;
+    uint8_t ch;
+    if (s && a[4] && !s->done) for (i = 0; (ch = x86_rd8(C, a[4] + i)) != 0 && i < 4096; i++) { hash_byte(s, ch); hash_byte(s, 0); }
+    return verify_sig(w, a, 0);
+}
+FN(cr_VerifySignatureW) {
+    qhash *s = hash_of(a[0]);
+    uint32_t i;
+    uint16_t ch;
+    if (s && a[4] && !s->done) for (i = 0; (ch = x86_rd16(C, a[4] + 2 * i)) != 0 && i < 4096; i++) { hash_byte(s, (uint8_t)ch); hash_byte(s, (uint8_t)(ch >> 8)); }
+    return verify_sig(w, a, 1);
+}
+static uint32_t verify_sig(qwin *w, uint32_t *a, int wide_desc) {
+    (void)wide_desc;
     static const uint8_t md5_oid[] = { 0x30, 0x20, 0x30, 0x0c, 0x06, 0x08, 0x2a, 0x86, 0x48, 0x86, 0xf7, 0x0d, 0x02, 0x05, 0x05, 0x00, 0x04, 0x10 };
     static const uint8_t sha1_oid[] = { 0x30, 0x21, 0x30, 0x09, 0x06, 0x05, 0x2b, 0x0e, 0x03, 0x02, 0x1a, 0x05, 0x00, 0x04, 0x14 };
     qhash *s = hash_of(a[0]);
@@ -353,8 +371,8 @@ const qhle qw_crypt[] = {
     AD("CryptReleaseContext", cr_ReleaseContext, 2), AD("CryptCreateHash", cr_CreateHash, 5),
     AD("CryptHashData", cr_HashData, 4), AD("CryptGetHashParam", cr_GetHashParam, 5),
     AD("CryptDestroyHash", cr_DestroyHash, 1), AD("CryptImportKey", cr_ImportKey, 6),
-    AD("CryptDestroyKey", cr_DestroyKey, 1), AD("CryptVerifySignatureA", cr_VerifySignature, 6),
-    AD("CryptVerifySignatureW", cr_VerifySignature, 6), AD("CryptGenRandom", cr_GenRandom, 3),
+    AD("CryptDestroyKey", cr_DestroyKey, 1), AD("CryptVerifySignatureA", cr_VerifySignatureA, 6),
+    AD("CryptVerifySignatureW", cr_VerifySignatureW, 6), AD("CryptGenRandom", cr_GenRandom, 3),
     AD("OpenProcessToken", sec_OpenProcessToken, 3), AD("OpenThreadToken", sec_OpenThreadToken, 4),
     AD("LookupPrivilegeValueA", sec_LookupPrivilegeValue, 3), AD("LookupPrivilegeValueW", sec_LookupPrivilegeValue, 3),
     AD("AdjustTokenPrivileges", sec_ok, 6), AD("GetTokenInformation", sec_GetTokenInformation, 5),
