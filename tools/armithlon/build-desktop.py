@@ -689,9 +689,62 @@ patch('''    fill(rp, PEN_PANEL, dock_x, dock_y, dock_x + 287, dock_y + 32);
     text_at(rp, PEN_TEXT, dock_x + 194, dock_y + 20, "SETTINGS");
 }''', '''    (void)dock_x; (void)dock_y;
 }''')
+# One top bar for every look (desktop/qrx_topbar.c): the brand opens the system menu, then the
+# menus of the program window that was active last (or the desktop's own), a gear on the right opens
+# the settings. The look buttons left the bar: the look is chosen in the settings (QRXDesktopPrefs).
+patch('''static void draw_look_switcher(struct RastPort *rp) {
+    static const char *labels[4] = {"QRX", "WIN", "MAC", "AMI"};
+    int i;
+    WORD x = 392;
+
+    for (i = 0; i < 4; ++i) {
+        enum LookFeel item = (enum LookFeel)i;
+        UBYTE bg = (item == g_look) ? PEN_ACCENT : PEN_BUTTON;
+        UBYTE fg = (item == g_look && g_look != LOOK_MACOS) ? PEN_BLACK : PEN_BAR_TEXT;
+        qrx_flat_button(rp, x, 4, x + 54, 18, bg, item == g_look);
+        text_at(rp, fg, x + 13, 15, labels[i]);
+        x += 58;
+    }
+}''','''static void qrx_topbar_draw(struct RastPort *rp);
+static int qrx_topbar_click(WORD x, WORD y);
+static void draw_look_switcher(struct RastPort *rp) {
+    qrx_topbar_draw(rp);
+}''')
+patch('''    draw_look_switcher(rp);
+    text_at(rp, PEN_WHITE, 10, 17, "QRX OS One");''','''    draw_look_switcher(rp);''')
+patch('''static int qrx_top_menu_click(WORD x,WORD y){if(y>22)return 0;''','''static int qrx_top_menu_click(WORD x,WORD y){return qrx_topbar_click(x,y);if(y>22)return 0;''')
+# QRXDesktop is the Workbench (desktop/qrx_wbhandler.c); programs with an icon start through
+# workbench.library, with their WBStartup message, ToolTypes and stack size
+patch('struct Library *IconBase = NULL;','''struct Library *IconBase = NULL;
+struct Library *WorkbenchBase = NULL;''')
+patch('#include <proto/icon.h>\n','#include <proto/icon.h>\n#include <proto/wb.h>\n')
+patch('''    if (profile.mode == RUNMODE_TAKEOVER)
+        return qrx_schedule_takeover(command);
+
+    return launch_native(command);''','''    if (profile.mode == RUNMODE_TAKEOVER)
+        return qrx_schedule_takeover(command);
+
+    if (WorkbenchBase && has_icon && !profile.args[0] &&
+        (icon_type == WBTOOL || (icon_type == WBPROJECT && default_tool && *default_tool)) &&
+        OpenWorkbenchObject((STRPTR)full, TAG_DONE))
+        return 1;
+    return launch_native(command);''')
+# QRXDesktopPrefs chooses the look too: the message grew by the look (-1: unchanged)
+patch('''        if (qrx_look_port_handle()) {
+            redraw_desktop();
+            save_preferences();
+        }''','''        if (qrx_look_port_handle()) {
+            if (g_look_request >= 0 && g_look_request <= 3 && g_look_request != (int)g_look) {
+                set_look((enum LookFeel)g_look_request);
+            } else {
+                redraw_desktop();
+                save_preferences();
+            }
+            g_look_request = -1;
+        }''')
 (out/'qrx_desktop.armithlon.c').write_text(s)
 shutil.copy(root/'tools/llama/aura/aura_badge.h',out/'aura_badge.h')
-for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c'):shutil.copy(extra/f,out/f)
+for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c','qrx_topbar.c','qrx_wbhandler.c'):shutil.copy(extra/f,out/f)
 (out/'ipfs-drive.c').write_text(frame_windows((out/'ipfs-drive.c').read_text()))
 # the wallpaper header first: both builds include it (on a fresh checkout the 64-bit one came first)
 if not (out/'qrx_wallpaper.h').exists():
@@ -700,6 +753,8 @@ if not (out/'qrx_wallpaper.h').exists():
 # QRX OS One 64: QRX_CC64 is the m68k64 compiler with the AROS 64 sysroot (cc64 of build-ec64.sh)
 if os.environ.get('QRX_CC64'):
  subprocess.run([os.environ['QRX_CC64'],'-O2','-w','-Wno-incompatible-pointer-types','-Wno-int-conversion','-I'+str(out),str(out/'qrx_desktop.armithlon.c'),'-o',str(out/'QRXDesktop64')],check=True)
+ # the settings the gear in the top bar opens (look, wallpaper, pointer)
+ subprocess.run([os.environ['QRX_CC64'],'-O2','-w',str(extra/'QRXDesktopPrefs.c'),'-o',str(out/'QRXDesktopPrefs64')],check=True)
 sdk=root/'.build/qrx-sdk/bin'
 subprocess.run([str(sdk/'aros-gcc'),'-O2','-m68040','-fno-pic','-fno-PIC','-Wno-error=incompatible-pointer-types','-I'+str(out),str(out/'qrx_desktop.armithlon.c'),'-o',str(out/'QRXDesktop')],check=True)
 subprocess.run([str(sdk/'elf2hunk'),str(out/'QRXDesktop'),str(out/'QRXDesktop.hunk')],check=True)
