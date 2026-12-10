@@ -1047,3 +1047,31 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
   pointer is at 18 on 68k, at 20 on PPC; the pixel data is big-endian on both sides and is used
   in place), Pics/SelPics/DisPics, PicsDrawer and the Strips (guest paths as host paths).
   LumiSnap (QRXOS3) shows its toolbar with icons and help bubbles.
+
+## Papio-3D: TinyGL bitmaps and the method ID (2026-12-10)
+
+- Modulo renders its 3D view with TinyGL into a bitmap: `GLAInitializeContextBitMap` (LVO -1074)
+  attaches a context of the bitmap's size, `glFinish`/`glFlush` copy the frame into it
+  (WritePixelArray, ARGB), `GLADestroyContextBitMap` (-1080) detaches. The bitmap comes from
+  `qrx_mos_gui_host_of` kind 3. Also new: glPolygonMode (-60), glColor3ub (-126), glFinish (-2364).
+- Zune builds some messages field by field (Group's MUIM_AskMinMax to its children). On the
+  big-endian 64-bit host a STACKED_ULONG MethodID is in the low half of its slot and the high half
+  holds stack garbage. `msg_id` now reads the low half first. Before, Stratos' model view got
+  method 0x000000ff instead of MUIM_AskMinMax, Zune laid it out at 0x0 pixels and never drew it.
+- Zune's Dtpic.mui blended alpha with a ULONG whose low byte it took as alpha (little-endian).
+  It now works on bytes (A, R, G, B in memory): tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-dtpic-be.patch,
+  applied by build-linux.sh.
+
+## TheBar methods and notifications (2026-12-10)
+
+- TheBar's method structures used `STACKED ULONG`, the high half of the slot that DoMethod()
+  fills, so every TheBar method read ID 0 (MUIM_TheBar_GetObject gave the same button for every
+  ID). build-linux.sh turns them into STACKED_ULONG/STACKED_LONG when it fetches TheBar.
+- TheButton forwards a notification itself (MUIM_TheButton_SendNotify). It took the parameters
+  from the slot after FollowParams' own address, 4 bytes off on this CPU, and cloned them into a
+  ULONG array. It now takes them after struct MUIP_Notify, as IPTRs (also in build-linux.sh).
+- The MUI bridge turns MUIM_TheBar_Notify/KillNotify into MUIM_Notify/KillNotify(Obj) on the
+  button (MUIM_TheBar_GetObject), so the destination and the method are translated like any
+  notification. LumiSnap's "Screen" button now takes a screenshot.
+- Diagnostics (QRX_MOS_MUILOG): the guest's event handlers, HandleEvent results, NewInput return
+  IDs; QRX_MOS_MUITREE also prints each object's input mode.

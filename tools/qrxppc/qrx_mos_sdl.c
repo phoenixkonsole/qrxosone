@@ -30,6 +30,7 @@
 #if defined(__AROS__)
 #include <proto/exec.h>
 #include <proto/intuition.h>
+#include <proto/graphics.h>
 #include <proto/cybergraphics.h>
 #include <cybergraphx/cybergraphics.h>
 #include <intuition/intuition.h>
@@ -151,6 +152,7 @@ static struct {
     /* the door's context: its window (an SDL screen's or TinyGL's own), its size */
     unsigned host;
     uint32_t glwin;
+    void *glbm;                 /* or the bitmap of GLAInitializeContextBitMap (host) */
     int gw, gh;
     uint8_t *frame;
     size_t frame_size;
@@ -547,9 +549,20 @@ static int frame_buf(int w, int h)
 static void present_gl(qrx_mos_t *m)
 {
 #if defined(__AROS__)
-    if (!S.host || !S.glwin || !frame_buf(S.gw, S.gh))
+    if (!S.host || (!S.glwin && !S.glbm) || !frame_buf(S.gw, S.gh))
         return;
     qgl_read_frame(S.frame, S.gw * 4, S.gw, S.gh);
+    if (S.glbm) {
+        struct RastPort rp;
+        if (!CyberGfxBase)
+            CyberGfxBase = OpenLibrary((CONST_STRPTR)"cybergraphics.library", 0);
+        InitRastPort(&rp);
+        rp.BitMap = (struct BitMap *)S.glbm;
+        if (CyberGfxBase)
+            WritePixelArray((APTR)S.frame, 0, 0, (UWORD)(S.gw * 4), &rp, 0, 0, (UWORD)S.gw, (UWORD)S.gh,
+                            RECTFMT_ARGB);
+        return;
+    }
     present_argb(m, S.glwin, S.frame, S.gw, S.gh);
 #else
     (void)m;
@@ -629,6 +642,7 @@ static void gl_detach(void)
 #endif
     S.host = 0;
     S.glwin = 0;
+    S.glbm = NULL;
 }
 
 static void close_screen(qrx_mos_t *m)
@@ -2306,7 +2320,54 @@ uint32_t S_GLAInitializeContextWindowed(qrx_mos_t *m)
         if (w < 1) w = 1;
         if (h < 1) h = 1;
     }
+    S.glbm = NULL;
     return gl_attach(m, gw, w, h) ? 1 : 0;
+}
+/* GLAInitializeContextBitMap(context, bitmap): drawn off screen into the program's bitmap (Modulo
+ * of Papio-3D blits it into its view); the picture goes into the bitmap at glFlush and
+ * GLASwapBuffers */
+uint32_t S_GLAInitializeContextBitMap(qrx_mos_t *m)
+{
+#if defined(__AROS__)
+    struct BitMap *bm = (struct BitMap *)qrx_mos_gui_host_of(m, R(4), 3);
+    int w, h;
+    if (!bm)
+        return 0;
+    w = (int)GetBitMapAttr(bm, BMA_WIDTH);
+    h = (int)GetBitMapAttr(bm, BMA_HEIGHT);
+    if (w < 1 || h < 1 || !gl_attach(m, 0, w, h))
+        return 0;
+    S.glbm = bm;
+    return 1;
+#else
+    (void)m;
+    return 0;
+#endif
+}
+uint32_t S_GLADestroyContextBitMap(qrx_mos_t *m) { (void)m; gl_detach(); return 0; }
+#if defined(__AROS__)
+void qgl_glFlush(void);
+void qgl_glFinish(void);
+#endif
+uint32_t S_glFinish(qrx_mos_t *m)
+{
+#if defined(__AROS__)
+    qgl_glFinish();
+    if (S.glbm)
+        present_gl(m);
+#endif
+    (void)m;
+    return 0;
+}
+uint32_t S_glFlush(qrx_mos_t *m)
+{
+#if defined(__AROS__)
+    qgl_glFlush();
+    if (S.glbm)
+        present_gl(m);
+#endif
+    (void)m;
+    return 0;
 }
 uint32_t S_GLAInitializeContextScreen(qrx_mos_t *m)
 {

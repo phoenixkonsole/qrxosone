@@ -3880,6 +3880,8 @@ void *qrx_mos_gui_host_of(qrx_mos_t *m, uint32_t guest, int kind)
 {
     static const int kinds[] = { K_WIN, K_SCR, K_FONT };
     gobj_t *o;
+    if (kind == 3)                      /* a bitmap (TinyGL's GLAInitializeContextBitMap) */
+        return libs_ok(m) && guest ? (void *)host_bm(m, guest) : NULL;
     if (kind < 0 || kind > 2 || !libs_ok(m))
         return NULL;
     o = find_guest(m, kinds[kind], guest);
