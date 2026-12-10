@@ -221,6 +221,26 @@ mk workbench-classes-zune-aboutmui-quick workbench-classes-zune-boopsi-quick \
    workbench-classes-zune-levelmeter-quick
 # (one at a time: their makefiles race each other when run together)
 for c in dtpic palette process knob; do mk workbench-classes-zune-$c-quick; done
+# The AROS preferences editors (Zune) that QRX Settings opens (desktop/QRXDesktopPrefs.c), and the
+# country files of the Locale editor. The -quick targets leave out their catalog headers and the
+# images Locale and IControl compile in, so those come first; the full targets would pull in
+# AROSTCP's link libraries, which do not build for m68k64.
+# (Palette is left out: its editor stops with a bus error on m68k64.)
+for p in time font screenmode input pointer printer; do
+    mk workbench-prefs-$p-catalogs-quick workbench-prefs-$p-quick
+done
+for p in locale icontrol; do
+    mk workbench-prefs-$p-catalogs-quick workbench-prefs-$p-images workbench-prefs-$p-quick
+done
+mk workbench-locale-countries-quick
+# The Zune classes the editors are built on (PrefsEditor, SystemPrefsWindow for Locale and
+# IControl, Clock and Calendar for Time, HotkeyString for IControl) and codesets.library (Locale)
+mk workbench-classes-zune-prefseditor-quick workbench-classes-zune-calendar-quick \
+   workbench-classes-zune-clock-quick workbench-classes-zune-hotkeystring-class-quick
+for c in prefswindow systemprefswindow; do
+    mk workbench-classes-zune-$c-catalogs-quick workbench-classes-zune-$c-quick
+done
+mk workbench-libs-codesets-library-quick
 mk classes-zune-nlist-class-quick classes-zune-nlistview-class-quick \
    classes-zune-nfloattext-class-quick classes-zune-nbalance-class-quick \
    classes-zune-nlisttree-class-quick classes-zune-nbitmap-class-quick

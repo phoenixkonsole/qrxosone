@@ -53,15 +53,90 @@ stehen QRX, WIN, MAC und AMI (AMI ist nacktes Intuition).
 
 ## Einstellungen
 
-Das Zahnrad öffnet `QRXDesktopPrefs` („QRX Settings“):
+Das Zahnrad öffnet `QRXDesktopPrefs` („QRX Settings“). Es ist wie die Systemeinstellungen
+eines aktuellen macOS aufgebaut:
 
-- **Look:** Ein Klick wirkt sofort, auf Rahmen, Leiste, Menüs und Desktop.
-- **Weitere Einstellungen:** Hintergrundbild und Mauszeiger.
-- **Übertragung:** Die Wahl geht über den Port `QRXDESKTOP` an den Desktop. Die Nachricht hat
-  dafür ein Feld `look` bekommen. Ältere Absender ohne dieses Feld erkennt der Desktop an
-  `mn_Length`.
+- **Links die Seitenleiste:**
+  - Oben ein Suchfeld. Tippen filtert die Einträge (auch nach Stichwörtern wie „aros“ oder
+    „clock“), Return öffnet den ersten Treffer, Esc leert das Feld.
+  - Darunter die Systemkarte („QRX OS One 64“).
+  - Dann die Einträge in Gruppen: WLAN & Bluetooth, Netzwerk, IPFS · Ton · Allgemein,
+    Erscheinungsbild, Schreibtisch & Hintergrund, Displays · Tastatur, Maus & Zeiger, Drucker ·
+    Datum & Uhrzeit, Sprache & Region · Speicher.
+- **Rechts die Seite:** Karten mit Zeilen. Eine Zeile mit „>“ öffnet das zuständige Programm.
+  Fehlt es, steht dort „not installed“.
+- **Farben:** Das Fenster folgt dem Look (QRX dunkel, WIN und MAC hell, AMI grau). Ein Wechsel
+  färbt es sofort um.
+- **Wirkung:** Jede Wahl gilt sofort und wird gespeichert (`SYS:QRX/Prefs/desktop.cfg`). Wird
+  das Fenster wieder aktiv, liest es die Datei neu ein.
 
-![Einstellungen mit der Look-Auswahl](qrx-desktop-settings-look.png)
+| Seite | Inhalt |
+|---|---|
+| WLAN & Bluetooth, Netzwerk, IPFS | `QRXWireless`, `QRXNetwork`, `SYS:Prefs/Network`, `QRXIPFSPrefs` |
+| Ton | AHI-Editor (`SYS:Prefs/AHI`) |
+| Allgemein | System, Kickstart, Speicher, Bildschirm; QRXInfo, QRXHardware, App Store |
+| Erscheinungsbild | Look, Fenster-Theme, Theme-Import, Schriften (Font), Fenster (IControl) |
+| Schreibtisch & Hintergrund | Hintergrundbild mit Vorschau |
+| Displays | ScreenMode |
+| Tastatur, Maus & Zeiger | Input, Pointer, Mauszeiger des Desktops |
+| Drucker | Printer |
+| Datum & Uhrzeit | aktuelle Uhrzeit, Time-Editor |
+| Sprache & Region | Locale |
+| Speicher | alle Laufwerke mit Belegung |
+
+![Erscheinungsbild im Mac-Look](qrx-desktop-settings-look.png)
+
+### Fenster-Themes
+
+- **Automatisch:** Das Theme folgt dem Look (QRX, WIN, MAC; bei AMI der eingebaute Rahmen).
+- **Festes Theme:** Jede Schublade in `SYS:Themes` mit `System/Config` ist wählbar. Sie gilt
+  dann in jedem Look. Gespeichert wird sie als `theme=<Name>` in `desktop.cfg`.
+- **Übertragung:** Die Wahl geht über den Port `QRXDESKTOP` an den Desktop. Die Nachricht ist
+  gewachsen: V1 Hintergrund und Zeiger, V2 `look`, V3 `theme[32]`. Ältere Absender erkennt der
+  Desktop an `mn_Length`.
+
+### AROS-Themes importieren
+
+„Import AROS theme…“ (auch im Menü Settings, Amiga-I) fragt nach einer Schublade:
+
+- **Was erkannt wird:** Eine Theme-Schublade (sie hat `System/Config`) oder eine Schublade mit
+  mehreren Themes, bis zwei Ebenen tief. Groß- und Kleinschreibung spielt keine Rolle, AROS
+  liefert `system/` und `menu/` klein.
+- **Was kopiert wird:** `System` und `Menu` nach `SYS:Themes/<Name>`. `Env-Archive` und
+  `images` (Zune-Vorgaben von AROS) bleiben weg, sie würden die QRX-Einstellungen überschreiben.
+- **Was ergänzt wird:** Fehlen dem Theme Bilder, die der Decorator braucht (Close, Depth, Zoom,
+  Size, Titlebar, STitlebar, SDepth, die Pfeile, Container, Knob) oder die Menü-Schublade,
+  kommen sie aus dem QRX-Theme. So ist jedes Gadget zeichnbar.
+- **Protokoll:** `SYS:Themes/<Name>/QRX-Import` hält Quelle und Ergänzungen fest.
+- **Danach:** Das (letzte) importierte Theme ist sofort aktiv.
+- **Ohne Fenster:** `QRXDesktopPrefs IMPORT <Schublade> QUIT` importiert und meldet das
+  Ergebnis in der Shell. `PAGE <Name>` öffnet eine Seite direkt, z. B. `PAGE Storage`.
+
+Getestet mit den Themes Ice und DarkEnder aus `images/Themes` von AROS.
+
+![AMI-Look mit dem importierten Theme Ice](qrx-desktop-settings-ami-theme.png)
+
+### AROS-Prefs-Editoren
+
+Die verlinkten Editoren sind die Zune-Programme von AROS:
+
+- **Bauen:** `aros-qrx/build-linux.sh` baut Time, Font, ScreenMode, Input, Pointer, Printer,
+  Locale und IControl. Dazu kommen ihre Zune-Klassen (PrefsEditor, PrefsWindow,
+  SystemPrefsWindow, Clock, Calendar, HotkeyString) und `codesets.library`. Es nimmt die
+  `-quick`-Ziele mit `-catalogs-quick` davor (Locale und IControl auch `-images`). Die vollen
+  Ziele ziehen AROSTCP mit, das für m68k64 nicht baut.
+- **Installieren:** `build-qrxos64.sh` kopiert sie nach `SYS:Prefs`, die Länder nach
+  `SYS:Locale/Countries`.
+- **THEME:** Zune-Programme suchen ihr Theme in `THEME:`. Die Startup-Sequence weist es auf
+  `SYS:Themes/QRX` zu, sonst fragt jedes Programm nach dem Laufwerk „THEME“.
+- **Menüs:** Wie bei jedem Intuition-Programm stehen ihre Menüs in der oberen Leiste.
+- **Offen:**
+  - **Palette:** Der Editor stürzt auf m68k64 mit einem Bus-Fehler ab. Er wird darum nicht
+    gebaut, „Colours“ zeigt „not installed“.
+  - **Locale:** Kennt nur Englisch. Die Sprachmodule (`workbench-locale-languages`) haben kein
+    `-quick`-Ziel. Die 59 Länder sind dabei.
+
+![Der Time-Editor aus den Einstellungen geöffnet](qrx-desktop-settings-prefs-editor.png)
 
 ## Workbench
 
@@ -93,5 +168,10 @@ QRX_CC64=.../cc64 python3 tools/armithlon/build-system-apps.py  # QRXWriter64, Q
 - **Geprüft:** Alles oben ist auf QRX OS One 64 (68100EC64-Engine, Aufnahmen ohne Fenster)
   getestet:
   - Menüauswahl mit Untermenü und Haken, protokolliert von einem GadTools-Testprogramm.
-  - Look-Wechsel über die Einstellungen (QRX → MAC → WIN → AMI).
+  - Look-Wechsel über die Einstellungen (QRX → MAC → WIN → AMI), das Fenster färbt sich mit um.
+  - Theme-Import von Ice und DarkEnder, Auswahl von Ice in MAC und AMI.
+  - Die Editoren Time, Font, ScreenMode, Input, Pointer, Printer, Locale und IControl öffnen
+    sich, Time auch per Klick aus den Einstellungen.
+  - Im AMI-Look ist die Überschrift „QRX APPS“ im rechten Panel lesbar (vorher schwarz auf
+    Schwarz).
   - `OpenWorkbenchObject("SYS:Apps")`, das QRX Drive öffnet.
