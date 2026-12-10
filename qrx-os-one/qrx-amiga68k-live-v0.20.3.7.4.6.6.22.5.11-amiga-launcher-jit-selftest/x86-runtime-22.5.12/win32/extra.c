@@ -571,6 +571,21 @@ FN(x_CompareStringA) {
     (void)w;
     return n1 == n2 ? 2 : (n1 < n2 ? 1 : 3);
 }
+FN(x_CompareStringW) {
+    uint32_t n1 = a[3], n2 = a[5], i;
+    if (n1 == 0xFFFFFFFFu) for (n1 = 0; x86_rd16(C, a[2] + n1 * 2); n1++) {}
+    if (n2 == 0xFFFFFFFFu) for (n2 = 0; x86_rd16(C, a[4] + n2 * 2); n2++) {}
+    for (i = 0; i < n1 && i < n2; i++) {
+        unsigned x = x86_rd16(C, a[2] + i * 2), y = x86_rd16(C, a[4] + i * 2);
+        if (a[1] & 1) { if ((x >= 'a' && x <= 'z') || (x >= 0xE0 && x <= 0xFE && x != 0xF7)) x -= 32; if ((y >= 'a' && y <= 'z') || (y >= 0xE0 && y <= 0xFE && y != 0xF7)) y -= 32; }
+        if (x != y) return x < y ? 1 : 3;
+    }
+    (void)w;
+    return n1 == n2 ? 2 : (n1 < n2 ? 1 : 3);
+}
+FN(x_ConvertDefaultLocale) { UNUSED; return a[0] == 0 || a[0] == 0x400 || a[0] == 0x800 ? 0x409u : a[0]; }
+FN(x_GetTextCharsetInfo) { uint32_t i; UNUSED; if (a[1]) for (i = 0; i < 24; i += 4) WR32(a[1] + i, 0); return 0; }   /* ANSI_CHARSET */
+FN(x_gdi_error) { UNUSED; return 0xFFFFFFFFu; }
 FN(x_lstrcatA) {
     uint32_t e = a[0], i = 0;
     uint8_t c;
@@ -614,7 +629,7 @@ const qhle qw_extra[] = {
     K("GetEnvironmentStringsW", x_GetEnvironmentStringsW, 0), K("FreeEnvironmentStringsW", x_ok1, 1), K("FreeEnvironmentStringsA", x_ok1, 1),
     K("SetHandleCount", x_SetHandleCount, 1), K("GetOEMCP", x_GetOEMCP, 0), K("GetStringTypeA", x_GetStringTypeA, 5),
     K("GetStringTypeW", x_GetStringTypeW, 4), K("LCMapStringA", x_LCMapStringA, 6), K("LCMapStringW", x_LCMapStringW, 6),
-    K("CompareStringA", x_CompareStringA, 6), K("CompareStringW", x_ok0, 6), K("IsBadCodePtr", x_ok0, 1), K("IsBadWritePtr", x_ok0, 2),
+    K("CompareStringA", x_CompareStringA, 6), K("CompareStringW", x_CompareStringW, 6), K("IsBadCodePtr", x_ok0, 1), K("IsBadWritePtr", x_ok0, 2),
     K("DebugBreak", x_ok0, 0), K("lstrcatA", x_lstrcatA, 2), K("FileTimeToSystemTime", x_FileTimeToSystemTime, 2),
     K("CreateThread", x_CreateThread, 6), K("ExitThread", x_ExitThread, 1),
     ADV("GetUserNameA", x_GetUserNameA, 2), ADV("RegDeleteKeyA", x_ok0, 2), ADV("RegEnumKeyExA", x_RegNotFound, 8),
@@ -634,7 +649,10 @@ const qhle qw_extra[] = {
 
     K("ExpandEnvironmentStringsA", x_ExpandEnvironmentStringsA, 3), K("ExpandEnvironmentStringsW", x_ExpandEnvironmentStringsW, 3), K("GetEnvironmentVariableA", x_GetEnvironmentVariableA, 3), K("GetEnvironmentVariableW", x_GetEnvironmentVariableW, 3),
     K("SetEnvironmentVariableA", x_SetEnvironmentVariableA, 2), K("SetEnvironmentVariableW", x_SetEnvironmentVariableW, 2), K("FormatMessageA", x_ok0, 7), K("GetLocaleInfoA", x_GetLocaleInfoA, 4),
-    K("GetCPInfo", x_GetCPInfo, 2), K("IsDBCSLeadByte", x_ok0, 1), K("GetFileInformationByHandle", x_ok0, 2),
+    K("GetCPInfo", x_GetCPInfo, 2), K("ConvertDefaultLocale", x_ConvertDefaultLocale, 1), G("GetTextCharsetInfo", x_GetTextCharsetInfo, 3),
+    G("GetFontData", x_gdi_error, 5), G("GetOutlineTextMetricsW", x_ok0, 3), G("GetOutlineTextMetricsA", x_ok0, 3), U("EnableScrollBar", x_ok1, 3), U("GetScrollBarInfo", x_ok0, 3),
+    { "imm32", "ImmGetCompositionStringW", 4, x_ok0 }, { "imm32", "ImmIsIME", 1, x_ok0 }, { "imm32", "ImmLockIMC", 1, x_ok0 }, { "imm32", "ImmUnlockIMC", 1, x_ok0 },
+    { "imm32", "ImmSetCompositionFontW", 2, x_ok0 }, { "imm32", "ImmSetCompositionWindow", 2, x_ok0 }, K("IsDBCSLeadByte", x_ok0, 1), K("GetFileInformationByHandle", x_ok0, 2),
     U("MapVirtualKeyExA", x_ok0, 3),
     K("IsDBCSLeadByteEx", x_ok0, 2), K("SetHandleInformation", x_ok1, 3), K("SetPriorityClass", x_ok1, 2),
     K("CreatePipe", x_ok0, 4), K("CreateProcessA", x_ok0, 10),
