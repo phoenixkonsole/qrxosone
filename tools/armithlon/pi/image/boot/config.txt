@@ -5,6 +5,8 @@ device_tree=bcm2711-rpi-4-b.dtb
 # KMS display and the V3D 3D unit (DRM_VC4 and DRM_V3D are built into the kernel)
 dtoverlay=vc4-kms-v3d-pi4
 max_framebuffers=2
+# cmdline.txt selects the HDMI connector and display mode.
+disable_fw_kms_setup=1
 # HDMI: the firmware sends a picture even when the monitor (or an adapter) does not report itself;
 # the kernel's KMS driver gets the same from video=HDMI-A-1:...D in cmdline.txt. Use the micro-HDMI
 # port next to the USB-C power socket (HDMI 0).

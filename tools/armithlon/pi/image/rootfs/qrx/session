@@ -65,8 +65,11 @@ if [ $tries -gt 5 ]; then
     exec /usr/sbin/qrx-dev nomenu
 fi
 [ $tries -gt 1 ] && say "  QRX OS One: start $tries${QRX_NO_PLANE:+ (safe display: ${QRX_MODE:-auto}, no plane)}"
-say ""
-say "  QRX OS One is starting ..."
+if [ "$tries" -eq 1 ]; then
+    /usr/sbin/qrx-splash "QRX OS One startet" "System und Desktop werden geladen."
+else
+    say "  QRX OS One is starting ..."
+fi
 started=$(cut -d. -f1 /proc/uptime)
 # the version to start (counts the starts of a trial, rolls a failed one back)
 Q=$(/usr/sbin/qrx-update begin 2>/dev/null); [ -d "$Q" ] || Q=/qrx

@@ -137,7 +137,7 @@ def main():
     # ARES AV's signature downloads (netctl ares-...): the host script from tools/aresav
     (OUT / 'qrx/ares').mkdir(parents=True, exist_ok=True)
     shutil.copy2(HERE.parents[2] / 'aresav/host/ares-signatures', OUT / 'qrx/ares/signatures')
-    for f in ('etc/init.d/rcS', 'etc/init.d/rcK', 'qrx/session', 'usr/share/udhcpc/default.script', 'qrx/netctl', 'qrx/appstore/store', 'qrx/aura/models', 'qrx/ares/signatures', 'usr/sbin/qrx-grow',
+    for f in ('etc/init.d/rcS', 'etc/init.d/rcK', 'qrx/session', 'usr/share/udhcpc/default.script', 'qrx/netctl', 'qrx/appstore/store', 'qrx/aura/models', 'qrx/ares/signatures', 'usr/sbin/qrx-grow', 'usr/sbin/qrx-splash',
               'usr/sbin/qrx-bootmenu', 'usr/sbin/qrx-dev', 'usr/sbin/qrx-mode', 'usr/sbin/qrx-start', 'usr/sbin/qrx-log',
               'usr/sbin/qrx-update', 'usr/sbin/qrx-sshd', 'usr/sbin/qrx-restart'):
         p = OUT / f
