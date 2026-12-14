@@ -73,7 +73,7 @@ static struct user users[MAX_USERS];
 /* Copy the arguments before returning to the guest. Only the worker accesses
  * this copy. The result is published after all writes and the database commit. */
 static struct { uint8_t text[512]; uint32_t args[14]; int ready; } creation;
-static atomic_uint progress;
+static atomic_uint progress, written_mb, total_mb;
 static int nusers = -1;         /* -1 not loaded */
 static uint8_t kem_pub[KEM_PUB];
 static int have_kem;
@@ -429,11 +429,18 @@ static int make_image(const char *name, uint64_t sectors, const uint8_t *vk)
     EVP_CIPHER_CTX *c = xts_ctx(vk, 1);
     int background = atomic_load(&progress) != 0;
     /* Existing home I/O stays available. Mutating requests are gated below. */
-    if (background) pthread_mutex_unlock(&lock);
+    if (background) {
+        atomic_store(&total_mb, (unsigned)(sectors / CHUNK));
+        pthread_mutex_unlock(&lock);
+    }
     for (uint64_t s = 0; ok && s < sectors; s += CHUNK) {
-        if (background) atomic_store(&progress, 1 + (unsigned)(s * 100 / sectors));
         unsigned n = sectors - s < CHUNK ? (unsigned)(sectors - s) : CHUNK;
         ok = c && !xts(c, 1, s, zero, enc, n) && write(fd, enc, (size_t)n * SECTOR) == (ssize_t)n * SECTOR;
+        if (background && ok) {
+            unsigned pct = (unsigned)((s + n) * 100 / sectors);
+            atomic_store(&written_mb, (unsigned)((s + n) / CHUNK));
+            atomic_store(&progress, pct >= 100 ? 100 : pct + 1);
+        }
     }
     EVP_CIPHER_CTX_free(c);
     ok = ok && !fsync(fd);
@@ -675,7 +682,11 @@ static void *create_worker(void *unused)
 void qrx_vault_call(uint32_t op, uint32_t *a, uint8_t *ram, uint64_t ram_size)
 {
     unsigned percent = atomic_load(&progress);
-    if (op == QRX_VAULT_CREATE_POLL && percent) { a[8] = percent; a[9] = 0; return; }
+    if (op == QRX_VAULT_CREATE_POLL && percent) {
+        a[8] = percent; a[9] = 0;
+        a[10] = atomic_load(&written_mb); a[11] = atomic_load(&total_mb);
+        return;
+    }
     pthread_mutex_lock(&lock);
     load();
     a[8] = 0; a[9] = 0;
@@ -713,6 +724,7 @@ void qrx_vault_call(uint32_t op, uint32_t *a, uint8_t *ram, uint64_t ram_size)
         memset(&creation, 0, sizeof creation);
         memcpy(creation.text, ram + a[1], a[2]);
         creation.args[2] = a[2];
+        atomic_store(&written_mb, 0); atomic_store(&total_mb, 0);
         atomic_store(&progress, 1);
         if (pthread_create(&worker, NULL, create_worker, NULL)) {
             atomic_store(&progress, 0);

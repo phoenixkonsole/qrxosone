@@ -61,6 +61,7 @@ int main(int argc, char **argv)
         uint32_t percent = call(QRX_VAULT_CREATE_POLL, NULL);
         if (!percent) break;
         assert(percent >= previous && percent <= 100 && tries < 3000);
+        assert(a[10] <= a[11] && (!a[11] || a[11] == 16));
         previous = percent;
         usleep(10000);
     }

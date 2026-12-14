@@ -236,7 +236,7 @@ struct sh_formdef {
     const char **buttons; int nb;
     char msg[96]; ULONG msg_color;
     int autosubmit;               /* tests: press the first button at once */
-    const char *tips[4]; int ntips;   /* short hints under the fields */
+    const char *tips[5]; int ntips;   /* short hints under the fields */
 };
 #define SH_FORM_W 520
 static int sh_form_h(struct sh_formdef *d) { return 92 + d->nf * 54 + (d->rows ? 22 * (d->nrows ? d->nrows : 1) + 16 : 0) + (d->ntips ? d->ntips * 18 + 6 : 0) + 74; }
@@ -276,7 +276,7 @@ static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
     }
     for (i = 0; i < d->ntips; i++) {
         sh_fill(rp, 30, y + i * 18 + 6, 3, 3, SH_ACCENT2);
-        sh_text(rp, 40, y + i * 18, SH_DIM, d->tips[i], SH_FORM_W - 68);
+        sh_text(rp, 40, y + i * 18, i == 0 ? SH_TEXT : SH_DIM, d->tips[i], SH_FORM_W - 68);
     }
     if (d->msg[0]) sh_text(rp, 28, H - 64, d->msg_color ? d->msg_color : SH_BAD, d->msg, SH_FORM_W - 56);
     {
@@ -364,29 +364,42 @@ static int sh_form_run(struct sh_formdef *d, const char *busy)
 static LONG sh_create_home(const char *text, ULONG *err)
 {
     struct Window *w = OpenWindowTags(NULL, g_screen_borrowed ? WA_PubScreen : WA_CustomScreen, (IPTR)g_screen,
-        WA_Left, (g_screen_width - SH_FORM_W) / 2, WA_Top, (g_screen_height - 152) / 2,
-        WA_Width, SH_FORM_W, WA_Height, 152, WA_Borderless, TRUE, WA_SmartRefresh, TRUE,
+        WA_Left, (g_screen_width - SH_FORM_W) / 2, WA_Top, (g_screen_height - 240) / 2,
+        WA_Width, SH_FORM_W, WA_Height, 240, WA_Borderless, TRUE, WA_SmartRefresh, TRUE,
         WA_Activate, TRUE, WA_RMBTrap, TRUE, TAG_DONE);
     if (!w) { *err = 7; return -1; }
     struct RastPort *rp = w->RPort;
-    sh_fill(rp, 0, 0, SH_FORM_W, 152, SH_PANEL);
+    sh_fill(rp, 0, 0, SH_FORM_W, 240, SH_PANEL);
     sh_fill(rp, 0, 0, SH_FORM_W, 4, SH_ACCENT);
-    sh_text(rp, 28, 24, SH_TEXT, "Creating encrypted home", 0);
-    sh_text(rp, 28, 52, SH_DIM, "Please wait. Do not switch off the computer.", 0);
-    sh_fill(rp, 28, 88, SH_FORM_W - 56, 8, SH_BG);
+    sh_text(rp, 28, 22, SH_TEXT, "Creating your encrypted home", 0);
+    sh_text(rp, 28, 50, SH_DIM, "QRX encrypts and writes all reserved space,", SH_FORM_W - 56);
+    sh_text(rp, 28, 70, SH_DIM, "even empty blocks. This can take several minutes.", SH_FORM_W - 56);
+    sh_text(rp, 28, 172, SH_TEXT, "Only files in HOME: are encrypted by QRX.", SH_FORM_W - 56);
+    sh_text(rp, 28, 200, SH_DIM, "Please keep the computer powered on.", SH_FORM_W - 56);
+    sh_fill(rp, 28, 108, SH_FORM_W - 56, 12, SH_BG);
     LONG r = sh_vault(SH_V_CREATE_START, text, 0, 0, 0, err);
     LONG last = -1;
+    ULONG last_mb = ~0u;
     while (r > 0) {
-        if (r != last) {
-            char info[48];
-            last = r;
-            snprintf(info, sizeof info, "%ld%%", (long)(r - 1));
-            if (r > 1) sh_fill(rp, 28, 88, (SH_FORM_W - 56) * (r - 1) / 100, 8, SH_ACCENT);
-            sh_fill(rp, 28, 108, 80, 22, SH_PANEL);
-            sh_text(rp, 28, 108, SH_TEXT, info, 0);
+        ULONG written = sh_vq[14], total = sh_vq[15];
+        if (r != last || written != last_mb) {
+            char info[96];
+            last = r; last_mb = written;
+            if (!total) snprintf(info, sizeof info, "Preparing encryption keys...");
+            else if (written == total) snprintf(info, sizeof info, "Saving %lu MB and securing your account...", (unsigned long)total);
+            else snprintf(info, sizeof info, "%ld%%    %lu of %lu MB written", (long)(r - 1), (unsigned long)written, (unsigned long)total);
+            if (r > 1) sh_fill(rp, 28, 108, (SH_FORM_W - 56) * (r - 1) / 100, 12, SH_ACCENT);
+            sh_fill(rp, 28, 132, SH_FORM_W - 56, 22, SH_PANEL);
+            sh_text(rp, 28, 132, SH_TEXT, info, SH_FORM_W - 56);
         }
         Delay(5);
         r = sh_vault(SH_V_CREATE_POLL, NULL, 0, 0, 0, err);
+    }
+    if (!r) {
+        sh_fill(rp, 28, 108, SH_FORM_W - 56, 12, SH_ACCENT);
+        sh_fill(rp, 28, 132, SH_FORM_W - 56, 22, SH_PANEL);
+        sh_text(rp, 28, 132, SH_TEXT, "100%    Your encrypted home is ready.", 0);
+        Delay(25);
     }
     CloseWindow(w);
     return r;
@@ -449,8 +462,9 @@ static void sh_mount_home(ULONG sectors)
         }
     }
     CloseLibrary(ExpansionBase);
-    /* a new volume is all zeros: give it a file system */
-    if (sh_vault(SH_V_READ, NULL, 0, (ULONG)(IPTR)first, 1, NULL) == 1 && memcmp(first, "DOS", 3)) {
+    /* Only format a blank header, never a nonblank unrecognised format. */
+    static const UBYTE blank[512] = {0};
+    if (sh_vault(SH_V_READ, NULL, 0, (ULONG)(IPTR)first, 1, NULL) == 1 && !memcmp(first, blank, sizeof first)) {
         Inhibit((STRPTR)"HOME:", DOSTRUE);
         Format((STRPTR)"HOME:", (STRPTR)"Home", 0x444F5301);
         Inhibit((STRPTR)"HOME:", DOSFALSE);
@@ -504,13 +518,14 @@ static void sh_home_tips(struct sh_formdef *d, ULONG free_mb, ULONG suggest, int
 {
     if (free_mb >= 10240) snprintf(sh_tip_size, sizeof sh_tip_size, "Size is fixed. Suggested: %lu MB (%lu GB free).", (unsigned long)suggest, (unsigned long)(free_mb / 1024));
     else snprintf(sh_tip_size, sizeof sh_tip_size, "Size is fixed. Suggested: %lu MB (%lu MB free).", (unsigned long)suggest, (unsigned long)free_mb);
-    snprintf(sh_tip_time, sizeof sh_tip_time, "Made in full now: ~1 min per 2 GB on an SD card.");
-    d->tips[0] = "Holds your files and settings; apps live outside.";
-    d->tips[1] = sh_tip_size;
-    d->tips[2] = sh_tip_time;
-    d->tips[3] = first ? "Add a 2nd admin later: only admins reset passwords."
+    snprintf(sh_tip_time, sizeof sh_tip_time, "Larger homes take longer to encrypt.");
+    d->tips[0] = "Only HOME: is encrypted by QRX.";
+    d->tips[1] = "SYS:, APPS: and USB files are not encrypted by QRX.";
+    d->tips[2] = sh_tip_size;
+    d->tips[3] = sh_tip_time;
+    d->tips[4] = first ? "Add a 2nd admin later: only admins reset passwords."
                        : "Add ' admin' after the size for an administrator.";
-    d->ntips = 4;
+    d->ntips = 5;
 }
 static void sh_login(void)
 {
