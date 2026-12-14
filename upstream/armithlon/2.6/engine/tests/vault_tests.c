@@ -2,6 +2,7 @@
  * admins reset passwords through the ML-KEM recovery key, users cannot administer. */
 #include "qrx_vault.h"
 #include <assert.h>
+#include <glob.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -42,7 +43,34 @@ int main(int argc, char **argv)
     assert(call(QRX_VAULT_CREATE, "big\nbigpass\nadmin\n1000000") == UINT32_MAX && a[9] == QRX_VAULT_ESPACE);
     assert(call(QRX_VAULT_STATUS, NULL) == 0);
     /* the first user is the admin, whatever the request says */
-    assert(call(QRX_VAULT_CREATE, "alice\nsecret-1\nuser\n16") == 0);
+    /* Preserve interrupted legacy setup; an unrelated file must not move. */
+    char legacy[512], pattern[512];
+    snprintf(legacy, sizeof legacy, "%s/alice.qrxu", dir);
+    FILE *partial = fopen(legacy, "wb");
+    assert(partial && fwrite("other", 1, 5, partial) == 5 && !fclose(partial));
+    assert(call(QRX_VAULT_CREATE, "alice\nsecret-1\nuser\n16") == UINT32_MAX && a[9] == QRX_VAULT_EIO);
+    unsigned char header[4096] = "QRXVAULT";
+    header[8] = 1;
+    strcpy((char *)header + 32, "alice");
+    partial = fopen(legacy, "wb");
+    assert(partial && fwrite(header, 1, sizeof header, partial) == sizeof header && !fclose(partial));
+    assert(call(QRX_VAULT_CREATE_START, "alice\nsecret-1\nuser\n16") == 1);
+    memset(ram + 0x1000, 0, 512);
+    uint32_t previous = 1;
+    for (int tries = 0; ; tries++) {
+        uint32_t percent = call(QRX_VAULT_CREATE_POLL, NULL);
+        if (!percent) break;
+        assert(percent >= previous && percent <= 100 && tries < 3000);
+        previous = percent;
+        usleep(10000);
+    }
+    snprintf(pattern, sizeof pattern, "%s/interrupted-*/alice.qrxu", dir);
+    glob_t matches;
+    assert(!glob(pattern, 0, NULL, &matches) && matches.gl_pathc == 1);
+    partial = fopen(matches.gl_pathv[0], "rb");
+    assert(partial && fread(ram, 1, sizeof header, partial) == sizeof header && !fclose(partial));
+    assert(!memcmp(ram, header, sizeof header));
+    globfree(&matches);
     assert(!qrx_vault_admin_or_unset());
     /* nobody logged in: no more users */
     assert(call(QRX_VAULT_CREATE, "bob\nbobpass\nuser\n16") == UINT32_MAX && a[9] == QRX_VAULT_EADMIN);

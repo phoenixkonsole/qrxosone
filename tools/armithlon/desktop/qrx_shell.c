@@ -188,7 +188,8 @@ static int sh_net_state(int *up)
 #include <proto/expansion.h>
 #define SH_V_STATUS 1
 #define SH_V_LIST 2
-#define SH_V_CREATE 3
+#define SH_V_CREATE_START 11
+#define SH_V_CREATE_POLL 12
 #define SH_V_LOGIN 4
 #define SH_V_LOGOUT 5
 #define SH_V_READ 6
@@ -239,6 +240,19 @@ struct sh_formdef {
 };
 #define SH_FORM_W 520
 static int sh_form_h(struct sh_formdef *d) { return 92 + d->nf * 54 + (d->rows ? 22 * (d->nrows ? d->nrows : 1) + 16 : 0) + (d->ntips ? d->ntips * 18 + 6 : 0) + 74; }
+static void sh_form_field(struct RastPort *rp, struct sh_formdef *d, int i, int focus)
+{
+    int y = 80 + i * 54;
+    char shown[72];
+    int n = (int)strlen(d->f[i].v), k;
+    sh_round(rp, 28, y + 16, SH_FORM_W - 56, 28, SH_BG);
+    if (i == focus) sh_fill(rp, 28, y + 42, SH_FORM_W - 56, 2, SH_ACCENT);
+    if (d->f[i].secret) { for (k = 0; k < n && k < 64; k++) shown[k] = '*'; shown[k] = 0; }
+    else snprintf(shown, sizeof shown, "%s", d->f[i].v);
+    if (i == focus) strcat(shown, "_");
+    sh_text(rp, 40, y + 23, SH_TEXT, shown, SH_FORM_W - 80);
+}
+
 static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
 {
     struct RastPort *rp = w->RPort;
@@ -249,15 +263,8 @@ static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
     if (d->note) sh_text(rp, 28, 48, SH_DIM, d->note, SH_FORM_W - 56);
     y = 80;
     for (i = 0; i < d->nf; i++, y += 54) {
-        char shown[72];
-        int n = (int)strlen(d->f[i].v), k;
         sh_text(rp, 28, y, SH_DIM, d->f[i].label, 0);
-        sh_round(rp, 28, y + 16, SH_FORM_W - 56, 28, SH_BG);
-        if (i == focus) sh_fill(rp, 28, y + 42, SH_FORM_W - 56, 2, SH_ACCENT);
-        if (d->f[i].secret) { for (k = 0; k < n && k < 64; k++) shown[k] = '*'; shown[k] = 0; }
-        else snprintf(shown, sizeof shown, "%s", d->f[i].v);
-        if (i == focus) strcat(shown, "_");
-        sh_text(rp, 40, y + 23, SH_TEXT, shown, SH_FORM_W - 80);
+        sh_form_field(rp, d, i, focus);
     }
     if (d->rows) {
         if (!d->nrows) sh_text(rp, 28, y, SH_DIM, "No users", 0);
@@ -312,6 +319,7 @@ static int sh_form_run(struct sh_formdef *d, const char *busy)
         struct IntuiMessage *m;
         WaitPort(w->UserPort);
         while (result < 0 && (m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
+            int previous = focus;
             ULONG cls = m->Class;
             UWORD code = m->Code;
             int mx = m->MouseX, my = m->MouseY;
@@ -336,7 +344,11 @@ static int sh_form_run(struct sh_formdef *d, const char *busy)
                     if (my >= y0 - 3 && r >= 0 && r < d->nrows) *d->sel = r;
                 }
             }
-            if (result < 0) sh_form_draw(w, d, focus);
+            if (result < 0 && cls == IDCMP_VANILLAKEY && d->nf) {
+                if (previous != focus) sh_form_field(w->RPort, d, previous, focus);
+                sh_form_field(w->RPort, d, focus, focus);
+            } else if (result < 0 && (cls == IDCMP_REFRESHWINDOW || code == SELECTDOWN))
+                sh_form_draw(w, d, focus);
         }
     }
     if (busy) {
@@ -348,6 +360,38 @@ static int sh_form_run(struct sh_formdef *d, const char *busy)
     CloseWindow(w);
     return result;
 }
+/* Keep Intuition and the host event loop running during full-volume encryption. */
+static LONG sh_create_home(const char *text, ULONG *err)
+{
+    struct Window *w = OpenWindowTags(NULL, g_screen_borrowed ? WA_PubScreen : WA_CustomScreen, (IPTR)g_screen,
+        WA_Left, (g_screen_width - SH_FORM_W) / 2, WA_Top, (g_screen_height - 152) / 2,
+        WA_Width, SH_FORM_W, WA_Height, 152, WA_Borderless, TRUE, WA_SmartRefresh, TRUE,
+        WA_Activate, TRUE, WA_RMBTrap, TRUE, TAG_DONE);
+    if (!w) { *err = 7; return -1; }
+    struct RastPort *rp = w->RPort;
+    sh_fill(rp, 0, 0, SH_FORM_W, 152, SH_PANEL);
+    sh_fill(rp, 0, 0, SH_FORM_W, 4, SH_ACCENT);
+    sh_text(rp, 28, 24, SH_TEXT, "Creating encrypted home", 0);
+    sh_text(rp, 28, 52, SH_DIM, "Please wait. Do not switch off the computer.", 0);
+    sh_fill(rp, 28, 88, SH_FORM_W - 56, 8, SH_BG);
+    LONG r = sh_vault(SH_V_CREATE_START, text, 0, 0, 0, err);
+    LONG last = -1;
+    while (r > 0) {
+        if (r != last) {
+            char info[48];
+            last = r;
+            snprintf(info, sizeof info, "%ld%%", (long)(r - 1));
+            if (r > 1) sh_fill(rp, 28, 88, (SH_FORM_W - 56) * (r - 1) / 100, 8, SH_ACCENT);
+            sh_fill(rp, 28, 108, 80, 22, SH_PANEL);
+            sh_text(rp, 28, 108, SH_TEXT, info, 0);
+        }
+        Delay(5);
+        r = sh_vault(SH_V_CREATE_POLL, NULL, 0, 0, 0, err);
+    }
+    CloseWindow(w);
+    return r;
+}
+
 static void sh_forget(struct sh_field *f, int n)
 {
     int i;
@@ -444,14 +488,14 @@ static int sh_login_test(struct sh_field *f)
     return 1;
 }
 /* The size suggested for a new home: a quarter of the free space where the homes are (the vault
- * reports it with the status), 1 to 8 GB; the image is written whole when it is made, so a larger
+ * reports it with the status), up to 1 GB; the image is written whole when it is made, so a larger
  * one takes longer to create (about a minute per 2 GB on an SD card). It cannot grow later. */
 static ULONG sh_home_suggest(ULONG free_mb, int share)
 {
     ULONG s;
     if (!free_mb) return 1024;
     s = free_mb / share / 512 * 512;
-    if (s > 8192) s = 8192;
+    if (s > 1024) s = 1024;
     if (s < 1024) s = free_mb > 2048 ? 1024 : free_mb / 2 / 16 * 16;
     return s < 16 ? 16 : s;
 }
@@ -504,14 +548,15 @@ static void sh_login(void)
             if (d.autosubmit) { snprintf(f[2].v, sizeof f[2].v, "%s", f[1].v); snprintf(f[3].v, sizeof f[3].v, "64"); }
             d.nf = 4; d.buttons = create_b; d.nb = 1;
             for (;;) {
-                sh_form_run(&d, "Creating the encrypted home...");
+                sh_form_run(&d, NULL);
                 if (strcmp(f[1].v, f[2].v)) { snprintf(d.msg, sizeof d.msg, "The passwords differ."); d.autosubmit = 0; continue; }
                 if (strlen(f[1].v) < 4) { snprintf(d.msg, sizeof d.msg, "At least 4 characters, please."); d.autosubmit = 0; continue; }
                 snprintf(text, sizeof text, "%s\n%s\nadmin\n%s", f[0].v, f[1].v, f[3].v);
-                r = sh_vault(SH_V_CREATE, text, 0, 0, 0, &err);
+                r = sh_create_home(text, &err);
                 memset(text, 0, sizeof text);
                 if (r == 0) break;
                 if (err == 10) snprintf(d.msg, sizeof d.msg, "Not enough space: at most %lu MB.", (unsigned long)sh_vq[14]);
+                else if (err == 7) snprintf(d.msg, sizeof d.msg, "Storage error (7). Check card and existing home.");
                 else snprintf(d.msg, sizeof d.msg, err == 1 ? "Names: letters, digits, - and _; 16 MB or more." : "The account could not be created (%lu).", (unsigned long)err);
                 d.autosubmit = 0;
             }
@@ -564,6 +609,7 @@ static const char *sh_verr(ULONG e)
     case 3: return "No such user.";
     case 4: return "Wrong password.";
     case 5: return "Only an administrator can do that.";
+    case 7: return "Storage error. Check card and existing home.";
     case 10: return "Not enough space for a home that large.";
     default: return "That did not work.";
     }
@@ -629,14 +675,14 @@ static void sh_users_panel(void)
                     snprintf(f[2].v, sizeof f[2].v, "%lu", (unsigned long)sg);
                     sh_home_tips(&e, fr, sg, 0);
                 }
-                if (sh_form_run(&e, "Creating the encrypted home...") != 0) continue;
+                if (sh_form_run(&e, NULL) != 0) continue;
                 {
                     char size[64];
                     int adm = strstr(f[2].v, "admin") != NULL;
                     snprintf(size, sizeof size, "%lu", strtoul(f[2].v, NULL, 10));
                     snprintf(text, sizeof text, "%s\n%s\n%s\n%s", f[0].v, f[1].v, adm ? "admin" : "user", size);
                 }
-                r = sh_vault(SH_V_CREATE, text, 0, 0, 0, &err);
+                r = sh_create_home(text, &err);
             } else if (b == 1) {
                 e.title = "Reset password"; e.note = name; e.nf = 1;
                 f[0].label = "New password"; f[0].secret = 1;

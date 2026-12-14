@@ -12,6 +12,7 @@
  * the service answers QRX_VAULT_EUNAVAILABLE and the system runs with no users, as before. */
 #include "qrx_vault.h"
 #include <errno.h>
+#include <stdatomic.h>
 #include <fcntl.h>
 #include <limits.h>
 #include <pthread.h>
@@ -69,6 +70,10 @@ struct user {
 
 static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
 static struct user users[MAX_USERS];
+/* Copy the arguments before returning to the guest. Only the worker accesses
+ * this copy. The result is published after all writes and the database commit. */
+static struct { uint8_t text[512]; uint32_t args[14]; int ready; } creation;
+static atomic_uint progress;
 static int nusers = -1;         /* -1 not loaded */
 static uint8_t kem_pub[KEM_PUB];
 static int have_kem;
@@ -191,8 +196,8 @@ static int save(void)
             hex_out(f, users[i].priv_wrap, users[i].priv_wrap_len);
             fputc('\n', f);
         }
-    int bad = fflush(f) || fsync(fileno(f));
-    fclose(f);
+    int bad = ferror(f) || fflush(f) || fsync(fileno(f));
+    if (fclose(f)) bad = 1;
     if (bad || rename(tmp, path)) { unlink(tmp); return -1; }
     return 0;
 }
@@ -375,12 +380,44 @@ static void image_path(char *out, size_t n, const char *name)
     snprintf(f, sizeof f, "%s.qrxu", name);
     file_path(out, n, f);
 }
+/* Older engines wrote directly to the final name. After an interrupted first
+ * setup, preserve a matching orphan in a private directory. Never move an
+ * image when a database, pending database or ambiguous file exists. */
+static int prepare_image(const char *path, const char *name)
+{
+    char db[PATH_MAX], dir[PATH_MAX], backup[PATH_MAX];
+    struct stat st;
+    if (lstat(path, &st)) return errno == ENOENT ? 0 : -1;
+    if (nusers || !S_ISREG(st.st_mode) || st.st_nlink != 1) return -1;
+    file_path(db, sizeof db, "users.db");
+    if (!lstat(db, &st) || errno != ENOENT) return -1;
+    file_path(db, sizeof db, "users.db.new");
+    if (!lstat(db, &st) || errno != ENOENT) return -1;
+    int fd = open(path, O_RDONLY | O_NOFOLLOW);
+    if (fd < 0) return -1;
+    unsigned char head[64];
+    int match = read(fd, head, sizeof head) == sizeof head &&
+        !memcmp(head, "QRXVAULT", 8) && head[8] == 1 &&
+        !memcmp(head + 32, name, strlen(name) + 1);
+    close(fd);
+    if (!match) return -1;
+    file_path(dir, sizeof dir, "interrupted-XXXXXX");
+    if (!mkdtemp(dir)) return -1;
+    if (snprintf(backup, sizeof backup, "%s/%s.qrxu", dir, name) >= (int)sizeof backup ||
+        rename(path, backup)) { rmdir(dir); return -1; }
+    fprintf(stderr, "[VAULT] preserved an interrupted first setup\n");
+    return 0;
+}
+
 /* a new image, every sector encrypted zeros: nothing shows which parts are in use */
 static int make_image(const char *name, uint64_t sectors, const uint8_t *vk)
 {
     char path[PATH_MAX];
     image_path(path, sizeof path, name);
-    int fd = open(path, O_WRONLY | O_CREAT | O_EXCL, 0600);
+    char tmp[PATH_MAX];
+    file_path(tmp, sizeof tmp, ".creating-XXXXXX");
+    if (prepare_image(path, name)) return -1;
+    int fd = mkstemp(tmp);
     if (fd < 0) return -1;
     uint8_t head[HEADER] = "QRXVAULT";
     head[8] = 1;
@@ -390,14 +427,21 @@ static int make_image(const char *name, uint64_t sectors, const uint8_t *vk)
     enum { CHUNK = 2048 };
     static uint8_t zero[CHUNK * SECTOR], enc[CHUNK * SECTOR];
     EVP_CIPHER_CTX *c = xts_ctx(vk, 1);
+    int background = atomic_load(&progress) != 0;
+    /* Existing home I/O stays available. Mutating requests are gated below. */
+    if (background) pthread_mutex_unlock(&lock);
     for (uint64_t s = 0; ok && s < sectors; s += CHUNK) {
+        if (background) atomic_store(&progress, 1 + (unsigned)(s * 100 / sectors));
         unsigned n = sectors - s < CHUNK ? (unsigned)(sectors - s) : CHUNK;
         ok = c && !xts(c, 1, s, zero, enc, n) && write(fd, enc, (size_t)n * SECTOR) == (ssize_t)n * SECTOR;
     }
     EVP_CIPHER_CTX_free(c);
     ok = ok && !fsync(fd);
-    close(fd);
-    if (!ok) unlink(path);
+    if (close(fd)) ok = 0;
+    if (background) pthread_mutex_lock(&lock);
+    /* Publish only an entire, synced file. link refuses to replace an existing home. */
+    if (ok && link(tmp, path)) ok = 0;
+    unlink(tmp);
     return ok ? 0 : -1;
 }
 
@@ -455,6 +499,14 @@ static void op_create(uint32_t *a, uint8_t *ram, uint64_t ram_size)
     char buf[512], *l[4];
     if (text_arg(a, ram, ram_size, buf, sizeof buf, l, 4) || !good_name(l[0]) || strlen(l[1]) < 4) FAIL(QRX_VAULT_EARGS);
     int first = nusers == 0;
+    if (first) {
+        char db[PATH_MAX];
+        struct stat st;
+        file_path(db, sizeof db, "users.db");
+        if (!lstat(db, &st) || errno != ENOENT) FAIL(QRX_VAULT_EIO);
+        file_path(db, sizeof db, "users.db.new");
+        if (!lstat(db, &st) || errno != ENOENT) FAIL(QRX_VAULT_EIO);
+    }
     if (!first && (current < 0 || !users[current].admin)) FAIL(QRX_VAULT_EADMIN);
     if (find(l[0]) >= 0) FAIL(QRX_VAULT_EEXISTS);
     if (nusers >= MAX_USERS) FAIL(QRX_VAULT_EARGS);
@@ -465,6 +517,7 @@ static void op_create(uint32_t *a, uint8_t *ram, uint64_t ram_size)
         if (fr && mb + 512 > fr) { a[10] = fr > 528 ? (uint32_t)(fr - 512) : 0; FAIL(QRX_VAULT_ESPACE); }
     }
     struct user *u = &users[nusers];
+    free(u->priv_wrap);
     memset(u, 0, sizeof *u);
     snprintf(u->name, sizeof u->name, "%s", l[0]);
     u->admin = first || !strcmp(l[2], "admin");
@@ -607,11 +660,30 @@ static void op_delete(uint32_t *a, uint8_t *ram, uint64_t ram_size)
     a[8] = 0;
 }
 
+static void *create_worker(void *unused)
+{
+    (void)unused;
+    pthread_mutex_lock(&lock);
+    op_create(creation.args, creation.text, sizeof creation.text);
+    OPENSSL_cleanse(creation.text, sizeof creation.text);
+    creation.ready = 1;
+    atomic_store(&progress, 0);
+    pthread_mutex_unlock(&lock);
+    return NULL;
+}
+
 void qrx_vault_call(uint32_t op, uint32_t *a, uint8_t *ram, uint64_t ram_size)
 {
+    unsigned percent = atomic_load(&progress);
+    if (op == QRX_VAULT_CREATE_POLL && percent) { a[8] = percent; a[9] = 0; return; }
     pthread_mutex_lock(&lock);
     load();
     a[8] = 0; a[9] = 0;
+    if (atomic_load(&progress) && op != QRX_VAULT_STATUS && op != QRX_VAULT_LIST &&
+        op != QRX_VAULT_READ && op != QRX_VAULT_WRITE && op != QRX_VAULT_CREATE_POLL) {
+        pthread_mutex_unlock(&lock);
+        FAIL(QRX_VAULT_EARGS);
+    }
     switch (op) {
     case QRX_VAULT_STATUS:
         a[8] = (uint32_t)nusers;
@@ -633,6 +705,27 @@ void qrx_vault_call(uint32_t op, uint32_t *a, uint8_t *ram, uint64_t ram_size)
         a[8] = (uint32_t)n;
         break;
     }
+    case QRX_VAULT_CREATE_START: {
+        pthread_t worker;
+        if (a[2] >= sizeof creation.text || (uint64_t)a[1] + a[2] > ram_size) {
+            a[8] = UINT32_MAX; a[9] = QRX_VAULT_EARGS; break;
+        }
+        memset(&creation, 0, sizeof creation);
+        memcpy(creation.text, ram + a[1], a[2]);
+        creation.args[2] = a[2];
+        atomic_store(&progress, 1);
+        if (pthread_create(&worker, NULL, create_worker, NULL)) {
+            atomic_store(&progress, 0);
+            OPENSSL_cleanse(&creation, sizeof creation);
+            a[8] = UINT32_MAX; a[9] = QRX_VAULT_EIO;
+        } else { pthread_detach(worker); a[8] = 1; }
+        break;
+    }
+    case QRX_VAULT_CREATE_POLL:
+        if (atomic_load(&progress)) a[8] = atomic_load(&progress);
+        else if (creation.ready) memcpy(a + 8, creation.args + 8, 3 * sizeof *a);
+        else { a[8] = UINT32_MAX; a[9] = QRX_VAULT_EARGS; }
+        break;
     case QRX_VAULT_CREATE: op_create(a, ram, ram_size); break;
     case QRX_VAULT_LOGIN: op_login(a, ram, ram_size); break;
     case QRX_VAULT_LOGOUT: logout(); break;

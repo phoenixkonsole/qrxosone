@@ -37,7 +37,7 @@ fi
 [ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
 mkdir -p /run/dbus /run/wpa_supplicant /var/lib/bluetooth /data/Apps
 
-/usr/sbin/qrx-splash "Netzwerk starten" "Ethernet und WLAN werden eingerichtet."
+/usr/sbin/qrx-splash "Netzwerk im Hintergrund" "Ethernet und WLAN starten parallel."
 
 # Ethernet and Wi-Fi with DHCP; Wi-Fi networks come from QRX OS One's settings
 [ -s /etc/qrx/wpa_supplicant.conf ] || cat > /etc/qrx/wpa_supplicant.conf <<W
@@ -45,11 +45,20 @@ ctrl_interface=/run/wpa_supplicant
 update_config=1
 country=DE
 W
-if [ -e /sys/class/net/eth0 ]; then ip link set eth0 up; udhcpc -b -S -x hostname:"$(hostname)" -i eth0 -p /run/udhcpc.eth0.pid >/dev/null 2>&1; fi
-if [ -e /sys/class/net/wlan0 ]; then
-  wpa_supplicant -B -D nl80211 -i wlan0 -c /etc/qrx/wpa_supplicant.conf -P /run/wpa_supplicant.pid
-  udhcpc -b -S -x hostname:"$(hostname)" -i wlan0 -p /run/udhcpc.wlan0.pid >/dev/null 2>&1
-fi
+# DHCP may wait for a cable or a wireless association indefinitely. Keep
+# each client in its own job so neither client delays the desktop or SSH.
+network_start() {
+    iface=$1
+    [ -e "/sys/class/net/$iface" ] || return 0
+    ip link set "$iface" up || return 1
+    if [ "$iface" = wlan0 ]; then
+        wpa_supplicant -B -D nl80211 -i wlan0 -c /etc/qrx/wpa_supplicant.conf -P /run/wpa_supplicant.pid || return 1
+    fi
+    exec udhcpc -f -S -x hostname:"$(hostname)" -i "$iface" -p "/run/udhcpc.$iface.pid"
+}
+for nic in eth0 wlan0; do
+    network_start "$nic" </dev/null >"/run/network-$nic.log" 2>&1 &
+done
 
 # Bluetooth: the UART's hci0 comes up by itself (device tree + hci_uart in the kernel)
 dbus-daemon --system --fork
