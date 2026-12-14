@@ -37,6 +37,7 @@ conf() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([0-9A-Za-z]*\).*/\1
 # The boot menu (qrx-bootmenu, once per boot): ARMithlon, or developer mode (qrx-dev: sshd and a
 # shell on the screen instead of QRX OS One). qrx-start sets QRX_BOOT_MODE to start QRX OS One from there.
 mode=${QRX_BOOT_MODE:-}
+mkdir -p -m 700 /run/qrx-display && export QRX_DISPLAY_CTL=1
 unset QRX_MODE   # the engine reads QRX_MODE as the screen mode (screen= below)
 if [ -z "$mode" ]; then
     /usr/sbin/qrx-bootmenu
