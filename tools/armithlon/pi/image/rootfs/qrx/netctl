@@ -16,7 +16,7 @@
 #   mode dev|armithlon              the boot mode (developer mode: SSH, see qrx-dev), then restart
 #   reboot | poweroff
 #   store-catalog | store-get ID | store-status ID | store-remove ID   the App Store: /qrx/appstore/store
-#   audio-get | audio-set 0..100|up|down | audio-mute 0|1|toggle | audio-out auto|hdmi|jack   (qrx-audio)
+#   audio-get | audio-set 0..100|up|down | audio-mute 0|1|toggle | audio-out auto|hdmi|jack|bluetooth   (qrx-audio)
 #   aura-catalog | aura-get ID | aura-status ID | aura-remove ID | aura-free   Aura's models: /qrx/aura/models
 #   ares-update | ares-status | ares-dir   ARES AV's signatures (ClamAV databases): /qrx/ares/signatures
 PATH=/usr/sbin:/usr/bin

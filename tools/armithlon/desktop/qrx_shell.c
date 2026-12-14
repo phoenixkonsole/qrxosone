@@ -841,7 +841,7 @@ static int sh_hover = -1, sh_hover_ticks, sh_peek_index = -1;
 static int sh_home_down, sh_overview_down;
 static int sh_btn_x0, sh_btn_w, sh_mod_x;
 static int sh_vol = -1, sh_mute, sh_vol_x;         /* -1: no mixer on this host */
-static char sh_out[8] = "auto", sh_active[8];
+static char sh_out[16] = "auto", sh_active[16];
 static void sh_mix_open(void);
 static void sh_audio(const char *op, const char *arg);
 
@@ -1291,7 +1291,7 @@ static void sh_menu_message(struct IntuiMessage *m)
 }
 
 /* ---------------------------------------------------------------- the mixer */
-#define SH_MIX_W 280
+#define SH_MIX_W 364
 #define SH_MIX_H 172
 static ULONG sh_aq[32] __attribute__((aligned(16)));
 static char sh_aargs[64] __attribute__((aligned(16)));
@@ -1337,10 +1337,11 @@ static void sh_audio(const char *op, const char *arg)
         snprintf(sh_out, sizeof sh_out, "%s", f[2]); snprintf(sh_active, sizeof sh_active, "%s", f[3]);
     }
 }
+static const char *const sh_outputs[] = { "auto", "hdmi", "jack", "bluetooth" };
 static void sh_draw_mix(void)
 {
     struct RastPort *rp;
-    static const char *outs[3] = { "auto", "hdmi", "jack" }, *names[3] = { "Automatic", "HDMI", "Jack" };
+    static const char *names[] = { "Automatic", "HDMI", "Jack", "Bluetooth" };
     char s[48];
     int i, v = sh_vol < 0 ? 0 : sh_vol;
     if (!sh_mix) return;
@@ -1348,7 +1349,7 @@ static void sh_draw_mix(void)
     sh_fill(rp, 0, 0, SH_MIX_W, SH_MIX_H, SH_PANEL);
     sh_fill(rp, 0, 0, SH_MIX_W, 1, SH_HOVER);
     sh_text(rp, 16, 14, SH_TEXT, "Sound", 0);
-    snprintf(s, sizeof s, "%s  %s", sh_mute ? "muted" : "", !strcmp(sh_active, "hdmi") ? "on HDMI" : "on the jack");
+    snprintf(s, sizeof s, "%s  %s", sh_mute ? "muted" : "", !strcmp(sh_active, "bluetooth") ? "on Bluetooth" : !strcmp(sh_active, "hdmi") ? "on HDMI" : "on the jack");
     sh_text(rp, SH_MIX_W - 16 - sh_textw(rp, s), 14, SH_DIM, s, 0);
     /* the slider */
     sh_fill(rp, 16, 50, SH_MIX_W - 32, 6, SH_TRACK);
@@ -1360,9 +1361,9 @@ static void sh_draw_mix(void)
     sh_round(rp, 16, 92, 92, 28, sh_mute ? SH_BAD : SH_PANEL2);
     sh_text_c(rp, 62, 99, SH_TEXT, sh_mute ? "Sound on" : "Mute", 88);
     /* the output */
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < (int)(sizeof sh_outputs / sizeof sh_outputs[0]); i++) {
         int bx = 16 + i * 84;
-        sh_round(rp, bx, 132, 80, 28, !strcmp(sh_out, outs[i]) ? SH_ACCENT : SH_PANEL2);
+        sh_round(rp, bx, 132, 80, 28, !strcmp(sh_out, sh_outputs[i]) ? SH_ACCENT : SH_PANEL2);
         sh_text_c(rp, bx + 40, 139, SH_TEXT, names[i], 76);
     }
 }
@@ -1429,9 +1430,8 @@ static void sh_mix_message(struct IntuiMessage *m)
     if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
         if (my >= 38 && my < 68) { sh_mix_drag = 1; sh_vol = sh_mix_value(mx); sh_draw_mix(); return; }
         if (my >= 92 && my < 120 && mx >= 16 && mx < 108) { sh_audio("mute", sh_mute ? "0" : "1"); sh_draw_mix(); sh_draw_bar(); return; }
-        if (my >= 132 && my < 160 && mx >= 16 && mx < 16 + 3 * 84) {
-            static const char *outs[3] = { "auto", "hdmi", "jack" };
-            sh_audio("out", outs[(mx - 16) / 84]);
+        if (my >= 132 && my < 160 && mx >= 16 && mx < 16 + (int)(sizeof sh_outputs / sizeof sh_outputs[0]) * 84) {
+            sh_audio("out", sh_outputs[(mx - 16) / 84]);
             sh_draw_mix(); sh_draw_bar();
         }
     }

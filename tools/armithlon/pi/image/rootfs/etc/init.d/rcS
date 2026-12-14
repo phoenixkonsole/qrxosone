@@ -10,6 +10,8 @@ mount -t devpts devpts /dev/pts
 for d in /run /tmp /dev/shm; do mount -t tmpfs -o mode=1777 tmpfs $d; done
 mount -o remount,rw,noatime /
 mount -t vfat -o noatime /dev/mmcblk0p1 /boot 2>/dev/null
+mkdir -p /run/qrx-usb
+mount -t tmpfs -o mode=0755 tmpfs /run/qrx-usb && mount --make-shared /run/qrx-usb
 echo /sbin/mdev > /proc/sys/kernel/hotplug
 mdev -s
 hostname -F /etc/hostname
@@ -52,6 +54,7 @@ fi
 # Bluetooth: the UART's hci0 comes up by itself (device tree + hci_uart in the kernel)
 dbus-daemon --system --fork
 /usr/libexec/bluetooth/bluetoothd -n >/run/bluetoothd.log 2>&1 &
+/usr/bin/bluealsa -p a2dp-source >/run/bluealsa.log 2>&1 &
 
 # SSH (keys only) whenever a key is there: a Mac can watch, steer and update QRX OS One while it
 # runs (tools/armithlon/pi/remote/qrx-pi); ssh=0 in qrx.txt switches it off
