@@ -1,6 +1,8 @@
 /* Run on Linux without a monitor:
  * cc test-display.c -Wl,--wrap=ioctl -lasound -lm -pthread -o /tmp/test-display && /tmp/test-display */
 #define DISPLAY_DIR "./"
+#define PROFILE_DIR "./profiles"
+static unsigned char monitor = 1;
 #include "../../../upstream/armithlon/2.6/engine/linux/qrx_lio.c"
 #include <assert.h>
 #include <stdarg.h>
@@ -36,6 +38,16 @@ int __wrap_ioctl(int fd, unsigned long req, ...)
         }
     } else if (req == DRM_IOCTL_MODE_GETPROPERTY) {
         strcpy(((struct drm_mode_get_property *)arg)->name, "EDID");
+    } else if (req == DRM_IOCTL_MODE_GETPROPBLOB) {
+        struct drm_mode_get_blob *b = arg;
+        b->length = 128;
+        if (b->data) {
+            unsigned char *data = (void *)(uintptr_t)b->data;
+            memset(data, 0, 128);
+            memset(data + 1, 255, 6);
+            data[10] = monitor;
+            data[127] = monitor ? 6 - monitor : 0;
+        }
     } else if (req == DRM_IOCTL_MODE_CREATE_DUMB) {
         struct drm_mode_create_dumb *b = arg;
         b->handle = ++id; b->pitch = b->width * 4; b->size = b->pitch * b->height;
@@ -94,6 +106,43 @@ int main(void)
     request("1280x720@60.00");
     request("revert");
     assert(screen_h == 1080 && !preview_until);
+    edid = 1;
+    request("scan");
+    uint64_t id = monitor_id();
+    assert(id);
+    char path[128], key[32];
+    profile_path(path, id);
+    request("1280x720@60.00");
+    request("save");
+    assert(read_profile(id, key) == 0 && !preview_until);
+    request("auto");
+    request("revert");
+    assert(read_profile(id, key) == 0);
+    request("auto");
+    request("save");
+    assert(read_profile(id, key) == 1 && !strcmp(key, "auto"));
+    request("1920x1080@59.94");
+    monitor = 2;
+    request("save");
+    assert(read_profile(monitor_id(), key) < 0 && read_profile(id, key) == 1);
+    monitor = 0;
+    assert(!monitor_id());
+    monitor = 1;
+    request("save-current");
+    assert(read_profile(id, key) == 2);
+    setenv("QRX_DISPLAY_CTL", "1", 1);
+    mode = offer[0];
+    monitor = 2;
+    restore_profile();
+    assert(mode.vdisplay == 720);
+    monitor = 1;
+    setenv("QRX_IGNORE_PROFILE", "1", 1);
+    restore_profile();
+    assert(mode.vdisplay == 720);
+    unsetenv("QRX_IGNORE_PROFILE");
+    restore_profile();
+    assert(mode.clock == 148352);
+    assert(!unlink(path) && !rmdir(PROFILE_DIR));
     connected = 0;
     request("1280x720@60.00");
     assert(screen_h == 1080 && !preview_until && !conn_nmodes);

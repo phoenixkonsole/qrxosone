@@ -49,6 +49,7 @@ say() { printf '%s\n' "$*" > $TTY 2>/dev/null; }
 # failed starts in this boot (init starts this script again after each)
 tries=$(cat /run/qrx-tries 2>/dev/null || echo 0); tries=$((tries + 1)); echo $tries > /run/qrx-tries
 scr=$(conf screen); case "$scr" in ""|auto) ;; *) export QRX_MODE="$scr" ;; esac
+[ "$(conf profiles)" = 0 ] && export QRX_IGNORE_PROFILE=1
 if [ $tries -ge 3 ]; then
     # safer display settings: no scaling plane (the CPU scales), 1280x720 unless the user chose
     export QRX_NO_PLANE=1

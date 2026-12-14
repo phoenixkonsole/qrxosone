@@ -838,8 +838,9 @@ static void hdmi_panel(void)
     }
     snprintf(label, sizeof label, "%s Hz", current);
     if (strstr(hdmi_state, " preview")) {
-        card(3);
+        card(4);
         row_info("HDMI output", label);
+        hdmi_row("Save for this monitor", "save", strstr(hdmi_state, " EDID ") != NULL);
         hdmi_row("Keep for this session", "keep", 1);
         hdmi_row("Revert now", "revert", 1);
         card_end();
@@ -848,15 +849,21 @@ static void hdmi_panel(void)
         int busy = strstr(hdmi_state, " retrying") != NULL;
         if (hdmi_offset >= count) hdmi_offset = 0;
         int n = count - hdmi_offset;
-        if (n > 7) n = 7;
-        card(2 + n + (count > 7));
+        if (n > 5) n = 5;
+        int identified = strstr(hdmi_state, " EDID ") != NULL;
+        char profile[32] = "none";
+        sscanf(hdmi_state, "%*s %*s %*s %31s", profile);
+        card(5 + n + (count > 5));
         row_info(strstr(hdmi_state, " EDID") ? "HDMI output" : "HDMI (no EDID)", label);
+        row_info("Saved profile", identified ? profile : "No valid EDID");
+        hdmi_row("Save current mode for this monitor", "save-current", identified && !busy);
+        hdmi_row("Automatic (preferred mode)", "auto", !busy && strstr(hdmi_state, " native") != NULL);
         hdmi_row("Detect monitor modes again", "scan", !busy);
         for (int j = hdmi_offset; j < hdmi_offset + n; j++) {
             snprintf(label, sizeof label, "%.31s Hz%s", keys[j], j == preferred ? "  (preferred)" : "");
             hdmi_row(label, keys[j], !busy && strcmp(current, keys[j]));
         }
-        if (count > 7) {
+        if (count > 5) {
             int y = row_y();
             snprintf(label, sizeof label, "More modes   %d-%d / %d", hdmi_offset + 1, hdmi_offset + n, count);
             hdmi_row(label, "scan", 1);
@@ -865,6 +872,8 @@ static void hdmi_panel(void)
         card_end();
         caption(busy ? "Restoring the previous HDMI mode..." :
                 strstr(hdmi_state, " failed") ? "Switch failed. The previous mode is still active." :
+                strstr(hdmi_state, " unsaved") ? "Profile not saved. Check monitor and storage." :
+                !identified ? "No valid EDID. Changes apply to this session only." :
                 !count ? "No progressive modes available." :
                 "Preview an available HDMI mode for 15 seconds.");
     }
@@ -1101,7 +1110,7 @@ int main(void)
             } else if (c == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
                 pick(x, y);
                 switch (g_act.kind) {
-                case A_DISPLAY_PAGE: hdmi_offset += 7; redraw = 1; break;
+                case A_DISPLAY_PAGE: hdmi_offset += 5; redraw = 1; break;
                 case A_DISPLAY: hdmi_call(g_act.cmd); break;
                 case A_PAGE: g_page = g_act.val; g_status[0] = 0; redraw = 1; break;
                 case A_RUN: launch(g_act.cmd); redraw = 1; break;
