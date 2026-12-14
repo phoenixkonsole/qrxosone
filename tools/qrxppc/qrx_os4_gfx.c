@@ -57,12 +57,14 @@ typedef struct {
     uint32_t bm;        /* guest struct BitMap, 0 free */
     uint32_t mem;       /* guest pixel memory */
     uint32_t w, h, bpr, fmt, depth;
+    int adopted;        /* the program's own struct BitMap and pixels (adopt_bitmap) */
 } softbm_t;
 
 typedef struct {
     uint32_t obj;       /* guest token, 0 free */
     uint32_t argb, w, h;
     uint32_t bmh;       /* guest struct BitMapHeader */
+    int alpha;          /* the picture has an alpha channel (PDTA_AlphaChannel) */
     uint32_t bm;        /* bitmap made of it, 0 none */
     uint32_t sample, slen, rate, vhdr;   /* a sound (8SVX): 8-bit signed samples in guest memory */
 } dtpic_t;
@@ -95,6 +97,50 @@ static softbm_t *soft(uint32_t bm)
     for (i = 0; i < MAX_BM; i++)
         if (bms[i].bm == bm)
             return &bms[i];
+    return NULL;
+}
+
+/* A struct BitMap the program made itself around a chunky buffer of its own (Amelinium's page:
+ * depth 32, BytesPerRow 4 x width, Planes[0] its pixels, Planes[1] 0): taken as a soft bitmap, so
+ * that Text, RectFill... on a RastPort on it draw there. QRXMorphOS' graphics only wraps planar
+ * bitmaps of up to 8 planes, and its own bitmaps show depth 8 at most with no planes. */
+static softbm_t *adopt_bitmap(qrx_mos_t *m, uint32_t bm)
+{
+    softbm_t *s = soft(bm);
+    uint32_t bpr, rows, depth, mem;
+    unsigned i;
+    if (s && !s->adopted)
+        return s;
+    if (!bm || !qrx_mos_valid(m, bm, 40))
+        return NULL;
+    /* (adopted ones looked at again: the program may change or reuse its struct) */
+    bpr = qrx_mos_rd16(m, bm);
+    rows = qrx_mos_rd16(m, bm + 2);
+    depth = qrx_mos_rd8(m, bm + 5);
+    mem = qrx_mos_rd32(m, bm + 8);
+    if ((depth != 32 && depth != 24) || bpr < 4 || !rows || bpr % (depth / 8u) || qrx_mos_rd32(m, bm + 12) ||
+        !mem || !qrx_mos_valid(m, mem, bpr * rows)) {
+        if (s)
+            s->bm = 0;
+        return NULL;
+    }
+    for (i = 0; i < MAX_BM; i++)
+        if (s ? &bms[i] == s : !bms[i].bm) {
+            int fresh = s == NULL;
+            s = &bms[i];
+            s->adopted = 1;
+            s->bm = bm;
+            s->mem = mem;
+            s->w = bpr / (depth / 8u);
+            s->h = rows;
+            s->bpr = bpr;
+            s->fmt = depth == 32 ? RGBFB_A8R8G8B8 : RGBFB_R8G8B8;
+            s->depth = depth;
+            if (fresh && getenv("QRX_OS4_GFXDEBUG"))
+                qrx_mos_log(m, "QRXOS4: the program's own %ux%u bitmap %08x (depth %u) drawn into here",
+                            s->w, rows, bm, depth);
+            return s;
+        }
     return NULL;
 }
 
@@ -198,6 +244,7 @@ static uint32_t new_bitmap(qrx_mos_t *m, uint32_t w, uint32_t h, uint32_t depth,
     WR8(bm + 5, depth ? depth : bpp * 8u);
     WR32(bm + 8, mem);
     s->bm = bm;
+    s->adopted = 0;
     s->mem = mem;
     s->w = w;
     s->h = h;
@@ -551,6 +598,7 @@ static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
     size_t n = 0;
     uint8_t *data = NULL, *pix;
     uint32_t w, h, i, st = qrx_os4_tag_value(m, tags, DTA_SourceType, DTST_FILE);
+    int alpha = 0;
     dtpic_t *p = NULL;
     char nm[256] = "";
     if (name)
@@ -617,6 +665,17 @@ static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
         return p->obj;
     }
     pix = qrx_os4_png_decode(data, n, &w, &h);
+    if (pix) {
+        /* a PNG with an alpha channel (colour type 4 or 6) or a tRNS chunk: png.datatype says
+         * mskHasAlpha in its BitMapHeader (Hollywood's LoadBrush with LoadAlpha asks so) */
+        alpha = n > 25 && (data[25] == 4 || data[25] == 6);
+        for (i = 8; !alpha && i + 8 <= n; i += 12u + ((uint32_t)data[i] << 24 | data[i + 1] << 16 | data[i + 2] << 8 | data[i + 3])) {
+            if (!memcmp(data + i + 4, "tRNS", 4))
+                alpha = 1;
+            if (!memcmp(data + i + 4, "IDAT", 4))
+                break;
+        }
+    }
     if (!pix)
         pix = qrx_os4_jpeg_decode(data, n, &w, &h);
     if (!pix)
@@ -646,9 +705,11 @@ static uint32_t new_dtobject(qrx_mos_t *m, uint32_t name, uint32_t tags)
     free(pix);
     p->w = w;
     p->h = h;
+    p->alpha = alpha;
     WR16(p->bmh, w);
     WR16(p->bmh + 2, h);
-    WR8(p->bmh + 8, 24);       /* bmh_Depth */
+    WR8(p->bmh + 8, alpha ? 32 : 24);       /* bmh_Depth */
+    WR8(p->bmh + 9, alpha ? 4 : 0);         /* bmh_Masking: mskHasAlpha */
     WR8(p->bmh + 14, 1);       /* x/y aspect */
     WR8(p->bmh + 15, 1);
     WR16(p->bmh + 16, w);
@@ -677,6 +738,8 @@ static uint32_t dt_get(qrx_mos_t *m, dtpic_t *p, uint32_t tag, uint32_t store)
         v = p->h;
     else if (tag == PDTA_NumColors)
         v = 0;
+    else if (tag == DTA_Dummy + 256)                     /* PDTA_AlphaChannel */
+        v = p->alpha;
     else if (p->sample && (tag == DTA_Dummy + 502 || tag == DTA_Dummy + 513 || tag == DTA_Dummy + 514))
         v = p->sample;                                   /* SDTA_Sample, LeftSample, RightSample */
     else if (p->sample && tag == DTA_Dummy + 503)
@@ -752,6 +815,10 @@ static int datatypes(qrx_mos_t *m, const char *name, uint32_t *r)
 #define IS(x) (name[0] == (x)[0] && name[1] == (x)[1] && !strcmp(name, x))   /* (two characters first: cheap) */
     if (IS("NewDTObjectA")) {
         *r = new_dtobject(m, ARG(1), ARG(2));
+        return 1;
+    }
+    if (IS("ObtainDataTypeA") || IS("ReleaseDataType")) {   /* no DataType records: "unknown type" */
+        *r = 0;
         return 1;
     }
     if (IS("DisposeDTObject")) {
@@ -1433,6 +1500,41 @@ int qrx_os4_intuition_call(qrx_mos_t *m, qrx_os4_t *o, const char *name, int32_t
     return 1;
 }
 
+/* ARGB pen colours (RPTAG_APenColor / BPenColor) of RastPorts on QRXOS4's bitmaps, by RastPort */
+static struct { uint32_t rp, c[2]; } rp_colors[32];
+
+static void rp_color_set(uint32_t rp, int which, uint32_t c)
+{
+    unsigned i, f = 32;
+    for (i = 0; i < 32; i++) {
+        if (rp_colors[i].rp == rp) {
+            rp_colors[i].c[which] = c;
+            return;
+        }
+        if (!rp_colors[i].rp && f == 32)
+            f = i;
+    }
+    if (c && f < 32) {
+        rp_colors[f].rp = rp;
+        rp_colors[f].c[0] = rp_colors[f].c[1] = 0;
+        rp_colors[f].c[which] = c;
+    }
+}
+
+/* the colour of the RastPort's APen (0) or BPen (1): its ARGB colour, else the pen through the
+ * Workbench palette */
+static uint32_t rp_color(qrx_mos_t *m, uint32_t rp, int which)
+{
+    static const uint32_t wb[4] = { 0xFFAAAAAAu, 0xFF000000u, 0xFFFFFFFFu, 0xFF6688BBu };
+    unsigned i;
+    uint8_t pen;
+    for (i = 0; i < 32; i++)
+        if (rp_colors[i].rp == rp && rp_colors[i].c[which])
+            return rp_colors[i].c[which];
+    pen = qrx_mos_rd8(m, rp + (which ? 26u : 25u));
+    return pen < 4 ? wb[pen] : 0xFF808080u;
+}
+
 int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *name, uint32_t *r)
 {
     (void)o;
@@ -1828,6 +1930,28 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
             return 1;
         }
 #endif
+        {
+            /* a RastPort on a bitmap the program made itself around its own pixels */
+            static const char *const rpfirst[] = {
+                "Text", "RectFill", "SetRast", "WritePixel", "ReadPixel", "EraseRect", "SetAPen", "SetBPen",
+                "SetDrMd", "SetOutlinePen", "Move", "SetFont", "SetSoftStyle", "AskSoftStyle", "SetRPAttrsA",
+                "SetRPAttrs", "TextLength", NULL
+            };
+            unsigned k;
+            uint32_t arp = 0;
+            if (!strcmp(name, "BltTemplate"))
+                arp = ARG(4);
+            else if (!strcmp(name, "BltBitMapRastPort") || !strcmp(name, "BltMaskBitMapRastPort"))
+                arp = ARG(4);
+            else
+                for (k = 0; rpfirst[k]; k++)
+                    if (name[0] == rpfirst[k][0] && !strcmp(name, rpfirst[k])) {
+                        arp = rp1;
+                        break;
+                    }
+            if (arp && qrx_mos_valid(m, arp, 60))
+                adopt_bitmap(m, qrx_mos_rd32(m, arp + 4));
+        }
         if (!strcmp(name, "WritePixelArray"))
             return g_writepixelarray(m, r);
         if (!strcmp(name, "ReadPixelArray"))
@@ -1883,6 +2007,67 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
             qrx_mos_dealloc(m, t);
             return 1;
         }
+        if ((!strcmp(name, "SetRPAttrsA") || !strcmp(name, "SetRPAttrs")) && rp1 && soft(RD32(rp1 + 4))) {
+            /* (rp, tags) on a RastPort of a bitmap of QRXOS4's: pens, draw mode and the ARGB pen
+             * colours of AmigaOS 4 (RPTAG_APenColor / BPenColor), kept for the drawing here */
+            uint32_t tags = !strcmp(name, "SetRPAttrs") ? qrx_os4_varargs(m) : ARG(2), g = 0;
+            while (tags && g++ < 64) {
+                uint32_t t = RD32(tags), v = RD32(tags + 4);
+                if (t == 0)
+                    break;
+                if (t == 2) { tags = v; continue; }
+                if (t == 0x80000000u)               /* RPTAG_Font */
+                    WR32(rp1 + 52, v);
+                else if (t == 0x80000002u || t == 0x80000003u) {
+                    qrx_mos_wr8(m, rp1 + (t == 0x80000002u ? 25u : 26u), (uint8_t)v);
+                    rp_color_set(rp1, t == 0x80000002u ? 0 : 1, 0);
+                } else if (t == 0x80000004u)
+                    qrx_mos_wr8(m, rp1 + 28u, (uint8_t)v);
+                else if (t == 0x80000009u || t == 0x8000000Au)
+                    rp_color_set(rp1, t == 0x80000009u ? 0 : 1, v | 0xFF000000u);
+                tags += 8;
+            }
+            *r = 0;
+            return 1;
+        }
+        if (!strcmp(name, "BltTemplate") && ARG(4) && soft(RD32(ARG(4) + 4))) {
+            /* (source, xSrc, srcMod, destRP, xDest, yDest, xSize, ySize): a one-bit template in the
+             * RastPort's pens and draw mode (PuTTY's glyphs) */
+            softbm_t *d = soft(RD32(ARG(4) + 4));
+            uint32_t src = ARG(1), drp = ARG(4), mod = ARG(3) & 0xFFFFu;
+            int32_t xs = (int16_t)ARG(2), dx = (int16_t)ARG(5), dy = (int16_t)ARG(6), w = (int16_t)ARG(7),
+                    h = (int16_t)ARG(8), x, y;
+            uint8_t md = qrx_mos_rd8(m, drp + 28);
+            uint32_t fg = rp_color(m, drp, 0), bg = rp_color(m, drp, 1), bpp = fmt_bpp(d->fmt);
+            *r = 0;
+            if (!src || w <= 0 || h <= 0)
+                return 1;
+            for (y = 0; y < h; y++)
+                for (x = 0; x < w; x++) {
+                    uint32_t bit = (uint32_t)(xs + x), px;
+                    int on, X = dx + x, Y = dy + y;
+                    uint8_t *p;
+                    if (X < 0 || Y < 0 || X >= (int32_t)d->w || Y >= (int32_t)d->h)
+                        continue;
+                    on = (qrx_mos_rd8(m, src + (uint32_t)y * mod + bit / 8u) >> (7u - (bit & 7u))) & 1;
+                    if (md & 4u)            /* INVERSVID */
+                        on = !on;
+                    p = m->mem + d->mem + (uint32_t)Y * d->bpr + (uint32_t)X * bpp;
+                    if (md & 2u) {          /* COMPLEMENT */
+                        if (on)
+                            put_px(p, d->fmt, get_px(p, d->fmt) ^ 0x00FFFFFFu);
+                        continue;
+                    }
+                    if (on)
+                        px = fg;
+                    else if (md & 1u)       /* JAM2 */
+                        px = bg;
+                    else
+                        continue;
+                    put_px(p, d->fmt, px);
+                }
+            return 1;
+        }
         if ((!strcmp(name, "SetAPen") || !strcmp(name, "SetBPen") || !strcmp(name, "SetDrMd") ||
              !strcmp(name, "SetOutlinePen")) && rp1 && soft(RD32(rp1 + 4))) {
             /* a RastPort on a bitmap of QRXOS4's (a layer of its own, Aveterna's canvas): the pens
@@ -1892,8 +2077,76 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
                            !strcmp(name, "SetOutlinePen") ? 27u : 28u;
             *r = qrx_mos_rd8(m, rp1 + off);
             qrx_mos_wr8(m, rp1 + off, (uint8_t)ARG(2));
+            if (off == 25u || off == 26u)
+                rp_color_set(rp1, off == 25u ? 0 : 1, 0);
             if (off != 27u)
                 *r = 0;
+            return 1;
+        }
+        if ((!strcmp(name, "Move") || !strcmp(name, "SetFont") || !strcmp(name, "SetSoftStyle") ||
+             !strcmp(name, "AskSoftStyle")) && rp1 && soft(RD32(rp1 + 4))) {
+            /* the pen position, font and style of a RastPort on a bitmap of QRXOS4's, which
+             * QRXMorphOS' graphics does not know; Text() below draws with them */
+            *r = 0;
+            if (!strcmp(name, "Move")) {
+                WR16(rp1 + 36, ARG(2));
+                WR16(rp1 + 38, ARG(3));
+            } else if (!strcmp(name, "SetFont"))
+                WR32(rp1 + 52, ARG(2));
+            else if (!strcmp(name, "SetSoftStyle")) {
+                uint8_t st = (uint8_t)((qrx_mos_rd8(m, rp1 + 56) & ~ARG(3)) | (ARG(2) & ARG(3) & 7u));
+                qrx_mos_wr8(m, rp1 + 56, st);
+                *r = st;
+            } else
+                *r = 7;     /* AskSoftStyle: underlined, bold and italic can be made */
+            return 1;
+        }
+        if (!strcmp(name, "TextLength") && rp1 && soft(RD32(rp1 + 4))) {
+            /* (rp, string, count): measured as Text() below draws it */
+            uint32_t str = ARG(2), n = ARG(3) & 0xFFFFu, i;
+            uint8_t buf[1024];
+            *r = 0;
+            if (str && n && n <= sizeof(buf) && qrx_mos_valid(m, str, n)) {
+                for (i = 0; i < n; i++)
+                    buf[i] = qrx_mos_rd8(m, str + i);
+                *r = qrx_os4_font_length(m, RD32(rp1 + 52), buf, n, qrx_mos_rd8(m, rp1 + 56));
+            }
+            return 1;
+        }
+        if (!strcmp(name, "Text") && rp1 && soft(RD32(rp1 + 4))) {
+            /* (rp, string, count) on a bitmap of QRXOS4's (PuTTY's terminal lines): the host's
+             * font behind the RastPort's, at the pen position, in its pens and draw mode */
+            softbm_t *d = soft(RD32(rp1 + 4));
+            uint32_t str = ARG(2), n = ARG(3), mw, mh, mb, bpp = fmt_bpp(d->fmt);
+            uint8_t md = qrx_mos_rd8(m, rp1 + 28), *mk = NULL, buf[1024];
+            uint32_t fg = rp_color(m, rp1, 0), bg = rp_color(m, rp1, 1), i;
+            int32_t cx = (int16_t)RD16(rp1 + 36), cy = (int16_t)RD16(rp1 + 38), x, y;
+            *r = 0;
+            if (!str || !n || n > sizeof(buf) || !qrx_mos_valid(m, str, n))
+                return 1;
+            for (i = 0; i < n; i++)
+                buf[i] = qrx_mos_rd8(m, str + i);
+            if (!qrx_os4_font_text(m, RD32(rp1 + 52), buf, n, qrx_mos_rd8(m, rp1 + 56), &mk, &mw, &mh, &mb))
+                return 1;
+            for (y = 0; y < (int32_t)mh; y++)
+                for (x = 0; x < (int32_t)mw; x++) {
+                    int on = mk[(uint32_t)y * mw + (uint32_t)x], X = cx + x, Y = cy - (int32_t)mb + y;
+                    uint8_t *p;
+                    if (X < 0 || Y < 0 || X >= (int32_t)d->w || Y >= (int32_t)d->h)
+                        continue;
+                    if (md & 4u)
+                        on = !on;
+                    p = m->mem + d->mem + (uint32_t)Y * d->bpr + (uint32_t)X * bpp;
+                    if (md & 2u) {
+                        if (on)
+                            put_px(p, d->fmt, get_px(p, d->fmt) ^ 0x00FFFFFFu);
+                    } else if (on)
+                        put_px(p, d->fmt, fg);
+                    else if (md & 1u)
+                        put_px(p, d->fmt, bg);
+                }
+            free(mk);
+            WR16(rp1 + 36, (uint16_t)(cx + (int32_t)mw));
             return 1;
         }
         softbm_t *srp = (!strcmp(name, "RectFill") || !strcmp(name, "SetRast") || !strcmp(name, "WritePixel") ||
@@ -1903,6 +2156,8 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
             static const uint32_t wb[4] = { 0xFFAAAAAAu, 0xFF000000u, 0xFFFFFFFFu, 0xFF6688BBu };
             uint8_t pen = qrx_mos_rd8(m, rp1 + (!strcmp(name, "EraseRect") ? 26 : 25));
             uint32_t c = !strcmp(name, "SetRast") ? (ARG(2) < 4 ? wb[ARG(2)] : 0xFF808080u) : pen < 4 ? wb[pen] : 0xFF808080u;
+            if (strcmp(name, "SetRast"))
+                c = rp_color(m, rp1, !strcmp(name, "EraseRect"));
             int32_t x0 = 0, y0 = 0, x1 = (int32_t)srp->w - 1, y1 = (int32_t)srp->h - 1, x, y;
             *r = 0;
             if (!strcmp(name, "ReadPixel")) {

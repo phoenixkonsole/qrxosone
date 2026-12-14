@@ -62,6 +62,7 @@ typedef struct {
     uint64_t base;        /* guest library base */
     uint32_t nvec;
     uint32_t calls, missing;
+    int disk;             /* an AROS library loaded from disk (its def is allocated) */
 } qa_lib;
 
 typedef struct {
@@ -78,6 +79,9 @@ struct qa_ctx {
     int arm;              /* AArch64 (Raspberry Pi AROS): the a64 core, the AAPCS64 */
     qa_armstub *armstub;  /* AArch64: the C library vectors of the program's own stubs */
     uint32_t narmstub;
+    uint32_t ctype_off;
+    uint64_t image_end;   /* the end of the loaded images: a disk library goes after it */
+    uint64_t call_base;   /* qa_call_guest: the library base for %r12 (x86_64), once */   /* where the program's __ctype_init reads __ctype_b in StdCBase (0: not seen) */
     qa_libdef armdef[6];  /* ... and the libraries built from them */
     qa_func *armfuncs[6];
     x86cpu c32;
@@ -105,14 +109,21 @@ struct qa_ctx {
     uint32_t sig_alloc, sig_recvd;
     /* run state */
     int trace, exited, wb;
+    const char *shot;         /* --shot FILE: the windows' pictures (QRX_AROS86_SHOT) */
     int64_t exit_code;
     uint64_t lib_calls;
-    char error[256];
+    char error[512];
     /* C runtime (qrx_aros86_crt.c) */
     void *crt;
+    /* GUI libraries (qrx_aros86_gui.c) */
+    void *gui;
+    /* tasks (qrx_aros86_task.c) */
+    void *sched;
     /* the call being handled */
     uint32_t cur_lib;
     int16_t cur_lvo;
+    uint64_t last_ret;        /* the return address of the last library call (crash reports) */
+    char last_call[64];
 };
 
 /* guest memory */
@@ -133,6 +144,15 @@ uint64_t qa_strdup(qa_ctx *q, const char *s);
 
 /* heap */
 uint64_t qa_alloc(qa_ctx *q, uint64_t size, int clear);
+void     qa_crt_ctype(qa_ctx *q, uint64_t field);
+uint64_t qa_make_lib(qa_ctx *q, const qa_libdef *def);   /* a library of trap vectors: its base */
+/* muimaster.library on the guest system's Zune (qrx_aros86_mui.c; QRX OS One 64 only) */
+extern const qa_func qa_mui_impl[];
+extern const size_t qa_mui_nimpl;
+int      qa_mui_available(void);
+uint32_t qa_mui_hostmask(qa_ctx *q);
+void     qa_mui_got(qa_ctx *q, uint32_t got);
+void     qa_mui_cleanup(qa_ctx *q);   /* fill StdCBase's __ctype_b, _toupper, _tolower */
 void     qa_free(qa_ctx *q, uint64_t addr);
 uint64_t qa_alloc_size(qa_ctx *q, uint64_t addr);
 
@@ -168,11 +188,53 @@ int      qa_init(qa_ctx *q, int arch);
 int      qa_load(qa_ctx *q, const uint8_t *elf, size_t size, uint64_t *entry);
 int      qa_run(qa_ctx *q, uint64_t entry, const char *args);
 void     qa_free_all(qa_ctx *q);
+/* tasks (qrx_aros86_task.c) */
+uint64_t qa_task_run(qa_ctx *q, uint64_t entry, int nargs, const uint64_t *args, int *ok);
+void     qa_task_init(qa_ctx *q);
+void     qa_task_free(qa_ctx *q);
+int      qa_task_many(qa_ctx *q);
+int      qa_task_wait(qa_ctx *q, uint32_t mask);
+int      qa_task_waitport(qa_ctx *q, uint64_t port);
+int      qa_task_delay(qa_ctx *q, uint32_t ticks);
+uint64_t qa_task_find(qa_ctx *q, const char *name);
+uint64_t qa_task_obtain(qa_ctx *q, uint64_t sem, int attempt);
+void     qa_task_release(qa_ctx *q, uint64_t sem);
+void     qa_signal_task(qa_ctx *q, uint64_t task, uint32_t mask);
+void     qa_signal_port(qa_ctx *q, uint64_t port);
+uint64_t qa_d_createnewproc(qa_ctx *q);
 
-extern const qa_libdef qa_exec_lib, qa_dos_lib, qa_utility_lib, qa_locale_lib;
+extern const qa_libdef qa_exec_lib, qa_dos_lib, qa_utility_lib, qa_locale_lib, qa_autoinit_lib;
 /* qrx_aros86_crt.c: the C runtime libraries, built from the vector tables at first use */
 const qa_libdef *qa_crt_libdef(qa_ctx *q, const char *name);
 /* the program's C runtime state when its crt.library opened */
 void qa_crt_exit(qa_ctx *q);
+/* qrx_aros86_gui.c: the GUI libraries (phase 3) */
+const qa_libdef *qa_gui_libdef(qa_ctx *q, const char *name, uint32_t version);
+/* exec Wait/WaitPort with nothing there: wait for GUI input; 1 if signals came */
+int qa_gui_wait(qa_ctx *q);
+/* a program that polls (Delay, GetMsg): GUI input without blocking; the run limit on Linux */
+void qa_gui_poll(qa_ctx *q);
+/* qrx_aros86_dev.c: exec's device functions, timer.device */
+uint64_t qa_d_opendevice(qa_ctx *q); uint64_t qa_d_closedevice(qa_ctx *q); uint64_t qa_d_doio(qa_ctx *q);
+uint64_t qa_d_sendio(qa_ctx *q); uint64_t qa_d_checkio(qa_ctx *q); uint64_t qa_d_waitio(qa_ctx *q);
+uint64_t qa_d_abortio(qa_ctx *q); uint64_t qa_d_createiorequest(qa_ctx *q); uint64_t qa_d_deleteiorequest(qa_ctx *q);
+extern const qa_libdef qa_timer_dev;
+/* qrx_aros86_net.c: bsdsocket.library (phase 4) */
+extern const qa_libdef qa_bsdsocket_lib;
+extern const qa_libdef qa_iffparse_lib;          /* qrx_aros86_iff.c */
+extern const qa_libdef qa_rexxsyslib_lib;        /* qrx_aros86_rexx.c: rexxsyslib, ARexx ports */
+void     qa_rexx_addport(qa_ctx *q, uint64_t port);
+void     qa_rexx_remport(qa_ctx *q, uint64_t port);
+uint32_t qa_rexx_sigmask(void);
+uint64_t qa_rexx_replyport(void);
+int      qa_rexx_msgs(qa_ctx *q);
+void     qa_rexx_replied(qa_ctx *q, uint64_t msg);
+void     qa_rexx_cleanup(qa_ctx *q);
+void qa_cx_cleanup(qa_ctx *q);                   /* qrx_aros86_gui.c: commodity objects and the native port */
+FILE    *qa_dos_file(qa_ctx *q, uint64_t bptr); /* the host file of a DOS file handle, or NULL */
+void qa_net_cleanup(qa_ctx *q);
+uint64_t qa_now_us(void);                 /* microseconds since 1978 */
+int qa_dev_due(qa_ctx *q);                /* completes due timer requests; 1 if any */
+int64_t qa_dev_pending(qa_ctx *q);        /* microseconds to the next one, -1 if none */
 
 #endif

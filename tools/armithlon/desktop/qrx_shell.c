@@ -50,6 +50,13 @@
 #define SH_TRACK    0xFF334155u
 
 static struct Window *sh_bar, *sh_menu, *sh_peek, *sh_expo, *sh_mix;
+static struct Window *tb_overlay;      /* qrx_topbar.c: an open menu */
+static void qrx_topbar_tick(void);
+static void qrx_topbar_close(void);
+static void qrx_wb_register(void);
+static void qrx_wb_unregister(void);
+static ULONG qrx_wb_sigmask(void);
+static void qrx_wb_handle(void);
 static struct MsgPort *sh_tport;
 static struct timerequest *sh_treq;
 static int sh_timer_open, sh_timer_busy;
@@ -181,7 +188,8 @@ static int sh_net_state(int *up)
 #include <proto/expansion.h>
 #define SH_V_STATUS 1
 #define SH_V_LIST 2
-#define SH_V_CREATE 3
+#define SH_V_CREATE_START 11
+#define SH_V_CREATE_POLL 12
 #define SH_V_LOGIN 4
 #define SH_V_LOGOUT 5
 #define SH_V_READ 6
@@ -228,10 +236,23 @@ struct sh_formdef {
     const char **buttons; int nb;
     char msg[96]; ULONG msg_color;
     int autosubmit;               /* tests: press the first button at once */
-    const char *tips[4]; int ntips;   /* short hints under the fields */
+    const char *tips[5]; int ntips;   /* short hints under the fields */
 };
 #define SH_FORM_W 520
 static int sh_form_h(struct sh_formdef *d) { return 92 + d->nf * 54 + (d->rows ? 22 * (d->nrows ? d->nrows : 1) + 16 : 0) + (d->ntips ? d->ntips * 18 + 6 : 0) + 74; }
+static void sh_form_field(struct RastPort *rp, struct sh_formdef *d, int i, int focus)
+{
+    int y = 80 + i * 54;
+    char shown[72];
+    int n = (int)strlen(d->f[i].v), k;
+    sh_round(rp, 28, y + 16, SH_FORM_W - 56, 28, SH_BG);
+    if (i == focus) sh_fill(rp, 28, y + 42, SH_FORM_W - 56, 2, SH_ACCENT);
+    if (d->f[i].secret) { for (k = 0; k < n && k < 64; k++) shown[k] = '*'; shown[k] = 0; }
+    else snprintf(shown, sizeof shown, "%s", d->f[i].v);
+    if (i == focus) strcat(shown, "_");
+    sh_text(rp, 40, y + 23, SH_TEXT, shown, SH_FORM_W - 80);
+}
+
 static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
 {
     struct RastPort *rp = w->RPort;
@@ -242,15 +263,8 @@ static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
     if (d->note) sh_text(rp, 28, 48, SH_DIM, d->note, SH_FORM_W - 56);
     y = 80;
     for (i = 0; i < d->nf; i++, y += 54) {
-        char shown[72];
-        int n = (int)strlen(d->f[i].v), k;
         sh_text(rp, 28, y, SH_DIM, d->f[i].label, 0);
-        sh_round(rp, 28, y + 16, SH_FORM_W - 56, 28, SH_BG);
-        if (i == focus) sh_fill(rp, 28, y + 42, SH_FORM_W - 56, 2, SH_ACCENT);
-        if (d->f[i].secret) { for (k = 0; k < n && k < 64; k++) shown[k] = '*'; shown[k] = 0; }
-        else snprintf(shown, sizeof shown, "%s", d->f[i].v);
-        if (i == focus) strcat(shown, "_");
-        sh_text(rp, 40, y + 23, SH_TEXT, shown, SH_FORM_W - 80);
+        sh_form_field(rp, d, i, focus);
     }
     if (d->rows) {
         if (!d->nrows) sh_text(rp, 28, y, SH_DIM, "No users", 0);
@@ -262,7 +276,7 @@ static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
     }
     for (i = 0; i < d->ntips; i++) {
         sh_fill(rp, 30, y + i * 18 + 6, 3, 3, SH_ACCENT2);
-        sh_text(rp, 40, y + i * 18, SH_DIM, d->tips[i], SH_FORM_W - 68);
+        sh_text(rp, 40, y + i * 18, i == 0 ? SH_TEXT : SH_DIM, d->tips[i], SH_FORM_W - 68);
     }
     if (d->msg[0]) sh_text(rp, 28, H - 64, d->msg_color ? d->msg_color : SH_BAD, d->msg, SH_FORM_W - 56);
     {
@@ -305,6 +319,7 @@ static int sh_form_run(struct sh_formdef *d, const char *busy)
         struct IntuiMessage *m;
         WaitPort(w->UserPort);
         while (result < 0 && (m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
+            int previous = focus;
             ULONG cls = m->Class;
             UWORD code = m->Code;
             int mx = m->MouseX, my = m->MouseY;
@@ -329,7 +344,11 @@ static int sh_form_run(struct sh_formdef *d, const char *busy)
                     if (my >= y0 - 3 && r >= 0 && r < d->nrows) *d->sel = r;
                 }
             }
-            if (result < 0) sh_form_draw(w, d, focus);
+            if (result < 0 && cls == IDCMP_VANILLAKEY && d->nf) {
+                if (previous != focus) sh_form_field(w->RPort, d, previous, focus);
+                sh_form_field(w->RPort, d, focus, focus);
+            } else if (result < 0 && (cls == IDCMP_REFRESHWINDOW || code == SELECTDOWN))
+                sh_form_draw(w, d, focus);
         }
     }
     if (busy) {
@@ -341,6 +360,51 @@ static int sh_form_run(struct sh_formdef *d, const char *busy)
     CloseWindow(w);
     return result;
 }
+/* Keep Intuition and the host event loop running during full-volume encryption. */
+static LONG sh_create_home(const char *text, ULONG *err)
+{
+    struct Window *w = OpenWindowTags(NULL, g_screen_borrowed ? WA_PubScreen : WA_CustomScreen, (IPTR)g_screen,
+        WA_Left, (g_screen_width - SH_FORM_W) / 2, WA_Top, (g_screen_height - 240) / 2,
+        WA_Width, SH_FORM_W, WA_Height, 240, WA_Borderless, TRUE, WA_SmartRefresh, TRUE,
+        WA_Activate, TRUE, WA_RMBTrap, TRUE, TAG_DONE);
+    if (!w) { *err = 7; return -1; }
+    struct RastPort *rp = w->RPort;
+    sh_fill(rp, 0, 0, SH_FORM_W, 240, SH_PANEL);
+    sh_fill(rp, 0, 0, SH_FORM_W, 4, SH_ACCENT);
+    sh_text(rp, 28, 22, SH_TEXT, "Creating your encrypted home", 0);
+    sh_text(rp, 28, 50, SH_DIM, "QRX encrypts and writes all reserved space,", SH_FORM_W - 56);
+    sh_text(rp, 28, 70, SH_DIM, "even empty blocks. This can take several minutes.", SH_FORM_W - 56);
+    sh_text(rp, 28, 172, SH_TEXT, "Only files in HOME: are encrypted by QRX.", SH_FORM_W - 56);
+    sh_text(rp, 28, 200, SH_DIM, "Please keep the computer powered on.", SH_FORM_W - 56);
+    sh_fill(rp, 28, 108, SH_FORM_W - 56, 12, SH_BG);
+    LONG r = sh_vault(SH_V_CREATE_START, text, 0, 0, 0, err);
+    LONG last = -1;
+    ULONG last_mb = ~0u;
+    while (r > 0) {
+        ULONG written = sh_vq[14], total = sh_vq[15];
+        if (r != last || written != last_mb) {
+            char info[96];
+            last = r; last_mb = written;
+            if (!total) snprintf(info, sizeof info, "Preparing encryption keys...");
+            else if (written == total) snprintf(info, sizeof info, "Saving %lu MB and securing your account...", (unsigned long)total);
+            else snprintf(info, sizeof info, "%ld%%    %lu of %lu MB written", (long)(r - 1), (unsigned long)written, (unsigned long)total);
+            if (r > 1) sh_fill(rp, 28, 108, (SH_FORM_W - 56) * (r - 1) / 100, 12, SH_ACCENT);
+            sh_fill(rp, 28, 132, SH_FORM_W - 56, 22, SH_PANEL);
+            sh_text(rp, 28, 132, SH_TEXT, info, SH_FORM_W - 56);
+        }
+        Delay(5);
+        r = sh_vault(SH_V_CREATE_POLL, NULL, 0, 0, 0, err);
+    }
+    if (!r) {
+        sh_fill(rp, 28, 108, SH_FORM_W - 56, 12, SH_ACCENT);
+        sh_fill(rp, 28, 132, SH_FORM_W - 56, 22, SH_PANEL);
+        sh_text(rp, 28, 132, SH_TEXT, "100%    Your encrypted home is ready.", 0);
+        Delay(25);
+    }
+    CloseWindow(w);
+    return r;
+}
+
 static void sh_forget(struct sh_field *f, int n)
 {
     int i;
@@ -398,8 +462,9 @@ static void sh_mount_home(ULONG sectors)
         }
     }
     CloseLibrary(ExpansionBase);
-    /* a new volume is all zeros: give it a file system */
-    if (sh_vault(SH_V_READ, NULL, 0, (ULONG)(IPTR)first, 1, NULL) == 1 && memcmp(first, "DOS", 3)) {
+    /* Only format a blank header, never a nonblank unrecognised format. */
+    static const UBYTE blank[512] = {0};
+    if (sh_vault(SH_V_READ, NULL, 0, (ULONG)(IPTR)first, 1, NULL) == 1 && !memcmp(first, blank, sizeof first)) {
         Inhibit((STRPTR)"HOME:", DOSTRUE);
         Format((STRPTR)"HOME:", (STRPTR)"Home", 0x444F5301);
         Inhibit((STRPTR)"HOME:", DOSFALSE);
@@ -437,14 +502,14 @@ static int sh_login_test(struct sh_field *f)
     return 1;
 }
 /* The size suggested for a new home: a quarter of the free space where the homes are (the vault
- * reports it with the status), 1 to 8 GB; the image is written whole when it is made, so a larger
+ * reports it with the status), up to 1 GB; the image is written whole when it is made, so a larger
  * one takes longer to create (about a minute per 2 GB on an SD card). It cannot grow later. */
 static ULONG sh_home_suggest(ULONG free_mb, int share)
 {
     ULONG s;
     if (!free_mb) return 1024;
     s = free_mb / share / 512 * 512;
-    if (s > 8192) s = 8192;
+    if (s > 1024) s = 1024;
     if (s < 1024) s = free_mb > 2048 ? 1024 : free_mb / 2 / 16 * 16;
     return s < 16 ? 16 : s;
 }
@@ -453,13 +518,14 @@ static void sh_home_tips(struct sh_formdef *d, ULONG free_mb, ULONG suggest, int
 {
     if (free_mb >= 10240) snprintf(sh_tip_size, sizeof sh_tip_size, "Size is fixed. Suggested: %lu MB (%lu GB free).", (unsigned long)suggest, (unsigned long)(free_mb / 1024));
     else snprintf(sh_tip_size, sizeof sh_tip_size, "Size is fixed. Suggested: %lu MB (%lu MB free).", (unsigned long)suggest, (unsigned long)free_mb);
-    snprintf(sh_tip_time, sizeof sh_tip_time, "Made in full now: ~1 min per 2 GB on an SD card.");
-    d->tips[0] = "Holds your files and settings; apps live outside.";
-    d->tips[1] = sh_tip_size;
-    d->tips[2] = sh_tip_time;
-    d->tips[3] = first ? "Add a 2nd admin later: only admins reset passwords."
+    snprintf(sh_tip_time, sizeof sh_tip_time, "Larger homes take longer to encrypt.");
+    d->tips[0] = "Only HOME: is encrypted by QRX.";
+    d->tips[1] = "SYS:, APPS: and USB files are not encrypted by QRX.";
+    d->tips[2] = sh_tip_size;
+    d->tips[3] = sh_tip_time;
+    d->tips[4] = first ? "Add a 2nd admin later: only admins reset passwords."
                        : "Add ' admin' after the size for an administrator.";
-    d->ntips = 4;
+    d->ntips = 5;
 }
 static void sh_login(void)
 {
@@ -497,14 +563,15 @@ static void sh_login(void)
             if (d.autosubmit) { snprintf(f[2].v, sizeof f[2].v, "%s", f[1].v); snprintf(f[3].v, sizeof f[3].v, "64"); }
             d.nf = 4; d.buttons = create_b; d.nb = 1;
             for (;;) {
-                sh_form_run(&d, "Creating the encrypted home...");
+                sh_form_run(&d, NULL);
                 if (strcmp(f[1].v, f[2].v)) { snprintf(d.msg, sizeof d.msg, "The passwords differ."); d.autosubmit = 0; continue; }
                 if (strlen(f[1].v) < 4) { snprintf(d.msg, sizeof d.msg, "At least 4 characters, please."); d.autosubmit = 0; continue; }
                 snprintf(text, sizeof text, "%s\n%s\nadmin\n%s", f[0].v, f[1].v, f[3].v);
-                r = sh_vault(SH_V_CREATE, text, 0, 0, 0, &err);
+                r = sh_create_home(text, &err);
                 memset(text, 0, sizeof text);
                 if (r == 0) break;
                 if (err == 10) snprintf(d.msg, sizeof d.msg, "Not enough space: at most %lu MB.", (unsigned long)sh_vq[14]);
+                else if (err == 7) snprintf(d.msg, sizeof d.msg, "Storage error (7). Check card and existing home.");
                 else snprintf(d.msg, sizeof d.msg, err == 1 ? "Names: letters, digits, - and _; 16 MB or more." : "The account could not be created (%lu).", (unsigned long)err);
                 d.autosubmit = 0;
             }
@@ -557,6 +624,7 @@ static const char *sh_verr(ULONG e)
     case 3: return "No such user.";
     case 4: return "Wrong password.";
     case 5: return "Only an administrator can do that.";
+    case 7: return "Storage error. Check card and existing home.";
     case 10: return "Not enough space for a home that large.";
     default: return "That did not work.";
     }
@@ -622,14 +690,14 @@ static void sh_users_panel(void)
                     snprintf(f[2].v, sizeof f[2].v, "%lu", (unsigned long)sg);
                     sh_home_tips(&e, fr, sg, 0);
                 }
-                if (sh_form_run(&e, "Creating the encrypted home...") != 0) continue;
+                if (sh_form_run(&e, NULL) != 0) continue;
                 {
                     char size[64];
                     int adm = strstr(f[2].v, "admin") != NULL;
                     snprintf(size, sizeof size, "%lu", strtoul(f[2].v, NULL, 10));
                     snprintf(text, sizeof text, "%s\n%s\n%s\n%s", f[0].v, f[1].v, adm ? "admin" : "user", size);
                 }
-                r = sh_vault(SH_V_CREATE, text, 0, 0, 0, &err);
+                r = sh_create_home(text, &err);
             } else if (b == 1) {
                 e.title = "Reset password"; e.note = name; e.nf = 1;
                 f[0].label = "New password"; f[0].secret = 1;
@@ -664,7 +732,8 @@ static struct sh_win sh_wins[SH_MAXWIN];
 static int sh_nwins;
 static int sh_is_ours(struct Window *w)
 {
-    return w == g_desktop || w == sh_bar || w == sh_menu || w == sh_peek || w == sh_expo || w == sh_mix;
+    return w == g_desktop || w == sh_bar || w == sh_menu || w == sh_peek || w == sh_expo || w == sh_mix ||
+           (w && w == tb_overlay);
 }
 static int sh_window_alive(struct Window *w);
 static void sh_collect(void)
@@ -833,7 +902,7 @@ static int sh_hover = -1, sh_hover_ticks, sh_peek_index = -1;
 static int sh_home_down, sh_overview_down;
 static int sh_btn_x0, sh_btn_w, sh_mod_x;
 static int sh_vol = -1, sh_mute, sh_vol_x;         /* -1: no mixer on this host */
-static char sh_out[8] = "auto", sh_active[8];
+static char sh_out[16] = "auto", sh_active[16];
 static void sh_mix_open(void);
 static void sh_audio(const char *op, const char *arg);
 
@@ -985,6 +1054,106 @@ static void sh_peek_open(int index)
     free(bm);
 }
 
+/* ---------------------------------------------------------------- Windows Software
+ * Windows setups run by qrx-win32 install to drive C: = SYS:Home/Windows (kept across system
+ * updates: SYS:Home is the user partition) and put their Start menu links (.lnk) where Windows
+ * has them. The home menu's second tab lists these links, grouped by their Start menu folder;
+ * a click hands the link to qrx-win32 (--lnk), which starts its target the way Explorer would.
+ * An uninstaller removes its links, so the entry is gone the next time the menu opens. */
+#define SH_WIN_C "SYS:Home/Windows"
+#define SH_WMAX 128
+#define SH_WROW 28
+#define SH_WTOP 100
+#define SH_WROWS ((SH_MENU_H - 60 - SH_WTOP) / SH_WROW)
+struct sh_wapp { char name[56]; char group[48]; char lnk[256]; };
+static struct sh_wapp sh_wapps[SH_WMAX];
+static int sh_nwapps, sh_tab, sh_wscroll;
+static int sh_wshown[SH_WMAX], sh_nwshown;
+static const char *const sh_wroots[] = {
+    SH_WIN_C "/ProgramData/Microsoft/Windows/Start Menu/Programs",
+    SH_WIN_C "/users/qrx/AppData/Roaming/Microsoft/Windows/Start Menu/Programs",
+};
+static int sh_ci_ends(const char *s, const char *e)
+{
+    size_t n = strlen(s), m = strlen(e), i;
+    if (n < m) return 0;
+    for (i = 0; i < m; i++) {
+        int a = s[n - m + i], b = e[i];
+        if (a >= 'A' && a <= 'Z') a += 32;
+        if (b >= 'A' && b <= 'Z') b += 32;
+        if (a != b) return 0;
+    }
+    return 1;
+}
+static int sh_ci_cmp(const char *a, const char *b)
+{
+    for (;; a++, b++) {
+        int x = (unsigned char)*a, y = (unsigned char)*b;
+        if (x >= 'A' && x <= 'Z') x += 32;
+        if (y >= 'A' && y <= 'Z') y += 32;
+        if (x != y || !x) return x - y;
+    }
+}
+static void sh_wscan_dir(const char *dir, const char *group, int depth)
+{
+    BPTR l = Lock((STRPTR)dir, ACCESS_READ);
+    struct FileInfoBlock *fib;
+    if (!l) return;
+    if ((fib = AllocDosObject(DOS_FIB, NULL))) {
+        if (Examine(l, fib)) {
+            while (ExNext(l, fib) && sh_nwapps < SH_WMAX) {
+                char path[256];
+                const char *n = (const char *)fib->fib_FileName;
+                snprintf(path, sizeof path, "%s/%s", dir, n);
+                if (fib->fib_DirEntryType > 0) {
+                    /* Startup holds programs Windows starts at login, not menu entries */
+                    if (depth < 3 && sh_ci_cmp(n, "Startup"))
+                        sh_wscan_dir(path, depth ? group : n, depth + 1);
+                } else if (sh_ci_ends(n, ".lnk") && strlen(path) < sizeof sh_wapps[0].lnk) {
+                    struct sh_wapp *a = &sh_wapps[sh_nwapps++];
+                    size_t k = strlen(n) - 4;
+                    if (k >= sizeof a->name) k = sizeof a->name - 1;
+                    memcpy(a->name, n, k); a->name[k] = 0;
+                    snprintf(a->group, sizeof a->group, "%s", depth ? group : "");
+                    snprintf(a->lnk, sizeof a->lnk, "%s", path);
+                }
+            }
+        }
+        FreeDosObject(DOS_FIB, fib);
+    }
+    UnLock(l);
+}
+static int sh_wcmp(const void *x, const void *y)
+{
+    const struct sh_wapp *a = x, *b = y;
+    int r = sh_ci_cmp(a->group[0] ? a->group : a->name, b->group[0] ? b->group : b->name);
+    if (r) return r;
+    if (!a->group[0] != !b->group[0]) return a->group[0] ? 1 : -1;
+    return sh_ci_cmp(a->name, b->name);
+}
+static void sh_wscan(void)
+{
+    BPTR l;
+    unsigned i;
+    sh_nwapps = 0;
+    if (!(l = Lock((STRPTR)"C:qrx-win32", ACCESS_READ))) return;   /* nothing to start them with */
+    UnLock(l);
+    for (i = 0; i < sizeof sh_wroots / sizeof sh_wroots[0]; i++) sh_wscan_dir(sh_wroots[i], "", 0);
+    qsort(sh_wapps, (size_t)sh_nwapps, sizeof sh_wapps[0], sh_wcmp);
+}
+static void sh_wrun(int i)
+{
+    char cmd[320];
+    BPTR out;
+    snprintf(cmd, sizeof cmd, "C:qrx-win32 --lnk \"%s\"", sh_wapps[i].lnk);
+    /* its own process with a big stack (the x86 core and the Win32 layer need it; the default
+       of a SystemTags() process is a few KB), messages into T:qrx-win32.log */
+    out = Open((STRPTR)"T:qrx-win32.log", MODE_NEWFILE);
+    if (!out) out = Open((STRPTR)"NIL:", MODE_NEWFILE);
+    if (SystemTags((STRPTR)cmd, SYS_Asynch, TRUE, SYS_Input, 0, SYS_Output, out,
+                   NP_StackSize, 1024 * 1024, TAG_DONE) == -1 && out) Close(out);
+}
+
 /* ---------------------------------------------------------------- home menu */
 static void sh_menu_layout(void)
 {
@@ -992,6 +1161,11 @@ static void sh_menu_layout(void)
     sh_nshown = 0;
     for (i = 0; i < SH_NAPPS; i++)
         if (sh_app_ok[i] && sh_ci_has(sh_apps[i].name, sh_filter)) sh_shown[sh_nshown++] = i;
+    sh_nwshown = 0;
+    for (i = 0; i < sh_nwapps; i++)
+        if (sh_ci_has(sh_wapps[i].name, sh_filter) || sh_ci_has(sh_wapps[i].group, sh_filter)) sh_wshown[sh_nwshown++] = i;
+    if (sh_wscroll > sh_nwshown - SH_WROWS) sh_wscroll = sh_nwshown - SH_WROWS;
+    if (sh_wscroll < 0) sh_wscroll = 0;
 }
 /* tile i of the shown apps: 6 columns */
 static void sh_tile_rect(int k, int *x, int *y)
@@ -1013,8 +1187,38 @@ static void sh_draw_menu(void)
     sh_fill(rp, 24, 50, SH_MENU_W - 48, 2, SH_ACCENT);
     if (sh_filter[0]) { char s[40]; snprintf(s, sizeof s, "%s_", sh_filter); sh_text(rp, 40, 31, SH_TEXT, s, 0); }
     else sh_text(rp, 40, 31, SH_DIM, "Type to search apps", 0);
-    sh_text(rp, 24, 78, SH_TEXT, "Pinned", 0);
+    /* tabs: Pinned, and Windows Software when setups have made Start menu links */
+    sh_text(rp, 24, 78, sh_tab ? SH_DIM : SH_TEXT, "Pinned", 0);
+    if (!sh_tab) sh_fill(rp, 24, 94, sh_textw(rp, "Pinned"), 2, SH_ACCENT);
+    if (sh_nwapps) {
+        char t[40];
+        snprintf(t, sizeof t, "Windows Software (%d)", sh_nwapps);
+        sh_text(rp, 112, 78, sh_tab ? SH_TEXT : SH_DIM, t, 0);
+        if (sh_tab) sh_fill(rp, 112, 94, sh_textw(rp, t), 2, SH_ACCENT);
+    }
     sh_text(rp, SH_MENU_W - 24 - sh_textw(rp, "QRX OS One"), 78, SH_DIM, "QRX OS One", 0);
+    if (sh_tab) {
+        for (k = 0; k < SH_WROWS && sh_wscroll + k < sh_nwshown; k++) {
+            const struct sh_wapp *a = &sh_wapps[sh_wshown[sh_wscroll + k]];
+            int y = SH_WTOP + k * SH_WROW;
+            ULONG c = 0xFF0078D4u;
+            const char *p;
+            char g[3];
+            for (p = a->name; *p; p++) c = c * 33u + (unsigned char)*p;
+            c = 0xFF000000u | (c & 0x007F7F7Fu) | 0x00303030u;
+            if (k == sh_menu_hover) sh_round(rp, 18, y - 2, SH_MENU_W - 36, SH_WROW - 2, SH_HOVER);
+            sh_round(rp, 26, y + 2, 20, 20, c);
+            g[0] = a->name[0]; g[1] = 0;
+            sh_text_c(rp, 36, y + 6, 0xFFFFFFFFu, g, 18);
+            sh_text(rp, 56, y + 6, SH_TEXT, a->name, SH_MENU_W - 56 - 200);
+            if (a->group[0]) sh_text(rp, SH_MENU_W - 32 - (sh_textw(rp, a->group) < 180 ? sh_textw(rp, a->group) : 180), y + 6, SH_DIM, a->group, 180);
+        }
+        if (!sh_nwshown) sh_text_c(rp, SH_MENU_W / 2, 200, SH_DIM, "No Windows program matches", 0);
+        if (sh_nwshown > SH_WROWS) {   /* scroll bar */
+            int h = (SH_WROWS * SH_WROWS * SH_WROW) / sh_nwshown, y = SH_WTOP + (sh_wscroll * SH_WROWS * SH_WROW) / sh_nwshown;
+            sh_fill(rp, SH_MENU_W - 12, y, 4, h, SH_HOVER);
+        }
+    } else
     for (k = 0; k < sh_nshown && k < 18; k++) {
         int x, y, i = sh_shown[k];
         sh_tile_rect(k, &x, &y);
@@ -1059,11 +1263,12 @@ static void sh_menu_open(void)
     sh_peek_close();
     if (sh_menu) { sh_menu_close(); return; }
     sh_check_apps();
-    sh_filter[0] = 0; sh_menu_hover = -1; sh_power_open = 0;
+    sh_wscan();
+    sh_filter[0] = 0; sh_menu_hover = -1; sh_power_open = 0; sh_tab = 0; sh_wscroll = 0;
     sh_menu = OpenWindowTags(NULL, g_screen_borrowed ? WA_PubScreen : WA_CustomScreen, (IPTR)g_screen, WA_Left, (g_screen_width - SH_MENU_W) / 2,
                              WA_Top, g_screen_height - SH_BAR_H - SH_MENU_H - 8, WA_Width, SH_MENU_W, WA_Height, SH_MENU_H,
                              WA_Borderless, TRUE, WA_SmartRefresh, TRUE, WA_Activate, TRUE, WA_RMBTrap, TRUE, WA_ReportMouse, TRUE,
-                             WA_IDCMP, IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_VANILLAKEY | IDCMP_INACTIVEWINDOW | IDCMP_REFRESHWINDOW,
+                             WA_IDCMP, IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_VANILLAKEY | IDCMP_RAWKEY | IDCMP_INACTIVEWINDOW | IDCMP_REFRESHWINDOW,
                              TAG_DONE);
     sh_draw_menu();
     sh_draw_bar();
@@ -1071,6 +1276,11 @@ static void sh_menu_open(void)
 static int sh_menu_tile_at(int mx, int my)
 {
     int k;
+    if (sh_tab) {
+        if (mx < 18 || mx >= SH_MENU_W - 18 || my < SH_WTOP - 2) return -1;
+        k = (my - SH_WTOP + 2) / SH_WROW;
+        return k < SH_WROWS && sh_wscroll + k < sh_nwshown ? k : -1;
+    }
     for (k = 0; k < sh_nshown && k < 18; k++) {
         int x, y;
         sh_tile_rect(k, &x, &y);
@@ -1099,15 +1309,35 @@ static void sh_menu_message(struct IntuiMessage *m)
     if (cls == IDCMP_VANILLAKEY) {
         int n = (int)strlen(sh_filter);
         if (code == 27) { sh_menu_close(); return; }
-        if (code == 13) { sh_menu_layout(); if (sh_nshown) { int i = sh_shown[0]; sh_menu_close(); sh_run_app(i); } return; }
-        if (code == 8) { if (n) sh_filter[n - 1] = 0; }
+        if (code == 13) {
+            sh_menu_layout();
+            if (sh_tab) { if (sh_nwshown) { int i = sh_wshown[0]; sh_menu_close(); sh_wrun(i); } }
+            else if (sh_nshown) { int i = sh_shown[0]; sh_menu_close(); sh_run_app(i); }
+            return;
+        }
+        if (code == 9) { if (sh_nwapps) sh_tab = !sh_tab; sh_wscroll = 0; }
+        else if (code == 8) { if (n) sh_filter[n - 1] = 0; }
         else if (code >= 32 && code < 127 && n < (int)sizeof(sh_filter) - 1) { sh_filter[n] = (char)code; sh_filter[n + 1] = 0; }
         sh_menu_hover = -1;
         sh_draw_menu();
         return;
     }
+    if (cls == IDCMP_RAWKEY) {      /* the wheel scrolls the Windows list */
+        if (sh_tab && (code == 0x7A || code == 0x7B || code == 0x4C || code == 0x4D)) {
+            sh_wscroll += (code == 0x7A || code == 0x4C) ? -3 : 3;
+            sh_menu_hover = -1;
+            sh_draw_menu();
+        }
+        return;
+    }
     if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
         int k = sh_menu_tile_at(mx, my);
+        if (my >= 68 && my < 98 && sh_nwapps) {   /* the tabs */
+            int t = mx >= 112 ? 1 : mx < 100 ? 0 : sh_tab;
+            if (t != sh_tab) { sh_tab = t; sh_wscroll = 0; sh_menu_hover = -1; sh_draw_menu(); }
+            return;
+        }
+        if (k >= 0 && sh_tab) { int i = sh_wshown[sh_wscroll + k]; sh_menu_close(); sh_wrun(i); return; }
         if (k >= 0) { int i = sh_shown[k]; sh_menu_close(); sh_run_app(i); return; }
         if (my >= SH_MENU_H - 48 && my < SH_MENU_H - 12) {
             if (!sh_power_open && mx >= SH_MENU_W - 60 && mx < SH_MENU_W - 24) { sh_power_open = 1; sh_draw_menu(); return; }
@@ -1122,7 +1352,7 @@ static void sh_menu_message(struct IntuiMessage *m)
 }
 
 /* ---------------------------------------------------------------- the mixer */
-#define SH_MIX_W 280
+#define SH_MIX_W 364
 #define SH_MIX_H 172
 static ULONG sh_aq[32] __attribute__((aligned(16)));
 static char sh_aargs[64] __attribute__((aligned(16)));
@@ -1168,10 +1398,11 @@ static void sh_audio(const char *op, const char *arg)
         snprintf(sh_out, sizeof sh_out, "%s", f[2]); snprintf(sh_active, sizeof sh_active, "%s", f[3]);
     }
 }
+static const char *const sh_outputs[] = { "auto", "hdmi", "jack", "bluetooth" };
 static void sh_draw_mix(void)
 {
     struct RastPort *rp;
-    static const char *outs[3] = { "auto", "hdmi", "jack" }, *names[3] = { "Automatic", "HDMI", "Jack" };
+    static const char *names[] = { "Automatic", "HDMI", "Jack", "Bluetooth" };
     char s[48];
     int i, v = sh_vol < 0 ? 0 : sh_vol;
     if (!sh_mix) return;
@@ -1179,7 +1410,7 @@ static void sh_draw_mix(void)
     sh_fill(rp, 0, 0, SH_MIX_W, SH_MIX_H, SH_PANEL);
     sh_fill(rp, 0, 0, SH_MIX_W, 1, SH_HOVER);
     sh_text(rp, 16, 14, SH_TEXT, "Sound", 0);
-    snprintf(s, sizeof s, "%s  %s", sh_mute ? "muted" : "", !strcmp(sh_active, "hdmi") ? "on HDMI" : "on the jack");
+    snprintf(s, sizeof s, "%s  %s", sh_mute ? "muted" : "", !strcmp(sh_active, "bluetooth") ? "on Bluetooth" : !strcmp(sh_active, "hdmi") ? "on HDMI" : "on the jack");
     sh_text(rp, SH_MIX_W - 16 - sh_textw(rp, s), 14, SH_DIM, s, 0);
     /* the slider */
     sh_fill(rp, 16, 50, SH_MIX_W - 32, 6, SH_TRACK);
@@ -1191,9 +1422,9 @@ static void sh_draw_mix(void)
     sh_round(rp, 16, 92, 92, 28, sh_mute ? SH_BAD : SH_PANEL2);
     sh_text_c(rp, 62, 99, SH_TEXT, sh_mute ? "Sound on" : "Mute", 88);
     /* the output */
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < (int)(sizeof sh_outputs / sizeof sh_outputs[0]); i++) {
         int bx = 16 + i * 84;
-        sh_round(rp, bx, 132, 80, 28, !strcmp(sh_out, outs[i]) ? SH_ACCENT : SH_PANEL2);
+        sh_round(rp, bx, 132, 80, 28, !strcmp(sh_out, sh_outputs[i]) ? SH_ACCENT : SH_PANEL2);
         sh_text_c(rp, bx + 40, 139, SH_TEXT, names[i], 76);
     }
 }
@@ -1260,9 +1491,8 @@ static void sh_mix_message(struct IntuiMessage *m)
     if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
         if (my >= 38 && my < 68) { sh_mix_drag = 1; sh_vol = sh_mix_value(mx); sh_draw_mix(); return; }
         if (my >= 92 && my < 120 && mx >= 16 && mx < 108) { sh_audio("mute", sh_mute ? "0" : "1"); sh_draw_mix(); sh_draw_bar(); return; }
-        if (my >= 132 && my < 160 && mx >= 16 && mx < 16 + 3 * 84) {
-            static const char *outs[3] = { "auto", "hdmi", "jack" };
-            sh_audio("out", outs[(mx - 16) / 84]);
+        if (my >= 132 && my < 160 && mx >= 16 && mx < 16 + (int)(sizeof sh_outputs / sizeof sh_outputs[0]) * 84) {
+            sh_audio("out", sh_outputs[(mx - 16) / 84]);
             sh_draw_mix(); sh_draw_bar();
         }
     }
@@ -1537,6 +1767,7 @@ static void sh_tick(void)
 static void qrx_shell_open(void)
 {
     if (!g_screen || sh_bar) return;
+    qrx_wb_register();
     sh_sample();
     sh_login();
     sh_bar = OpenWindowTags(NULL, g_screen_borrowed ? WA_PubScreen : WA_CustomScreen, (IPTR)g_screen, WA_Left, 0, WA_Top, g_screen_height - SH_BAR_H,
@@ -1561,6 +1792,8 @@ static void qrx_shell_open(void)
 }
 static void qrx_shell_close(void)
 {
+    qrx_topbar_close();
+    qrx_wb_unregister();
     sh_peek_close();
     if (sh_menu) { CloseWindow(sh_menu); sh_menu = NULL; }
     if (sh_mix) { CloseWindow(sh_mix); sh_mix = NULL; }
@@ -1585,12 +1818,13 @@ static ULONG qrx_shell_sigmask(void)
     if (sh_mix) m |= 1UL << sh_mix->UserPort->mp_SigBit;
     if (sh_expo) m |= 1UL << sh_expo->UserPort->mp_SigBit;
     if (sh_tport) m |= 1UL << sh_tport->mp_SigBit;
-    return m;
+    return m | qrx_wb_sigmask();
 }
 static void qrx_shell_handle(ULONG signals)
 {
     struct IntuiMessage *m;
     (void)signals;
+    qrx_wb_handle();
     while (sh_bar && (m = (struct IntuiMessage *)GetMsg(sh_bar->UserPort))) sh_bar_message(m);
     while (sh_menu && (m = (struct IntuiMessage *)GetMsg(sh_menu->UserPort))) sh_menu_message(m);
     while (sh_mix && (m = (struct IntuiMessage *)GetMsg(sh_mix->UserPort))) sh_mix_message(m);
@@ -1599,6 +1833,7 @@ static void qrx_shell_handle(ULONG signals)
         WaitIO((struct IORequest *)sh_treq);
         sh_timer_busy = 0;
         sh_tick();
+        qrx_topbar_tick();
         sh_timer_send(250000);
     }
 }
@@ -1953,3 +2188,55 @@ static int qrx_shell_set_wallpaper(const char *path)
     save_preferences();
     return 1;
 }
+
+/* ---- One look for everything: the Intuition window decorator follows the desktop's look.
+ * QRX, WIN and MAC are the themes in SYS:Themes (themes/make-themes.py), AMI is bare Intuition.
+ * C:Decoration (patched, see aros-qrx/aros-5b5fd4c-qrx-intuition-decor-switch.patch) redecorates
+ * the windows that are already open; without it (QRX OS One 32) nothing happens. */
+static char g_decor_applied[80];
+
+static void qrx_decor_apply(void)
+{
+    static const char *const theme[] = { "QRX", "WIN", "MAC" };
+    char cmd[80], dir[64];
+    BPTR lock, in, out;
+
+    lock = Lock((STRPTR)"C:Decoration", ACCESS_READ);
+    if (!lock)
+        return;
+    UnLock(lock);
+    /* a theme chosen in QRX Settings (an imported AROS theme too) wins over the look's */
+    dir[0] = 0;
+    if (g_theme[0]) {
+        snprintf(dir, sizeof(dir), "SYS:Themes/%s", g_theme);
+        lock = Lock((STRPTR)dir, ACCESS_READ);
+        if (lock) UnLock(lock);
+        else dir[0] = 0;
+    }
+    if (dir[0]) {
+        snprintf(cmd, sizeof(cmd), "C:Decoration \"%s\"", dir);
+    } else if (g_look == LOOK_AMIGAOS || (int)g_look < 0 || (int)g_look > 2) {
+        strcpy(cmd, "C:Decoration BUILTIN");
+    } else {
+        snprintf(dir, sizeof(dir), "SYS:Themes/%s", theme[g_look]);
+        lock = Lock((STRPTR)dir, ACCESS_READ);
+        if (!lock)
+            return;
+        UnLock(lock);
+        snprintf(cmd, sizeof(cmd), "C:Decoration %s", dir);
+    }
+    if (!strcmp(cmd, g_decor_applied))
+        return;
+    strcpy(g_decor_applied, cmd);
+    in = Open((STRPTR)"NIL:", MODE_OLDFILE);
+    out = Open((STRPTR)"NIL:", MODE_NEWFILE);
+    /* Decoration detaches itself the first time and only passes the theme on later,
+     * so this returns quickly; synchronous keeps two switches from racing (and a
+     * synchronous SystemTags() leaves the streams to us) */
+    SystemTags((STRPTR)cmd, SYS_Input, (IPTR)in, SYS_Output, (IPTR)out, TAG_DONE);
+    if (in) Close(in);
+    if (out) Close(out);
+}
+
+#include "qrx_topbar.c"
+#include "qrx_wbhandler.c"

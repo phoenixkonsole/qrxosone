@@ -277,6 +277,7 @@ bool qec64_board_mmio(qec64_cpu *c, uint64_t addr, unsigned size, bool write, ui
         pthread_mutex_unlock(&gl_lock);
         if (qrx_ec64_hostfs_mounted()) *value |= QEC64_FEATURE_HOSTFS;
         if (qrx_gl3_available()) *value |= QEC64_FEATURE_GL3;
+        if (qrx_gl3_es_available()) *value |= QEC64_FEATURE_GLES;
 #ifdef QRX_HAVE_QD3D
         if (qrx_qd3d_available()) *value |= QEC64_FEATURE_QD3D;
 #endif

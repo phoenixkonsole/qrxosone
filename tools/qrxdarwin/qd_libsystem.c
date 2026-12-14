@@ -82,6 +82,24 @@ uint32_t qd_vm_alloc(qd_t *q, uint32_t size)
     return 0;
 }
 
+/* pages at a given address (mmap and vm_allocate with an address): 0 if the range is taken,
+ * unless fixed, which replaces what is there */
+uint32_t qd_vm_alloc_at(qd_t *q, uint32_t addr, uint32_t size, int fixed)
+{
+    uint32_t n = (size + 4095) >> 12;
+    if (!pagemap)
+        pagemap = calloc(NPAGES, 1);
+    if (!n || (addr & 4095) || addr < QD_MMAP_LO || addr >= QD_MMAP_HI || n > (QD_MMAP_HI - addr) >> 12)
+        return 0;
+    uint32_t first = (addr - QD_MMAP_LO) >> 12;
+    if (!fixed)
+        for (uint32_t i = 0; i < n; i++)
+            if (pagemap[first + i]) return 0;
+    memset(pagemap + first, 1, n);
+    memset(qd_ptr(q, addr), 0, (size_t)n << 12);
+    return addr;
+}
+
 void qd_vm_free(qd_t *q, uint32_t addr, uint32_t size)
 {
     if (addr < QD_MMAP_LO || addr >= QD_MMAP_HI)
@@ -116,7 +134,21 @@ static int size_class(uint32_t n)
     return -1;
 }
 
+static uint32_t heap_watch = 1;     /* QRX_DARWIN_WATCH: allocations covering that address are reported */
+static void watch_block(qd_t *q, const char *what, uint32_t a, uint32_t size)
+{
+    if (heap_watch == 1) heap_watch = getenv("QRX_DARWIN_WATCH") ? (uint32_t)strtoul(getenv("QRX_DARWIN_WATCH"), NULL, 16) : 0;
+    if (heap_watch && a && heap_watch >= a && heap_watch < a + size)
+        fprintf(stderr, "qrx-darwin: watch: %s %08x size %u (lr %08x)\n", what, a, size, q->p.cpu.lr);
+}
+static uint32_t malloc_inner(qd_t *q, uint32_t size);
 uint32_t qd_malloc(qd_t *q, uint32_t size)
+{
+    uint32_t a = malloc_inner(q, size);
+    watch_block(q, "malloc", a, size);
+    return a;
+}
+static uint32_t malloc_inner(qd_t *q, uint32_t size)
 {
     int c = size_class(size ? size : 1);
     if (c < 0 || class_size[c] > 32768) {
@@ -155,6 +187,7 @@ void qd_free(qd_t *q, uint32_t a)
 {
     if (!a)
         return;
+    watch_block(q, "free", a, qd_r32(q, a - 16));
     uint32_t c = qd_r32(q, a - 12);
     if (c == 0xFFFFFFFFu) {
         qd_vm_free(q, a - 16, qd_r32(q, a - 16) + 16);
@@ -294,6 +327,22 @@ static void f_strtoul(qd_t *q)
     RET(v);
 }
 static void ret64(qd_t *q, uint64_t v) { q->p.cpu.gpr[3] = (uint32_t)(v >> 32); q->p.cpu.gpr[4] = (uint32_t)v; }
+/* libgcc's 64-bit helpers (long long in r3:r4, r5:r6), which old toolchains import from libSystem */
+#define LL(i) ((uint64_t)A(i) << 32 | A((i) + 1))
+static void f___udivdi3(qd_t *q) { uint64_t b = LL(2); ret64(q, b ? LL(0) / b : 0); }
+static void f___umoddi3(qd_t *q) { uint64_t b = LL(2); ret64(q, b ? LL(0) % b : 0); }
+static void f___divdi3(qd_t *q) { int64_t b = (int64_t)LL(2); ret64(q, b ? (uint64_t)((int64_t)LL(0) / b) : 0); }
+static void f___moddi3(qd_t *q) { int64_t b = (int64_t)LL(2); ret64(q, b ? (uint64_t)((int64_t)LL(0) % b) : 0); }
+static void f___cmpdi2(qd_t *q) { int64_t a = (int64_t)LL(0), b = (int64_t)LL(2); RET(a < b ? 0 : a > b ? 2 : 1); }
+static void f___ucmpdi2(qd_t *q) { uint64_t a = LL(0), b = LL(2); RET(a < b ? 0 : a > b ? 2 : 1); }
+static void f___floatdidf(qd_t *q) { qd_fret(q, (double)(int64_t)LL(0)); }
+static void f___floatundidf(qd_t *q) { qd_fret(q, (double)LL(0)); }
+static void f___fixdfdi(qd_t *q) { ret64(q, (uint64_t)(int64_t)qd_farg(q, 0)); }
+static void f___floatdisf(qd_t *q) { qd_fret(q, (double)(float)(int64_t)LL(0)); }
+static void f___fixunsdfdi(qd_t *q) { double d = qd_farg(q, 0); ret64(q, d <= 0 ? 0 : (uint64_t)d); }
+static void f___ashldi3(qd_t *q) { unsigned n = A(2) & 63; ret64(q, LL(0) << n); }
+static void f___lshrdi3(qd_t *q) { unsigned n = A(2) & 63; ret64(q, LL(0) >> n); }
+static void f___ashrdi3(qd_t *q) { unsigned n = A(2) & 63; ret64(q, (uint64_t)((int64_t)LL(0) >> n)); }
 static void f_strtoll(qd_t *q)
 {
     char *end;
@@ -346,6 +395,31 @@ static void init_runelocale(qd_t *q, uint32_t a)
     }
 }
 static void f_maskrune(qd_t *q) { RET(0); (void)A(0); }
+/* 10.4's ctype: ___runetype(c) gives the class bits, _CurrentRuneLocale points at a rune locale */
+static uint32_t rune_bits(int c)
+{
+    if (c < 0 || c >= 128) return 0;
+    uint32_t t = 0;
+    if (isalpha(c)) t |= 0x100;
+    if (iscntrl(c)) t |= 0x200;
+    if (isdigit(c)) t |= 0x400 | (uint32_t)(c - '0');
+    if (isgraph(c)) t |= 0x800;
+    if (islower(c)) t |= 0x1000;
+    if (ispunct(c)) t |= 0x2000;
+    if (isspace(c)) t |= 0x4000;
+    if (isupper(c)) t |= 0x8000;
+    if (isxdigit(c)) t |= 0x10000 | (uint32_t)(isdigit(c) ? c - '0' : tolower(c) - 'a' + 10);
+    if (c == ' ' || c == '\t') t |= 0x20000;
+    if (isprint(c)) t |= 0x40000 | 0x40000000u;
+    return t;
+}
+static void f___runetype(qd_t *q) { RET(rune_bits((int32_t)A(0))); }
+static void init_current_rune(qd_t *q, uint32_t a)
+{
+    uint32_t l = qd_data_alloc(q, 52 + 3 * 1024 + 64, 4);
+    init_runelocale(q, l);
+    qd_w32(q, a, l);
+}
 static void init_mb_cur_max(qd_t *q, uint32_t a) { qd_w32(q, a, 1); }
 
 /* ---- stdio: PowerPC FILE structs (88 bytes, Darwin layout) that name a host FILE ---- */
@@ -412,6 +486,7 @@ static void f_fopen(qd_t *q)
 {
     char b[4096];
     FILE *f = fopen(host(q, A(0), b), S(1));
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: fopen %s %s -> %s\n", b, S(1), f ? "ok" : strerror(errno));
     if (!f) { fail(q); RET(0); return; }
     RET(new_file(q, f, 0));
 }
@@ -574,10 +649,13 @@ static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
         case '%':
             tmp[0] = '%'; n = 1;
             break;
-        case '@': {     /* CFString/NSString: the HLE of CoreFoundation answers later */
-            next_word(a);
-            n = snprintf(tmp, sizeof tmp, "<object>");
-            break;
+        case '@': {     /* CFString/NSString */
+            const char *cs = qd_cf_cstr(q, next_word(a));
+            char *t;
+            int m = asprintf(&t, "%s", cs ? cs : "<object>");
+            if (m > 0) PUT(t, (size_t)m);
+            free(t);
+            continue;
         }
         default:
             break;
@@ -588,6 +666,18 @@ static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
     buf[len] = 0;
     *out = buf;
     return len;
+}
+
+/* for CFStringCreateWithFormat: arguments from word first_word on */
+int qd_format(qd_t *q, char *out, size_t size, const char *fmt, int first_word, int first_fpr)
+{
+    (void)first_fpr;
+    args_t a = { q, first_word, 0 };
+    char *s;
+    size_t n = format(q, fmt, &a, &s);
+    snprintf(out, size, "%s", s);
+    free(s);
+    return (int)n;
 }
 
 static void f_printf(qd_t *q) { args_t a = { q, 1, 0 }; char *s; size_t n = format(q, S(0), &a, &s); fwrite(s, 1, n, stdout); free(s); RET(n); }
@@ -720,15 +810,17 @@ static int open_flags(uint32_t f)
 }
 #define CHECK(expr) do { long _r = (long)(expr); if (_r < 0) fail(q); RET(_r); } while (0)
 static void f_open(qd_t *q) { char b[4096]; CHECK(open(host(q, A(0), b), open_flags(A(1)), (mode_t)A(2))); }
-static void f_close(qd_t *q) { CHECK(close((int)A(0))); }
-static void f_read(qd_t *q) { CHECK(read((int)A(0), P(1), A(2))); }
-static void f_write(qd_t *q) { CHECK(write((int)A(0), P(1), A(2))); }
+static void f_close(qd_t *q) { qd_net_closed((int)A(0)); CHECK(close((int)A(0))); }
+static void f_read(qd_t *q) { if (qd_net_is_socket((int)A(0))) { qd_net_read(q); return; } CHECK(read((int)A(0), P(1), A(2))); }
+static void f_write(qd_t *q) { if (qd_net_is_socket((int)A(0))) { qd_net_write(q); return; } CHECK(write((int)A(0), P(1), A(2))); }
 static void f_lseek(qd_t *q)
 {
     off_t r = lseek((int)A(0), (off_t)((uint64_t)A(1) << 32 | A(2)), (int)A(3));
     if (r < 0) fail(q);
     ret64(q, (uint64_t)r);
 }
+static void f_fsync(qd_t *q) { CHECK(fsync((int)A(0))); }
+static void f_ftruncate(qd_t *q) { CHECK(ftruncate((int)A(0), (off_t)((uint64_t)A(1) << 32 | A(2)))); }
 static void f_unlink(qd_t *q) { char b[4096]; CHECK(unlink(host(q, A(0), b))); }
 static void f_rmdir(qd_t *q) { char b[4096]; CHECK(rmdir(host(q, A(0), b))); }
 static void f_mkdir(qd_t *q) { char b[4096]; CHECK(mkdir(host(q, A(0), b), (mode_t)A(1))); }
@@ -742,7 +834,39 @@ static void f_dup2(qd_t *q) { CHECK(dup2((int)A(0), (int)A(1))); }
 static void f_readlink(qd_t *q) { char b[4096]; CHECK(readlink(host(q, A(0), b), (char *)P(1), A(2))); }
 static void f_symlink(qd_t *q) { char b[4096], c[4096]; CHECK(symlink(host(q, A(0), b), host(q, A(1), c))); }
 static void f_chmod(qd_t *q) { char b[4096]; CHECK(chmod(host(q, A(0), b), (mode_t)A(1))); }
+/* fnmatch(pattern, string, flags) */
+#include <fnmatch.h>
+static void f_fnmatch(qd_t *q)
+{
+    int fl = 0, d = (int)A(2);
+    if (d & 1) fl |= FNM_NOESCAPE;
+    if (d & 2) fl |= FNM_PATHNAME;
+    if (d & 4) fl |= FNM_PERIOD;
+    if (d & 16) fl |= FNM_CASEFOLD;
+    RET(fnmatch(S(0), S(1), fl) ? 1 : 0);          /* FNM_NOMATCH is 1 on Darwin */
+}
+/* signals: nothing is delivered to the program; sigaction/signal report an empty previous handler */
+static void f_sigaction(qd_t *q) { if (A(2)) memset(qd_ptr(q, A(2)), 0, 12); RET(0); }
+static void f_signal(qd_t *q) { RET(0); }
 static void f_umask(qd_t *q) { RET(umask((mode_t)A(0))); }
+/* mkstemp/mkdtemp: fill the guest template's trailing X's, create on the host path */
+static int mktemp_try(qd_t *q, int dir)
+{
+    char *t = (char *)P(0), b[4096];
+    size_t n = strlen(t), x = n;
+    while (x && t[x - 1] == 'X') x--;
+    if (n - x < 1) { errno = EINVAL; return -1; }
+    static const char cs[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    for (int tries = 0; tries < 100; tries++) {
+        for (size_t i = x; i < n; i++) t[i] = cs[rand() % 62];
+        host(q, A(0), b);
+        int r = dir ? mkdir(b, 0700) : open(b, O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (r >= 0 || errno != EEXIST) return r;
+    }
+    return -1;
+}
+static void f_mkstemp(qd_t *q) { CHECK(mktemp_try(q, 0)); }
+static void f_mkdtemp(qd_t *q) { if (mktemp_try(q, 1) < 0) { fail(q); RET(0); } else RET(A(0)); }
 static void f_realpath(qd_t *q)
 {
     char b[4096], r[4096];
@@ -780,6 +904,17 @@ static void f_readdir(qd_t *q)
     qd_ptr(q, de + 8)[n] = 0;
     RET(de);
 }
+/* readdir_r(dirp, entry, &result) */
+static void f_readdir_r(qd_t *q)
+{
+    uint32_t e = A(1), r = A(2);
+    q->p.cpu.gpr[4] = 0;
+    f_readdir(q);
+    uint32_t de = q->p.cpu.gpr[3];
+    if (de && e) memcpy(qd_ptr(q, e), qd_ptr(q, de), 8 + 256);
+    if (r) qd_w32(q, r, de ? e : 0);
+    RET(0);
+}
 static void f_closedir(qd_t *q)
 {
     DIR *d;
@@ -807,6 +942,78 @@ static void f_exit(qd_t *q)
 }
 static void f__exit(qd_t *q) { fflush(NULL); qd_exit(q, (int)A(0)); }
 static void f_abort(qd_t *q) { fprintf(stderr, "qrx-darwin: abort() from %08x\n", q->p.cpu.lr); qd_exit(q, 134); }
+/* dlopen/dlsym: PowerPC images (a program's own frameworks and plug-ins) are loaded like bundles; system
+ * libraries are our exports. Handles: image index + 1, or QD_DL_SYSTEM for a system library */
+#define QD_DL_SYSTEM 0x7FFF0000u
+static char dl_err[512];
+static uint32_t dl_err_ptr;
+static void f_dlopen(qd_t *q)
+{
+    const char *p = S(0);
+    if (!p) { RET(1); return; }                       /* the program */
+    char buf[4096], path[4096];
+    const char *h = qd_host_path(q, p, buf, sizeof buf);
+    snprintf(path, sizeof path, "%s", h ? h : p);
+    qd_fold_case(path);
+    int idx = (!strncmp(p, "/System/", 8) || !strncmp(p, "/usr/lib/", 9)) ? -1 : qd_load_bundle(q, path);
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: dlopen %s -> %d\n", p, idx);
+    if (idx >= 0) { RET((uint32_t)idx + 1); return; }
+    if (!strncmp(p, "/System/", 8) || !strncmp(p, "/usr/lib/", 9)) { RET(QD_DL_SYSTEM); return; }
+    snprintf(dl_err, sizeof dl_err, "dlopen(%s): image not found", p);
+    RET(0);
+}
+static void f_dlsym(qd_t *q)
+{
+    const char *n = S(1);
+    if (!n) { RET(0); return; }
+    char b[512];
+    snprintf(b, sizeof b, "_%s", n);
+    uint32_t h = A(0), a = 0;
+    if (h && h != QD_DL_SYSTEM && h < 0x10000) a = qd_bundle_symbol(q, (int)h - 1, b);
+    if (!a && (h == QD_DL_SYSTEM || (int32_t)h < 0 || h == 1)) {   /* RTLD_DEFAULT/NEXT, the program: also our exports */
+        const qd_export_t *e = qd_lookup(b);
+        if (e) a = qd_system_symbol(q, b);
+    }
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: dlsym %x %s -> %08x\n", h, n, a);
+    if (!a) snprintf(dl_err, sizeof dl_err, "dlsym(%s): symbol not found", n);
+    RET(a);
+}
+static void f_dlerror(qd_t *q)
+{
+    if (!dl_err[0]) { RET(0); return; }
+    if (!dl_err_ptr) dl_err_ptr = qd_malloc(q, sizeof dl_err);
+    memcpy(qd_ptr(q, dl_err_ptr), dl_err, sizeof dl_err);
+    dl_err[0] = 0;
+    RET(dl_err_ptr);
+}
+static void f_dlclose(qd_t *q) { RET(0); }
+/* setjmp/longjmp on the PowerPC state: r1, r2, lr, cr, r13-r31 and f14-f31 in the buffer (Darwin's jmp_buf
+ * has room for 192 words); longjmp returns from the setjmp call again with r3 = val (1 for 0) */
+static void f_setjmp(qd_t *q)
+{
+    uint32_t b = A(0);
+    qrx_ppc_state_t *c = &q->p.cpu;
+    qd_w32(q, b, c->gpr[1]); qd_w32(q, b + 4, c->gpr[2]); qd_w32(q, b + 8, c->lr); qd_w32(q, b + 12, c->cr);
+    for (int r = 13; r < 32; r++) qd_w32(q, b + 16 + 4 * (r - 13), c->gpr[r]);
+    for (int f = 14; f < 32; f++) {
+        qd_w32(q, b + 96 + 8 * (f - 14), (uint32_t)(c->fpr[f] >> 32));
+        qd_w32(q, b + 100 + 8 * (f - 14), (uint32_t)c->fpr[f]);
+    }
+    RET(0);
+}
+static void f_longjmp(qd_t *q)
+{
+    uint32_t b = A(0), v = A(1);
+    qrx_ppc_state_t *c = &q->p.cpu;
+    c->gpr[1] = qd_r32(q, b); c->gpr[2] = qd_r32(q, b + 4); c->lr = qd_r32(q, b + 8); c->cr = qd_r32(q, b + 12);
+    for (int r = 13; r < 32; r++) c->gpr[r] = qd_r32(q, b + 16 + 4 * (r - 13));
+    for (int f = 14; f < 32; f++)
+        c->fpr[f] = (uint64_t)qd_r32(q, b + 96 + 8 * (f - 14)) << 32 | qd_r32(q, b + 100 + 8 * (f - 14));
+    RET(v ? v : 1);                     /* the stub's blr goes to the saved lr */
+}
+static void f_wait(qd_t *q) { if (A(0)) qd_w32(q, A(0), 0); RET((uint32_t)-1); }          /* no children */
+static void f_cxa_pure_virtual(qd_t *q) { fprintf(stderr, "qrx-darwin: pure virtual method called\n"); qd_exit(q, 134); }
+
 static void f_getenv(qd_t *q)
 {
     const char *v = getenv(S(0));
@@ -820,8 +1027,15 @@ static void f_getpid(qd_t *q) { RET(getpid()); }
 static void f_getuid(qd_t *q) { RET(getuid()); }
 static void f_geteuid(qd_t *q) { RET(geteuid()); }
 static void f_getgid(qd_t *q) { RET(getgid()); }
-static void f_sleep(qd_t *q) { RET(sleep(A(0))); }
-static void f_usleep(qd_t *q) { RET(usleep(A(0))); }
+static void f_sleep(qd_t *q) { qd_yield(q, A(0)); RET(0); }
+static void f_usleep(qd_t *q) { qd_yield(q, A(0) / 1e6); RET(0); }
+static void f_nanosleep(qd_t *q)
+{
+    uint32_t ts = A(0);
+    qd_yield(q, ts ? qd_r32(q, ts) + qd_r32(q, ts + 4) / 1e9 : 0);
+    if (A(1)) { qd_w32(q, A(1), 0); qd_w32(q, A(1) + 4, 0); }
+    RET(0);
+}
 static void f_time(qd_t *q) { time_t t = time(NULL); if (A(0)) qd_w32(q, A(0), (uint32_t)t); RET(t); }
 static void f_gettimeofday(qd_t *q)
 {
@@ -874,6 +1088,32 @@ static void f_localtime_r(qd_t *q) { tm_conv(q, 1, A(1)); }
 static void f_gmtime_r(qd_t *q) { tm_conv(q, 0, A(1)); }
 static void f_mktime(qd_t *q) { struct tm t; get_tm(q, A(0), &t); time_t r = mktime(&t); put_tm(q, A(0), &t); RET(r); }
 static void f_strftime(qd_t *q) { struct tm t; get_tm(q, A(3), &t); RET(strftime((char *)P(0), A(1), S(2), &t)); }
+static uint32_t ctime_buf;
+static void put_ctime(qd_t *q, const struct tm *t)
+{
+    char b[32];
+    strftime(b, sizeof b, "%a %b %e %H:%M:%S %Y\n", t);
+    if (!ctime_buf) ctime_buf = qd_data_alloc(q, 32, 4);
+    memcpy(qd_ptr(q, ctime_buf), b, strlen(b) + 1);
+    RET(ctime_buf);
+}
+static void f_asctime(qd_t *q) { struct tm t; get_tm(q, A(0), &t); put_ctime(q, &t); }
+static void f_ctime(qd_t *q) { time_t v = (time_t)(int32_t)qd_r32(q, A(0)); struct tm t; localtime_r(&v, &t); put_ctime(q, &t); }
+static void f_setlocale(qd_t *q)
+{
+    static uint32_t c;
+    if (!c) c = qd_strdup(q, "C");
+    RET(c);
+}
+/* nl_langinfo: CODESET (0) is UTF-8, the rest empty */
+static void f_nl_langinfo(qd_t *q)
+{
+    static uint32_t u, e;
+    if (!u) { u = qd_strdup(q, "UTF-8"); e = qd_strdup(q, ""); }
+    RET(A(0) == 0 ? u : e);
+}
+/* cooperative threads end only by themselves: a cancel request is accepted and not acted on */
+static void f_pthread_cancel(qd_t *q) { RET(0); }
 
 /* ---- maths: doubles in f1, f2 ---- */
 #define M1(n) static void f_##n(qd_t *q) { qd_fret(q, n(qd_farg(q, 0))); }
@@ -924,7 +1164,26 @@ static int nkeys;
 static void f_pthread_key_create(qd_t *q) { qd_w32(q, A(0), (uint32_t)nkeys); nkeys = (nkeys + 1) & 255; RET(0); }
 static void f_pthread_getspecific(qd_t *q) { RET(pthread_keys[A(0) & 255]); }
 static void f_pthread_setspecific(qd_t *q) { pthread_keys[A(0) & 255] = A(1); RET(0); }
-static void f_pthread_self(qd_t *q) { RET(0x8F3FF000u); }
+static void f_pthread_self(qd_t *q) { RET(qd_thread_self(q)); }
+/* pthread_create(pthread_t *, attr, start, arg) */
+static void f_pthread_create(qd_t *q)
+{
+    uint32_t id = getenv("QRX_DARWIN_NO_THREADS") ? 0x8F3FF800u : qd_thread_create(q, A(2), A(3));
+    if (!id) { RET(35); return; }      /* EAGAIN */
+    if (A(0)) qd_w32(q, A(0), id);
+    RET(0);
+}
+static void f_pthread_join(qd_t *q)
+{
+    uint32_t r;
+    int e = qd_thread_join(q, A(0), &r);
+    if (!e && A(1)) qd_w32(q, A(1), r);
+    RET(e);
+}
+static void f_pthread_exit(qd_t *q) { qd_thread_exit(q, A(0)); }
+static void f_pthread_cond_wait(qd_t *q) { qd_yield(q, 0.001); RET(0); }     /* a wakeup; callers re-check */
+static void f_pthread_cond_timedwait(qd_t *q) { qd_yield(q, 0.001); RET(0); }
+static void f_sched_yield(qd_t *q) { qd_yield(q, 0); RET(0); }
 static void f_pthread_once(qd_t *q)
 {
     if (qd_r32(q, A(0) + 4) != 1) {
@@ -937,11 +1196,18 @@ static void f_pthread_once(qd_t *q)
 
 /* ---- dyld, keymgr, cthreads, Mach: what crt1 and the C++ runtime ask for ---- */
 static uint32_t keymgr[16];
+/* __keymgr_global as on Mac OS X 10.4: +8 points to the keymgr info, whose 16-bit major version at +4 tells
+ * crt code (Opera's launcher) that __cxa_atexit exists (version 4) */
+static void init_keymgr_global(qd_t *q, uint32_t a)
+{
+    memset(qd_ptr(q, a), 0, 64);
+    qd_w32(q, a + 8, a + 16);
+    qd_w32(q, a + 16, 8);
+    qd_w16(q, a + 20, 4);
+}
 static void f_keymgr_get(qd_t *q) { RET(keymgr[A(0) & 15]); }
 static void f_keymgr_set(qd_t *q) { keymgr[A(0) & 15] = A(1); RET(0); }
 static void f_dyld_register(qd_t *q) { RET(0); }
-static void f_dyld_image_count(qd_t *q) { RET(1); }
-static void f_dyld_get_image_name(qd_t *q) { static uint32_t n; if (!n) n = qd_strdup(q, q->exe_path); RET(A(0) == 0 ? n : 0); }
 static void f_NSGetExecutablePath(qd_t *q)
 {
     size_t n = strlen(q->exe_path);
@@ -953,16 +1219,19 @@ static void f_NSGetExecutablePath(qd_t *q)
 static void f_mach_task_self(qd_t *q) { RET(0x103); }
 static void f_vm_allocate(qd_t *q)        /* (task, &addr, size, anywhere) */
 {
-    uint32_t a = qd_vm_alloc(q, A(2));
-    qd_w32(q, A(1), a);
-    RET(a ? 0 : 3);
+    uint32_t want = qd_r32(q, A(1)), a = !(A(3) & 1) ? qd_vm_alloc_at(q, want, A(2), 0) : qd_vm_alloc(q, A(2));
+    qd_w32(q, A(1), a ? a : want);
+    RET(a ? 0 : 3);                    /* KERN_NO_SPACE */
 }
 static void f_vm_deallocate(qd_t *q) { qd_vm_free(q, A(1), A(2)); RET(0); }
 static void f_mmap(qd_t *q)        /* (addr, len, prot, flags, fd, off64) */
 {
     uint32_t len = A(1), flags = A(3);
     int fd = (int)A(4);
-    uint32_t a = qd_vm_alloc(q, len);
+    uint32_t a = 0;
+    if (A(0))                                  /* the address asked for, if free (always with MAP_FIXED) */
+        a = qd_vm_alloc_at(q, A(0) & ~4095u, len, flags & 0x10);
+    if (!a && !(flags & 0x10)) a = qd_vm_alloc(q, len);
     if (!a) { qd_set_errno(q, 12); RET(-1); return; }
     if (!(flags & 0x1000) && fd >= 0) {        /* not MAP_ANON: read the file in */
         off_t off = (off_t)((uint64_t)A(5) << 32 | A(6));
@@ -973,7 +1242,114 @@ static void f_mmap(qd_t *q)        /* (addr, len, prot, flags, fd, off64) */
 }
 static void f_munmap(qd_t *q) { qd_vm_free(q, A(0), A(1)); RET(0); }
 static void f_getpagesize(qd_t *q) { RET(4096); }
-static void f_sysctl(qd_t *q) { qd_set_errno(q, 2); RET(-1); }
+/* sysctl: the machine a PowerPC G4 Mac of the period would report */
+static int sysctl_value(const char *name, uint64_t *v, const char **str)
+{
+    static const struct { const char *name; uint64_t v; const char *s; } t[] = {
+        { "hw.ncpu", 1, 0 }, { "hw.activecpu", 1, 0 }, { "hw.availcpu", 1, 0 },
+        { "hw.cpufrequency", 1000000000u, 0 }, { "hw.cpufrequency_max", 1000000000u, 0 },
+        { "hw.busfrequency", 133000000u, 0 }, { "hw.tbfrequency", 33333333u, 0 },
+        { "hw.physmem", 512u << 20, 0 }, { "hw.memsize", 512u << 20, 0 }, { "hw.usermem", 448u << 20, 0 },
+        { "hw.pagesize", 4096, 0 }, { "hw.cachelinesize", 32, 0 }, { "hw.l1icachesize", 32768, 0 },
+        { "hw.l1dcachesize", 32768, 0 }, { "hw.l2cachesize", 262144, 0 }, { "hw.l3cachesize", 0, 0 },
+        { "hw.vectorunit", 0, 0 }, { "hw.optional.altivec", 0, 0 }, { "hw.byteorder", 4321, 0 },
+        { "hw.cputype", 18, 0 }, { "hw.cpusubtype", 11, 0 },
+        { "hw.machine", 0, "Power Macintosh" }, { "hw.model", 0, "PowerMac3,6" },
+        { "kern.ostype", 0, "Darwin" }, { "kern.osrelease", 0, "8.11.0" }, { "kern.hostname", 0, "qrx" },
+    };
+    for (size_t i = 0; i < sizeof t / sizeof *t; i++)
+        if (!strcmp(t[i].name, name)) { *v = t[i].v; *str = t[i].s; return 0; }
+    return -1;
+}
+static void sysctl_reply(qd_t *q, const char *name, uint32_t old, uint32_t oldlenp)
+{
+    uint64_t v;
+    const char *str;
+    if (sysctl_value(name, &v, &str)) { qd_set_errno(q, 2); RET(-1); return; }
+    uint32_t have = oldlenp ? qd_r32(q, oldlenp) : 0;
+    if (str) {
+        uint32_t n = (uint32_t)strlen(str) + 1;
+        if (old && have) memcpy(qd_ptr(q, old), str, n < have ? n : have);
+        if (oldlenp) qd_w32(q, oldlenp, n);
+    } else if (old && have >= 8) {          /* numbers come back in the width the caller asks for */
+        qd_w32(q, old, (uint32_t)(v >> 32));
+        qd_w32(q, old + 4, (uint32_t)v);
+        qd_w32(q, oldlenp, 8);
+    } else {
+        if (old && have >= 4) qd_w32(q, old, (uint32_t)v);
+        if (oldlenp) qd_w32(q, oldlenp, 4);
+    }
+    RET(0);
+}
+static void f_sysctlbyname(qd_t *q) { sysctl_reply(q, qd_str(q, A(0)), A(1), A(2)); }
+static void f_sysctl(qd_t *q)       /* (mib, miblen, old, oldlenp, new, newlen) */
+{
+    static const char *const hw[] = { [1] = "hw.machine", [2] = "hw.model", [3] = "hw.ncpu", [4] = "hw.byteorder",
+        [5] = "hw.physmem", [6] = "hw.usermem", [7] = "hw.pagesize", [13] = "hw.vectorunit",
+        [14] = "hw.busfrequency", [15] = "hw.cpufrequency", [16] = "hw.cachelinesize", [17] = "hw.l1icachesize",
+        [18] = "hw.l1dcachesize", [20] = "hw.l2cachesize", [24] = "hw.memsize", [25] = "hw.availcpu" };
+    static const char *const kern[] = { [1] = "kern.ostype", [2] = "kern.osrelease", [10] = "kern.hostname" };
+    uint32_t a = A(1) >= 2 ? qd_r32(q, A(0)) : 0, b = A(1) >= 2 ? qd_r32(q, A(0) + 4) : 0;
+    const char *n = NULL;
+    if (a == 6 && b < sizeof hw / sizeof *hw) n = hw[b];
+    if (a == 1 && b < sizeof kern / sizeof *kern) n = kern[b];
+    if (!n) { qd_set_errno(q, 2); RET(-1); return; }
+    sysctl_reply(q, n, A(2), A(3));
+}
+static void f_creat(qd_t *q) { char b[4096]; CHECK(open(host(q, A(0), b), O_CREAT | O_WRONLY | O_TRUNC, (mode_t)A(1))); }
+static void f_fcntl(qd_t *q)        /* Darwin commands: only descriptor flags pass through */
+{
+    switch (A(1)) {
+    case 0: CHECK(fcntl((int)A(0), F_DUPFD, (int)A(2))); return;
+    case 1: CHECK(fcntl((int)A(0), F_GETFD)); return;
+    case 2: CHECK(fcntl((int)A(0), F_SETFD, (int)A(2))); return;
+    case 3: { int f = fcntl((int)A(0), F_GETFL); if (f < 0) { fail(q); RET(-1); return; }
+              RET((uint32_t)(f & O_ACCMODE) | (qd_net_nonblock((int)A(0)) ? 4 : 0)); return; }   /* O_NONBLOCK 4 */
+    case 4: qd_net_set_nonblock((int)A(0), A(2) & 4); RET(0); return;     /* F_SETFL: sockets keep it */
+    default: RET(0); return;      /* F_SETFL, locks, F_NOCACHE, F_FULLFSYNC: accepted */
+    }
+}
+static void f_fchmod(qd_t *q) { CHECK(fchmod((int)A(0), (mode_t)A(1))); }
+static void f_ok0(qd_t *q) { RET(0); }
+static void f_getrlimit(qd_t *q)    /* struct rlimit { rlim_t cur, max } with 64-bit rlim_t */
+{
+    qd_w32(q, A(1), 0x7FFFFFFF); qd_w32(q, A(1) + 4, 0xFFFFFFFF);
+    qd_w32(q, A(1) + 8, 0x7FFFFFFF); qd_w32(q, A(1) + 12, 0xFFFFFFFF);
+    RET(0);
+}
+static void f_system(qd_t *q) { fprintf(stderr, "qrx-darwin: system(\"%s\") not run\n", A(0) ? qd_str(q, A(0)) : ""); RET(A(0) ? 127 << 8 : 0); }
+static void f_mach_thread_self(qd_t *q) { RET(0x1103); }
+/* no network yet: socket() reports the network as down, lookups find nothing, and calls on a socket
+ * that cannot exist fail; programs fall back to playing alone */
+static void f_recvfrom(qd_t *q) { qd_set_errno(q, 35); RET(-1); }     /* EWOULDBLOCK */
+static void f_net_down(qd_t *q) { qd_set_errno(q, 50); RET(-1); }     /* ENETDOWN */
+static void f_badf(qd_t *q) { qd_set_errno(q, 9); RET(-1); }          /* EBADF */
+static void f_null(qd_t *q) { RET(0); }
+static void f_gethostname(qd_t *q)
+{
+    const char n[] = "qrx";
+    if (A(0) && A(1)) { uint32_t k = A(1) < sizeof n ? A(1) : sizeof n; memcpy(P(0), n, k); }
+    RET(0);
+}
+static void f_gethostid(qd_t *q) { RET(0x7F000001); }
+static void f_inet_addr(qd_t *q)       /* dotted quad -> network order (big-endian here, as on the Mac) */
+{
+    unsigned a, b, c, d;
+    const char *s = A(0) ? qd_str(q, A(0)) : "";
+    RET(sscanf(s, "%u.%u.%u.%u", &a, &b, &c, &d) == 4 && a < 256 && b < 256 && c < 256 && d < 256
+        ? a << 24 | b << 16 | c << 8 | d : 0xFFFFFFFFu);
+}
+/* select(n, r, w, e, timeout): nothing becomes ready; the sets are cleared and the timeout waited */
+static void f_select(qd_t *q)
+{
+    uint32_t n = A(0), bytes = ((n + 31) / 32) * 4;
+    for (int i = 1; i <= 3; i++) if (A(i) && bytes) memset(P(i), 0, bytes);
+    if (A(4)) {
+        uint32_t sec = qd_r32(q, A(4)), usec = qd_r32(q, A(4) + 4);
+        if (sec || usec) qd_yield(q, sec + usec / 1e6 > 0.05 ? 0.05 : sec + usec / 1e6);
+    }
+    RET(0);
+}
 
 static void init_zero(qd_t *q, uint32_t a) { (void)q; (void)a; }
 
@@ -998,12 +1374,16 @@ const qd_export_t qd_libsystem[] = {
     { "_mach_init_routine", NULL, 4, init_zero },         /* crt1 calls them when non-zero */
     { "__mach_init_routine", NULL, 4, init_zero },
     { "__cthread_init_routine", NULL, 4, init_zero },
-    { "___keymgr_global", NULL, 64, init_zero },
+    { "___keymgr_global", NULL, 64, init_keymgr_global },
     { "_mach_task_self_", NULL, 4, NULL },
     /* errno and process */
     { "___error", f_error }, { "_cerror", f_error },
     { "_exit", f_exit }, { "__exit", f__exit }, { "_abort", f_abort }, { "_atexit", f_atexit },
     { "___cxa_atexit", f_cxa_atexit }, { "___cxa_finalize", f_zero },
+    { "_setjmp", f_setjmp }, { "__setjmp", f_setjmp }, { "_sigsetjmp", f_setjmp }, { "___sigsetjmp", f_setjmp },
+    { "_longjmp", f_longjmp }, { "__longjmp", f_longjmp }, { "_siglongjmp", f_longjmp },
+    { "_wait", f_wait }, { "___cxa_pure_virtual", f_cxa_pure_virtual },
+    { "_dlopen", f_dlopen }, { "_dlsym", f_dlsym }, { "_dlerror", f_dlerror }, { "_dlclose", f_dlclose },
     { "_getenv", f_getenv }, { "_setenv", f_setenv }, { "_unsetenv", f_unsetenv },
     { "_getpid", f_getpid }, { "_getuid", f_getuid }, { "_geteuid", f_geteuid }, { "_getgid", f_getgid },
     { "_sleep", f_sleep }, { "_usleep", f_usleep }, { "_time", f_time }, { "_gettimeofday", f_gettimeofday },
@@ -1026,7 +1406,10 @@ const qd_export_t qd_libsystem[] = {
     { "_atoi", f_atoi }, { "_atol", f_atol }, { "_atof", f_atof }, { "_strtol", f_strtol }, { "_strtoul", f_strtoul },
     { "_strtoll", f_strtoll }, { "_strtoull", f_strtoull }, { "_strtoq", f_strtoll }, { "_strtouq", f_strtoull },
     { "_strtod", f_strtod }, { "_tolower", f_tolower }, { "_toupper", f_toupper }, { "___tolower", f_tolower },
-    { "___toupper", f_toupper }, { "___maskrune", f_maskrune }, { "_abs", f_abs }, { "_labs", f_abs },
+    { "___toupper", f_toupper }, { "____toupper", f_toupper }, { "____tolower", f_tolower },
+    { "____runetype", f___runetype }, { "__CurrentRuneLocale", NULL, 4, init_current_rune },
+    { "___floatdisf", f___floatdisf }, { "___fixsfdi", f___fixdfdi }, { "_asctime", f_asctime }, { "_ctime", f_ctime },
+    { "_setlocale", f_setlocale }, { "_nl_langinfo", f_nl_langinfo }, { "_pthread_cancel", f_pthread_cancel }, { "___maskrune", f_maskrune }, { "_abs", f_abs }, { "_labs", f_abs },
     /* stdio */
     { "_fopen", f_fopen }, { "_fdopen", f_fdopen }, { "_fclose", f_fclose }, { "_fread", f_fread },
     { "_fwrite", f_fwrite }, { "_fflush", f_fflush }, { "_fseek", f_fseek }, { "_fseeko", f_fseeko },
@@ -1041,11 +1424,15 @@ const qd_export_t qd_libsystem[] = {
     { "_asprintf", f_asprintf }, { "_vasprintf", f_vasprintf }, { "_sscanf", f_sscanf },
     /* files */
     { "_stat", f_stat }, { "_lstat", f_lstat }, { "_fstat", f_fstat }, { "_open", f_open }, { "_close", f_close },
-    { "_read", f_read }, { "_write", f_write }, { "_lseek", f_lseek }, { "_unlink", f_unlink }, { "_rmdir", f_rmdir },
+    { "_read", f_read }, { "_write", f_write }, { "_lseek", f_lseek }, { "_ftruncate", f_ftruncate }, { "_fsync", f_fsync }, { "_unlink", f_unlink }, { "_rmdir", f_rmdir },
     { "_mkdir", f_mkdir }, { "_rename", f_rename }, { "_access", f_access }, { "_chdir", f_chdir },
     { "_getcwd", f_getcwd }, { "_isatty", f_isatty }, { "_dup", f_dup }, { "_dup2", f_dup2 },
-    { "_readlink", f_readlink }, { "_symlink", f_symlink }, { "_chmod", f_chmod }, { "_umask", f_umask },
-    { "_realpath", f_realpath }, { "_opendir", f_opendir }, { "_readdir", f_readdir }, { "_closedir", f_closedir },
+    { "_readlink", f_readlink }, { "_symlink", f_symlink }, { "_chmod", f_chmod }, { "_umask", f_umask }, { "_sigaction", f_sigaction }, { "_fnmatch", f_fnmatch }, { "_signal", f_signal }, { "_mkstemp", f_mkstemp }, { "_mkdtemp", f_mkdtemp },
+    { "_realpath", f_realpath }, { "_opendir", f_opendir }, { "_readdir", f_readdir }, { "_readdir_r", f_readdir_r },
+    { "___udivdi3", f___udivdi3 }, { "___umoddi3", f___umoddi3 }, { "___divdi3", f___divdi3 }, { "___moddi3", f___moddi3 },
+    { "___cmpdi2", f___cmpdi2 }, { "___ucmpdi2", f___ucmpdi2 }, { "___floatdidf", f___floatdidf },
+    { "___floatundidf", f___floatundidf }, { "___fixdfdi", f___fixdfdi }, { "___fixunsdfdi", f___fixunsdfdi },
+    { "___ashldi3", f___ashldi3 }, { "___lshrdi3", f___lshrdi3 }, { "___ashrdi3", f___ashrdi3 }, { "_closedir", f_closedir },
     /* maths */
     { "_sin", f_sin }, { "_cos", f_cos }, { "_tan", f_tan }, { "_asin", f_asin }, { "_acos", f_acos },
     { "_atan", f_atan }, { "_sinh", f_sinh }, { "_cosh", f_cosh }, { "_tanh", f_tanh }, { "_exp", f_exp },
@@ -1065,22 +1452,36 @@ const qd_export_t qd_libsystem[] = {
     { "_pthread_cond_init", f_zero }, { "_pthread_cond_destroy", f_zero }, { "_pthread_cond_signal", f_zero },
     { "_pthread_cond_broadcast", f_zero }, { "_pthread_key_create", f_pthread_key_create },
     { "_pthread_getspecific", f_pthread_getspecific }, { "_pthread_setspecific", f_pthread_setspecific },
-    { "_pthread_self", f_pthread_self }, { "_pthread_once", f_pthread_once },
+    { "_pthread_self", f_pthread_self }, { "_pthread_create", f_pthread_create }, { "_pthread_join", f_pthread_join },
+    { "_pthread_exit", f_pthread_exit }, { "_pthread_cond_wait", f_pthread_cond_wait },
+    { "_pthread_cond_timedwait", f_pthread_cond_timedwait }, { "_pthread_cond_timedwait_relative_np", f_pthread_cond_timedwait },
+    { "_sched_yield", f_sched_yield }, { "_pthread_yield_np", f_sched_yield }, { "_pthread_detach", f_zero },
+    { "_pthread_attr_init", f_zero }, { "_pthread_attr_destroy", f_zero }, { "_pthread_attr_setdetachstate", f_zero },
+    { "_pthread_attr_setstacksize", f_zero }, { "_pthread_attr_setschedparam", f_zero },
+    { "_pthread_setschedparam", f_zero }, { "_pthread_getschedparam", f_zero }, { "_nanosleep", f_nanosleep }, { "_pthread_once", f_pthread_once },
     /* dyld, keymgr, Mach */
     { "__keymgr_get_and_lock_processwide_ptr", f_keymgr_get }, { "__keymgr_set_and_unlock_processwide_ptr", f_keymgr_set },
     { "__keymgr_unlock_processwide_ptr", f_zero }, { "__init_keymgr", f_zero },
     { "___keymgr_dwarf2_register_sections", f_zero },
     { "__dyld_register_func_for_add_image", f_dyld_register }, { "__dyld_register_func_for_remove_image", f_dyld_register },
     { "__dyld_make_delayed_module_initializer_calls", f_zero }, { "__dyld_mod_term_funcs", f_zero },
-    { "__dyld_image_count", f_dyld_image_count }, { "__dyld_get_image_name", f_dyld_get_image_name },
     { "__NSGetExecutablePath", f_NSGetExecutablePath },
     { "_mach_task_self", f_mach_task_self }, { "_vm_allocate", f_vm_allocate }, { "_vm_deallocate", f_vm_deallocate },
-    { "_mmap", f_mmap }, { "_munmap", f_munmap }, { "_getpagesize", f_getpagesize }, { "_sysctl", f_sysctl },
+    { "_mmap", f_mmap }, { "_munmap", f_munmap }, { "_getpagesize", f_getpagesize }, { "_sysctl", f_sysctl }, { "_sysctlbyname", f_sysctlbyname },
+    { "_creat", f_creat }, { "_fcntl", f_fcntl }, { "_fchmod", f_fchmod }, { "_mprotect", f_ok0 }, { "_msync", f_ok0 },
+    { "_munlock", f_ok0 }, { "_mlock", f_ok0 }, { "_setsockopt", f_ok0 }, { "_getsockopt", f_ok0 }, { "_getsockname", f_ok0 }, { "_getpeername", f_ok0 }, { "_getmntinfo", f_ok0 }, { "_recvfrom", f_recvfrom }, { "_recv", f_recvfrom },
+    { "_socket", f_net_down }, { "_sendto", f_badf }, { "_send", f_badf }, { "_accept", f_badf }, { "_listen", f_badf },
+    { "_connect", f_badf }, { "_bind", f_badf }, { "_shutdown", f_badf }, { "_ioctl", f_badf }, { "_select", f_select },
+    { "_getprotobyname", f_null }, { "_gethostbyname", f_null }, { "_gethostbyaddr", f_null },
+    { "_getservbyname", f_null }, { "_gethostname", f_gethostname }, { "_gethostid", f_gethostid },
+    { "_inet_addr", f_inet_addr }, { "_getrlimit", f_getrlimit },
+    { "_setrlimit", f_ok0 }, { "_system", f_system }, { "_mach_thread_self", f_mach_thread_self },
+    { "_thread_policy_set", f_ok0 },
     { NULL, NULL, 0, NULL }
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_libsystem, qd_carbon_files };
+static const qd_export_t *const tables[] = { qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 
@@ -1112,6 +1513,15 @@ const qd_export_t *qd_lookup(const char *name)
         if (!strcmp(lk[k]->name, name))
             return lk[k];
         k = (k + 1) & (nlk - 1);
+    }
+    /* SDK variants share the plain function: printf$LDBL128 (128-bit long double),
+     * open$UNIX2003, fopen$DARWIN_EXTSN, ... */
+    const char *d = strchr(name, '$');
+    if (d && d != name && d - name < 255) {
+        char b[256];
+        memcpy(b, name, (size_t)(d - name));
+        b[d - name] = 0;
+        return qd_lookup(b);
     }
     return NULL;
 }

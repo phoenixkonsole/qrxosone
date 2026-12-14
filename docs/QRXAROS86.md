@@ -98,6 +98,187 @@ Amigram-ARM64 and WhatsAmi-arosrpi now get as far as their x86 builds: Amigram p
 messages and, as from the Workbench, stops at `intuition.library` ("gui window: cannot open core GUI
 libraries"); WhatsAmi runs its startup and stops at `intuition.library` too (phase 3).
 
+### i386 ABI v0 (2026-12-09)
+
+- **autoinit.library v2**: the startup that ABI v0 programs link opens it and calls the steps ABI v1
+  links statically (`compiler/autoinit/autoinit.conf` of the `alt-abiv0` branch): StdIOWinInit/Exit
+  (5/6), ProgramNameInit (7), CommandLineInit/Exit (8/9, argv split at blanks with `"..."` quoting),
+  FromWBInit/Exit (10/11; a Workbench start takes the WBStartup from `pr_MsgPort`), FromWBInit2 (12).
+
+Amigram-AROS (i386) now gets as far as the other builds: it prints its start messages ("telegram-amiga
+0.8 bootstrap" ... "data dir: PROGDIR:") and, as from the Workbench, stops at `intuition.library`;
+InstallerLG (i386) runs its start and stops at `muimaster.library` v19 (phase 3).
+
+### Phase 3: GUI (2026-12-09, started)
+
+- **GUI libraries** (`qrx_aros86_gui.c`): intuition, graphics, gadtools, layers, cybergraphics, diskfont,
+  asl, icon, workbench, datatypes, keymap, muimaster and commodities get their jump tables from
+  `aros86_vectors_gui.h` (`gen_conf.py`). i386 programs use the numbering of ABI v0 (the `alt-abiv0`
+  branch), which differs in intuition, graphics, layers and muimaster; x86_64 and AArch64 that of
+  ABI v1. The structures (Window, Screen, RastPort, IntuiMessage, TextFont, BitMap, DrawInfo,
+  NewWindow, ...) come from the AROS headers through `gen_layout.py`.
+- **Windows** draw into 32-bit surfaces on the host: pens through a 256-entry palette (SetRGB32,
+  ObtainBestPenA, ObtainPen, LoadRGB32), Move/Draw/PolyDraw/RectFill/EraseRect/SetRast/WritePixel/
+  ReadPixel/DrawEllipse, Text/TextLength/TextExtent/TextFit with the 8x8 glyphs (doubled from YSize
+  15; UTF-8 as '?'), AllocBitMap surfaces with BltBitMap/BltBitMapRastPort/ClipBlit/ScrollRaster, and
+  cybergraphics WritePixelArray(Alpha)/FillPixelArray/ReadPixelArray/WriteRGBPixel/ReadRGBPixel.
+- **QRX OS One 64**: each window is a native AROS window on QRXDesktop (title, drag bar, depth and
+  close gadgets); the surface goes there with WritePixelArray when the program waits, and the native
+  IDCMP messages come back as IntuiMessages on the window's UserPort (mouse coordinates translated,
+  VANILLAKEY through MapRawKey). EasyRequestArgs is a native requester.
+- **Waiting**: exec Wait/WaitPort with nothing pending waits for the native windows and for
+  timer.device; programs that poll (Delay, GetMsg) get the same input without blocking.
+- **Devices** (`qrx_aros86_dev.c`): OpenDevice/CloseDevice/DoIO/SendIO/CheckIO/WaitIO/AbortIO,
+  CreateIORequest/DeleteIORequest; timer.device (TR_ADDREQUEST for every unit, TR_GETSYSTIME, and its
+  library functions GetSysTime, AddTime, SubTime, CmpTime, ReadEClock).
+- **C runtime**: gettimeofday, localtime(_r), gmtime(_r), mktime, strftime, sscanf/vsscanf; time_t
+  is 32 bits on every AROS.
+- **Linux**: no display; `QRX_AROS86_SHOT=file.ppm` writes every window when the program has run
+  `QRX_AROS86_SECONDS` (default 3) with open windows, then it ends.
+
+Amigram (i386, x86_64 and AArch64) opens its window and draws its login screen; in QRX OS One 64
+it runs as a native window on QRXDesktop and reports that it cannot reach Telegram (bsdsocket.library
+is phase 4). WhatsAmi (AArch64) draws its whole main window (chat list, logo, status bar "No TCP/IP
+stack") and shows its requester natively.
+
+![Amigram (AROS i386) in QRX OS One 64](aminet/amigram-aros-i386-qrxaros86.png)
+
+### Phase 4: network (2026-12-09, started)
+
+- **bsdsocket.library** (`qrx_aros86_net.c`): socket, bind, listen, accept, connect, send(to),
+  recv(from), shutdown, set/getsockopt, getsockname, getpeername, IoctlSocket (FIONBIO, FIONREAD;
+  the request's size field is 4 or 8), CloseSocket, WaitSelect (fd sets of 32-bit words, with the
+  exec signal mask and Ctrl-C), Errno/SetErrnoPtr, gethostbyname/gethostbyaddr (hostent with the
+  program's pointer size), Inet_NtoA/inet_addr, gethostname, SocketBaseTagList. BSD 4.4 socket
+  addresses (sa_len) and AmiTCP option and errno numbers are translated. On Linux the host's
+  sockets do the work, in QRX OS One 64 the native bsdsocket.library; the sockets are non-blocking
+  underneath, so a call that would block lets the windows run while it waits.
+- **The C library numbering of each program**: AROS x86_64 programs exist in two numberings of
+  stdc/stdcio/posixc, the one of deadwood2's ABI v11 SDK (Amigram-AROS64) and the newer one of
+  the AROS master branch (WhatsAmi-aros: from `pow` on two to six vectors higher). Like on
+  AArch64, the loader now reads the vectors from the program's own named stubs
+  (`__fn_StdCBase_wrapper`: `movabs $StdCBase,%r11; mov (%r11),%r11; jmp *-vec*8(%r11)`); the
+  table is the fallback for stripped programs. stdc's first vectors (5-18: startup and exit) are
+  the same everywhere and come from the table when a program has no stub for them.
+- **ctype**: programs whose `<ctype.h>` macros read the class table through
+  `StdCBase->__ctype_b` get the C locale's tables; the field's offset (0xc0 for x86_64 master,
+  0x50 for AArch64) is read from the program's own `__ctype_init`.
+- getuid/geteuid/getgid/getegid (0); a crash report now describes the fault before the atexit
+  functions run (OpenSSL's cleanup used to overwrite it); `QRX_AROS86_MAP=1` prints where each
+  section was loaded, to look a crash address up with `nm`.
+
+WhatsAmi (x86_64 and AArch64) now draws its whole main window and gets as far as resolving
+web.whatsapp.com, which this test environment does not resolve ("Nie znaleziono web.whatsapp.com
+(DNS)"); in QRX OS One 64 it runs as a native window on QRXDesktop. Amigram x86_64 connects,
+sends and receives on the host. i386 programs (ABI v0) number errno as Linux does (posixc's errno.h
+of the alt-abiv0 branch: EINPROGRESS 115, EAGAIN 11), so bsdsocket reports that numbering to them;
+with it Amigram i386 connects, sends and receives as the x86_64 build does. Its status line
+overlapping the last instruction line is the program's own layout (it draws it 4 pixels below).
+
+![WhatsAmi (AROS x86_64) in QRX OS One 64](aminet/whatsami-aros64-qrxaros86.png)
+
+### Libraries from disk, commodities (2026-12-09)
+
+- **AROS libraries from disk** (i386, x86_64, AArch64): OpenLibrary of a name this layer does not provide looks
+  for an AROS ELF library as LDDemon does (the name as given, PROGDIR:, PROGDIR:Libs/, LIBS:),
+  loads it after the program, finds its ROMTag (RTF_AUTOINIT), builds the base from the InitTable
+  (the function table's pointers are the jump table), runs InitLib(base, seglist, SysBase) and
+  then the library's Open vector, with the base in %r12 as AROS x86_64 passes it (i386 ABI v0
+  and AArch64: as the last argument). The library's
+  code then runs like the program's and calls this layer's libraries. edgesnap.library 2.28 runs
+  this way.
+- **commodities.library**: brokers and objects (CxBroker, CreateCxObj for filters, senders,
+  translators, custom objects, ActivateCxObj, AttachCxObj, DeleteCxObjAll, ParseIX...) exist and
+  report no errors, so a commodity starts and waits (input events: see 2026-12-09 below).
+- **intuition**: IntuitionBase FirstScreen/ActiveScreen/ActiveWindow follow the open windows
+  (LockIBase, ActivateWindow), LockPubScreenList gives the one public screen "Workbench".
+- **Waiting with nothing to wait for** (no window, no timer: a commodity in the background)
+  blocks until Ctrl-C in QRX OS One 64, which now reaches the program as SIGBREAKF_CTRL_C; on
+  Linux it ends at the run limit.
+- **PROGDIR:** in QRX OS One 64 is the full name of the program's drawer (AROS has no "."), so
+  a Workbench start gets a real lock.
+
+EdgeSnap (x86_64) starts in QRX OS One 64 as a commodity with its edgesnap.library and waits;
+esnaptest then passed 53 checks, not the ones on the stacking order of windows (since done, see below).
+EdgeSnapPrefs and InstallerLG need muimaster.library (MUI).
+
+### muimaster.library: bridge to native Zune (2026-12-09)
+
+In QRX OS One 64 `OpenLibrary("muimaster.library")` from an AROS x86/ARM program opens the
+native muimaster (Zune, v19) and hands the program a library of trap stubs
+(`qrx_aros86_mui.c`). Each MUI object the program makes is a native Zune object; the program gets
+a small proxy in its own memory, whose class pointer (at obj-P, as AROS' inlined DoMethod reads
+it) points to a guest class whose h_Entry is a gate back into this layer. So DoMethod in the
+program's code reaches the native object:
+
+- tag lists and method messages are copied to the host and translated per attribute/method kind
+  (the table QRXMorphOS' MUI bridge uses, `qrx_mos_mui_tab.h`): objects, strings, string arrays,
+  hooks, tag lists; results and OM_GET values are translated back;
+- hooks in the program (MUIM_CallHook, MUIA_*_Hook, notifications) become native hooks whose
+  entry calls the guest's h_Entry through the interpreter;
+- MUIM_Application_NewInput/Input: the program's Wait on the returned signal mask is the native
+  application's signal, so the usual input loop works;
+- MUI_MakeObject (menus from NewMenu, Cycle/Radio entries), MUI_Request, MUI_Error, and
+  SetAttrsA/GetAttr/DisposeObject/NewObjectA of intuition on proxies.
+
+- **custom classes**: MUI_CreateCustomClass makes a Zune subclass whose dispatcher calls the
+  program's dispatcher (with the message translated into the program's memory); the program's
+  class has a cl_Super whose dispatcher is the gate, so DoSuperMethod reaches DoSuperMethodA on
+  the Zune class (with Zune's original message when the program passes its own on). The proxies
+  of such objects carry the program's instance data (INST_DATA) and a MUI_GlobalInfo for
+  `_app(obj)`. NewObject on the program's class makes the Zune object.
+
+On Linux (test build) muimaster stays "not available".
+
+Also for i386 ABI v0 programs: `__ctype_init` stores pointers into StdlibBase; their offset is read
+from the program and the tables filled (the case maps are int arrays there).
+
+EdgeSnapPrefs (x86_64) opens its preferences window with the three pages on QRXDesktop
+([picture](aminet/edgesnap-aros64-qrxdesktop.png)).
+InstallerLG (i386, ABI v0) runs its install script and shows its welcome page, a custom subclass
+of Window.mui, with the user-level radio buttons ([picture](aminet/installerlg-aros-qrxdesktop.png)).
+
+### Tasks, icons, window depth, iffparse, screens (2026-12-09)
+
+- **Several tasks**: CreateNewProc (NP_Entry, NP_StackSize, NP_Name, NP_Arguments, NP_UserData)
+  starts a second task in the program's memory with its own stack (`qrx_aros86_task.c`). The
+  tasks run cooperatively: one switches to another when it blocks in Wait, WaitPort, Delay or on
+  a semaphore; Signal, PutMsg and ReplyMsg wake the task that owns the signal or port.
+  FindTask(name), real semaphores (Obtain/Release/Attempt/ObtainShared), and ExecBase's
+  TaskReady/TaskWait lists follow the tasks.
+- **icon.library**: GetDiskObject/GetDiskObjectNew/GetDefDiskObject/GetIconTagList read classic
+  `.info` files and PNG icons (the icOn chunk: type, stack, default tool, tool types);
+  FindToolType and MatchToolValue work on the tool types.
+- **Window depth**: WindowToFront/WindowToBack, MoveWindow, SizeWindow and ChangeWindowBox change
+  the window on QRXDesktop and the screen's layer list (top_layer, front/back), so a program
+  that walks the layers sees the stacking order; NEWSIZE/CHANGEWINDOW messages are sent.
+- **iffparse.library** (`qrx_aros86_iff.c`): the stream is held in host memory (OpenIFF for
+  reading loads a DOS file or a clipboard unit, CloseIFF writes what PushChunk/WriteChunkBytes/
+  PopChunk built); ParseIFF in all three modes with StopChunk(s), PropChunk(s), CollectionChunk(s),
+  StopOnExit, FindProp, FindCollection, CurrentChunk, ParentChunk, IDtoStr/GoodID/GoodType.
+  OpenClipboard/InitIFFasClip use clipboard.device in QRX OS One 64, so text a program copies is
+  in the system clipboard (CLIPS:, RAM:Clipboards): in QRX OS One 64 the native `Clip GET` prints
+  what an AROS x86 program copied. Without clipboard.device a clipboard of the program's own
+  process takes over. Streams with the program's own hook and entry/exit handlers are not
+  supported. `tests/iff.c` checks clipboard and file on all three CPUs.
+- **OpenScreen/OpenScreenTagList** give the Workbench screen of QRXDesktop: a program that opens
+  its own screen gets its windows there; CloseScreen succeeds.
+- **Timing and waiting**: DateStamp counts real ticks of 1/50 s (OpenSSL's entropy loop in
+  WhatsAmi waits for the tick to change); Delay in a program with several tasks keeps the windows
+  and their input going. NewLayerInfo, CreateUpfrontLayer/CreateBehindLayer (a layer on the
+  program's own bitmap, drawn into as at 0,0), DeleteLayer, AddAppWindowA/RemoveAppWindow.
+- **Messages in QRX OS One 64 go to stdout**: a program started with Run gets the error stream of
+  the shell it came from, and when that shell (a script) has ended, the first write there never
+  returns. `--shot FILE` writes the windows' pictures (also at every flush in QRX OS One 64),
+  `QRX_AROS86_TRACE_SKIP=name,...` leaves calls out of `--trace`.
+- **AArch64 (arosrpi SDK)**: struct Library is 16 bytes larger than on x86_64, so the fields of
+  IntuitionBase and ExecBase that libraries read move with it.
+
+esnaptest (EdgeSnap's test program) passes all checks (84 dividers, 109 fixes, 6 exclusions),
+including its second task and the stacking order, on i386, x86_64 and AArch64 on Linux and with
+x86_64 in QRX OS One 64. WhatsAmi (AArch64) shows its full main window in QRX OS One 64
+([picture](aminet/whatsami-arosrpi-qrxaros86.png)).
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.
@@ -123,3 +304,104 @@ QRXAROS86 [--trace] [--stats] [--assign NAME=dir]... program [arguments]
 
 `gen_layout.py <AROS gen/include> aros86_layout.h` regenerates the structure layouts after a change
 of the AROS headers.
+
+InstallerLG (i386) was clicked through in the guest with `--events`
+(user level, dry run, target directory). Its `getassign` needs the DOS list:
+`LockDosList`, `AttemptLockDosList`, `FindDosEntry`, `NextDosEntry` and
+`UnLockDosList` are now provided. `FindDosEntry` builds a `DosList` entry
+for a name that `Lock("NAME:")` resolves; `NextDosEntry` returns no further
+entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
+"Installation complete" ([picture](aminet/installerlg-qrxaros86.png)).
+
+### Commodities with native twins, clipboard both ways (2026-12-09)
+
+- **commodities.library** in QRX OS One 64: every broker, filter, sender, signal and translate
+  object gets a native twin in the system's commodities.library (same tree, same input
+  description). Exchange lists the commodity and sends it its commands, and hotkeys fire.
+  Their messages arrive at one native port and become the program's own CxMsgs:
+  CXM_IEVENT at the sender's port with its ID (a CxSignal signals its task), CXM_COMMAND at the
+  broker's port. CxMsgType/CxMsgID/CxMsgData read them. ParseIX, SetFilter, SetFilterIX,
+  CxObjError and BrokerCommand go to the native library. What the program leaves behind is
+  deleted when it ends. Custom objects (CxCustom) have native custom twins too (see below). The
+  native windows of other programs are mirrored (see "Other programs' windows" below). On Linux
+  the objects exist and nothing fires.
+- **Vector numbers**: an empty line in a genmodule function list reserves a vector (genmodule's
+  config.c counts it), as AmigaOS' reserved LVOs. gen_conf.py and the tables now count them:
+  commodities (from SetTranslate), intuition (from ChangeWindowShape), cybergraphics, datatypes,
+  stdc (wmem*) and iffparse (from EntryHandler) were one vector or more off; EdgeSnap's ParseIX
+  had landed on CxMsgType, so every hotkey looked like the first. dos.library StartNotify and
+  EndNotify are accepted (EdgeSnap watches its prefs file).
+- EdgeSnap (x86_64) in the guest now takes all its hotkeys, and the native Exchange (in the
+  bundle under SYS:Tools/Commodities) lists it ([picture](aminet/edgesnap-exchange-qrxaros86.png)).
+  A second EdgeSnap (another architecture) is refused as "already running" (CBERR_DUP).
+- **MUI on 64 bits**: ti_Tag is a ULONG in an 8-byte slot on AROS x86_64 and AArch64; a TagItem
+  array filled as a struct leaves the upper half undefined. The MUI bridge read the whole slot,
+  missed TAG_DONE and took stray tags along: EdgeSnapPrefs lost its "Zones" group. Tags are
+  now read as 32 bits there, as in the other libraries.
+- **AArch64 objects**: struct _Object is CLASS_INSTANCE_ALIGN'ed (AROS_WORSTALIGN 16), so the
+  header in front of an object is 32 bytes and o_Class sits at -16; DoMethod there read the class
+  at obj-16 and stopped at a null pointer. MUI proxies and custom class objects follow that.
+- EdgeSnapPrefs now opens its full window on i386, x86_64 and AArch64
+  ([picture](aminet/edgesnapprefs-3arch-qrxaros86.png): top to bottom).
+- When the emulation stops (memory fault...), the reason now goes to stdout in QRX OS One 64.
+- Test `tests/cx.c`: a broker with the hotkey "ctrl alt q" (filter, sender with ID 7,
+  translate); the hotkey arrives as "hotkey 7", BrokerCommand(CXCMD_DISABLE) comes back as
+  "command 15". In the guest with Ctrl-Alt-Q as an input event it passes for i386, x86_64 and
+  AArch64.
+- **Clipboard into an AROS program**: `Clip SET "Hallo aus der nativen Ablage"`, then
+  `tests/clipget.c` (iffparse, FTXT/CHRS from unit 0) prints the text for all three
+  architectures. With the iff test, which goes the other way, the clipboard now works both ways.
+
+### ARexx, CxCustom, i386 Node order (2026-12-09)
+
+- **rexxsyslib.library** (qrx_aros86_rexx.c): CreateArgstring, DeleteArgstring, LengthArgstring,
+  CreateRexxMsg, DeleteRexxMsg, ClearRexxMsg, FillRexxMsg, IsRexxMsg, StrcmpN, Strlen, CVa2i, CVi2a,
+  CVi2arg, LockRexxBase/UnlockRexxBase, with AmigaOS' vector numbers. In QRX OS One 64 every named
+  port a program adds (AddPort) gets a native public twin of the same name (not when a native port
+  of that name exists already). A RexxMsg sent there by any native program becomes a guest RexxMsg
+  (arguments as guest argstrings) at the program's port; when the program replies, rc and, with
+  RXFF_RESULT, the result string go back in the native message. RemPort and the program's end
+  remove the twin; messages still waiting are answered with RC_FATAL.
+- **CxCustom**: the native custom twin runs in input.device's task, copies each event into a ring
+  and signals the program's task. The program's function is then called here with a CxMsg and its
+  own InputEvent copy (CxMsgType/ID/Data answer for it); what it changes in the event does not
+  reach the input stream.
+- **i386 Node order**: AROS i386 programs keep ln_Name before ln_Type/ln_Pri (name at 8, type 12,
+  pri 13; EdgeSnap writes its port name at 8). The headers of the build here have the Amiga order,
+  so gen_layout.py sets the i386 Node itself. x86_64 and AArch64 use the Amiga order.
+- Test tools (tests/native, native QRX OS One 64 programs): `rexxsend PORT COMMAND` sends an ARexx
+  command and prints rc and result; `cxcmd NAME DISABLE|ENABLE|APPEAR|DISAPPEAR|KILL` sends a
+  commodity command like Exchange does.
+- In the guest, EdgeSnap on x86_64, i386 and AArch64: `rexxsend EDGESNAP VERSION` answers
+  "EdgeSnap 0.56 library 2.28", HELP lists its commands, an unknown command gives rc 10, QUIT ends
+  it; Exchange's DISABLE/ENABLE/APPEAR/DISAPPEAR/KILL arrive (APPEAR looks for SYS:Prefs/EdgeSnap,
+  KILL ends it); its input action counts 375 to over 700 calls with mouse, button and key events
+  (`ctrl alt d` dump). InstallerLG (i386) still installs to the end, WhatsAmi (AArch64) draws its
+  main window as before.
+
+### Other programs' windows, WhatsAmi's ARexx port (2026-12-09)
+
+- **Window mirrors** (QRX OS One 64): every native window on the public screen that is not one of
+  the program's own gets a guest Window and Layer that mirror its box, borders, flags, title and
+  pointer position. The screen's window list, the layers' depth order (top_layer, front/back),
+  Screen MouseX/MouseY and IntuitionBase->ActiveWindow follow the native ones; they are refreshed
+  at LockIBase and before every CxCustom call. ChangeWindowBox, MoveWindow, SizeWindow,
+  WindowToFront/Back and ActivateWindow on a mirror go to the native window if it is still open
+  (checked under LockIBase); a closed window's mirror is reused for the next one.
+- EdgeSnap now snaps other programs' windows on x86_64, i386 and AArch64: with its hotkeys
+  (left/right half, maximize, with the glide) and by dragging a window by its title bar to a screen
+  edge ([picture](aminet/edgesnap-snap-qrxaros86.png): the native Exchange window, dragged to the
+  left edge). It keeps the QRXDesktop task bar free (found as a bottom dock reserving 40 px). The
+  QRXDesktop's own windows are borderless, without a drag bar, and EdgeSnap leaves such windows
+  alone by design (hotkey refused, -2). Its preview frame (COMPLEMENT drawing into the screen's
+  bitmap) is drawn on the native public screen too ([picture](aminet/edgesnap-frame-qrxaros86.png):
+  the frame on the left half while the Exchange window is held at the left edge); drawn twice it
+  is gone again.
+- CxCustom's ring holds 1024 events; when it is half full, timer ticks wait and buttons, keys and
+  moves still get in (a drag in trace mode had lost its press).
+- EdgeSnapPrefs' MUI application is titled "EdgeSnap", so Zune makes a commodity of that name:
+  while the preferences are open, EdgeSnap is refused as "already running" (as on AROS itself).
+- WhatsAmi (AArch64) has two public ports: "WhatsAmi" (it finds a running copy there, no ARexx) and
+  "WHATSAMI" (ARexx). In the guest STATUS, UNREAD ("0"), CURRENT and CURRENTNAME answer rc 0, an
+  unknown command rc 10; QUIT is not one of its commands.
+

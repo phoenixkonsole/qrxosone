@@ -113,7 +113,7 @@ static uint64_t e_findtask(qa_ctx *q)
     char n[128];
     if (!A(0)) return q->process;
     qa_str(q, A(0), n, sizeof(n));
-    return 0;                                   /* no other tasks */
+    return qa_task_find(q, n);
 }
 static uint64_t e_settaskpri(qa_ctx *q) { (void)q; return 0; }
 static uint64_t e_setsignal(qa_ctx *q)
@@ -124,11 +124,14 @@ static uint64_t e_setsignal(qa_ctx *q)
 }
 static uint64_t e_wait(qa_ctx *q)
 {
-    uint32_t got = q->sig_recvd & (uint32_t)A(0);
+    uint32_t mask = (uint32_t)A(0), got = q->sig_recvd & mask;
+    if (!got && qa_task_many(q) && qa_task_wait(q, mask)) return 0;   /* another task goes on */
+    /* one task: only GUI input (qrx_aros86_gui.c) can still bring signals */
+    while (!got && !q->exited && qa_gui_wait(q)) got = q->sig_recvd & mask;
     q->sig_recvd &= ~got;
-    return got;          /* one task: nobody else can signal; return what is there */
+    return got;
 }
-static uint64_t e_signal(qa_ctx *q) { if (A(0) == q->process) q->sig_recvd |= (uint32_t)A(1); return 0; }
+static uint64_t e_signal(qa_ctx *q) { qa_signal_task(q, A(0), (uint32_t)A(1)); return 0; }
 static uint64_t e_allocsignal(qa_ctx *q)
 {
     int s = (int)(int32_t)A(0), i;
@@ -211,14 +214,24 @@ static uint64_t e_putmsg(qa_ctx *q)
     uint64_t p = A(0), m = A(1);
     qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 5);           /* NT_MESSAGE */
     qa_addtail(q, p + L->MsgPort_mp_MsgList, m);
-    q->sig_recvd |= 1u << (qa_rd8(q, p + L->MsgPort_mp_SigBit) & 31);
+    qa_signal_port(q, p);
     return 0;
 }
-static uint64_t e_getmsg(qa_ctx *q) { return qa_remhead(q, A(0) + L->MsgPort_mp_MsgList); }
+static uint64_t e_getmsg(qa_ctx *q)
+{
+    static unsigned empty;
+    uint64_t m = qa_remhead(q, A(0) + L->MsgPort_mp_MsgList);
+    if (!m && !(++empty & 63)) {               /* a program polling its window port */
+        qa_gui_poll(q);
+        m = qa_remhead(q, A(0) + L->MsgPort_mp_MsgList);
+    }
+    return m;
+}
 static uint64_t e_replymsg(qa_ctx *q)
 {
     uint64_t m = A(0), rp = qa_rdptr(q, m + L->Message_mn_ReplyPort);
-    if (rp) { qa_addtail(q, rp + L->MsgPort_mp_MsgList, m); qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 7); }
+    if (rp && rp == qa_rexx_replyport()) { qa_rexx_replied(q, m); return 0; }   /* an ARexx command from outside */
+    if (rp) { qa_addtail(q, rp + L->MsgPort_mp_MsgList, m); qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 7); qa_signal_port(q, rp); }
     else qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 6);
     return 0;
 }
@@ -226,6 +239,12 @@ static uint64_t e_waitport(qa_ctx *q)
 {
     uint64_t l = A(0) + L->MsgPort_mp_MsgList, first = qa_rdptr(q, l + L->List_lh_Head);
     if (first && qa_rdptr(q, first + L->Node_ln_Succ)) return first;
+    if (qa_task_many(q) && qa_task_waitport(q, A(0))) return 0;      /* another task goes on */
+    while (!q->exited && qa_gui_wait(q)) {
+        first = qa_rdptr(q, l + L->List_lh_Head);
+        if (first && qa_rdptr(q, first + L->Node_ln_Succ)) return first;
+    }
+    if (q->exited) return 0;
     qa_log(q, "WaitPort on an empty port: no other task could ever answer; the program stops");
     q->exited = 1;
     q->exit_code = 20;
@@ -233,7 +252,13 @@ static uint64_t e_waitport(qa_ctx *q)
 }
 static uint64_t e_findport(qa_ctx *q) { (void)q; return 0; }
 /* public ports: the program's own, nobody else looks for them here (FindPort finds none) */
-static uint64_t e_addport(qa_ctx *q) { qa_newlist(q, A(0) + L->MsgPort_mp_MsgList); return 0; }
+static uint64_t e_addport(qa_ctx *q)
+{
+    qa_newlist(q, A(0) + L->MsgPort_mp_MsgList);
+    qa_rexx_addport(q, A(0));                  /* QRX OS One 64: a native twin of a named port (ARexx) */
+    return 0;
+}
+static uint64_t e_remport(qa_ctx *q) { qa_rexx_remport(q, A(0)); return 0; }
 
 /* ---------------------------------------------------------------- RawDoFmt */
 static uint64_t e_rawdofmt(qa_ctx *q)
@@ -258,7 +283,9 @@ static uint64_t e_rawdofmt(qa_ctx *q)
 
 /* --------------------------------------------------------------- semaphores */
 static uint64_t e_initsemaphore(qa_ctx *q) { (void)q; return 0; }
-static uint64_t e_attemptsemaphore(qa_ctx *q) { (void)q; return 1; }
+static uint64_t e_attemptsemaphore(qa_ctx *q) { return qa_task_obtain(q, A(0), 1); }
+static uint64_t e_obtainsemaphore(qa_ctx *q) { qa_task_obtain(q, A(0), 0); return 0; }
+static uint64_t e_releasesemaphore(qa_ctx *q) { qa_task_release(q, A(0)); return 0; }
 
 static uint64_t e_cacheclear(qa_ctx *q)
 {
@@ -276,22 +303,26 @@ const qa_func exec_funcs[] = {
     { -330, "AllocSignal", e_allocsignal }, { -336, "FreeSignal", e_freesignal },
     { -366, "PutMsg", e_putmsg }, { -372, "GetMsg", e_getmsg }, { -378, "ReplyMsg", e_replymsg },
     { -384, "WaitPort", e_waitport }, { -390, "FindPort", e_findport },
-    { -354, "AddPort", e_addport }, { -360, "RemPort", e_zero },
+    { -354, "AddPort", e_addport }, { -360, "RemPort", e_remport },
     { -408, "OldOpenLibrary", e_oldopenlibrary }, { -414, "CloseLibrary", e_zero },
     { -498, "OpenResource", e_zero },      /* no resources (task.resource: the startup goes on without) */
     { -522, "RawDoFmt", e_rawdofmt }, { -534, "TypeOfMem", e_typeofmem },
     { -552, "OpenLibrary", e_openlibrary }, { -558, "InitSemaphore", e_initsemaphore },
-    { -564, "ObtainSemaphore", e_zero }, { -570, "ReleaseSemaphore", e_zero },
+    { -564, "ObtainSemaphore", e_obtainsemaphore }, { -570, "ReleaseSemaphore", e_releasesemaphore },
     { -576, "AttemptSemaphore", e_attemptsemaphore },
+    { -444, "OpenDevice", qa_d_opendevice }, { -450, "CloseDevice", qa_d_closedevice }, { -456, "DoIO", qa_d_doio },
+    { -462, "SendIO", qa_d_sendio }, { -468, "CheckIO", qa_d_checkio }, { -474, "WaitIO", qa_d_waitio },
+    { -480, "AbortIO", qa_d_abortio }, { -654, "CreateIORequest", qa_d_createiorequest },
+    { -660, "DeleteIORequest", qa_d_deleteiorequest },
     { -624, "CopyMem", e_copymem }, { -630, "CopyMemQuick", e_copymem },
     { -636, "CacheClearU", e_cacheclear }, { -642, "CacheClearE", e_cacheclear },
     { -666, "CreateMsgPort", e_createmsgport }, { -672, "DeleteMsgPort", e_deletemsgport },
-    { -678, "ObtainSemaphoreShared", e_zero },
+    { -678, "ObtainSemaphoreShared", e_obtainsemaphore },
     { -684, "AllocVec", e_allocvec }, { -690, "FreeVec", e_freevec },
     { -696, "CreatePool", e_createpool }, { -702, "DeletePool", e_deletepool },
     { -708, "AllocPooled", e_allocpooled }, { -714, "FreePooled", e_freepooled },
 };
-const qa_libdef qa_exec_lib = { "exec.library", 51, exec_funcs, sizeof(exec_funcs) / sizeof(exec_funcs[0]), 0 };
+const qa_libdef qa_exec_lib = { "exec.library", 51, exec_funcs, sizeof(exec_funcs) / sizeof(exec_funcs[0]), 1400 };   /* all of struct ExecBase */
 
 /* ------------------------------------------------------------ utility.library */
 static uint64_t u_findtagitem(qa_ctx *q)
@@ -414,3 +445,69 @@ static const qa_func locale_funcs[] = {
     { -150, "OpenCatalogA", e_zero }, { -156, "OpenLocale", l_openlocale }, { -180, "StrnCmp", l_strncmp },
 };
 const qa_libdef qa_locale_lib = { "locale.library", 51, locale_funcs, sizeof(locale_funcs) / sizeof(locale_funcs[0]), 0, 0, NULL, 0 };
+
+/* autoinit.library v2 (AROS i386 ABI v0 programs, Amigram-AROS, InstallerLG): the start code linked
+ * into the program calls it for the steps that ABI v1 links statically (compiler/autoinit/autoinit.conf
+ * of the alt-abiv0 branch). Arguments come in the order of the function list. */
+static uint64_t ai_fromwbinit(qa_ctx *q)            /* 10: (WBenchMsgp, curdirp, argvp, argcp) */
+{
+    if (!qa_rdptr(q, q->process + L->Process_pr_CLI)) {
+        uint64_t msg = qa_remhead(q, q->process + L->Process_pr_MsgPort + L->MsgPort_mp_MsgList);
+        if (A(0)) qa_wrptr(q, A(0), msg);
+        if (A(2)) qa_wrptr(q, A(2), msg);
+        if (A(3)) qa_wr32(q, A(3), 0);
+    }
+    return 1;
+}
+static uint64_t ai_fromwbinit2(qa_ctx *q)           /* 12: (WBenchMsg, curdirp, argvp, argcp) */
+{
+    if (A(0)) {
+        if (A(2)) qa_wrptr(q, A(2), A(0));
+        if (A(3)) qa_wr32(q, A(3), 0);
+    }
+    return 1;
+}
+static uint64_t ai_true(qa_ctx *q) { (void)q; return 1; }
+static uint64_t ai_programnameinit(qa_ctx *q)       /* 7: (_ProgramName *) */
+{
+    if (A(0)) qa_wrptr(q, A(0), qa_strdup(q, q->progname));
+    return 1;
+}
+/* 8: CommandLineInit(argstr, argsize, argsp, argmaxp, argvp, argcp, WBenchMsg, nocommandline):
+ * argv[0] is the program name, the rest is split at blanks, "..." quoted */
+static uint64_t ai_commandlineinit(qa_ctx *q)
+{
+    char buf[4096], tok[4352], *v[256];
+    uint64_t n = A(1), args, argv;
+    int argc = 0, i;
+    char *p, *o = tok;
+    if (A(6) || A(7)) return 1;
+    if (n >= sizeof(buf)) n = sizeof(buf) - 1;
+    memset(buf, 0, sizeof(buf));
+    if (n) qa_read(q, A(0), buf, n);
+    v[argc++] = q->progname;
+    for (p = buf; *p && argc < 255; ) {
+        while (*p == ' ' || *p == '\t' || *p == '\n') p++;
+        if (!*p) break;
+        v[argc++] = o;
+        if (*p == '"') { for (p++; *p && *p != '"'; ) *o++ = *p++; if (*p) p++; }
+        else while (*p && *p != ' ' && *p != '\t' && *p != '\n') *o++ = *p++;
+        *o++ = 0;
+    }
+    args = qa_alloc(q, n + 1, 1);
+    argv = qa_alloc(q, (uint64_t)(argc + 1) * q->psize, 1);
+    if (!args || !argv) return 0;
+    for (i = 0; i < argc; i++) qa_wrptr(q, argv + (uint64_t)i * q->psize, qa_strdup(q, v[i]));
+    if (A(2)) qa_wrptr(q, A(2), args);
+    if (A(3)) qa_wr32(q, A(3), (uint32_t)argc);
+    if (A(4)) qa_wrptr(q, A(4), argv);
+    if (A(5)) qa_wr32(q, A(5), (uint32_t)argc);
+    return 1;
+}
+static const qa_func autoinit_funcs[] = {
+    { -30, "StdIOWinInit", ai_true }, { -36, "StdIOWinExit", e_zero },
+    { -42, "ProgramNameInit", ai_programnameinit }, { -48, "CommandLineInit", ai_commandlineinit },
+    { -54, "CommandLineExit", e_zero }, { -60, "FromWBInit", ai_fromwbinit },
+    { -66, "FromWBExit", e_zero }, { -72, "FromWBInit2", ai_fromwbinit2 },
+};
+const qa_libdef qa_autoinit_lib = { "autoinit.library", 2, autoinit_funcs, sizeof(autoinit_funcs) / sizeof(autoinit_funcs[0]), 0, 0, NULL, 0 };

@@ -8,9 +8,11 @@
  *   --wb              start as from the Workbench (also QRX_MOS_WB=1): no CLI, a WBStartup message
  *   --heartbeat <s>   every s seconds: counts and every task's state and pc
  *   --nojit           QRX OS One 64: interpret all PPC code (no 68100EC64 JIT)
- *   --mem <MiB>       guest memory size (default 96)
+ *   --mem <MiB>       guest memory size (default: by the program's size, 96 to 1024)
  *   --root <dir>      host directory holding unknown volumes as <dir>/<VOL>
  *   --assign N=<dir>  map the Amiga volume or assign N: to a host directory
+ *   --seconds <s>     end the program after s seconds (unattended runs)
+ *   --start-at <s>    on the 68100EC64 board: start once the machine has run s seconds
  *
  * The exit code is the program's return code, or 20 if it stopped on a
  * fault (the reason is printed on stderr). */
@@ -19,9 +21,14 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <strings.h>
+#include <unistd.h>
 #ifdef __AROS__
 #include <proto/exec.h>
+#include <proto/dos.h>
 #include <dos/dosextens.h>
+#include <workbench/startup.h>
+extern struct WBStartup *WBenchMsg;
 #else
 #include <signal.h>
 
@@ -78,14 +85,97 @@ static uint8_t *read_file(const char *path, uint32_t *size)
     return buf;
 }
 
+/* the 68100EC64 board's uptime in ms (0 elsewhere), for --start-at */
+static uint64_t board_uptime_ms(void)
+{
+#if defined(__AROS__) && defined(__m68k64__)
+    if (*(volatile uint64_t *)0xFFFFFFFF00000000UL == 0x5152584543363442ULL)   /* "QRXEC64B" */
+        return *(volatile uint64_t *)(0xFFFFFFFF00000000UL + 0x0368u) / 1000u;    /* QEC64_UPTIME_US */
+#endif
+    return 0;
+}
+
+#ifdef __AROS__
+/* Started as a MorphOS program itself: dos.library's LoadSeg() gives a MorphOS PowerPC ELF as
+ * C:QRXMorphOS (tools/armithlon/aros-qrx, the foreign-program patch), so typing its name in a
+ * shell or double-clicking its icon runs it here. The program is the file the shell found
+ * (PROGDIR: and the command name) or the icon Workbench started (its WBStartup). Returns 1 and
+ * the full path, or 0 when started as QRXMorphOS. */
+static int is_runner_name(const char *name)
+{
+    return strcasecmp((const char *)FilePart((CONST_STRPTR)name), "QRXMorphOS") == 0;
+}
+
+static int foreign_self(int argc, char *path, size_t len, int *wb)
+{
+    char name[256];
+    BPTR dir;
+    if (argc == 0 && WBenchMsg && WBenchMsg->sm_NumArgs > 0) {
+        struct WBArg *a = &WBenchMsg->sm_ArgList[0];
+        if (!a->wa_Name || is_runner_name((const char *)a->wa_Name) ||
+            !NameFromLock(a->wa_Lock, (STRPTR)path, (LONG)len) ||
+            !AddPart((STRPTR)path, (CONST_STRPTR)a->wa_Name, (ULONG)len))
+            return 0;
+        *wb = 1;
+        return 1;
+    }
+    if (argc == 0 || !GetProgramName((STRPTR)name, sizeof(name)) || !name[0] || is_runner_name(name))
+        return 0;
+    dir = GetProgramDir();
+    if (!dir || !NameFromLock(dir, (STRPTR)path, (LONG)len) ||
+        !AddPart((STRPTR)path, FilePart((CONST_STRPTR)name), (ULONG)len))
+        return 0;
+    return 1;
+}
+#endif
+
+/* Without --mem: guest memory by the program's size (BlueFox, 110 MB of code, needs about
+ * 1 GB), at least 384 MB where the machine has room, at most three quarters of the largest
+ * free block of this machine */
+static uint32_t auto_mem_mb(uint32_t file_size)
+{
+    uint32_t mb = QRX_MOS_DEFAULT_MEM >> 20;
+    if (file_size > (16u << 20))
+        mb = 1024;
+    else if (file_size > (2u << 20))
+        mb = 256;
+#ifdef __AROS__
+    {
+        IPTR avail = AvailMem(MEMF_ANY | MEMF_LARGEST), largest = avail / 4u * 3u, half = avail / 2u;
+        /* The guest's memory is only reserved (qrx_mos_init): what the program does not use
+         * costs nothing, so it gets up to a gigabyte, at most half of the largest free block
+         * (Papio-Music keeps 88 decoded piano keys, more than 200 MB) */
+        if ((half >> 20) > mb)
+            mb = (half >> 20) > 1024 ? 1024 : (uint32_t)(half >> 20);
+        if ((largest >> 20) < mb)
+            mb = (uint32_t)(largest >> 20);
+        if (mb < QRX_MOS_DEFAULT_MEM >> 20)
+            mb = QRX_MOS_DEFAULT_MEM >> 20;
+    }
+#endif
+    return mb;
+}
+
+/* --seconds for HLE calls that wait for the user (an EasyRequest) */
+static int mos_time_over(qrx_mos_t *m)
+{
+    return m->deadline_ms && qrx_mos_now_ms() >= m->deadline_ms;
+}
+
 int main(int argc, char **argv)
 {
     static qrx_mos_t m;
+    uint32_t seconds = 0, start_at = 0;
     int info = 0, trace = 0, wb = 0, stats = 0, i, rc;
     uint32_t heartbeat = 0;
     int nojit = 0, jitbench = 0, mostrace_on = 0;
     const char *tracelib = NULL;
-    uint32_t mem_mb = QRX_MOS_DEFAULT_MEM >> 20;
+    uint32_t mem_mb = 0;
+    int foreign = 0;
+    (void)foreign;
+#ifdef __AROS__
+    static char self_path[1024];
+#endif
     const char *root = NULL;
     const char *assigns[QRX_MOS_MAX_ASSIGNS];
     int nassigns = 0;
@@ -96,6 +186,11 @@ int main(int argc, char **argv)
     uint32_t size;
     qrx_mos_status_t st;
 
+#ifdef __AROS__
+    foreign = foreign_self(argc, self_path, sizeof(self_path), &wb);
+    i = 1;
+    if (!foreign)
+#endif
     for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1] == '-'; i++) {
         if (strcmp(argv[i], "--info") == 0)
             info = 1;
@@ -103,6 +198,10 @@ int main(int argc, char **argv)
             trace = 1;
         else if (strcmp(argv[i], "--wb") == 0)
             wb = 1;
+        else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc)
+            seconds = (uint32_t)strtoul(argv[++i], NULL, 10);
+        else if (strcmp(argv[i], "--start-at") == 0 && i + 1 < argc)
+            start_at = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--heartbeat") == 0 && i + 1 < argc)
             heartbeat = (uint32_t)atoi(argv[++i]);
         else if (strcmp(argv[i], "--tracelib") == 0 && i + 1 < argc)
@@ -130,11 +229,18 @@ int main(int argc, char **argv)
             return 2;
         }
     }
-    if (i >= argc) {
-        usage(argv[0]);
-        return 2;
+#ifdef __AROS__
+    if (foreign)
+        path = self_path;     /* its arguments are all the program's */
+    else
+#endif
+    {
+        if (i >= argc) {
+            usage(argc > 0 ? argv[0] : "QRXMorphOS");
+            return 2;
+        }
+        path = argv[i++];
     }
-    path = argv[i++];
     args[0] = 0;
     for (; i < argc; i++) {
         const char *a = argv[i];
@@ -153,6 +259,8 @@ int main(int argc, char **argv)
         perror(path);
         return 20;
     }
+    if (!mem_mb)
+        mem_mb = auto_mem_mb(size);
     if (mem_mb < 8 || mem_mb > 2048) {
         fprintf(stderr, "--mem must be 8..2048\n");
         return 2;
@@ -237,6 +345,13 @@ int main(int argc, char **argv)
     if (!m.has_abox)
         fprintf(stderr, "QRXMorphOS: warning: %s has no __abox__ marker\n", path);
 
+    while (start_at && board_uptime_ms() && board_uptime_ms() < (uint64_t)start_at * 1000u)
+        usleep(100000);
+    if (seconds)
+    {
+        m.deadline_ms = qrx_mos_now_ms() + (uint64_t)seconds * 1000u;
+        m.time_over = mos_time_over;
+    }
     rc = qrx_mos_run(&m, args);
     fflush(stdout);
     if (rc < 0) {

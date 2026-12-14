@@ -85,6 +85,7 @@ typedef struct x86page { uint8_t *mem; uint32_t flags; } x86page;
 #define X86_PG_W 1u
 #define X86_PG_EXT 2u      /* mem belongs to the host (frame buffer): never freed */
 #define X86_PG_CODE 4u     /* host JIT: translated code on this page */
+#define X86_PG_BLK  8u     /* qrx64 block cache: a decoded block starts on this page */
 
 struct x86cpu {
     uint32_t r[8];
@@ -135,6 +136,7 @@ struct x86cpu {
     int stop;                            /* set by hooks to leave run() normally */
     int fault;
     uint32_t fault_eip, fault_addr;
+    int (*miss_hook)(x86cpu *c, uint32_t addr);   /* a read of unmapped memory: 1 when the hook mapped it */
     char fault_msg[96];
     int depth;                           /* nested guest calls */
     uint32_t cur_eip;                    /* eip of the instruction being executed */

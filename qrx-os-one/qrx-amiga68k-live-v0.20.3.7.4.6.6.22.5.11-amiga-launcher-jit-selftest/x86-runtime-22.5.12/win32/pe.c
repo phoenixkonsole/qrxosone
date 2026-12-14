@@ -80,7 +80,7 @@ static int g_native_crt;
 int qw_is_hle_dll(const char *dll)
 {
     static const char *hle[] = { "lz32", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll",
-                                 "ddraw", "dsound", "dinput", "ole32", "oleaut32", "version", "imm32", "comdlg32", "msvcrt40", "crtdll", "dsetup", "winspool", "rpcrt4", NULL };
+                                 "ddraw", "dsound", "dinput", "ole32", "oleaut32", "version", "imm32", "comdlg32", "msvcrt40", "crtdll", "dsetup", "advpack", "winspool", "rpcrt4", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", "apphelp", NULL };
     char n[64];
     size_t k;
     int i;
@@ -129,7 +129,7 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
     const char *sl = strrchr(w->exe_path, '/');
     DIR *d;
     struct dirent *e;
-    int searched_cwd = 0;
+    int searched_cwd = 0, sys_stage = 0;
     lower_base(want, name, sizeof(want));
     /* A full path such as C:\WINDOWS\is-XXXX.tmp\_shfoldr.dll (Inno Setup) is where the file
        manager maps it, as for CreateFile. */
@@ -171,10 +171,24 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
         if (p[0] && p[1] == ':') p += 2;
         while (*p == '\\' || *p == '/' || (p[0] == '.' && (p[1] == '\\' || p[1] == '/'))) p += p[0] == '.' ? 2 : 1;
         for (q = p; *q; q++) if (*q == '\\' || *q == '/') end = q;
-        if (end && L + 1 + (size_t)(end - p) + 1 < sizeof(dir)) {
+        /* Each folder in any case: Road Rash asks for ./Text/dDEU.dll, the folder is text. */
+        while (end && p < end) {
+            char comp[256];
+            size_t n = 0;
+            DIR *cd;
+            while (p < end && *p != '\\' && *p != '/' && n < sizeof(comp) - 1) comp[n++] = *p++;
+            comp[n] = 0;
+            while (p < end && (*p == '\\' || *p == '/')) p++;
+            if (!n || (n == 1 && comp[0] == '.')) continue;
+            if ((cd = opendir(dir)) != NULL) {
+                struct dirent *ce;
+                while ((ce = readdir(cd)) != NULL) if (!strcasecmp(ce->d_name, comp)) { snprintf(comp, sizeof(comp), "%s", ce->d_name); break; }
+                closedir(cd);
+            }
+            if (L + 1 + strlen(comp) + 1 >= sizeof(dir)) break;
             if (L && dir[L - 1] != ':' && dir[L - 1] != '/') dir[L++] = '/';
-            for (q = p; q < end; q++) dir[L++] = *q == '\\' ? '/' : *q;
-            dir[L] = 0;
+            memcpy(dir + L, comp, strlen(comp) + 1);
+            L += strlen(comp);
         }
     }
     for (;;) {
@@ -201,10 +215,24 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
         searched_cwd = 1;
         if (qw_fs_cwd_host(w, dir, sizeof(dir))) continue;
     }
+    /* Then C:\WINDOWS\SYSTEM as the program's files see it: what its installer put there
+       (Lugaru's setup: DevIL, ILU, ILUT, FMOD). On AROS that is SYS:WINDOWS/SYSTEM. */
+    if (sys_stage == 0) { sys_stage = 1; qw_fs_map(w, "C:\\WINDOWS\\SYSTEM", dir, sizeof(dir)); continue; }
     /* Then where tools/armithlon/install-directx.sh puts Microsoft's helper DLLs. */
-    if (!strcmp(dir, "APPS:windows_system")) return 0;
-    if (strcmp(dir, "SYS:WINDOWS/SYSTEM")) strcpy(dir, "SYS:WINDOWS/SYSTEM");      /* what installers put there */
-    else strcpy(dir, "APPS:windows_system");
+    if (sys_stage == 1) { sys_stage = 2; strcpy(dir, "SYS:WINDOWS/SYSTEM"); continue; }   /* what installers put there */
+    if (sys_stage == 2) { sys_stage = 3; strcpy(dir, "APPS:windows_system"); continue; }
+    /* Last, the ReactOS system DLLs QRX runs as they are where it has no HLE of its own
+       (msi.dll and cabinet.dll for Windows Installer packages) */
+    if (sys_stage == 3) {
+        const char *ros = getenv("QRX_REACTOS_DIR");
+        sys_stage = 4;
+#ifdef __AROS__
+        if (!ros) ros = "SYS:WINDOWS/ReactOS";
+#endif
+        extern int qw_known_dll(const char *dll);
+        if (ros && *ros && !qw_is_hle_dll(want) && !qw_known_dll(want)) { snprintf(dir, sizeof(dir), "%s", ros); continue; }
+    }
+    return 0;
     }
 }
 
@@ -278,8 +306,8 @@ void pe_init_dlls(qwin *w)
 }
 
 /* Static TLS (__declspec(thread), Delphi threadvars): every thread gets a copy of the image's
- * template, found through fs:[2C][index]. That array is also what TlsAlloc hands out, from the
- * bottom, so these indices come from the top. */
+ * template, found through fs:[2C][index]: an array at TEB+0x1100, apart from the TlsAlloc
+ * slots at TEB+0x1000, so the program's index is 0 as on Windows. */
 #define PE_TLS_MAX 16
 static struct { uint32_t start, size, zero, index; } g_tls[PE_TLS_MAX];
 static int g_ntls;
@@ -290,7 +318,7 @@ static void pe_tls_block(qwin *w, int i, uint32_t teb)
     if (!mem) return;
     for (k = 0; k < g_tls[i].size; k++) x86_wr8(c, mem + k, x86_rd8(c, g_tls[i].start + k));
     for (k = 0; k < g_tls[i].zero; k++) x86_wr8(c, mem + g_tls[i].size + k, 0);
-    x86_wr32(c, teb + 0x1000u + g_tls[i].index * 4u, mem);
+    x86_wr32(c, teb + 0x1100u + g_tls[i].index * 4u, mem);
 }
 void qw_tls_new_thread(qwin *w, uint32_t teb)
 {
@@ -304,7 +332,7 @@ static void pe_tls_add(qwin *w, uint32_t dir, const char *name)
     uint32_t start = x86_rd32(c, dir), end = x86_rd32(c, dir + 4), at = x86_rd32(c, dir + 8), cb = x86_rd32(c, dir + 12);
     if (g_ntls >= PE_TLS_MAX || end < start) { qw_log(w, "%s: too much static TLS", name); return; }
     g_tls[g_ntls].start = start; g_tls[g_ntls].size = end - start; g_tls[g_ntls].zero = x86_rd32(c, dir + 16);
-    g_tls[g_ntls].index = 63u - (uint32_t)g_ntls;
+    g_tls[g_ntls].index = (uint32_t)g_ntls;          /* the program's own TLS is index 0, as on Windows (UPX relies on it) */
     if (at) x86_wr32(c, at, g_tls[g_ntls].index);
     if (w->started) pe_tls_block(w, g_ntls, qw_thread_current_teb());   /* before that: qw_load, once the TEB exists */
     g_ntls++;
@@ -336,7 +364,9 @@ static qmod *pe_map(qwin *w, const uint8_t *b, size_t n, const char *name, int i
     base = pref;
     if (!is_dll) {
         /* program: preferred base; relocate only if it collides with our fixed areas */
-        if (base < 0x00400000u || (uint64_t)base + size > QW_HEAP_BASE) {
+        extern uint32_t qw_hole_lo, qw_hole_hi;
+        int in_hole = qw_hole_hi && base >= qw_hole_lo && (uint64_t)base + size <= qw_hole_hi;
+        if (!in_hole && (base < 0x00400000u || (uint64_t)base + size > QW_HEAP_BASE)) {
             if (!rel_size) { qw_log(w, "image base %08x unusable and no relocations", base); return NULL; }
             base = QW_DLL_BASE;
             while (!range_free(w, base, size) && base < QW_DLL_LIMIT) base += 0x00100000u;
@@ -353,7 +383,13 @@ static qmod *pe_map(qwin *w, const uint8_t *b, size_t n, const char *name, int i
     for (i = 0; i < nsec; i++) {
         const uint8_t *s = b + opt + optsz + i * 40;
         uint32_t vsz = le32(s + 8), va = le32(s + 12), rsz = le32(s + 16), rp = le32(s + 20);
-        if (rsz > vsz && vsz) rsz = vsz;
+        /* Windows loads the raw data up to the section's size rounded up to SectionAlignment:
+           bytes past VirtualSize but inside that page are there (Mad Tracks starts in them) */
+        {
+            uint32_t al = le32(b + opt + 32), lim = vsz;
+            if (al >= 0x200 && !(al & (al - 1))) lim = (vsz + al - 1) & ~(al - 1);
+            if (rsz > lim && vsz) rsz = lim;
+        }
         if ((uint64_t)rp + rsz > n) rsz = rp < n ? (uint32_t)(n - rp) : 0;
         /* Raw pointer 0 means uninitialised data, whatever the size field says
          * (Watcom-linked programs such as Doom95 fill it in for .bss). */

@@ -17,4 +17,6 @@ cores64=2
 mode=armithlon
 menu=3
 screen=auto
+# Set profiles=0 to bypass saved monitor modes and recover using screen= above.
+profiles=1
 log=1

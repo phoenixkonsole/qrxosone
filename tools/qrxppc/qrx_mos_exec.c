@@ -11,6 +11,11 @@
 #include <string.h>
 #include <sys/time.h>
 #include <time.h>
+#ifdef __AROS__
+#include <proto/exec.h>
+#include <proto/input.h>
+#include <devices/input.h>
+#endif
 
 #define MEMF_CLEAR (1u << 16)
 #define MEMF_LARGEST (1u << 17)
@@ -577,6 +582,13 @@ static uint32_t f_wait(qrx_mos_t *m)
         m->block_arg = mask;
         return 0;
     }
+    /* inside a call into the program (a dispatcher): the other tasks run meanwhile */
+    if (qrx_mos_nested_wait(m, mask)) {
+        got = m->sig_recvd & mask;
+        m->sig_recvd &= ~got;
+        sync_signals(m);
+        return got;
+    }
     /* The only task: its timer requests, windows (and CTRL-C) can still wake it. */
     /* (a timer that is already due is replied inside sleep_for_timer even
      * when it then reports none left: look at the signals every time) */
@@ -629,7 +641,7 @@ static uint32_t f_signal(qrx_mos_t *m)
 
 static uint32_t f_allocsignal(qrx_mos_t *m)
 {
-    int32_t want = (int32_t)QRX_D(0);
+    int32_t want = (int8_t)QRX_D(0);    /* BYTE signalNum: 68k programs pass -1 as 0x000000FF */
     int i;
     if (want >= 0) {
         if (want > 31 || (m->sig_alloc & (1u << want)))
@@ -652,7 +664,7 @@ static uint32_t f_allocsignal(qrx_mos_t *m)
 
 static uint32_t f_freesignal(qrx_mos_t *m)
 {
-    int32_t s = (int32_t)QRX_D(0);
+    int32_t s = (int8_t)QRX_D(0);
     if (s >= 16 && s <= 31) {
         m->sig_alloc &= ~(1u << s);
         sync_signals(m);
@@ -741,6 +753,22 @@ static uint32_t f_waitport(qrx_mos_t *m)
         m->block = QRX_MOS_BLOCK_SIGNALS;
         m->block_arg = bit;
         return 0;
+    }
+    {
+        /* inside a call into the program (a dispatcher): the other tasks run meanwhile */
+        uint32_t bit = 1u << (qrx_mos_rd8(m, port + 15) & 31u);
+        while (!m->exited && m->ntasks > 1) {
+            m->sig_recvd &= ~bit;
+            sync_signals(m);
+            if (!qrx_mos_nested_wait(m, bit))
+                break;
+            head = RD32(port + 20);
+            if (head && RD32(head + LN_SUCC))
+                return head;
+        }
+        head = RD32(port + 20);
+        if (head && RD32(head + LN_SUCC))
+            return head;
     }
     while (!m->exited) {
         int more = sleep_for_timer(m);
@@ -917,9 +945,31 @@ static uint32_t f_initsemaphore(qrx_mos_t *m)
     return 0;
 }
 
+/* QRX_MOS_SEMDEBUG=<hex address>: every Obtain/Release of that semaphore (fast calls are off then) */
+static void sem_debug(qrx_mos_t *m, const char *what, uint32_t s)
+{
+    static int on = -1;
+    static uint32_t addr;
+    if (on < 0) {
+        const char *e = getenv("QRX_MOS_SEMDEBUG");
+        addr = e ? (uint32_t)strtoul(e, NULL, 16) : 0;
+        on = addr != 0;
+    }
+    if (on && s == addr)
+        qrx_mos_log(m, "%s(0x%08x) by task %d (0x%08x) at depth %u, lr %08x: nest %u, owner 0x%08x", what, s,
+                    m->cur, m->process, (unsigned)m->depth, m->ppc.cpu.lr, qrx_mos_rd16(m, s + 14), RD32(s + 40));
+}
+
+static int sem_free(qrx_mos_t *m, void *arg)
+{
+    uint32_t s = (uint32_t)(uintptr_t)arg;
+    return qrx_mos_rd16(m, s + 14) == 0;
+}
+
 static uint32_t f_obtainsemaphore(qrx_mos_t *m)
 {
     uint32_t s = QRX_A(0), owner = RD32(s + 40);
+    sem_debug(m, "ObtainSemaphore", s);
     if (qrx_mos_rd16(m, s + 14) && owner && owner != m->process) {
         if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
             qrx_mos_log(m, "ObtainSemaphore(0x%08x): nest %u, owner 0x%08x, this task 0x%08x", s,
@@ -929,7 +979,9 @@ static uint32_t f_obtainsemaphore(qrx_mos_t *m)
             m->block_arg = s;
             return 0;
         }
-        qrx_mos_log(m, "ObtainSemaphore(0x%08x): held by another task, cannot wait here", s);
+        /* inside a call into the program (a dispatcher): the other tasks run until it is free */
+        if (!qrx_mos_nested_until(m, sem_free, (void *)(uintptr_t)s, 0))
+            qrx_mos_log(m, "ObtainSemaphore(0x%08x): held by another task, cannot wait here", s);
     }
     qrx_mos_wr16(m, s + 14, (uint16_t)(qrx_mos_rd16(m, s + 14) + 1));
     qrx_mos_wr16(m, s + 44, (uint16_t)(qrx_mos_rd16(m, s + 44) + 1));
@@ -941,6 +993,7 @@ static uint32_t f_releasesemaphore(qrx_mos_t *m)
 {
     uint32_t s = QRX_A(0);
     uint16_t n = qrx_mos_rd16(m, s + 14);
+    sem_debug(m, "ReleaseSemaphore", s);
     if (n) {
         qrx_mos_wr16(m, s + 14, (uint16_t)(n - 1));
         qrx_mos_wr16(m, s + 44, (uint16_t)(qrx_mos_rd16(m, s + 44) - 1));
@@ -1012,8 +1065,12 @@ static void fmt_putc(void *ctx, char c)
         regs[0] = (uint8_t)c;
         regs[8 + 3] = b->data;
         regs[8 + 6] = m->sysbase;
+        m->call68_a3 = b->data;
         qrx_mos_call_68k(m, b->proc, regs);
-        /* A 68k PutChProc conventionally advances A3 itself. */
+        /* A 68k PutChProc may advance A3 itself (move.b d0,(a3)+): the next call gets that A3,
+         * as with AmigaOS' RawDoFmt */
+        if (m->cpu68_run)
+            b->data = m->call68_a3;
         break;
     }
     }
@@ -1421,6 +1478,14 @@ static uint64_t timer_due(qrx_mos_t *m, uint32_t io)
     qrx_mos_timer_task[m->cur & 31]++;
     if (due > qrx_mos_now_ms() + 10000u)
         qrx_mos_timer_long++;
+    if (qrx_mos_env_on("QRX_MOS_TIMERLOG")) {   /* debugging: every timer request, by task */
+        char name[48] = "";
+        uint32_t t = m->tasks[m->cur].process;
+        if (t && RD32(t + LN_NAME))
+            qrx_mos_str(m, RD32(t + LN_NAME), name, sizeof(name));
+        qrx_mos_log(m, "timer: task %u \"%s\" unit %u: %u s %u us, due in %lld ms", m->cur, name,
+                    RD32(io + 24), RD32(io + 32), RD32(io + 36), (long long)(due - qrx_mos_now_ms()));
+    }
     return due;
 }
 
@@ -1462,10 +1527,12 @@ void qrx_mos_reply_io(qrx_mos_t *m, uint32_t io)
 
 uint64_t qrx_mos_timers(qrx_mos_t *m)
 {
-    uint64_t now, next = qrx_mos_ahi_pump(m), br = qrx_mos_bridge_pump(m);
+    uint64_t now, next = qrx_mos_ahi_pump(m), br = qrx_mos_bridge_pump(m), rg = qrx_mos_reggae_pump(m);
     int i;
     if (br && (!next || br < next))
         next = br;
+    if (rg && (!next || rg < next))
+        next = rg;
     while (timers_top > 0 && !timers[timers_top - 1].io)
         timers_top--;
     if (!timers_top)
@@ -1516,6 +1583,8 @@ static int is_timer_add(qrx_mos_t *m, uint32_t io)
     return dev && dev == timer_base(m) && qrx_mos_rd16(m, io + 28) == 9;
 }
 
+static uint32_t null_device_find(qrx_mos_t *m, const char *name);
+
 static void do_io(qrx_mos_t *m, uint32_t io)
 {
     uint32_t dev = RD32(io + 20);
@@ -1542,17 +1611,33 @@ static void do_io(qrx_mos_t *m, uint32_t io)
         }
         if (cmd == 11) /* TR_SETSYSTIME */
             return;
+        if (cmd == 12) { /* TR_READENTROPY (AmigaOS 4): io_Length random bytes to io_Data (PuTTY's seed) */
+            static uint64_t x;
+            uint32_t s, us, len = RD32(io + 36), dst = RD32(io + 40), i;
+            now_tv(&s, &us, 0);
+            x ^= ((uint64_t)s << 20) ^ us ^ ((uint64_t)io << 32) ^ 0x9E3779B97F4A7C15ull;
+            for (i = 0; i < len && dst && qrx_mos_valid(m, dst + i, 1); i++) {
+                x ^= x << 13; x ^= x >> 7; x ^= x << 17;
+                qrx_mos_wr8(m, dst + i, (uint8_t)(x >> 24));
+            }
+            WR32(io + 32, i);
+            return;
+        }
     }
+    if (dev && dev == null_device_find(m, "input.device") && qrx_mos_inputdev_io(m, io))
+        return;
+    if (dev && dev == null_device_find(m, "clipboard.device") && qrx_mos_clipdev_io(m, io))
+        return;
     qrx_mos_wr8(m, io + 31, (uint8_t)-3); /* IOERR_NOCMD */
 }
 
 /* A device base of its own name whose requests do nothing (null_device), one per name. */
-static struct { const qrx_mos_t *m; char name[32]; uint32_t base; } null_devs[8];
+static struct { const qrx_mos_t *m; char name[32]; uint32_t base; } null_devs[16];
 
 static uint32_t null_device_find(qrx_mos_t *m, const char *name)
 {
     unsigned i;
-    for (i = 0; i < 8 && null_devs[i].base; i++)
+    for (i = 0; i < 16 && null_devs[i].base; i++)
         if (null_devs[i].m == m && !strcmp(null_devs[i].name, name))
             return null_devs[i].base;
     return 0;
@@ -1562,10 +1647,10 @@ static uint32_t null_device(qrx_mos_t *m, const char *name)
 {
 #define devs null_devs
     unsigned i;
-    for (i = 0; i < 8 && devs[i].base; i++)
+    for (i = 0; i < 16 && devs[i].base; i++)
         if (devs[i].m == m && !strcmp(devs[i].name, name))
             return devs[i].base;
-    if (i == 8)
+    if (i == 16)
         return 0;
     devs[i].m = m;
     snprintf(devs[i].name, sizeof(devs[i].name), "%s", name);
@@ -1587,6 +1672,15 @@ static uint32_t null_device(qrx_mos_t *m, const char *name)
                 qrx_mos_wr16(m, b - k, qrx_mos_rd16(m, ahi - k));
                 WR32(b - k + 2, RD32(ahi - k + 2));
             }
+        /* input.device's PeekQualifier (-42): the host's qualifiers (Resonance plays a key of
+         * its piano only while the left mouse button is down) */
+        if (!strcmp(name, "input.device")) {
+            uint32_t in = qrx_mos_find_lib(m, "qrx-input.hle", 0);
+            if (in) {
+                qrx_mos_wr16(m, b - 42, qrx_mos_rd16(m, in - 42));
+                WR32(b - 42 + 2, RD32(in - 42 + 2));
+            }
+        }
         devs[i].base = b;
         qrx_mos_wr8(m, b + 8, 3);                                 /* NT_DEVICE */
         WR32(b + 10, qrx_mos_perm_str(m, name));
@@ -1665,7 +1759,8 @@ static uint32_t f_opendevice(qrx_mos_t *m)
     }
     if (!strcmp(name, "input.device") || !strcmp(name, "keyboard.device") ||
         !strcmp(name, "gameport.device") || !strcmp(name, "serial.device") ||
-        !strcmp(name, "parallel.device") || !strcmp(name, "audio.device")) {
+        !strcmp(name, "parallel.device") || !strcmp(name, "audio.device") ||
+        !strcmp(name, "clipboard.device") || !strcmp(name, "devs:clipboard.device")) {
         /* audio.device: the channels asked for are granted (ioa_Data's first choice in io_Unit);
          * players then write Paula's registers themselves (QRXOS3's chip area) */
         if (!strcmp(name, "audio.device")) {
@@ -1678,7 +1773,7 @@ static uint32_t f_opendevice(qrx_mos_t *m)
         }
         /* input comes through IDCMP here: these open, and their requests complete at once (no
          * serial or parallel port either: Jake and Peppy only opens one for its debug output) */
-        WR32(io + 20, null_device(m, name));
+        WR32(io + 20, null_device(m, strncmp(name, "devs:", 5) ? name : name + 5));
         WR32(io + 24, QRX_D(0));
         qrx_mos_wr8(m, io + 31, 0);
         return 0;
@@ -2322,7 +2417,28 @@ static uint32_t f_findtaskbypid(qrx_mos_t *m)
 static uint32_t f_findresident(qrx_mos_t *m)
 {
     char name[64];
+    uint32_t r, i;
+    static const char id[] = "MorphOS 3.19 (QRX OS One)\r\n";
     qrx_mos_str(m, QRX_A(1), name, sizeof(name));
+    /* "MorphOS": programs read the system's version from its rt_Version
+     * (MorphOS-CDPlayer); one is made each time, a few bytes */
+    if (strcmp(name, "MorphOS") == 0 && (r = qrx_mos_alloc(m, 26 + 8 + sizeof(id), 0)) != 0) {
+        qrx_mos_wr16(m, r + 0, 0x4AFC);
+        WR32(r + 2, r);
+        WR32(r + 6, r + 26);
+        qrx_mos_wr8(m, r + 10, 0);            /* rt_Flags */
+        qrx_mos_wr8(m, r + 11, 3);            /* rt_Version: MorphOS 3 */
+        qrx_mos_wr8(m, r + 12, 0);            /* NT_UNKNOWN */
+        qrx_mos_wr8(m, r + 13, 0);
+        WR32(r + 14, r + 26);
+        WR32(r + 18, r + 34);
+        WR32(r + 22, 0);
+        for (i = 0; i < 8; i++)
+            qrx_mos_wr8(m, r + 26 + i, (uint8_t)"MorphOS"[i]);
+        for (i = 0; i < sizeof(id); i++)
+            qrx_mos_wr8(m, r + 34 + i, (uint8_t)id[i]);
+        return r;
+    }
     if (m->trace)
         qrx_mos_log(m, "FindResident(\"%s\"): no ROM modules", name);
     return 0;
@@ -2416,6 +2532,8 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -762, "CachePreDMA", f_nop, 0 },
     { -804, "NewPPCStackSwap", f_newppcstackswap, 0 },
     { -768, "CachePostDMA", f_nop, 0 },
+    { -774, "AddMemHandler", f_nop, 0 },     /* no low-memory handlers: memory never runs short this way */
+    { -780, "RemMemHandler", f_nop, 0 },
     { -906, "NewGetSystemAttrsA", f_newgetsystemattrs, 0 },
     /* SystemV entries: PPC callers read the function from the vector's address word */
     { -996, "FindTaskByPID", f_findtaskbypid, 1 },
@@ -2443,13 +2561,209 @@ static const qrx_mos_func_t timer_funcs[] = {
 };
 
 /* ahi.device's own vectors: BeginIO (as SendIO) and AbortIO */
+/* AHI's library interface (an AHI_NO_UNIT open): one audio mode, 0x00020004, at 48 kHz stereo;
+ * an AHIAudioCtrl (ahiac_UserData at 0) takes the program's settings and plays nothing; the audio
+ * mode requester (struct AHIAudioModeRequester: ahiam_AudioID 0, ahiam_MixFreq 4, then the window
+ * box 8..14) is answered at once with that mode, as a user who clicked OK would. */
+#define AHI_MODE 0x00020004u
+#define AHIT(n) (0x80000000u + (n))   /* AHI_TagBase = TAG_USER */
+
+static uint32_t ahi_tag(qrx_mos_t *m, uint32_t tags, uint32_t tag, uint32_t def)
+{
+    unsigned g = 0;
+    while (tags && g++ < 256) {
+        uint32_t t = RD32(tags), v = RD32(tags + 4);
+        if (t == 0)
+            break;
+        if (t == 2) {                  /* TAG_MORE */
+            tags = v;
+            continue;
+        }
+        if (t == tag)
+            return v;
+        tags += t == 3 ? 8 + 8 * v : 8;   /* TAG_SKIP */
+    }
+    return def;
+}
+
+static uint32_t ahi_allocaudio(qrx_mos_t *m)
+{
+    uint32_t c = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+    if (c)
+        WR32(c, ahi_tag(m, QRX_A(1), AHIT(11), 0));   /* AHIA_UserData */
+    return c;
+}
+
+static uint32_t ahi_freeaudio(qrx_mos_t *m)
+{
+    if (QRX_A(2) && qrx_mos_alloc_size(m, QRX_A(2)))
+        qrx_mos_dealloc(m, QRX_A(2));
+    return 0;
+}
+
+static uint32_t ahi_nextaudioid(qrx_mos_t *m)
+{
+    return QRX_D(0) == 0xFFFFFFFFu ? AHI_MODE : 0xFFFFFFFFu;
+}
+
+/* AHI_GetAudioAttrsA(id d0, ctrl a2, tags a1): the answers the one mode has (devices/ahi.h:
+ * AHI_TagBase is TAG_USER, the string tags AHIDB_Driver/Name are AHI_TagBase|0x8000 + n) */
+static uint32_t ahi_getaudioattrs(qrx_mos_t *m)
+{
+    uint32_t tags = QRX_A(1), bufsize = ahi_tag(m, tags, AHIT(122), 0);   /* AHIDB_BufferLen */
+    unsigned g = 0;
+    while (tags && g++ < 256) {
+        uint32_t t = RD32(tags), p = RD32(tags + 4), v;
+        const char *str = NULL;
+        if (t == 0)
+            break;
+        if (t == 2) {
+            tags = p;
+            continue;
+        }
+        tags += 8;
+        if (!p)
+            continue;
+        switch (t) {
+        case AHIT(0x8000 + 109): str = "QRX: HiFi 16 bit stereo++"; break;   /* AHIDB_Name */
+        case AHIT(0x8000 + 101): str = "qrx"; break;                        /* AHIDB_Driver */
+        case AHIT(118): str = "QRX OS One"; break;                          /* AHIDB_Author */
+        case AHIT(119): str = "QRX OS One"; break;                          /* AHIDB_Copyright */
+        case AHIT(120): str = "qrx 1.0"; break;                             /* AHIDB_Version */
+        case AHIT(121): str = ""; break;                                    /* AHIDB_Annotation */
+        default: break;
+        }
+        if (str) {
+            uint32_t k;
+            for (k = 0; bufsize && k + 1 < bufsize && str[k]; k++)
+                qrx_mos_wr8(m, p + k, (uint8_t)str[k]);
+            if (bufsize)
+                qrx_mos_wr8(m, p + k, 0);
+            continue;
+        }
+        switch (t) {
+        case AHIT(100): v = AHI_MODE; break;     /* AHIDB_AudioID */
+        case AHIT(103): case AHIT(104): case AHIT(105): case AHIT(106): case AHIT(125):
+            v = 1; break;                        /* Volume, Panning, Stereo, HiFi, Realtime */
+        case AHIT(110): v = 16; break;           /* AHIDB_Bits */
+        case AHIT(111): v = 32; break;           /* AHIDB_MaxChannels */
+        case AHIT(112): v = 8000; break;         /* AHIDB_MinMixFreq */
+        case AHIT(113): v = 48000; break;        /* AHIDB_MaxMixFreq */
+        case AHIT(115): v = 1; break;            /* AHIDB_Frequencies */
+        case AHIT(117): v = 48000; break;        /* AHIDB_Frequency */
+        case AHIT(124): v = 0; break;            /* AHIDB_Index */
+        case AHIT(126): v = 4096; break;         /* AHIDB_MaxPlaySamples */
+        default:
+            continue;                            /* the arguments (…Arg, BufferLen) and the rest */
+        }
+        WR32(p, v);
+    }
+    return 1;
+}
+
+static uint32_t ahi_bestaudioid(qrx_mos_t *m)
+{
+    (void)m;
+    return AHI_MODE;
+}
+
+static uint32_t ahi_allocaudiorequest(qrx_mos_t *m)
+{
+    uint32_t r = qrx_mos_alloc(m, 32, MEMF_CLEAR);
+    if (r) {
+        WR32(r, ahi_tag(m, QRX_A(0), AHIT(244), AHI_MODE));   /* AHIR_InitialAudioID */
+        WR32(r + 4, ahi_tag(m, QRX_A(0), AHIT(245), 48000));  /* AHIR_InitialMixFreq */
+    }
+    return r;
+}
+
+static uint32_t ahi_audiorequest(qrx_mos_t *m)
+{
+    uint32_t r = QRX_A(0);
+    if (!r)
+        return 0;
+    if (!RD32(r) || RD32(r) == 0xFFFFFFFFu)
+        WR32(r, AHI_MODE);
+    if (!RD32(r + 4))
+        WR32(r + 4, 48000);
+    return 1;
+}
+
+static uint32_t ahi_freeaudiorequest(qrx_mos_t *m)
+{
+    if (QRX_A(0) && qrx_mos_alloc_size(m, QRX_A(0)))
+        qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static uint32_t ahi_loadsound(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;                          /* AHIE_OK */
+}
+
+static uint32_t ahi_samplesize(qrx_mos_t *m)
+{
+    static const uint8_t frame[16] = { 1, 2, 2, 4, 0, 0, 0, 0, 4, 0, 8 };
+    return QRX_D(0) < 16 ? frame[QRX_D(0)] : 0;
+}
+
 static const qrx_mos_func_t ahi_funcs[] = {
     { -30, "BeginIO", f_sendio, 0 },
     { -36, "AbortIO", f_abortio, 0 },
+    { -42, "AHI_AllocAudioA", ahi_allocaudio, 0 },
+    { -48, "AHI_FreeAudio", ahi_freeaudio, 0 },
+    { -54, "AHI_KillAudio", ahi_loadsound, 0 },
+    { -60, "AHI_ControlAudioA", ahi_loadsound, 0 },
+    { -66, "AHI_SetVol", ahi_loadsound, 0 },
+    { -72, "AHI_SetFreq", ahi_loadsound, 0 },
+    { -78, "AHI_SetSound", ahi_loadsound, 0 },
+    { -84, "AHI_SetEffect", ahi_loadsound, 0 },
+    { -90, "AHI_LoadSound", ahi_loadsound, 0 },
+    { -96, "AHI_UnloadSound", ahi_loadsound, 0 },
+    { -102, "AHI_NextAudioID", ahi_nextaudioid, 0 },
+    { -108, "AHI_GetAudioAttrsA", ahi_getaudioattrs, 0 },
+    { -114, "AHI_BestAudioIDA", ahi_bestaudioid, 0 },
+    { -120, "AHI_AllocAudioRequestA", ahi_allocaudiorequest, 0 },
+    { -126, "AHI_AudioRequestA", ahi_audiorequest, 0 },
+    { -132, "AHI_FreeAudioRequest", ahi_freeaudiorequest, 0 },
+    { -138, "AHI_PlayA", ahi_loadsound, 0 },
+    { -144, "AHI_SampleFrameSize", ahi_samplesize, 0 },
 };
 
 const qrx_mos_libdef_t qrx_mos_ahi_dev = {
     "ahi.device", 6, 0, 64, ahi_funcs, sizeof(ahi_funcs) / sizeof(ahi_funcs[0])
+};
+
+/* PeekQualifier() -> D0: the qualifiers of the last input event (IEQUALIFIER_*) */
+static uint32_t in_peekqualifier(qrx_mos_t *m)
+{
+#ifdef __AROS__
+    {
+        static struct MsgPort *port;
+        static struct IORequest *io;
+        if (!io && (port = CreateMsgPort()) != NULL &&
+            (io = CreateIORequest(port, sizeof(struct IOStdReq))) != NULL &&
+            OpenDevice((CONST_STRPTR)"input.device", 0, io, 0) != 0) {
+            DeleteIORequest(io);
+            io = NULL;
+        }
+        if (io) {
+            struct Library *InputBase = (struct Library *)io->io_Device;
+            return (uint32_t)PeekQualifier() | m->mouse_qual;
+        }
+    }
+#endif
+    return m->mouse_qual;
+}
+
+static const qrx_mos_func_t input_funcs[] = {
+    { -42, "PeekQualifier", in_peekqualifier, 0 },
+};
+
+/* not a device of its own: null_device("input.device") takes its vector */
+const qrx_mos_libdef_t qrx_mos_input_hle = {
+    "qrx-input.hle", 50, 0, 64, input_funcs, sizeof(input_funcs) / sizeof(input_funcs[0])
 };
 
 const qrx_mos_libdef_t qrx_mos_timer_dev = {

@@ -1002,6 +1002,14 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
                 return r;
             }
     }
+    if (IS("_get_osfhandle")) {
+        /* (fd): a socket's handle is its bsdsocket descriptor, which is the fd here (PuTTY hands it
+         * to WaitSelect); other files have none to give */
+        if (R(0) < 1024u && o_sock[R(0)])
+            return R(0);
+        set_errno(m, o, EBADF);
+        return (uint32_t)-1;
+    }
     if (IS("closesocket") || ((IS("close") || IS("ioctl")) && R(0) < 1024u && o_sock[R(0)])) {
         uint32_t args[6] = { R(0), R(1), R(2), 0, 0, 0 }, r;
         int found;
@@ -1233,6 +1241,15 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         return qrx_mos_strlen(m, R(0));
     if (IS("strcpy") || IS("stpcpy")) {
         uint32_t n = qrx_mos_strlen(m, R(1));
+        if (!qrx_mos_valid(m, R(0), n + 1u))
+            return R(0);
+        if (!qrx_mos_valid(m, R(1), n + 1u)) {
+            /* a source outside the program's memory (PuTTY's menu labels at 0xff000000 after
+             * a menuclass object QRXOS4 cannot make): an empty string, not a host fault */
+            qrx_mos_log(m, "newlib %s: source %08x outside the memory, copied as \"\"", name, R(1));
+            m->mem[R(0)] = 0;
+            return R(0);
+        }
         memmove(m->mem + R(0), m->mem + R(1), n + 1u);
         return IS("strcpy") ? R(0) : R(0) + n;
     }
@@ -2082,6 +2099,42 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
                 }
                 return r != 0;
             }
+        /* the wide ones (PuTTY prints a server's banner through iswprint): ASCII as above, the
+         * characters above Latin-1's controls are printable, the letters among them alphabetic */
+        for (k = 0; cls[k] && k < 12; k++) {
+            char wn[16];
+            snprintf(wn, sizeof(wn), "isw%s", cls[k] + 2);
+            if (IS(wn)) {
+                uint32_t c = R(0);
+                int r = 0;
+                if (c < 128) {
+                    switch (k) {
+                    case 0: r = isalnum((int)c); break;  case 1: r = isalpha((int)c); break;
+                    case 2: r = c == ' ' || c == '\t'; break;
+                    case 3: r = iscntrl((int)c); break;  case 4: r = isdigit((int)c); break;
+                    case 5: r = isgraph((int)c); break;  case 6: r = islower((int)c); break;
+                    case 7: r = isprint((int)c); break;  case 8: r = ispunct((int)c); break;
+                    case 9: r = isspace((int)c); break;  case 10: r = isupper((int)c); break;
+                    case 11: r = isxdigit((int)c); break;
+                    }
+                } else if (c >= 0xA0u && c <= 0x10FFFFu && !(c >= 0xD800u && c <= 0xDFFFu)) {
+                    int alpha = c >= 0xC0u && c != 0xD7u && c != 0xF7u;
+                    r = k == 7 || (k == 5 && c != 0xA0u) || ((k == 0 || k == 1) && alpha) ||
+                        (k == 8 && !alpha && c != 0xA0u) || (k == 9 && c == 0x3000u);
+                }
+                return r != 0;
+            }
+        }
+        if (IS("towupper") || IS("towlower")) {
+            uint32_t c = R(0);
+            if (c < 128)
+                return (uint32_t)(IS("towupper") ? toupper((int)c) : tolower((int)c));
+            if (c >= 0xC0u && c <= 0xFEu && c != 0xD7u && c != 0xF7u) {
+                if (IS("towupper") && c >= 0xE0u) return c - 0x20u;
+                if (IS("towlower") && c <= 0xDEu) return c + 0x20u;
+            }
+            return c;
+        }
         if (IS("toupper") || IS("tolower") || IS("toascii")) {
             int c = (int)R(0);
             if (c < 0 || c > 255) return (uint32_t)c;

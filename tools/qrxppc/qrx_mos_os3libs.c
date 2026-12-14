@@ -8,7 +8,8 @@
  * ARexx port simply receives no commands.
  *
  * commodities: brokers and objects are guest blocks with their type, state and error; there is no
- * input handler, so no commodity message ever arrives (hotkeys do nothing; the program runs).
+ * input handler, so hotkeys do nothing (the program runs); QRXOS3 --cx-popup sends one CXCMD_APPEAR
+ * and one hotkey event.
  *
  * lowlevel: GetKey is AROS' own, port 1 a game controller made of keys (see l_readjoyport), the
  * mouse on port 0; QRXOS3 runs the VBlank interrupts; ElapsedTime measures with the host's clock.
@@ -270,9 +271,20 @@ static uint32_t cxobj(qrx_mos_t *m, uint32_t type)
     return o;
 }
 
+#define CX_SEND 3u
+static uint32_t first_sender;
+
+/* CreateCxObj(type D0, arg1 A0, arg2 A1): a sender keeps its port (12) and ID (16) */
 static uint32_t c_createcxobj(qrx_mos_t *m)
 {
-    return cxobj(m, QRX_D(0));
+    uint32_t o = cxobj(m, QRX_D(0));
+    if (o && QRX_D(0) == CX_SEND) {
+        WR32(o + 12, QRX_A(0));
+        WR32(o + 16, QRX_A(1));
+        if (!first_sender)
+            first_sender = o;
+    }
+    return o;
 }
 
 /* CxBroker(newbroker A0, error D0): nb_Version 0, nb_Name 2, nb_Title 6, nb_Descr 10, nb_Unique 14,
@@ -313,6 +325,43 @@ static uint32_t c_cxbroker(qrx_mos_t *m)
     return o;
 }
 
+/* a CxMsg here (64 bytes): struct Message (20), type 20, id 24, data 28, an InputEvent at 32 */
+#define CXM_IEVENT 0x20u
+#define CXM_COMMAND 0x40u
+#define CXCMD_APPEAR 35u
+
+static void cx_send(qrx_mos_t *m, uint32_t port, uint32_t type, uint32_t id)
+{
+    uint32_t msg = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+    if (!msg)
+        return;
+    WR16(msg + 18, 64);
+    WR32(msg + 20, type);
+    WR32(msg + 24, id);
+    if (type == CXM_IEVENT) {
+        WR32(msg + 28, msg + 32);
+        WR8(msg + 36, 1);       /* ie_Class IECLASS_RAWKEY */
+        WR16(msg + 38, 0x40);   /* ie_Code: the space bar */
+    }
+    qrx_mos_put_msg(m, port, msg);
+}
+
+/* QRXOS3 --cx-popup stands in for Exchange's "Show" and one press of the hotkey: when the first
+ * broker is activated it gets CXM_COMMAND CXCMD_APPEAR, and the first sender object (a hotkey's
+ * CX_SEND) a CXM_IEVENT with its ID, so a commodity that starts hidden (a hotkey launcher) shows its
+ * window; there is no input handler for real hotkeys. */
+static void cx_appear(qrx_mos_t *m, uint32_t o)
+{
+    static int sent;
+    uint32_t port = RD32(o + 12);
+    if (sent || !m->cx_popup || !port || RD32(o) != CX_BROKER)
+        return;
+    sent = 1;
+    cx_send(m, port, CXM_COMMAND, CXCMD_APPEAR);
+    if (first_sender && RD32(first_sender + 12))
+        cx_send(m, RD32(first_sender + 12), CXM_IEVENT, RD32(first_sender + 16));
+}
+
 static uint32_t c_activatecxobj(qrx_mos_t *m)
 {
     uint32_t o = QRX_A(0), old;
@@ -320,7 +369,24 @@ static uint32_t c_activatecxobj(qrx_mos_t *m)
         return 0;
     old = RD32(o + 8);
     WR32(o + 8, QRX_D(0) ? 1u : 0u);
+    if (QRX_D(0))
+        cx_appear(m, o);
     return old;
+}
+
+static uint32_t c_cxmsgtype(qrx_mos_t *m)
+{
+    return QRX_A(0) && qrx_mos_valid(m, QRX_A(0), 64) ? RD32(QRX_A(0) + 20) : 0;
+}
+
+static uint32_t c_cxmsgid(qrx_mos_t *m)
+{
+    return QRX_A(0) && qrx_mos_valid(m, QRX_A(0), 64) ? RD32(QRX_A(0) + 24) : 0;
+}
+
+static uint32_t c_cxmsgdata(qrx_mos_t *m)
+{
+    return QRX_A(0) && qrx_mos_valid(m, QRX_A(0), 64) ? RD32(QRX_A(0) + 28) : 0;
 }
 
 static uint32_t c_deletecxobj(qrx_mos_t *m)
@@ -331,6 +397,8 @@ static uint32_t c_deletecxobj(qrx_mos_t *m)
     for (i = 0; i < 32; i++)
         if (brokers[i] == o)
             brokers[i] = 0;
+    if (first_sender == o)
+        first_sender = 0;
     qrx_mos_dealloc(m, o);
     return 0;
 }
@@ -385,9 +453,9 @@ static const qrx_mos_func_t commodities_funcs[] = {
     { -120, "SetFilter", nop0, 0 },
     { -126, "SetFilterIX", nop0, 0 },
     { -132, "ParseIX", c_parseix, 0 },
-    { -138, "CxMsgType", nop0, 0 },
-    { -144, "CxMsgData", nop0, 0 },
-    { -150, "CxMsgID", nop0, 0 },
+    { -138, "CxMsgType", c_cxmsgtype, 0 },
+    { -144, "CxMsgData", c_cxmsgdata, 0 },
+    { -150, "CxMsgID", c_cxmsgid, 0 },
     { -156, "DivertCxMsg", nop0, 0 },
     { -162, "RouteCxMsg", nop0, 0 },
     { -168, "DisposeCxMsg", nop0, 0 },
@@ -596,6 +664,385 @@ const qrx_mos_libdef_t qrx_mos_ciaa_res = {
 };
 const qrx_mos_libdef_t qrx_mos_ciab_res = {
     "ciab.resource", 37, 1, 64, cia_funcs, sizeof(cia_funcs) / sizeof(cia_funcs[0])
+};
+
+/* ----------------------------------------------------------------------- nonvolatile.library */
+
+/* Every item is a host file ENVARC:nv/<app>/<item> (else ENV:, T: or SYS: holds nv/); sizes are
+ * counted in tens of bytes as on AmigaOS, the store holds 1 MB. GetCopyNV/GetNVInfo/GetNVList
+ * hand out single guest blocks which FreeNVData frees; an item's protection (NVEF_DELETE) is the
+ * file .<item> beside it, and DeleteNV refuses a protected item. */
+#include <dirent.h>
+#include <stdlib.h>
+#include <sys/stat.h>
+
+#ifdef __AROS__
+#include <proto/dos.h>
+static void nv_mkdir(const char *p)
+{
+    BPTR l = CreateDir((CONST_STRPTR)p);
+    if (l)
+        UnLock(l);
+}
+#else
+static void nv_mkdir(const char *p) { mkdir(p, 0755); }
+#endif
+
+static int nv_isdir(const char *p)
+{
+#ifdef __AROS__
+    BPTR l = Lock((CONST_STRPTR)p, SHARED_LOCK);
+    if (l)
+        UnLock(l);
+    return l != 0;
+#else
+    struct stat st;
+    return stat(p, &st) == 0;
+#endif
+}
+
+static void nv_clean(char *s)
+{
+    for (; *s; s++)
+        if (*s == '/' || *s == ':' || *s == '\\')
+            *s = '_';
+}
+
+/* host path of the item (item 0: the app's directory, app 0: the nv directory) */
+static int nv_path(qrx_mos_t *m, uint32_t app, uint32_t item, int create, char *out, size_t size)
+{
+    char base[QRX_MOS_PATH], a[64], i[64];
+    static const char *const roots[] = { "ENVARC:", "ENV:", "T:", "SYS:T", "SYS:" };
+    unsigned r;
+    for (r = 0; r < sizeof(roots) / sizeof(roots[0]); r++)
+        if (qrx_mos_dos_host_path(m, roots[r], base, sizeof(base)) && nv_isdir(base))
+            break;
+    if (r == sizeof(roots) / sizeof(roots[0]))
+        return 0;
+    /* on AROS the host path of ENVARC: is ENVARC: itself, where a '/' would go to the parent */
+    snprintf(out, size, "%s%snv", base, base[0] && (base[strlen(base) - 1] == ':' || base[strlen(base) - 1] == '/') ? "" : "/");
+    if (create)
+        nv_mkdir(out);
+    if (!app)
+        return 1;
+    qrx_mos_str(m, app, a, sizeof(a));
+    nv_clean(a);
+    snprintf(out + strlen(out), size - strlen(out), "/%s", a);
+    if (create)
+        nv_mkdir(out);
+    if (!item)
+        return 1;
+    qrx_mos_str(m, item, i, sizeof(i));
+    nv_clean(i);
+    snprintf(out + strlen(out), size - strlen(out), "/%s", i);
+    return 1;
+}
+
+static uint32_t nv_getcopy(qrx_mos_t *m)
+{
+    char p[QRX_MOS_PATH + 160];
+    FILE *f;
+    long n;
+    uint32_t d = 0, k;
+    if (!nv_path(m, QRX_A(0), QRX_A(1), 0, p, sizeof(p)) || !(f = fopen(p, "rb")))
+        return 0;
+    fseek(f, 0, SEEK_END);
+    n = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (n >= 0 && (d = qrx_mos_alloc(m, (uint32_t)n + 1, MEMF_CLEAR)) != 0)
+        for (k = 0; k < (uint32_t)n; k++) {
+            int c = fgetc(f);
+            if (c == EOF)
+                break;
+            WR8(d + k, c);
+        }
+    fclose(f);
+    return d;
+}
+
+static uint32_t nv_free(qrx_mos_t *m)
+{
+    if (QRX_A(0))
+        qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static uint32_t nv_store(qrx_mos_t *m)
+{
+    char p[QRX_MOS_PATH + 160];
+    FILE *f;
+    uint32_t n = QRX_D(0) * 10, k;
+    if (!QRX_A(1) || !nv_path(m, QRX_A(0), QRX_A(1), 1, p, sizeof(p)) || !(f = fopen(p, "wb"))) {
+        qrx_mos_log(m, "StoreNV: cannot write %s", QRX_A(1) ? p : "(no item)");
+        return 1;                   /* NVERR_FATAL */
+    }
+    for (k = 0; k < n; k++)
+        fputc(RD8(QRX_A(2) + k), f);
+    fclose(f);
+    return 0;
+}
+
+/* the protection of an item: a file .<item> next to it holding the mask (NVEF_DELETE = 1) */
+static void nv_protpath(const char *item, char *out, size_t size)
+{
+    const char *sl = strrchr(item, '/');
+    size_t d = sl ? (size_t)(sl - item) + 1 : 0;
+    snprintf(out, size, "%.*s.%s", (int)d, item, item + d);
+}
+
+static uint32_t nv_prot(const char *item)
+{
+    char p[QRX_MOS_PATH + 200];
+    FILE *f;
+    unsigned v = 0;
+    nv_protpath(item, p, sizeof(p));
+    if ((f = fopen(p, "rb")) != NULL) {
+        if (fscanf(f, "%u", &v) != 1)
+            v = 0;
+        fclose(f);
+    }
+    return v;
+}
+
+static uint32_t nv_delete(qrx_mos_t *m)
+{
+    char p[QRX_MOS_PATH + 160], q[QRX_MOS_PATH + 200];
+    if (!nv_path(m, QRX_A(0), QRX_A(1), 0, p, sizeof(p)) || (nv_prot(p) & 1))
+        return 0;
+    nv_protpath(p, q, sizeof(q));
+    remove(q);
+    return remove(p) == 0;
+}
+
+static uint32_t nv_setprot(qrx_mos_t *m)
+{
+    char p[QRX_MOS_PATH + 160], q[QRX_MOS_PATH + 200];
+    FILE *f;
+    if (!nv_path(m, QRX_A(0), QRX_A(1), 0, p, sizeof(p)) || !(f = fopen(p, "rb")))
+        return 0;
+    fclose(f);
+    nv_protpath(p, q, sizeof(q));
+    if (!(QRX_D(2) & 1))
+        return remove(q) == 0 || 1;
+    if (!(f = fopen(q, "wb")))
+        return 0;
+    fprintf(f, "%u", (unsigned)QRX_D(2));
+    fclose(f);
+    return 1;
+}
+
+typedef struct { char name[64]; uint32_t size, prot; } nv_ent_t;
+
+/* the entries of a directory: name, size in bytes (~0 for a directory) */
+static int nv_readdir(const char *dir, nv_ent_t *e, int max)
+{
+    int n = 0;
+#ifdef __AROS__
+    BPTR l = Lock((CONST_STRPTR)dir, SHARED_LOCK);
+    struct FileInfoBlock *fib;
+    if (!l)
+        return 0;
+    if ((fib = AllocDosObject(DOS_FIB, NULL)) != NULL) {
+        if (Examine(l, fib))
+            while (n < max && ExNext(l, fib)) {
+                if (fib->fib_FileName[0] == '.')
+                    continue;
+                snprintf(e[n].name, sizeof(e[n].name), "%s", fib->fib_FileName);
+                e[n].size = fib->fib_DirEntryType > 0 ? ~0u : (uint32_t)fib->fib_Size;
+                n++;
+            }
+        FreeDosObject(DOS_FIB, fib);
+    }
+    UnLock(l);
+#else
+    DIR *d = opendir(dir);
+    struct dirent *de;
+    char q[QRX_MOS_PATH + 400];
+    if (!d)
+        return 0;
+    while (n < max && (de = readdir(d)) != NULL) {
+        struct stat st;
+        if (de->d_name[0] == '.')
+            continue;
+        snprintf(q, sizeof(q), "%s/%s", dir, de->d_name);
+        if (stat(q, &st) != 0)
+            continue;
+        snprintf(e[n].name, sizeof(e[n].name), "%s", de->d_name);
+        e[n].size = S_ISDIR(st.st_mode) ? ~0u : (uint32_t)st.st_size;
+        n++;
+    }
+    closedir(d);
+#endif
+    return n;
+}
+
+#define NV_MAX 256
+
+/* the items of an app, after its NVEF_APPNAME entry */
+static int nv_collect(const char *root, const char *app, nv_ent_t *out, int at, uint32_t *used)
+{
+    nv_ent_t items[NV_MAX];
+    char dir[QRX_MOS_PATH + 200], f[QRX_MOS_PATH + 300];
+    int k, n;
+    snprintf(dir, sizeof(dir), "%s/%s", root, app);
+    n = nv_readdir(dir, items, NV_MAX);
+    if (at < NV_MAX) {
+        snprintf(out[at].name, sizeof(out[at].name), "%s", app);
+        out[at].size = 0;
+        out[at].prot = 0x80000000u;    /* NVEF_APPNAME */
+        at++;
+    }
+    for (k = 0; k < n && at < NV_MAX; k++) {
+        if (items[k].size == ~0u)
+            continue;
+        snprintf(f, sizeof(f), "%s/%s", dir, items[k].name);
+        out[at] = items[k];
+        out[at].size = (items[k].size + 9) / 10;
+        out[at].prot = nv_prot(f);
+        *used += out[at].size;
+        at++;
+    }
+    return at;
+}
+
+/* one guest block: MinList (12 bytes), then the NVEntry nodes (MinNode 0, nve_Name 8,
+ * nve_Size 12, nve_Protection 16) with their names, so FreeNVData frees all of it; with no app
+ * every app comes with its items, the app's own entry marked NVEF_APPNAME */
+static uint32_t nv_list(qrx_mos_t *m, uint32_t app, uint32_t *used)
+{
+    static nv_ent_t e[NV_MAX];
+    nv_ent_t apps[NV_MAX];
+    char root[QRX_MOS_PATH + 160], a[64];
+    int n = 0, k, na;
+    uint32_t l, at, prev, bytes = 12;
+    *used = 0;
+    if (nv_path(m, 0, 0, 0, root, sizeof(root))) {
+        if (app) {
+            qrx_mos_str(m, app, a, sizeof(a));
+            nv_clean(a);
+            n = nv_collect(root, a, e, 0, used);
+            if (n)
+                memmove(e, e + 1, (size_t)--n * sizeof(e[0]));   /* items only */
+        } else {
+            na = nv_readdir(root, apps, NV_MAX);
+            for (k = 0; k < na; k++)
+                if (apps[k].size == ~0u)
+                    n = nv_collect(root, apps[k].name, e, n, used);
+        }
+    }
+    for (k = 0; k < n; k++)
+        bytes += 20 + (uint32_t)strlen(e[k].name) + 1;
+    if (!(l = qrx_mos_alloc(m, bytes + 1, MEMF_CLEAR)))
+        return 0;
+    WR32(l, l + 4);                    /* empty: lh_Head = &lh_Tail, lh_TailPred = &lh_Head */
+    WR32(l + 8, l);
+    prev = l;
+    at = l + 12;
+    for (k = 0; k < n; k++) {
+        uint32_t len = (uint32_t)strlen(e[k].name), c;
+        for (c = 0; c < len; c++)
+            WR8(at + 20 + c, e[k].name[c]);
+        WR32(at + 8, at + 20);
+        WR32(at + 12, e[k].size);
+        WR32(at + 16, e[k].prot);
+        WR32(at, l + 4);               /* AddTail */
+        WR32(at + 4, prev);
+        WR32(prev, at);
+        WR32(l + 8, at);
+        prev = at;
+        at += 20 + len + 1;
+    }
+    return l;
+}
+
+static uint32_t nv_getlist(qrx_mos_t *m)
+{
+    uint32_t used;
+    return nv_list(m, QRX_A(0), &used);
+}
+
+static uint32_t nv_getinfo(qrx_mos_t *m)
+{
+    uint32_t used, i, l = nv_list(m, 0, &used);
+    if (l)
+        qrx_mos_dealloc(m, l);
+    i = qrx_mos_alloc(m, 8, MEMF_CLEAR);
+    if (i) {
+        WR32(i, 100000);               /* 1 MB, in tens of bytes */
+        WR32(i + 4, used < 100000 ? 100000 - used : 0);
+    }
+    return i;
+}
+
+static const qrx_mos_func_t nonvolatile_funcs[] = {
+    { -30, "GetCopyNV", nv_getcopy, 0 },
+    { -36, "FreeNVData", nv_free, 0 },
+    { -42, "StoreNV", nv_store, 0 },
+    { -48, "DeleteNV", nv_delete, 0 },
+    { -54, "GetNVInfo", nv_getinfo, 0 },
+    { -60, "GetNVList", nv_getlist, 0 },
+    { -66, "SetNVProtection", nv_setprot, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_nonvolatile_lib = {
+    "nonvolatile.library", 40, 1, 64, nonvolatile_funcs, sizeof(nonvolatile_funcs) / sizeof(nonvolatile_funcs[0])
+};
+
+/* ----------------------------------------------------------------------- version.library */
+
+/* no functions: programs open it for its version, the system's (AmigaOS 3.2 as the ReAction
+ * classes of QRXOS3) */
+static const qrx_mos_func_t version_funcs[] = {
+    { -30, "", 0, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_version_lib = {
+    "version.library", 47, 1, 64, version_funcs, 1
+};
+
+/* ----------------------------------------------------------------------- expansion.library */
+
+/* No Zorro boards in QRX OS One 64: ExpansionBase's BoardList (+60, made empty in make_library)
+ * stays empty, FindConfigDev finds nothing, and the bindings are free. identify.library and
+ * programs that look for boards (AmbianceMC) need it to open. */
+static uint32_t ex_allocconfigdev(qrx_mos_t *m)
+{
+    return qrx_mos_alloc(m, 68, 1u << 16);     /* struct ConfigDev, MEMF_CLEAR */
+}
+
+static uint32_t ex_freeconfigdev(qrx_mos_t *m)
+{
+    if (QRX_A(0))
+        qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static const qrx_mos_func_t expansion_funcs[] = {
+    { -30, "AddConfigDev", nop0, 0 },
+    { -36, "AddBootNode", nop0, 0 },
+    { -42, "AllocBoardMem", nop0, 0 },
+    { -48, "AllocConfigDev", ex_allocconfigdev, 0 },
+    { -54, "AllocExpansionMem", nop0, 0 },
+    { -60, "ConfigBoard", nop0, 0 },
+    { -66, "ConfigChain", nop0, 0 },
+    { -72, "FindConfigDev", nop0, 0 },
+    { -78, "FreeBoardMem", nop0, 0 },
+    { -84, "FreeConfigDev", ex_freeconfigdev, 0 },
+    { -90, "FreeExpansionMem", nop0, 0 },
+    { -96, "ReadExpansionByte", nop0, 0 },
+    { -102, "ReadExpansionRom", nop0, 0 },
+    { -108, "RemConfigDev", nop0, 0 },
+    { -114, "WriteExpansionByte", nop0, 0 },
+    { -120, "ObtainConfigBinding", nop0, 0 },
+    { -126, "ReleaseConfigBinding", nop0, 0 },
+    { -132, "SetCurrentBinding", nop0, 0 },
+    { -138, "GetCurrentBinding", nop0, 0 },
+    { -144, "MakeDosNode", nop0, 0 },
+    { -150, "AddDosNode", nop0, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_expansion_lib = {
+    "expansion.library", 40, 1, 100, expansion_funcs, sizeof(expansion_funcs) / sizeof(expansion_funcs[0])
 };
 
 /* ----------------------------------------------------------------------- asl.library */
@@ -1187,3 +1634,323 @@ void qrx_mos_reqtools_init(qrx_mos_t *m)
     for (k = 0; k < 5; k++)
         WR32(base + 42 + 4 * k, qrx_mos_find_lib(m, names[k], 0));
 }
+
+/* ------------------------------------------------------------------ z.library */
+
+/* z.library (zlib in a library, fd as in AROS' workbench/devs/diskimage/sfd/z_lib.sfd) on the
+ * host's zlib. A guest z_stream (next_in 0, avail_in 4, total_in 8, next_out 12, avail_out 16,
+ * total_out 20, msg 24, state 28, zalloc 32, zfree 36, opaque 40, data_type 44, adler 48) has a host
+ * z_stream beside it, found by the guest address; its buffers are guest memory seen directly. */
+#include <zlib.h>
+
+#define ZS_MAX 32
+static struct { qrx_mos_t *m; uint32_t g; z_stream h; } zs[ZS_MAX];
+
+static z_stream *zs_get(qrx_mos_t *m, uint32_t g, int make)
+{
+    int i, f = -1;
+    if (!g || !qrx_mos_valid(m, g, 56))
+        return NULL;
+    for (i = 0; i < ZS_MAX; i++) {
+        if (zs[i].m == m && zs[i].g == g)
+            return &zs[i].h;
+        if (!zs[i].m && f < 0)
+            f = i;
+    }
+    if (!make || f < 0)
+        return NULL;
+    memset(&zs[f], 0, sizeof(zs[f]));
+    zs[f].m = m;
+    zs[f].g = g;
+    return &zs[f].h;
+}
+
+static void zs_drop(qrx_mos_t *m, uint32_t g)
+{
+    int i;
+    for (i = 0; i < ZS_MAX; i++)
+        if (zs[i].m == m && zs[i].g == g)
+            memset(&zs[i], 0, sizeof(zs[i]));
+}
+
+static void zs_in(qrx_mos_t *m, uint32_t g, z_stream *h)
+{
+    uint32_t ni = RD32(g), no = RD32(g + 12);
+    h->next_in = ni ? m->mem + ni : Z_NULL;
+    h->avail_in = RD32(g + 4);
+    h->total_in = RD32(g + 8);
+    h->next_out = no ? m->mem + no : Z_NULL;
+    h->avail_out = RD32(g + 16);
+    h->total_out = RD32(g + 20);
+}
+
+static void zs_out(qrx_mos_t *m, uint32_t g, z_stream *h)
+{
+    static uint32_t msgbuf;
+    if (h->next_in)
+        WR32(g, (uint32_t)(h->next_in - m->mem));
+    WR32(g + 4, h->avail_in);
+    WR32(g + 8, (uint32_t)h->total_in);
+    if (h->next_out)
+        WR32(g + 12, (uint32_t)(h->next_out - m->mem));
+    WR32(g + 16, h->avail_out);
+    WR32(g + 20, (uint32_t)h->total_out);
+    if (h->msg) {
+        if (!msgbuf)
+            msgbuf = qrx_mos_alloc(m, 128, 0);
+        if (msgbuf) {
+            size_t k;
+            for (k = 0; k < 127 && h->msg[k]; k++)
+                WR8(msgbuf + k, h->msg[k]);
+            WR8(msgbuf + k, 0);
+        }
+        WR32(g + 24, msgbuf);
+    } else {
+        WR32(g + 24, 0);
+    }
+    WR32(g + 28, g);    /* state: not NULL while the stream lives */
+    WR32(g + 44, (uint32_t)h->data_type);
+    WR32(g + 48, (uint32_t)h->adler);
+}
+
+/* the call on the host stream with the guest's fields around it */
+#define ZCALL(make, expr)                                    \
+    uint32_t g = QRX_A(0);                                   \
+    z_stream *h = zs_get(m, g, make);                        \
+    int r;                                                   \
+    if (!h)                                                  \
+        return (uint32_t)Z_STREAM_ERROR;                     \
+    zs_in(m, g, h);                                          \
+    r = (expr);                                              \
+    zs_out(m, g, h)
+
+static uint32_t z_version(qrx_mos_t *m)
+{
+    static uint32_t v;
+    if (!v)
+        v = qrx_mos_perm_str(m, zlibVersion());
+    return v;
+}
+
+static uint32_t z_deflateinit(qrx_mos_t *m)
+{
+    ZCALL(1, deflateInit(h, (int)QRX_D(0)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflate(qrx_mos_t *m)
+{
+    ZCALL(0, deflate(h, (int)QRX_D(0)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflateend(qrx_mos_t *m)
+{
+    ZCALL(0, deflateEnd(h));
+    WR32(g + 28, 0);
+    zs_drop(m, g);
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflateinit(qrx_mos_t *m)
+{
+    ZCALL(1, inflateInit(h));
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflate(qrx_mos_t *m)
+{
+    ZCALL(0, inflate(h, (int)QRX_D(0)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflateend(qrx_mos_t *m)
+{
+    ZCALL(0, inflateEnd(h));
+    WR32(g + 28, 0);
+    zs_drop(m, g);
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflateinit2(qrx_mos_t *m)
+{
+    ZCALL(1, deflateInit2(h, (int)QRX_D(0), (int)QRX_D(1), (int)QRX_D(2), (int)QRX_D(3), (int)QRX_D(4)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflatesetdictionary(qrx_mos_t *m)
+{
+    ZCALL(0, deflateSetDictionary(h, QRX_A(1) ? m->mem + QRX_A(1) : Z_NULL, QRX_D(0)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflatecopy(qrx_mos_t *m)
+{
+    uint32_t src = QRX_A(1);
+    z_stream *hs = zs_get(m, src, 0);
+    ZCALL(1, hs ? deflateCopy(h, hs) : Z_STREAM_ERROR);
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflatereset(qrx_mos_t *m)
+{
+    ZCALL(0, deflateReset(h));
+    return (uint32_t)r;
+}
+
+static uint32_t z_deflateparams(qrx_mos_t *m)
+{
+    ZCALL(0, deflateParams(h, (int)QRX_D(0), (int)QRX_D(1)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflateinit2(qrx_mos_t *m)
+{
+    ZCALL(1, inflateInit2(h, (int)QRX_D(0)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflatesetdictionary(qrx_mos_t *m)
+{
+    ZCALL(0, inflateSetDictionary(h, QRX_A(1) ? m->mem + QRX_A(1) : Z_NULL, QRX_D(0)));
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflatereset(qrx_mos_t *m)
+{
+    ZCALL(0, inflateReset(h));
+    return (uint32_t)r;
+}
+
+static uint32_t z_inflatesync(qrx_mos_t *m)
+{
+    ZCALL(0, inflateSync(h));
+    return (uint32_t)r;
+}
+
+/* Compress/Uncompress(dest A0, destLen A1, source A2, sourceLen D0) */
+static uint32_t z_compress(qrx_mos_t *m)
+{
+    uLongf dl;
+    int r;
+    if (!QRX_A(1) || !qrx_mos_valid(m, QRX_A(1), 4))
+        return (uint32_t)Z_STREAM_ERROR;
+    dl = RD32(QRX_A(1));
+    if (!qrx_mos_valid(m, QRX_A(0), (uint32_t)dl) || !qrx_mos_valid(m, QRX_A(2), QRX_D(0)))
+        return (uint32_t)Z_STREAM_ERROR;
+    r = compress(m->mem + QRX_A(0), &dl, m->mem + QRX_A(2), QRX_D(0));
+    WR32(QRX_A(1), (uint32_t)dl);
+    return (uint32_t)r;
+}
+
+static uint32_t z_uncompress(qrx_mos_t *m)
+{
+    uLongf dl;
+    int r;
+    if (!QRX_A(1) || !qrx_mos_valid(m, QRX_A(1), 4))
+        return (uint32_t)Z_STREAM_ERROR;
+    dl = RD32(QRX_A(1));
+    if (!qrx_mos_valid(m, QRX_A(0), (uint32_t)dl) || !qrx_mos_valid(m, QRX_A(2), QRX_D(0)))
+        return (uint32_t)Z_STREAM_ERROR;
+    r = uncompress(m->mem + QRX_A(0), &dl, m->mem + QRX_A(2), QRX_D(0));
+    WR32(QRX_A(1), (uint32_t)dl);
+    return (uint32_t)r;
+}
+
+/* Adler32/CRC32(start D0, buf A0, len D1) */
+static uint32_t z_adler32(qrx_mos_t *m)
+{
+    if (!QRX_A(0) || !qrx_mos_valid(m, QRX_A(0), QRX_D(1)))
+        return (uint32_t)adler32(QRX_D(0), Z_NULL, 0);
+    return (uint32_t)adler32(QRX_D(0), m->mem + QRX_A(0), QRX_D(1));
+}
+
+static uint32_t z_crc32(qrx_mos_t *m)
+{
+    if (!QRX_A(0) || !qrx_mos_valid(m, QRX_A(0), QRX_D(1)))
+        return (uint32_t)crc32(QRX_D(0), Z_NULL, 0);
+    return (uint32_t)crc32(QRX_D(0), m->mem + QRX_A(0), QRX_D(1));
+}
+
+static const qrx_mos_func_t z_funcs[] = {
+    { -30, "ZlibVersion", z_version, 0 },
+    { -36, "DeflateInit", z_deflateinit, 0 },
+    { -42, "Deflate", z_deflate, 0 },
+    { -48, "DeflateEnd", z_deflateend, 0 },
+    { -54, "InflateInit", z_inflateinit, 0 },
+    { -60, "Inflate", z_inflate, 0 },
+    { -66, "InflateEnd", z_inflateend, 0 },
+    { -72, "DeflateInit2", z_deflateinit2, 0 },
+    { -78, "DeflateSetDictionary", z_deflatesetdictionary, 0 },
+    { -84, "DeflateCopy", z_deflatecopy, 0 },
+    { -90, "DeflateReset", z_deflatereset, 0 },
+    { -96, "DeflateParams", z_deflateparams, 0 },
+    { -102, "InflateInit2", z_inflateinit2, 0 },
+    { -108, "InflateSetDictionary", z_inflatesetdictionary, 0 },
+    { -114, "InflateReset", z_inflatereset, 0 },
+    { -120, "Compress", z_compress, 0 },
+    { -126, "Uncompress", z_uncompress, 0 },
+    { -132, "Adler32", z_adler32, 0 },
+    { -138, "CRC32", z_crc32, 0 },
+    { -144, "InflateSync", z_inflatesync, 0 },
+};
+
+/* MorphOS' own z.library is also called straight through its vectors, SysV with no base
+ * (Papio's Diapos opening .pptx): -90 inflateInit2_(strm, windowBits, version, size),
+ * -96 inflate(strm, flush), -102 inflateEnd(strm), -150 crc32(crc, buf, len). These vectors hold other functions for 68k
+ * callers (DeflateReset, DeflateParams, InflateInit2), so they are a table of their own. */
+#define ZCALL_SYSV(make, expr)                               \
+    uint32_t g = QRX_R(3);                                   \
+    z_stream *h = zs_get(m, g, make);                        \
+    int r;                                                   \
+    if (!h)                                                  \
+        return (uint32_t)Z_STREAM_ERROR;                     \
+    zs_in(m, g, h);                                          \
+    r = (expr);                                              \
+    zs_out(m, g, h)
+static uint32_t zd_inflateinit2(qrx_mos_t *m)
+{
+    ZCALL_SYSV(1, inflateInit2(h, (int)QRX_R(4)));
+    return (uint32_t)r;
+}
+static uint32_t zd_inflate(qrx_mos_t *m)
+{
+    ZCALL_SYSV(0, inflate(h, (int)QRX_R(4)));
+    return (uint32_t)r;
+}
+static uint32_t zd_inflateend(qrx_mos_t *m)
+{
+    ZCALL_SYSV(0, inflateEnd(h));
+    WR32(g + 28, 0);
+    zs_drop(m, g);
+    return (uint32_t)r;
+}
+/* -150 crc32(crc, buf, len): Pixelios checks its PNG chunks with it */
+static uint32_t zd_crc32(qrx_mos_t *m)
+{
+    uint32_t a = QRX_R(4), n = QRX_R(5);
+    if (!a || !qrx_mos_valid(m, a, n))
+        return (uint32_t)crc32(QRX_R(3), Z_NULL, 0);
+    return (uint32_t)crc32(QRX_R(3), m->mem + a, n);
+}
+static const qrx_mos_func_t z_direct[] = {
+    { -90, "inflateInit2_", zd_inflateinit2, 1 },
+    { -96, "inflate", zd_inflate, 1 },
+    { -102, "inflateEnd", zd_inflateend, 1 },
+    { -150, "crc32", zd_crc32, 1 },
+};
+
+/* a function for a direct SysV jump through a vector whose library function is a 68k one */
+const qrx_mos_func_t *qrx_mos_direct_func(const char *lib, int32_t lvo)
+{
+    unsigned k;
+    if (strcmp(lib, "z.library") == 0)
+        for (k = 0; k < sizeof(z_direct) / sizeof(z_direct[0]); k++)
+            if (z_direct[k].lvo == lvo)
+                return &z_direct[k];
+    return NULL;
+}
+
+const qrx_mos_libdef_t qrx_mos_z_lib = {
+    "z.library", 53, 1, 64, z_funcs, sizeof(z_funcs) / sizeof(z_funcs[0])
+};

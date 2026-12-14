@@ -243,6 +243,11 @@ static void test_hooks(void)
 
 int qec64_window_pump(void)
 {
+    if (board && qrx_lio_screen_changed()) {
+        unsigned sw, sh;
+        qrx_lio_screen(&sw, &sh);
+        board->host_view = board->host_screen = sw << 16 | (sh & 0xFFFFu);
+    }
     qrx_lio_event e;
     take_console_text();
     int hg = show_host_gpu();

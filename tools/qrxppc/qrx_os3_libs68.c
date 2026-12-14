@@ -276,8 +276,11 @@ static uint32_t load_lib(qrx_mos_t *m, const char *host, const char *name)
 uint32_t qrx_os3_open68(qrx_mos_t *m, const char *path, uint32_t version)
 {
     /* SYS:Libs68k/ before LIBS:: 68k libraries whose names the PowerPC ones of QRXOS4 have in
-     * LIBS: too (AmiSSL's amisslmaster.library); a file that is no HUNK file is skipped */
-    static const char *const dirs[] = { "PROGDIR:Libs/", "PROGDIR:", "SYS:Libs68k/", "LIBS:" };
+     * LIBS: too (AmiSSL's amisslmaster.library); a file that is no HUNK file is skipped.
+     * PROGDIR:Classes/ and SYS:Classes68k/: the BOOPSI classes a program brings along
+     * ("gadgets/dirtree.gadget" in TinyDev's Classes/Gadgets/), as SYS:Classes is part of LIBS: */
+    static const char *const dirs[] = { "PROGDIR:Libs/", "PROGDIR:", "PROGDIR:Classes/", "SYS:Libs68k/",
+                                        "SYS:Classes68k/", "LIBS:" };
     const char *b = strrchr(path, '/'), *c = strrchr(path, ':');
     const char *name = b ? b + 1 : c ? c + 1 : path;
     uint32_t base = 0, i, regs[15] = { 0 };

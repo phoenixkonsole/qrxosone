@@ -21,6 +21,8 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <time.h>
+#include <sys/time.h>
 
 #define RD32(a) qrx_mos_rd32(m, (a))
 #define WR32(a, v) qrx_mos_wr32(m, (a), (v))
@@ -42,6 +44,7 @@
 #include <intuition/screens.h>
 #include <intuition/gadgetclass.h>
 #include <intuition/extensions.h>
+#include <intuition/sghooks.h>
 #include <exec/lists.h>
 #include <proto/diskfont.h>
 #include <diskfont/diskfont.h>
@@ -60,6 +63,13 @@ static uint32_t any_nop(qrx_mos_t *m)
     (void)m;
     return 0;
 }
+
+/* GetAPen/GetBPen/GetOutlinePen/GetDrMd(rp A0): the guest RastPort's own fields (FgPen 25,
+ * BgPen 26, AOlPen 27, DrawMode 28), which SetAPen/SetBPen/SetDrMd keep up to date */
+static uint32_t g_getapen(qrx_mos_t *m) { return QRX_A(0) ? qrx_mos_rd8(m, QRX_A(0) + 25) : 0; }
+static uint32_t g_getbpen(qrx_mos_t *m) { return QRX_A(0) ? qrx_mos_rd8(m, QRX_A(0) + 26) : 0; }
+static uint32_t g_getolpen(qrx_mos_t *m) { return QRX_A(0) ? qrx_mos_rd8(m, QRX_A(0) + 27) : 0; }
+static uint32_t g_getdrmd(qrx_mos_t *m) { return QRX_A(0) ? qrx_mos_rd8(m, QRX_A(0) + 28) : 0; }
 
 /* "Workbench" names the system's main screen. In QRX OS One 64 that role is QRXDesktop's own
  * public screen ("QRX"), which it makes the default; AROS' Workbench screen lies behind it.
@@ -112,7 +122,8 @@ typedef struct {
 #define OF_FOREIGN 2u   /* someone else's (a Zune window): never touch its port */
 #define OF_CONTEXT 4u   /* a GadTools context gadget: FreeGadgets on cleanup */
 #define OF_PLANAR 8u    /* a guest planar BitMap wrapped for the host */
-#define OF_USERPORT 16u /* WIN: the IDCMP port is the program's (WA_UserPort), shared */
+#define OF_USERPORT 16u
+#define OF_IMPORT 32u   /* GAD: the program's own struct Gadget, rebuilt on the host (it keeps its memory) */ /* WIN: the IDCMP port is the program's (WA_UserPort), shared */
 
 #define MAX_OBJ 2048
 
@@ -400,6 +411,8 @@ static uint32_t screen_mirror(qrx_mos_t *m, struct Screen *s)
     WR16(g + 10, s->TopEdge);
     WR16(g + 12, s->Width);
     WR16(g + 14, s->Height);
+    WR16(g + 16, s->MouseY);
+    WR16(g + 18, s->MouseX);
     WR16(g + 20, s->Flags);
     WR8(g + 30, s->BarHeight);
     WR8(g + 31, s->BarVBorder);
@@ -568,7 +581,11 @@ static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
     }
     if (!g->warned_rp) {
         g->warned_rp = 1;
-        qrx_mos_log(m, "graphics on an unknown RastPort (0x%08x, bitmap 0x%08x)", grp, RD32(grp + 4));
+        uint32_t gb = RD32(grp + 4);
+        qrx_mos_log(m, "graphics on an unknown RastPort (0x%08x, bitmap 0x%08x: %u bytes x %u rows, depth %u, planes %08x %08x)",
+                    grp, gb, gb && qrx_mos_valid(m, gb, 16) ? RD16(gb) : 0u, gb && qrx_mos_valid(m, gb, 16) ? RD16(gb + 2) : 0u,
+                    gb && qrx_mos_valid(m, gb, 16) ? (unsigned)qrx_mos_rd8(m, gb + 5) : 0u,
+                    gb && qrx_mos_valid(m, gb, 16) ? RD32(gb + 8) : 0u, gb && qrx_mos_valid(m, gb, 16) ? RD32(gb + 12) : 0u);
     }
     return NULL;
 }
@@ -588,6 +605,13 @@ static struct Window *host_win(qrx_mos_t *m, uint32_t gw)
 void *qrx_mos_gui_host_window(qrx_mos_t *m, uint32_t gw)
 {
     return host_win(m, gw);
+}
+
+/* the AROS TextFont of a guest one (QRXOS4 draws Text() into its own bitmaps with it) */
+void *qrx_mos_gui_host_font(qrx_mos_t *m, uint32_t gtf)
+{
+    gobj_t *o = gtf ? find_guest(m, K_FONT, gtf) : NULL;
+    return o ? o->host : NULL;
 }
 
 static struct Screen *host_scr(qrx_mos_t *m, uint32_t gs)
@@ -614,6 +638,8 @@ static int is_public_screen(struct Screen *scr)
 static void sync_menus(qrx_mos_t *m, struct Menu *h);
 static struct Gadget *host_gad(qrx_mos_t *m, uint32_t g);
 static void sync_gadget(qrx_mos_t *m, gobj_t *o);
+static struct Gadget *host_chain(qrx_mos_t *m, uint32_t g, int32_t count);
+static struct TextAttr *host_textattr(qrx_mos_t *m, gobj_t *o, uint32_t gta);
 
 /* ---------------------------------------------------------------- IDCMP */
 
@@ -654,6 +680,10 @@ static void deliver(qrx_mos_t *m, gobj_t *o, struct IntuiMessage *im)
 /* QRX_MOS_GUIDEBUG: the windows' host messages and state in the log (read once: getenv goes through
  * dos.library on AROS) */
 static int gui_debug = -1;
+
+static void chip_key_push(qrx_mos_t *m, unsigned code);   /* (the chips' keyboard, below) */
+static void chip_button(unsigned code);
+static int chip_dx, chip_dy;                /* (tentative: defined with the chips' input below) */
 
 int qrx_mos_gui_pump(qrx_mos_t *m)
 {
@@ -722,6 +752,12 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
             continue;
         if (o->flags & OF_FOREIGN)
             continue;
+        if (m->n_in_handlers && (w->IDCMPFlags & (IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE)) != (IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE)) {
+            /* input.device's handlers hear the mouse: the window reports it (to them only, unless
+             * the program asked for it) */
+            ModifyIDCMP(w, w->IDCMPFlags | IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE);
+            ReportMouse(TRUE, w);
+        }
         /* GT_GetIMsg: GadTools turns gadget clicks into proper messages */
         while ((im = GadToolsBase ? GT_GetIMsg(w->UserPort)
                                   : (struct IntuiMessage *)GetMsg(w->UserPort)) != NULL) {
@@ -731,12 +767,22 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
                             w->Title ? (const char *)w->Title : "");
             if (im->Class == IDCMP_MENUPICK && w->MenuStrip)
                 sync_menus(m, w->MenuStrip);   /* CHECKED and NextSelect */
-            if (im->Class == IDCMP_RAWKEY) {
-                m->keys[im->Code & 0x7F] = !(im->Code & 0x80);
+            if (im->Class == IDCMP_MOUSEBUTTONS)
+                chip_button(im->Code);          /* (input.device's handlers hear them too) */
+            if (im->Class == IDCMP_MOUSEMOVE) { /* and the movement, from where the pointer was */
+                static int lx = -1, ly;
+                int ax = im->MouseX + w->LeftEdge, ay = im->MouseY + w->TopEdge;
+                if (lx >= 0)
+                    chip_dx += ax - lx, chip_dy += ay - ly;
+                lx = ax, ly = ay;
+            }
+            if (im->Class == IDCMP_RAWKEY && im->Code < 0xE0) {
+                chip_key_push(m, im->Code);
                 m->key_qual = im->Qualifier;
                 m->last_key = im->Code;
             }
-            if (im->Class != IDCMP_RAWKEY || (RD32(o->guest + 82) & IDCMP_RAWKEY))
+            if ((im->Class != IDCMP_RAWKEY && im->Class != IDCMP_MOUSEBUTTONS && im->Class != IDCMP_MOUSEMOVE) ||
+                (RD32(o->guest + 82) & im->Class))
                 deliver(m, o, im);
             if (GadToolsBase)
                 GT_ReplyIMsg(im);
@@ -749,6 +795,40 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
             sync_window(m, o->guest, w);
     }
     return (int)n;
+}
+
+/* debugging (QRX_MOS_MUISIGLOG): the messages waiting at the ports of windows the program did
+ * not open itself (Zune's), without taking them */
+void qrx_mos_gui_peek_foreign(qrx_mos_t *m)
+{
+    gui_t *g = (gui_t *)m->gui;
+    uint32_t i;
+    {
+        struct IntuitionBase *ib = (struct IntuitionBase *)IntuitionBase;
+        static int last_x = -1, last_y = -1;
+        if (ib && (ib->MouseX != last_x || ib->MouseY != last_y)) {
+            last_x = ib->MouseX;
+            last_y = ib->MouseY;
+            qrx_mos_log(m, "gui: pointer %d,%d, active window \"%s\"", last_x, last_y,
+                        ib->ActiveWindow && ib->ActiveWindow->Title ? (const char *)ib->ActiveWindow->Title : "");
+        }
+    }
+    for (i = 0; g && i < g->top; i++) {
+        gobj_t *o = &g->obj[i];
+        struct Window *w = (struct Window *)o->host;
+        struct Node *n;
+        if (o->kind != K_WIN || !(o->flags & OF_FOREIGN) || !w || !w->UserPort)
+            continue;
+        Forbid();
+        for (n = w->UserPort->mp_MsgList.lh_Head; n && n->ln_Succ; n = n->ln_Succ) {
+            struct IntuiMessage *im = (struct IntuiMessage *)n;
+            if (im->Class != IDCMP_INTUITICKS)
+                qrx_mos_log(m, "gui: Zune's port: IDCMP 0x%08lx code %u at %d,%d window \"%s\"",
+                            (unsigned long)im->Class, (unsigned)im->Code, im->MouseX, im->MouseY,
+                            im->IDCMPWindow && im->IDCMPWindow->Title ? (const char *)im->IDCMPWindow->Title : "");
+        }
+        Permit();
+    }
 }
 
 int qrx_mos_gui_wait(qrx_mos_t *m)
@@ -776,6 +856,15 @@ int qrx_mos_gui_wait(qrx_mos_t *m)
             }
         }
     }
+    if (m->deadline_ms) {   /* QRXMorphOS --seconds: the wait ends with the program's time */
+        while (!(SetSignal(0, 0) & (mask | SIGBREAKF_CTRL_C)) && qrx_mos_now_ms() < m->deadline_ms)
+            WaitTOF();
+        if (!(SetSignal(0, 0) & (mask | SIGBREAKF_CTRL_C))) {
+            m->deadline_ms = 0;
+            qrx_mos_stop(m, "time limit (--seconds)");
+            return 1;
+        }
+    }
     got = Wait(mask | SIGBREAKF_CTRL_C);
     if (got & SIGBREAKF_CTRL_C)
         qrx_mos_signal(m, m->tasks[0].process, 0x1000u);
@@ -786,6 +875,27 @@ int qrx_mos_gui_wait(qrx_mos_t *m)
 }
 
 static struct Screen *saga_screen;   /* opened for a program that shows SAGA's picture without a screen */
+static struct Window *chip_win;      /* on it: the keyboard and mouse of a program that reads the chips */
+static uint8_t chip_keyq[64];
+static unsigned chip_kh, chip_kt, chip_buttons;
+static int chip_dx, chip_dy;                /* the mouse's movement since the last look */
+static void chip_button(unsigned code)
+{
+    switch (code) {
+    case SELECTDOWN: chip_buttons |= 1u; break;
+    case SELECTUP: chip_buttons &= ~1u; break;
+    case MENUDOWN: chip_buttons |= 2u; break;
+    case MENUUP: chip_buttons &= ~2u; break;
+    }
+}
+static void chip_key_push(qrx_mos_t *m, unsigned code)
+{
+    m->keys[code & 0x7Fu] = !(code & 0x80u);
+    if (((chip_kt + 1u) & 63u) != chip_kh) {
+        chip_keyq[chip_kt] = (uint8_t)code;
+        chip_kt = (chip_kt + 1u) & 63u;
+    }
+}
 static void shadows_drop(qrx_mos_t *m, struct BitMap *bm);
 static void shadows_flush(qrx_mos_t *m);
 
@@ -793,6 +903,10 @@ void qrx_mos_gui_cleanup(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
     uint32_t i;
+    if (chip_win) {
+        CloseWindow(chip_win);
+        chip_win = NULL;
+    }
     if (saga_screen) {
         CloseScreen(saga_screen);
         saga_screen = NULL;
@@ -879,7 +993,7 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
             ht[n].ti_Tag = WA_CustomScreen;
             ht[n++].ti_Data = (IPTR)host_scr(m, scr);
         }
-        if (host_gad(m, RD32(nw + 18))) {
+        if (host_chain(m, RD32(nw + 18), -1)) {
             ht[n].ti_Tag = WA_Gadgets;
             ht[n++].ti_Data = (IPTR)host_gad(m, RD32(nw + 18));
         }
@@ -937,7 +1051,7 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
             }
             break;
         case 0x8000006Cu: /* WA_Gadgets */
-            if (host_gad(m, d)) {
+            if (host_chain(m, d, -1)) {
                 ht[n].ti_Tag = t;
                 ht[n++].ti_Data = (IPTR)host_gad(m, d);
             }
@@ -1095,12 +1209,44 @@ static const UBYTE *title_arg(qrx_mos_t *m, uint32_t g)
     return (const UBYTE *)G(g);
 }
 
+/* SetWindowTitles: Intuition keeps the pointers and draws from them whenever the border is
+ * redrawn (in input.device's task), so a copy of each title that stays: the program's string may
+ * be freed or rewritten, and a pointer outside guest memory took the whole system down
+ * (Amelinium on a page that sets document.title: a bus fault in WDM_DRAW_WINBORDER) */
+static const UBYTE *title_copy(qrx_mos_t *m, struct Window *w, int scr, uint32_t g)
+{
+    static struct { struct Window *w; UBYTE t[2][200]; } keep[64];
+    unsigned i, k, free_i = 64;
+    if (g == 0xFFFFFFFFu || !g)
+        return title_arg(m, g);
+    for (i = 0; i < 64; i++) {
+        if (keep[i].w == w)
+            break;
+        if (!keep[i].w && free_i == 64)
+            free_i = i;
+    }
+    if (i == 64) {
+        if (free_i == 64)
+            free_i = (unsigned)((IPTR)w >> 4) % 64u;   /* full: reuse one (its window is likely gone) */
+        i = free_i;
+        keep[i].w = w;
+    }
+    for (k = 0; k + 1 < sizeof(keep[i].t[0]); k++) {
+        if (!qrx_mos_valid(m, g + k, 1))
+            break;
+        if (!(keep[i].t[scr][k] = qrx_mos_rd8(m, g + k)))
+            break;
+    }
+    keep[i].t[scr][k] = 0;
+    return keep[i].t[scr];
+}
+
 static uint32_t i_setwindowtitles(qrx_mos_t *m)
 {
     struct Window *w = host_win(m, QRX_A(0));
     if (w)
-        SetWindowTitles(w, (CONST_STRPTR)title_arg(m, QRX_A(1)),
-                        (CONST_STRPTR)title_arg(m, QRX_A(2)));
+        SetWindowTitles(w, (CONST_STRPTR)title_copy(m, w, 0, QRX_A(1)),
+                        (CONST_STRPTR)title_copy(m, w, 1, QRX_A(2)));
     return 0;
 }
 
@@ -1301,6 +1447,25 @@ static uint32_t i_lockibase(qrx_mos_t *m)
     }
     WR32(ib + 56, screen_mirror(m, as ? as : fs));
     WR32(ib + 60, screen_mirror(m, fs ? fs : as));
+    {   /* each mirrored screen's FirstWindow (4) / NextWindow (0) chain: the program's own windows
+         * on it (other programs' windows are not in this program's memory) */
+        gui_t *g = gui(m);
+        uint32_t i, j, scr[2] = { RD32(ib + 56), RD32(ib + 60) };
+        for (j = 0; j < 2; j++) {
+            uint32_t prev = 0;
+            if (!scr[j] || (j == 1 && scr[1] == scr[0]))
+                continue;
+            WR32(scr[j] + 4, 0);
+            for (i = 0; g && i < g->top; i++)
+                if (g->obj[i].kind == K_WIN && g->obj[i].guest && g->obj[i].c == scr[j]) {
+                    WR32(g->obj[i].guest, 0);
+                    WR32(prev ? prev : scr[j] + 4, g->obj[i].guest);
+                    prev = g->obj[i].guest;
+                }
+        }
+    }
+    WR16(ib + 68, (uint16_t)IntuitionBase->MouseY);    /* the pointer, in the Workbench's coordinates */
+    WR16(ib + 70, (uint16_t)IntuitionBase->MouseX);
     if (m->trace)
         qrx_mos_log(m, "LockIBase: base %08x, screens %p/%p -> %08x", ib, (void *)as, (void *)fs, RD32(ib + 56));
     return 0;
@@ -1343,7 +1508,9 @@ static uint32_t i_getscreendrawinfo(qrx_mos_t *m)
     if (!s || !(d = GetScreenDrawInfo(s)))
         return 0;
     n = d->dri_NumPens;
-    g = qrx_mos_alloc(m, 64 + (n + 1) * 2, MEMF_CLEAR);
+    /* AmigaOS 3.2 and MorphOS have a 13th pen, BARCONTOURPEN (12), and programs check
+     * dri_NumPens > 12 (TinyDev): AROS' 12 pens get it, as BARTRIMPEN's */
+    g = qrx_mos_alloc(m, 64 + ((n < 13 ? 13 : n) + 1) * 2, MEMF_CLEAR);
     if (!g) {
         FreeScreenDrawInfo(s, d);
         return 0;
@@ -1351,6 +1518,8 @@ static uint32_t i_getscreendrawinfo(qrx_mos_t *m)
     pens = g + 64;
     for (i = 0; i < n; i++)
         WR16(pens + i * 2, d->dri_Pens[i]);
+    for (; n < 13; n++)
+        WR16(pens + n * 2, n > 11 ? d->dri_Pens[11] : d->dri_Pens[1]);
     WR16(pens + n * 2, 0xFFFF);
     WR16(g + 0, d->dri_Version);
     WR16(g + 2, n);
@@ -1826,13 +1995,246 @@ static void mirror_chain(qrx_mos_t *m, struct Gadget *h)
     }
 }
 
+/* The program's own gadgets (struct Gadget it filled in itself, linked behind a GadTools context
+ * as BitSkim does with its image buttons): a host copy with its Images, Borders and IntuiTexts.
+ * Boolean gadgets without SpecialInfo only; NextGadget is set by host_chain. */
+static struct Image *imp_image(qrx_mos_t *m, gobj_t *o, uint32_t gi)
+{
+    struct Image *first = NULL, **link = &first;
+    int n = 0;
+    while (gi && qrx_mos_valid(m, gi, 20) && n++ < 16) {
+        struct Image *im = (struct Image *)keep_alloc(o, sizeof(*im));
+        uint32_t w = RD16(gi + 4), h = RD16(gi + 6), d = RD16(gi + 8), data = RD32(gi + 10);
+        uint32_t bytes = (w + 15u) / 16u * 2u * h * d;
+        if (!im)
+            break;
+        im->LeftEdge = (WORD)RD16(gi);
+        im->TopEdge = (WORD)RD16(gi + 2);
+        im->Width = (WORD)w;
+        im->Height = (WORD)h;
+        im->Depth = (WORD)d;
+        im->PlanePick = qrx_mos_rd8(m, gi + 14);
+        im->PlaneOnOff = qrx_mos_rd8(m, gi + 15);
+        if (data && bytes && bytes <= (1u << 22) && qrx_mos_valid(m, data, bytes)) {
+            UWORD *pd = (UWORD *)keep_alloc(o, bytes);
+            uint32_t k;
+            if (pd)
+                for (k = 0; k < bytes / 2u; k++)
+                    pd[k] = (UWORD)RD16(data + k * 2u);
+            im->ImageData = pd;
+        }
+        *link = im;
+        link = &im->NextImage;
+        gi = RD32(gi + 16);
+    }
+    return first;
+}
+
+static struct Border *imp_border(qrx_mos_t *m, gobj_t *o, uint32_t gb)
+{
+    struct Border *first = NULL, **link = &first;
+    int n = 0;
+    while (gb && qrx_mos_valid(m, gb, 16) && n++ < 16) {
+        struct Border *b = (struct Border *)keep_alloc(o, sizeof(*b));
+        uint32_t cnt = qrx_mos_rd8(m, gb + 7), xy = RD32(gb + 8), k;
+        if (!b)
+            break;
+        b->LeftEdge = (WORD)RD16(gb);
+        b->TopEdge = (WORD)RD16(gb + 2);
+        b->FrontPen = qrx_mos_rd8(m, gb + 4);
+        b->BackPen = qrx_mos_rd8(m, gb + 5);
+        b->DrawMode = qrx_mos_rd8(m, gb + 6);
+        if (xy && cnt && qrx_mos_valid(m, xy, cnt * 4u)) {
+            WORD *p = (WORD *)keep_alloc(o, cnt * 2u * sizeof(WORD));
+            if (p) {
+                for (k = 0; k < cnt * 2u; k++)
+                    p[k] = (WORD)RD16(xy + k * 2u);
+                b->XY = p;
+                b->Count = (BYTE)cnt;
+            }
+        }
+        *link = b;
+        link = &b->NextBorder;
+        gb = RD32(gb + 12);
+    }
+    return first;
+}
+
+static struct IntuiText *imp_itext(qrx_mos_t *m, gobj_t *o, uint32_t gt)
+{
+    struct IntuiText *first = NULL, **link = &first;
+    int n = 0;
+    while (gt && qrx_mos_valid(m, gt, 20) && n++ < 16) {
+        struct IntuiText *it = (struct IntuiText *)keep_alloc(o, sizeof(*it));
+        if (!it)
+            break;
+        it->FrontPen = qrx_mos_rd8(m, gt);
+        it->BackPen = qrx_mos_rd8(m, gt + 1);
+        it->DrawMode = qrx_mos_rd8(m, gt + 2);
+        it->LeftEdge = (WORD)RD16(gt + 4);
+        it->TopEdge = (WORD)RD16(gt + 6);
+        it->ITextFont = host_textattr(m, o, RD32(gt + 8));
+        it->IText = (STRPTR)G(RD32(gt + 12));
+        *link = it;
+        link = &it->NextText;
+        gt = RD32(gt + 16);
+    }
+    return first;
+}
+
+/* an imported string gadget: the guest's buffer (and positions) into the host StringInfo, as the
+ * program may have changed it before a refresh */
+static void pull_string(qrx_mos_t *m, gobj_t *o)
+{
+    struct Gadget *h;
+    struct StringInfo *si;
+    uint32_t gs, buf;
+    size_t n = 0;
+    if (!o || !(o->flags & OF_IMPORT) || !o->a || !(h = (struct Gadget *)o->host) || !h->SpecialInfo)
+        return;
+    si = (struct StringInfo *)h->SpecialInfo;
+    gs = o->a;
+    buf = RD32(gs);
+    if (buf && si->Buffer && si->MaxChars > 0) {
+        while ((LONG)n < si->MaxChars - 1 && qrx_mos_valid(m, buf + (uint32_t)n, 1) &&
+               qrx_mos_rd8(m, buf + (uint32_t)n))
+            n++;
+        if (n)
+            qrx_mos_get(m, buf, si->Buffer, (uint32_t)n);
+        si->Buffer[n] = 0;
+    }
+    si->NumChars = (WORD)n;
+    si->BufferPos = (WORD)RD16(gs + 8);
+    if (si->BufferPos > si->NumChars)
+        si->BufferPos = si->NumChars;
+    si->DispPos = (WORD)RD16(gs + 12);
+    if (si->DispPos > si->NumChars)
+        si->DispPos = 0;
+    si->LongInt = (LONG)RD32(gs + 28);
+}
+
+static struct Gadget *import_gadget(qrx_mos_t *m, uint32_t g)
+{
+    struct Gadget *h = host_gad(m, g);
+    gobj_t *o;
+    uint16_t flags, type;
+    int is_str;
+    if (h) {
+        pull_string(m, find_guest(m, K_GAD, g));
+        return h;
+    }
+    if (!g || !qrx_mos_valid(m, g, 44))
+        return h;
+    flags = RD16(g + 12);
+    type = RD16(g + 16);
+    is_str = (type & GTYP_GTYPEMASK) == GTYP_STRGADGET && RD32(g + 34) && qrx_mos_valid(m, RD32(g + 34), 36);
+    if (qrx_mos_env_on("QRX_MOS_GADLOG"))
+        qrx_mos_log(m, "gadget %08x type %04x flags %04x act %04x at %d,%d %dx%d special %08x", g, type, flags,
+                    RD16(g + 14), (int16_t)RD16(g + 4), (int16_t)RD16(g + 6), (int16_t)RD16(g + 8),
+                    (int16_t)RD16(g + 10), RD32(g + 34));
+    if (!is_str && ((type & GTYP_GTYPEMASK) != GTYP_BOOLGADGET || RD32(g + 34))) {
+        if (m->trace)
+            qrx_mos_log(m, "gadget %08x of type %04x is the program's own: not rebuilt", g, type);
+        return NULL;
+    }
+    if (!(o = add_obj(m, K_GAD, g, NULL)))
+        return NULL;
+    h = (struct Gadget *)keep_alloc(o, sizeof(*h));
+    if (!h) {
+        drop_obj(o);
+        return NULL;
+    }
+    o->host = h;
+    o->flags |= OF_IMPORT;
+    h->LeftEdge = (WORD)RD16(g + 4);
+    h->TopEdge = (WORD)RD16(g + 6);
+    h->Width = (WORD)RD16(g + 8);
+    h->Height = (WORD)RD16(g + 10);
+    h->Flags = flags;
+    h->Activation = RD16(g + 14);
+    h->GadgetType = type & ~GTYP_SYSTYPEMASK;
+    if (flags & GFLG_GADGIMAGE) {
+        h->GadgetRender = imp_image(m, o, RD32(g + 18));
+        if ((flags & GFLG_GADGHIGHBITS) == GFLG_GADGHIMAGE)
+            h->SelectRender = imp_image(m, o, RD32(g + 22));
+    } else {
+        h->GadgetRender = imp_border(m, o, RD32(g + 18));
+        if ((flags & GFLG_GADGHIGHBITS) == GFLG_GADGHIMAGE)
+            h->SelectRender = imp_border(m, o, RD32(g + 22));
+    }
+    h->GadgetText = imp_itext(m, o, RD32(g + 26));
+    if (is_str) {
+        /* a string gadget (DOpus' path fields): a host StringInfo with its own buffers, the
+         * guest's text copied in (pull_string) and back with every message (sync_gadget) */
+        uint32_t gs = RD32(g + 34), max = RD16(gs + 10);
+        struct StringInfo *si = (struct StringInfo *)keep_alloc(o, sizeof(*si));
+        if (!max)
+            max = 1;
+        if (si) {
+            memset(si, 0, sizeof(*si));
+            si->Buffer = (STRPTR)keep_alloc(o, max + 1);
+            si->UndoBuffer = (STRPTR)keep_alloc(o, max + 1);
+            si->MaxChars = (WORD)max;
+        }
+        if (si && si->Buffer && si->UndoBuffer) {
+            memset(si->Buffer, 0, max + 1);
+            memset(si->UndoBuffer, 0, max + 1);
+            uint32_t ext = RD32(gs + 24);
+            h->SpecialInfo = si;
+            o->a = gs;
+            /* GFLG_STRINGEXTEND: the program's pens (DOpus' path fields draw light on dark);
+             * the font stays the window's */
+            if ((flags & GFLG_STRINGEXTEND) && ext && qrx_mos_valid(m, ext, 12)) {
+                struct StringExtend *se = (struct StringExtend *)keep_alloc(o, sizeof(*se));
+                if (se) {
+                    memset(se, 0, sizeof(*se));
+                    se->Pens[0] = qrx_mos_rd8(m, ext + 4);
+                    se->Pens[1] = qrx_mos_rd8(m, ext + 5);
+                    se->ActivePens[0] = qrx_mos_rd8(m, ext + 6);
+                    se->ActivePens[1] = qrx_mos_rd8(m, ext + 7);
+                    se->InitialModes = RD32(ext + 8);
+                    si->Extension = se;
+                }
+            }
+            if (!si->Extension)
+                h->Flags &= ~GFLG_STRINGEXTEND;
+            pull_string(m, o);
+        } else {
+            h->GadgetType = (h->GadgetType & ~GTYP_GTYPEMASK) | GTYP_BOOLGADGET;
+        }
+    }
+    h->MutualExclude = (LONG)RD32(g + 30);
+    h->GadgetID = RD16(g + 38);
+    h->UserData = (APTR)(IPTR)RD32(g + 40);
+    return h;
+}
+
+/* the host list from guest gadget g on, linked like the guest's (count gadgets, -1 all); the
+ * program's own gadgets are rebuilt on the way. Returns the host gadget of g. */
+static struct Gadget *host_chain(qrx_mos_t *m, uint32_t g, int32_t count)
+{
+    struct Gadget *first = NULL, *prev = NULL, *h;
+    uint32_t guard = 0;
+    for (; g && count != 0 && guard++ < 1024; g = RD32(g), count--) {
+        if (!(h = import_gadget(m, g)))
+            break;
+        if (!first)
+            first = h;
+        if (prev && prev->NextGadget != h)
+            prev->NextGadget = h;
+        prev = h;
+    }
+    return first;
+}
+
 static void unmirror_gadget(qrx_mos_t *m, gobj_t *o)
 {
-    if (o->a)
+    if (o->a && !(o->flags & OF_IMPORT))     /* (an imported string gadget's is the program's) */
         qrx_mos_dealloc(m, o->a);
     if (o->c)
         qrx_mos_dealloc(m, o->c);
-    qrx_mos_dealloc(m, o->guest);
+    if (!(o->flags & OF_IMPORT))
+        qrx_mos_dealloc(m, o->guest);
     drop_obj(o);
 }
 
@@ -1962,10 +2364,17 @@ static uint32_t gt_createcontext(qrx_mos_t *m)
 static uint32_t gt_creategadget(qrx_mos_t *m)
 {
     uint32_t ng = QRX_A(1), prevg = QRX_A(0);
-    struct Gadget *prev = host_gad(m, prevg), *h;
+    struct Gadget *prev = host_gad(m, prevg) ? host_gad(m, prevg) : import_gadget(m, prevg), *h;
     struct NewGadget hng;
     struct TagItem *t;
     gobj_t tmp, *vi, *o;
+    if (prevg && !prev && m->trace) {
+        uint32_t k;
+        char hex[200];
+        for (k = 0; k < 44; k += 4)
+            snprintf(hex + k / 4 * 9, 10, "%08x ", RD32(prevg + k));
+        qrx_mos_log(m, "CreateGadgetA: previous %08x is not a gadget of GadTools: %s", prevg, hex);
+    }
     if (!libs_ok(m) || !GadToolsBase || !ng || (prevg && !prev))
         return 0;
     memset(&tmp, 0, sizeof(tmp));   /* collects what the gadget keeps */
@@ -2024,10 +2433,27 @@ static uint32_t gt_freegadgets(qrx_mos_t *m)
     struct Gadget *h = host_gad(m, QRX_A(0)), *x;
     if (!h)
         return 0;
+    gui_t *g = gui(m);
+    uint32_t i;
+    LONG n = 0;
     for (x = h; x; x = x->NextGadget) {
         gobj_t *o = find_host(m, K_GAD, x);
+        n++;
         if (o)
             unmirror_gadget(m, o);
+    }
+    /* still in a window (QRXOS4 answers RemoveGList itself, and a program may free first): out
+     * of it before the memory goes, or the window's list runs on into whatever is allocated
+     * there next (Amelinium's text masks in a window's gadget list) */
+    for (i = 0; g && i < g->top; i++) {
+        struct Window *w;
+        struct Gadget *k;
+        if (g->obj[i].kind != K_WIN || !(w = (struct Window *)g->obj[i].host))
+            continue;
+        for (k = w->FirstGadget; k && k != h; k = k->NextGadget)
+            ;
+        if (k)
+            RemoveGList(w, h, n);
     }
     FreeGadgets(h);
     return 0;
@@ -2128,7 +2554,7 @@ static uint32_t gt_drawbevelbox(qrx_mos_t *m)
 static uint32_t i_addglist(qrx_mos_t *m)
 {
     struct Window *w = host_win(m, QRX_A(0));
-    struct Gadget *g = host_gad(m, QRX_A(1));
+    struct Gadget *g = host_chain(m, QRX_A(1), (int32_t)QRX_D(1));
     if (!w || !g)
         return (uint32_t)-1;
     return AddGList(w, g, QRX_D(0), (LONG)QRX_D(1), NULL);
@@ -2143,9 +2569,19 @@ static uint32_t i_removeglist(qrx_mos_t *m)
     return RemoveGList(w, g, (LONG)QRX_D(0));
 }
 
+/* the program's string gadgets from guest gadget g on (count, -1 all): their text to the host */
+static void pull_chain(qrx_mos_t *m, uint32_t g, int32_t count)
+{
+    uint32_t guard = 0;
+    for (; g && count != 0 && guard++ < 1024 && qrx_mos_valid(m, g, 44); g = RD32(g), count--)
+        pull_string(m, find_guest(m, K_GAD, g));
+}
+
 static uint32_t i_refreshglist(qrx_mos_t *m)
 {
-    struct Gadget *g = host_gad(m, QRX_A(0));
+    struct Gadget *g;
+    pull_chain(m, QRX_A(0), (int32_t)QRX_D(0));
+    g = host_gad(m, QRX_A(0));
     struct Window *w = host_win(m, QRX_A(1));
     if (g && w)
         RefreshGList(g, w, NULL, (LONG)QRX_D(0));
@@ -2154,7 +2590,9 @@ static uint32_t i_refreshglist(qrx_mos_t *m)
 
 static uint32_t i_refreshgadgets(qrx_mos_t *m)
 {
-    struct Gadget *g = host_gad(m, QRX_A(0));
+    struct Gadget *g;
+    pull_chain(m, QRX_A(0), -1);
+    g = host_gad(m, QRX_A(0));
     struct Window *w = host_win(m, QRX_A(1));
     if (g && w)
         RefreshGadgets(g, w, NULL);
@@ -2437,11 +2875,100 @@ static uint32_t g_scrollraster(qrx_mos_t *m)
     return 0;
 }
 
+/* Text() for the programs' strings. AROS' own builds the glyphs into a raster sized by
+ * TextExtent() without bounds: an italic line's last rows reach before it, a glyph wider than a
+ * fixed font's XSize past its end, and either overwrote the memory next to it (Amelinium's pages
+ * broke a window's gadget list). Here the same glyphs, every bit checked against the raster, which
+ * BltTemplate() then puts in the RastPort (clipped there to its layer or bitmap). Colour and
+ * anti-aliased fonts still go through Text(). */
+void qrx_mos_safe_text(struct RastPort *rp, CONST_STRPTR s, ULONG n)
+{
+    struct TextFont *tf = rp ? rp->Font : NULL;
+    LONG x, minx = 0x7fffffff, maxx = -0x7fffffff, w, h, bpr, base, len, row, gx, smear;
+    ULONG i, pass;
+    int bold, italic;
+    UBYTE *ras = NULL;
+    if (!tf || !n)
+        return;
+    if ((tf->tf_Style & FSF_COLORFONT) || !tf->tf_CharLoc || !tf->tf_CharData) {
+        Text(rp, s, n);
+        return;
+    }
+    bold = (rp->AlgoStyle & FSF_BOLD) != 0;
+    italic = (rp->AlgoStyle & FSF_ITALIC) != 0;
+    h = tf->tf_YSize;
+    base = tf->tf_Baseline;
+    smear = bold ? tf->tf_BoldSmear : 0;
+    len = TextLength(rp, s, n);
+    bpr = 0;
+    w = 0;
+    for (pass = 0; pass < 2; pass++) {
+        x = 0;
+        for (i = 0; i < n; i++) {
+            UBYTE c = s[i];
+            ULONG idx = (c < tf->tf_LoChar || c > tf->tf_HiChar) ? (ULONG)(tf->tf_HiChar - tf->tf_LoChar + 1)
+                                                                  : (ULONG)(c - tf->tf_LoChar);
+            ULONG loc = ((ULONG *)tf->tf_CharLoc)[idx];
+            LONG gw = loc & 0xffff, gp = loc >> 16, b;
+            if (tf->tf_CharKern)
+                x += ((WORD *)tf->tf_CharKern)[idx];
+            if (!pass) {
+                LONG l = x - (italic ? h / 2 + 1 : 0), r = x + gw - 1 + smear + (italic ? base / 2 + 1 : 0);
+                if (gw && l < minx)
+                    minx = l;
+                if (gw && r > maxx)
+                    maxx = r;
+            } else
+                for (b = 0; b <= smear; b += smear ? smear : 1)
+                    for (row = 0; row < h; row++) {
+                        const UBYTE *gd = (const UBYTE *)tf->tf_CharData + row * tf->tf_Modulo;
+                        LONG at = x + b + (italic ? (base - row) >> 1 : 0) - minx;
+                        for (gx = 0; gx < gw; gx++) {
+                            LONG bit = gp + gx, col = at + gx;
+                            if (!(gd[bit >> 3] & (0x80 >> (bit & 7))) || col < 0 || col >= w)
+                                continue;
+                            ras[row * bpr + (col >> 3)] |= (UBYTE)(0x80 >> (col & 7));
+                        }
+                    }
+            x += (tf->tf_CharSpace ? ((WORD *)tf->tf_CharSpace)[idx] : tf->tf_XSize) + rp->TxSpacing;
+        }
+        if (!pass) {
+            if (maxx < minx || maxx - minx > 16384 || h <= 0)
+                break;
+            if (rp->AlgoStyle & FSF_UNDERLINED) {
+                if (minx > 0)
+                    minx = 0;
+                if (maxx < len - 1)
+                    maxx = len - 1;
+            }
+            w = maxx - minx + 1;
+            bpr = ((w + 15) & ~15) / 8;
+            if (!(ras = AllocRaster(w, h)))
+                break;
+            memset(ras, 0, (size_t)bpr * (size_t)h);
+        }
+    }
+    if (ras) {
+        if (rp->AlgoStyle & FSF_UNDERLINED) {
+            LONG u = base + 1;
+            if (u < h - 1)
+                u++;
+            if (u < h)
+                for (gx = -minx; gx < len - minx && gx < w; gx++)
+                    if (gx >= 0)
+                        ras[u * bpr + (gx >> 3)] |= (UBYTE)(0x80 >> (gx & 7));
+        }
+        BltTemplate((PLANEPTR)ras, 0, bpr, rp, rp->cp_x + minx, rp->cp_y - base, w, h);
+        FreeRaster(ras, w, h);
+    }
+    Move(rp, rp->cp_x + len, rp->cp_y);
+}
+
 static uint32_t g_text(qrx_mos_t *m)
 {
     RP_OR_RET(rp);
-    if (qrx_mos_valid(m, QRX_A(0), QRX_D(0)))
-        Text(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0));
+    if (qrx_mos_valid(m, QRX_A(0), (QRX_D(0) & 0xffffu)))
+        qrx_mos_safe_text(rp, (CONST_STRPTR)G(QRX_A(0)), (QRX_D(0) & 0xffffu));
     WR16(QRX_A(1) + 36, rp->cp_x);
     WR16(QRX_A(1) + 38, rp->cp_y);
     return 0;
@@ -2464,10 +2991,39 @@ static uint32_t i_printitext(qrx_mos_t *m)
         SetBPen(rp, qrx_mos_rd8(m, it + 1));
         SetDrMd(rp, qrx_mos_rd8(m, it + 2));
         Move(rp, left + (int16_t)RD16(it + 4), top + (int16_t)RD16(it + 6) + rp->TxBaseline);
-        Text(rp, (CONST_STRPTR)buf, strlen(buf));
+        qrx_mos_safe_text(rp, (CONST_STRPTR)buf, strlen(buf));
         it = RD32(it + 16);
     }
     return 0;
+}
+
+/* intuition IntuiTextLength(itext A0): the width of it_IText (12) in it_ITextFont (8, a TextAttr),
+ * or in the system's default font */
+static uint32_t i_intuitextlength(qrx_mos_t *m)
+{
+    uint32_t it = QRX_A(0), ta, len;
+    struct RastPort rp;
+    struct TextFont *tf = NULL;
+    char buf[256];
+    if (!libs_ok(m) || !it || !qrx_mos_valid(m, it, 20))
+        return 0;
+    qrx_mos_str(m, RD32(it + 12), buf, sizeof(buf));
+    ta = RD32(it + 8);
+    if (ta && qrx_mos_valid(m, ta, 8) && RD32(ta)) {
+        struct TextAttr hta;
+        hta.ta_Name = (STRPTR)G(RD32(ta));
+        hta.ta_YSize = RD16(ta + 4);
+        hta.ta_Style = qrx_mos_rd8(m, ta + 6);
+        hta.ta_Flags = qrx_mos_rd8(m, ta + 7);
+        tf = OpenFont(&hta);
+    }
+    InitRastPort(&rp);
+    if (tf)
+        SetFont(&rp, tf);
+    len = (uint32_t)TextLength(&rp, (CONST_STRPTR)buf, strlen(buf));
+    if (tf)
+        CloseFont(tf);
+    return len;
 }
 
 /* intuition DrawImage(rp A0, image A1, left D0, top D1): struct Image LeftEdge 0, TopEdge 2,
@@ -2519,18 +3075,19 @@ static uint32_t i_drawimage(qrx_mos_t *m)
 static uint32_t i_addgadget(qrx_mos_t *m)
 {
     struct Window *w = host_win(m, QRX_A(0));
-    struct Gadget *g = host_gad(m, QRX_A(1));
+    struct Gadget *g = import_gadget(m, QRX_A(1));
     if (!w || !g)
         return (uint32_t)-1;
     return AddGList(w, g, QRX_D(0), 1, NULL);
 }
 
+/* Text, TextLength, TextExtent: the count is a UWORD (D0's upper half may hold anything) */
 static uint32_t g_textlength(qrx_mos_t *m)
 {
     RP_TEXT_OR_RET(rp);
-    if (!qrx_mos_valid(m, QRX_A(0), QRX_D(0)))
+    if (!qrx_mos_valid(m, QRX_A(0), (QRX_D(0) & 0xffffu)))
         return 0;
-    return (uint32_t)TextLength(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0));
+    return (uint32_t)TextLength(rp, (CONST_STRPTR)G(QRX_A(0)), (QRX_D(0) & 0xffffu));
 }
 
 /* TextExtent(rp A1, string A0, count D0, textExtent A2): struct TextExtent is te_Width,
@@ -2540,9 +3097,9 @@ static uint32_t g_textextent(qrx_mos_t *m)
     struct TextExtent te;
     uint32_t t = QRX_A(2);
     RP_TEXT_OR_RET(rp);
-    if (!t || !qrx_mos_valid(m, QRX_A(0), QRX_D(0)) || !qrx_mos_valid(m, t, 12))
+    if (!t || !qrx_mos_valid(m, QRX_A(0), (QRX_D(0) & 0xffffu)) || !qrx_mos_valid(m, t, 12))
         return 0;
-    TextExtent(rp, (CONST_STRPTR)G(QRX_A(0)), QRX_D(0), &te);
+    TextExtent(rp, (CONST_STRPTR)G(QRX_A(0)), (QRX_D(0) & 0xffffu), &te);
     WR16(t, te.te_Width);
     WR16(t + 2, te.te_Height);
     WR16(t + 4, te.te_Extent.MinX);
@@ -2598,7 +3155,20 @@ static uint32_t df_opendiskfont(qrx_mos_t *m)
     hta.ta_YSize = RD16(ta + 4);
     hta.ta_Style = qrx_mos_rd8(m, ta + 6) & ~FSF_TAGGED;
     hta.ta_Flags = qrx_mos_rd8(m, ta + 7);
-    tf = OpenDiskFont(&hta);
+    /* a size or style the font was not designed in is made by diskfont's scaling, which
+     * crashed in QRX OS One 64 (PuTTY's 11 point topaz): the designed one first, else the
+     * nearest font in memory (graphics' OpenFont) */
+    {
+        UBYTE fl = hta.ta_Flags;
+        qrx_mos_log(m, "OpenDiskFont %s/%u style %u flags 0x%x", hta.ta_Name ? (const char *)hta.ta_Name : "?",
+                    hta.ta_YSize, hta.ta_Style, fl);
+        hta.ta_Flags = fl | FPF_DESIGNED;
+        tf = OpenDiskFont(&hta);
+        if (!tf) {
+            hta.ta_Flags = fl;
+            tf = OpenFont(&hta);
+        }
+    }
     if (!tf)
         return 0;
     f = font_mirror(m, tf);
@@ -2726,6 +3296,15 @@ static uint32_t g_obtainbestpen(qrx_mos_t *m)
         return (uint32_t)-1;
     return (uint32_t)ObtainBestPenA((struct ColorMap *)o->host, QRX_D(1), QRX_D(2),
                                     QRX_D(3), NULL);
+}
+
+/* FindColor(cm A3, r D1, g D2, b D3, maxpen D4): the nearest pen of the colour map */
+static uint32_t g_findcolor(qrx_mos_t *m)
+{
+    gobj_t *o = find_guest(m, K_CM, QRX_A(3));
+    if (!o)
+        return 1;
+    return (uint32_t)FindColor((struct ColorMap *)o->host, QRX_D(1), QRX_D(2), QRX_D(3), (LONG)QRX_D(4));
 }
 
 static uint32_t g_releasepen(qrx_mos_t *m)
@@ -3157,6 +3736,61 @@ void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h)
     scr = chip_screen(g);
     if (scr)
         scale_present(scr, buf, w, h);
+    if (chip_win && chip_win->WScreen != scr) {
+        CloseWindow(chip_win);
+        chip_win = NULL;
+    }
+    if (scr && !chip_win) {
+        /* no window of the program's own on it: one behind the picture takes the keys, buttons
+         * and the mouse's movement */
+        uint32_t i;
+        for (i = 0; i < g->top; i++)
+            if (g->obj[i].kind == K_WIN && g->obj[i].host && ((struct Window *)g->obj[i].host)->WScreen == scr)
+                return;
+        chip_win = OpenWindowTags(NULL, WA_CustomScreen, (IPTR)scr, WA_Left, 0, WA_Top, 0,
+                                  WA_Width, (ULONG)scr->Width, WA_Height, (ULONG)scr->Height,
+                                  WA_Backdrop, TRUE, WA_Borderless, TRUE, WA_Activate, TRUE,
+                                  WA_RMBTrap, TRUE, WA_NoCareRefresh, TRUE, WA_SimpleRefresh, TRUE,
+                                  WA_ReportMouse, TRUE,
+                                  WA_IDCMP, IDCMP_RAWKEY | IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE | IDCMP_DELTAMOVE,
+                                  TAG_DONE);
+        if (gui_debug > 0)
+            qrx_mos_log(m, "gui: chips' input window %p on screen %p (%dx%d)", (void *)chip_win, (void *)scr,
+                        scr->Width, scr->Height);
+    }
+}
+
+int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take)
+{
+    int key = -1;
+    if (chip_win) {
+        struct IntuiMessage *im;
+        while ((im = (struct IntuiMessage *)GetMsg(chip_win->UserPort)) != NULL) {
+            if (im->Class == IDCMP_RAWKEY && im->Code < 0xE0)
+                chip_key_push(m, im->Code);
+            else if (im->Class == IDCMP_MOUSEMOVE) {
+                chip_dx += im->MouseX;
+                chip_dy += im->MouseY;
+                if (gui_debug > 0)
+                    qrx_mos_log(m, "gui: chips' mouse %+d %+d", im->MouseX, im->MouseY);
+            } else if (im->Class == IDCMP_MOUSEBUTTONS)
+                chip_button(im->Code);
+            ReplyMsg((struct Message *)im);
+        }
+    }
+    if (take && chip_kh != chip_kt) {
+        key = chip_keyq[chip_kh];
+        chip_kh = (chip_kh + 1u) & 63u;
+    }
+    *buttons = chip_buttons;
+    return key;
+}
+
+void qrx_mos_gui_chip_mouse(int *dx, int *dy)
+{
+    *dx = chip_dx;
+    *dy = chip_dy;
+    chip_dx = chip_dy = 0;
 }
 
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo)
@@ -3341,11 +3975,19 @@ uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *hd)
     return g;
 }
 
+/* the AROS RastPort of a guest one (ttengine.library draws into it) */
+void *qrx_mos_gui_host_rp(qrx_mos_t *m, uint32_t grp)
+{
+    return libs_ok(m) ? host_rp(m, grp) : NULL;
+}
+
 /* a mirror whose host object went away (a Zune window closed) */
 void *qrx_mos_gui_host_of(qrx_mos_t *m, uint32_t guest, int kind)
 {
     static const int kinds[] = { K_WIN, K_SCR, K_FONT };
     gobj_t *o;
+    if (kind == 3)                      /* a bitmap (TinyGL's GLAInitializeContextBitMap) */
+        return libs_ok(m) && guest ? (void *)host_bm(m, guest) : NULL;
     if (kind < 0 || kind > 2 || !libs_ok(m))
         return NULL;
     o = find_guest(m, kinds[kind], guest);
@@ -3376,6 +4018,85 @@ static int sa_pointer(uint32_t t)
         return 1;
     }
     return 0;
+}
+
+/* Bitmaps of screens a program opened at 15 or 16 bits (SDL games for the Vampire: 320x240x16).
+ * The native screen is deeper; LockBitMap gives such a program RGB565 pixels all the same and
+ * the rows it changed are converted when they reach the screen (rgb16_write),
+ * so its SDL draws straight into the "display" instead of converting every pixel in 68k code. */
+#define NBM16 16
+static struct BitMap *bm16[NBM16];
+static struct Screen *bm16_scr;   /* the open 16-bit screen and its mode */
+static uint32_t bm16_mode;
+
+static int bm16_is(struct BitMap *bm)
+{
+    unsigned i;
+    for (i = 0; bm && i < NBM16; i++)
+        if (bm16[i] == bm)
+            return 1;
+    return 0;
+}
+
+static void bm16_set(struct BitMap *bm, int on)
+{
+    unsigned i;
+    for (i = 0; i < NBM16; i++)
+        if (bm16[i] == bm)
+            bm16[i] = NULL;
+    for (i = 0; on && bm && i < NBM16; i++)
+        if (!bm16[i]) {
+            bm16[i] = bm;
+            break;
+        }
+}
+
+/* RGB565 (big-endian, as the 68k writes it) to and from ARGB32 for n pixels */
+static void rgb16_to_argb(const uint8_t *s, uint32_t *d, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        uint32_t v = (uint32_t)s[2 * i] << 8 | s[2 * i + 1];
+        uint32_t r = v >> 11, g = (v >> 5) & 63, b = v & 31;
+        uint8_t *o = (uint8_t *)&d[i]; /* RECTFMT_ARGB: the bytes A, R, G, B in memory */
+        o[0] = 0xFF; o[1] = (uint8_t)(r << 3 | r >> 2); o[2] = (uint8_t)(g << 2 | g >> 4); o[3] = (uint8_t)(b << 3 | b >> 2);
+    }
+}
+
+static void argb_to_rgb16(const uint32_t *s, uint8_t *d, uint32_t n)
+{
+    uint32_t i;
+    for (i = 0; i < n; i++) {
+        const uint8_t *p = (const uint8_t *)&s[i];
+        uint32_t v = (uint32_t)(p[1] & 0xF8) << 8 | (uint32_t)(p[2] & 0xFC) << 3 | p[3] >> 3;
+        d[2 * i] = (uint8_t)(v >> 8);
+        d[2 * i + 1] = (uint8_t)v;
+    }
+}
+
+/* a 16-bit rectangle through ARGB32 (the native cybergraphics then converts on its own) */
+static void rgb16_write(const uint8_t *src, uint32_t srcmod, struct RastPort *rp, uint32_t x, uint32_t y,
+                        uint32_t w, uint32_t h)
+{
+    uint32_t *t = (uint32_t *)malloc((size_t)w * 4 * (h ? h : 1)), r;
+    if (!t)
+        return;
+    for (r = 0; r < h; r++)
+        rgb16_to_argb(src + r * srcmod, t + r * w, w);
+    WritePixelArray(t, 0, 0, w * 4, rp, (UWORD)x, (UWORD)y, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+    free(t);
+}
+
+static void rgb16_read(uint8_t *dst, uint32_t dstmod, struct RastPort *rp, uint32_t x, uint32_t y,
+                       uint32_t w, uint32_t h)
+{
+    uint32_t *t = (uint32_t *)malloc((size_t)w * 4 * (h ? h : 1)), r;
+    if (!t)
+        return;
+    ReadPixelArray(t, 0, 0, w * 4, rp, (UWORD)x, (UWORD)y, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+    for (r = 0; r < h; r++)
+        argb_to_rgb16(t + r * w, dst + r * dstmod, w);
+    free(t);
 }
 
 static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
@@ -3552,6 +4273,12 @@ static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
     if (m->trace)
         qrx_mos_log(m, "screen %dx%d open: guest 0x%08x", s->Width, s->Height, g);
     planar_open(m, g, s, gui(m)->req_d);
+    bm16_set(s->RastPort.BitMap, (gui(m)->req_d == 15 || gui(m)->req_d == 16) &&
+             GetBitMapAttr(s->RastPort.BitMap, BMA_DEPTH) > 16 && !qrx_mos_env_on("QRX_OS3_NO16"));
+    if (bm16_is(s->RastPort.BitMap)) {
+        bm16_mode = (uint32_t)GetVPModeID(&s->ViewPort);
+        bm16_scr = s;
+    }
     return g;
 }
 
@@ -3584,7 +4311,15 @@ static uint32_t i_closescreen(qrx_mos_t *m)
     if (!o || !(o->flags & OF_OWN))
         return 0;
     shadows_drop(m, ((struct Screen *)o->host)->RastPort.BitMap);
-    ok = CloseScreen((struct Screen *)o->host);
+    {
+        struct BitMap *sbm = ((struct Screen *)o->host)->RastPort.BitMap;
+        ok = CloseScreen((struct Screen *)o->host);
+        if (ok) {
+            bm16_set(sbm, 0);
+            if (bm16_scr == (struct Screen *)o->host)
+                bm16_scr = NULL;
+        }
+    }
     if (!ok) {
         qrx_mos_log(m, "CloseScreen: windows are still open on the screen");
         return 0;
@@ -3664,6 +4399,15 @@ static uint32_t i_screentofront(qrx_mos_t *m)
     struct Screen *s = host_scr(m, QRX_A(0));
     if (s)
         ScreenToFront(s);
+    return 0;
+}
+
+/* ShowTitle(screen A0, showit D0) */
+static uint32_t i_showtitle(qrx_mos_t *m)
+{
+    struct Screen *s = host_scr(m, QRX_A(0));
+    if (s)
+        ShowTitle(s, (LONG)QRX_D(0));
     return 0;
 }
 
@@ -3896,6 +4640,12 @@ static uint32_t g_allocbitmap(qrx_mos_t *m)
     }
     o->flags |= OF_OWN;
     sync_bm(m, g, bm);
+    /* a friend of a 16-bit screen (SDL's surface), or asked for as RGB565 (BMF_SPECIALFMT with
+     * PIXFMT_RGB16 in the top byte): 16-bit pixels for the program as well */
+    if (GetBitMapAttr(bm, BMA_DEPTH) > 16 &&
+        ((bm16_is(friend_bm) && QRX_D(2) >= 15) ||
+         ((QRX_D(3) & BMF_SPECIALFMT) && (QRX_D(3) >> 24) == PIXFMT_RGB16)))
+        bm16_set(bm, 1);
     return g;
 }
 
@@ -3915,6 +4665,7 @@ static uint32_t g_freebitmap(qrx_mos_t *m)
     shadows_drop(m, (struct BitMap *)o->host);
     if (o->flags & OF_OWN) {
         WaitBlit();
+        bm16_set((struct BitMap *)o->host, 0);
         FreeBitMap((struct BitMap *)o->host);
         qrx_mos_dealloc(m, QRX_A(0));
     }
@@ -4052,8 +4803,11 @@ static void shadow_flush(struct shadow *sh)
             }
         }
         memcpy(sh->copy + y0 * bpr, g + y0 * bpr, (y - y0) * bpr);
-        WritePixelArray(g + y0 * bpr, 0, 0, bpr, &rp, 0, (UWORD)y0, (UWORD)sh->w, (UWORD)(y - y0),
-                        sh->bpp == 4 ? RECTFMT_ARGB : RECTFMT_LUT8);
+        if (sh->bpp == 2)
+            rgb16_write(g + y0 * bpr, bpr, &rp, 0, y0, sh->w, y - y0);
+        else
+            WritePixelArray(g + y0 * bpr, 0, 0, bpr, &rp, 0, (UWORD)y0, (UWORD)sh->w, (UWORD)(y - y0),
+                            sh->bpp == 4 ? RECTFMT_ARGB : RECTFMT_LUT8);
     }
 }
 
@@ -4087,7 +4841,7 @@ static struct shadow *shadow_get(qrx_mos_t *m, struct BitMap *bm)
     struct RastPort rp;
     struct shadow *sh = NULL;
     uint32_t w = GetBitMapAttr(bm, BMA_WIDTH), h = GetBitMapAttr(bm, BMA_HEIGHT);
-    uint32_t bpp = GetBitMapAttr(bm, BMA_DEPTH) > 8 ? 4 : 1;
+    uint32_t bpp = bm16_is(bm) ? 2 : GetBitMapAttr(bm, BMA_DEPTH) > 8 ? 4 : 1;
     unsigned i;
     for (i = 0; i < NSHADOW; i++)
         if (shadows[i].m == m && shadows[i].bm == bm) {
@@ -4123,7 +4877,10 @@ static struct shadow *shadow_get(qrx_mos_t *m, struct BitMap *bm)
     }
     InitRastPort(&rp);
     rp.BitMap = bm;
-    ReadPixelArray(G(sh->buf), 0, 0, w * bpp, &rp, 0, 0, w, h, bpp == 4 ? RECTFMT_ARGB : RECTFMT_LUT8);
+    if (bpp == 2)
+        rgb16_read((uint8_t *)G(sh->buf), w * 2, &rp, 0, 0, w, h);
+    else
+        ReadPixelArray(G(sh->buf), 0, 0, w * bpp, &rp, 0, 0, w, h, bpp == 4 ? RECTFMT_ARGB : RECTFMT_LUT8);
     memcpy(sh->copy, G(sh->buf), (size_t)w * h * bpp);
     return sh;
 }
@@ -4136,7 +4893,7 @@ static uint32_t c_lockbitmap(qrx_mos_t *m)
     gobj_t *o;
     if (!bm || !CyberGfxBase || !(sh = shadow_get(m, bm)))
         return 0;
-    fmt = sh->bpp == 4 ? PIXFMT_ARGB32 : PIXFMT_LUT8;
+    fmt = sh->bpp == 4 ? PIXFMT_ARGB32 : sh->bpp == 2 ? PIXFMT_RGB16 : PIXFMT_LUT8;
     gl = qrx_mos_alloc(m, 16, MEMF_CLEAR);
     o = gl ? add_obj(m, K_LOCK, gl, sh) : NULL;
     if (!o) {
@@ -4186,9 +4943,16 @@ static uint32_t c_writepixelarray(qrx_mos_t *m)
     struct RastPort *rp = host_rp(m, QRX_A(1));
     if (!rp || !QRX_A(0) || !CyberGfxBase)
         return 0;
+    UBYTE fmt = (UBYTE)QRX_D(7);
+    if (fmt == RECTFMT_RAW && bm16_is(rp->BitMap)) {
+        /* RECTFMT_RAW on a 16-bit screen of the program's (see bm16): its pixels are RGB565 */
+        rgb16_write((uint8_t *)G(QRX_A(0)) + (uint32_t)QRX_D(1) * (UWORD)QRX_D(2) + (UWORD)QRX_D(0) * 2u, (UWORD)QRX_D(2), rp,
+                    (UWORD)QRX_D(3), (UWORD)QRX_D(4), (UWORD)QRX_D(5), (UWORD)QRX_D(6));
+        return (uint32_t)QRX_D(5) * (UWORD)QRX_D(6);
+    }
     return (uint32_t)WritePixelArray(G(QRX_A(0)), (UWORD)QRX_D(0), (UWORD)QRX_D(1),
                                      (UWORD)QRX_D(2), rp, (UWORD)QRX_D(3), (UWORD)QRX_D(4),
-                                     (UWORD)QRX_D(5), (UWORD)QRX_D(6), (UBYTE)QRX_D(7));
+                                     (UWORD)QRX_D(5), (UWORD)QRX_D(6), fmt);
 }
 
 /* WritePixelArrayAlpha(src A0, srcx D0, srcy D1, srcmod D2, rp A1, destx D3, desty D4, width D5,
@@ -4203,14 +4967,52 @@ static uint32_t c_writepixelarrayalpha(qrx_mos_t *m)
                                           (UWORD)QRX_D(5), (UWORD)QRX_D(6), (ULONG)QRX_D(7));
 }
 
+/* WriteLUTPixelArray(src A0, srcx D0, srcy D1, srcmod D2, rp A1, ctable A2, destx D3, desty D4,
+ * width D5, height D6, ctabformat D7): 8-bit indices through a guest XRGB8 table (CTABFMT_XRGB8 = 0,
+ * big-endian ULONGs, so each entry's bytes are already ARGB in memory) and written as RECTFMT_ARGB
+ * (Grafx2's SDL backend). */
+static uint32_t c_writelutpixelarray(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(1));
+    uint32_t w = QRX_D(5) & 0xffff, h = QRX_D(6) & 0xffff, mod = QRX_D(2) & 0xffff, x, y;
+    const uint8_t *src, *tab;
+    uint8_t *buf;
+    if (!rp || !QRX_A(0) || !QRX_A(2) || !CyberGfxBase || !w || !h || QRX_D(7) != 0)
+        return 0;
+    buf = malloc((size_t)w * h * 4);
+    if (!buf)
+        return 0;
+    src = (const uint8_t *)G(QRX_A(0));
+    tab = (const uint8_t *)G(QRX_A(2));
+    for (y = 0; y < h; y++) {
+        const uint8_t *s = src + (size_t)(QRX_D(1) + y) * mod + QRX_D(0);
+        uint8_t *d = buf + (size_t)y * w * 4;
+        for (x = 0; x < w; x++, d += 4) {
+            memcpy(d, tab + s[x] * 4u, 4);
+            d[0] = 0xff;
+        }
+    }
+    WritePixelArray(buf, 0, 0, (UWORD)(w * 4), rp, (UWORD)QRX_D(3), (UWORD)QRX_D(4), (UWORD)w, (UWORD)h,
+                    RECTFMT_ARGB);
+    free(buf);
+    return w * h;
+}
+
 static uint32_t c_readpixelarray(qrx_mos_t *m)
 {
     struct RastPort *rp = host_rp(m, QRX_A(1));
     if (!rp || !QRX_A(0) || !CyberGfxBase)
         return 0;
+    UBYTE fmt = (UBYTE)QRX_D(7);
+    if (fmt == RECTFMT_RAW && bm16_is(rp->BitMap)) {
+        /* RECTFMT_RAW on a 16-bit screen of the program's (see bm16): its pixels are RGB565 */
+        rgb16_read((uint8_t *)G(QRX_A(0)) + (uint32_t)QRX_D(1) * (UWORD)QRX_D(2) + (UWORD)QRX_D(0) * 2u, (UWORD)QRX_D(2), rp,
+                    (UWORD)QRX_D(3), (UWORD)QRX_D(4), (UWORD)QRX_D(5), (UWORD)QRX_D(6));
+        return (uint32_t)QRX_D(5) * (UWORD)QRX_D(6);
+    }
     return (uint32_t)ReadPixelArray(G(QRX_A(0)), (UWORD)QRX_D(0), (UWORD)QRX_D(1),
                                     (UWORD)QRX_D(2), rp, (UWORD)QRX_D(3), (UWORD)QRX_D(4),
-                                    (UWORD)QRX_D(5), (UWORD)QRX_D(6), (UBYTE)QRX_D(7));
+                                    (UWORD)QRX_D(5), (UWORD)QRX_D(6), fmt);
 }
 
 static uint32_t c_fillpixelarray(qrx_mos_t *m)
@@ -4256,6 +5058,13 @@ static uint32_t c_getcybermapattr(qrx_mos_t *m)
          * whatever the native bitmap is (Wazp3D converts its frames for what this says) */
         struct BitMap *bm = (struct BitMap *)o->host;
         uint32_t deep = GetBitMapAttr(bm, BMA_DEPTH) > 8, w = GetBitMapAttr(bm, BMA_WIDTH);
+        if (bm16_is(bm))
+            switch (QRX_D(0)) {
+            case CYBRMATTR_XMOD: return w * 2;
+            case CYBRMATTR_BPPIX: return 2;
+            case CYBRMATTR_PIXFMT: return PIXFMT_RGB16;
+            case CYBRMATTR_DEPTH: return 16;
+            }
         switch (QRX_D(0)) {
         case CYBRMATTR_XMOD: return w * (deep ? 4 : 1);
         case CYBRMATTR_BPPIX: return deep ? 4 : 1;
@@ -4343,6 +5152,15 @@ static uint32_t c_getcyberidattr(qrx_mos_t *m)   /* GetCyberIDAttr(D0 attr, D1 i
 {
     if (gui(m))
         gui(m)->queried = 1;
+    /* the mode of an open 16-bit screen (see bm16): SDL builds its pixel masks from the mode's
+     * format, not the bitmap's */
+    if (bm16_scr && (uint32_t)QRX_D(1) == bm16_mode) {
+        switch ((uint32_t)QRX_D(0)) {
+        case CYBRIDATTR_PIXFMT: return PIXFMT_RGB16;
+        case CYBRIDATTR_DEPTH:  return 16;
+        case CYBRIDATTR_BPPIX:  return 2;
+        }
+    }
     return CyberGfxBase ? (uint32_t)GetCyberIDAttr((ULONG)QRX_D(0), (ULONG)QRX_D(1)) : 0;
 }
 
@@ -4386,6 +5204,20 @@ static uint32_t g_newregion(qrx_mos_t *m)
     return g;
 }
 
+/* MUI_AddClipRegion takes the region over (MUI_RemoveClipRegion disposes it): the bridge
+ * hands it the host region and forgets the guest struct. */
+struct Region *qrx_mos_take_region(qrx_mos_t *m, uint32_t gr)
+{
+    gobj_t *o = find_guest(m, K_REG, gr);
+    struct Region *r;
+    if (!o)
+        return NULL;
+    r = (struct Region *)o->host;
+    drop_obj(o);
+    qrx_mos_dealloc(m, gr);
+    return r;
+}
+
 static uint32_t g_disposeregion(qrx_mos_t *m)
 {
     gobj_t *o = find_guest(m, K_REG, QRX_A(0));
@@ -4427,6 +5259,17 @@ static uint32_t g_andrectregion(qrx_mos_t *m)
     AndRectRegion(r, (struct Rectangle *)G(QRX_A(1)));
     sync_reg(m, QRX_A(0), r);
     return 0;
+}
+
+static uint32_t g_clearrectregion(qrx_mos_t *m)
+{
+    struct Region *r = host_reg(m, QRX_A(0));
+    BOOL ok;
+    if (!r || !QRX_A(1))
+        return 0;
+    ok = ClearRectRegion(r, (struct Rectangle *)G(QRX_A(1)));
+    sync_reg(m, QRX_A(0), r);
+    return ok;
 }
 
 static uint32_t g_andregionregion(qrx_mos_t *m)
@@ -4611,8 +5454,11 @@ int qrx_mos_gui_pump(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port) { (void)m; (void)guest_window; (void)port; }
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo) { (void)m; (void)fb; (void)gfxmode; (void)modulo; }
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h) { (void)m; (void)buf; (void)w; (void)h; }
+int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take) { (void)m; (void)take; *buttons = 0; return -1; }
+void qrx_mos_gui_chip_mouse(int *dx, int *dy) { *dx = *dy = 0; }
 void qrx_mos_gui_planar(qrx_mos_t *m) { (void)m; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
+void qrx_mos_gui_peek_foreign(qrx_mos_t *m) { (void)m; }
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
 {
     free(m->gui);
@@ -4630,6 +5476,7 @@ static void con_putc(void *ctx, char c)
 
 static uint32_t i_printitext(qrx_mos_t *m) { (void)m; return 0; }
 static uint32_t i_drawimage(qrx_mos_t *m) { (void)m; return 0; }
+static uint32_t i_intuitextlength(qrx_mos_t *m) { char b[256]; qrx_mos_str(m, qrx_mos_rd32(m, QRX_A(0) + 12), b, sizeof(b)); return 8u * (uint32_t)strlen(b); }
 static uint32_t i_addgadget(qrx_mos_t *m) { (void)m; return (uint32_t)-1; }
 
 static uint32_t i_easyrequestargs(qrx_mos_t *m)
@@ -4736,6 +5583,7 @@ static uint32_t g_true(qrx_mos_t *m)
 }
 #define g_orrectregion g_true
 #define g_andrectregion i_nop
+#define g_clearrectregion g_true
 #define g_andregionregion g_true
 #define g_orregionregion g_true
 #define g_bitmapscale i_nop
@@ -4770,12 +5618,14 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_waitbovp i_nop
 #define g_obtainbestpen i_nop
 #define g_releasepen i_nop
+#define g_findcolor i_nop
 #define g_setrpattrs i_nop
 #define g_getrpattrs i_nop
 #define g_writechunkypixels i_nop
 #define g_getbitmapattr i_nop
 #define c_writepixelarray i_nop
 #define c_writepixelarrayalpha i_nop
+#define c_writelutpixelarray i_nop
 #define c_readpixelarray i_nop
 #define c_fillpixelarray i_nop
 #define c_writergbpixel i_nop
@@ -4800,6 +5650,7 @@ static uint32_t c_iscybermodeid(qrx_mos_t *m) { return (QRX_D(0) & 0xF0000000u) 
 #define i_clearmenustrip i_nop
 #define i_itemaddress i_fail
 #define i_onmenu i_nop
+#define i_showtitle i_nop
 #define i_offmenu i_nop
 #define i_openscreen i_fail
 #define i_openscreentaglist i_fail
@@ -5014,6 +5865,112 @@ static uint32_t g_flood(qrx_mos_t *m)
 #endif
 }
 
+/* Area fill. InitArea(A0 areainfo, A1 buffer, D0 max): the guest's AreaInfo (VctrTbl 0, VctrPtr 4,
+ * FlagTbl 8, FlagPtr 12, Count 16, MaxCount 18, FirstX 20, FirstY 22) keeps the vertices in the
+ * guest's buffer (WORD x, y; one flag byte each after them: 0 draw, 1 move, 2/3 an ellipse's centre
+ * and radii). AreaMove/AreaDraw/AreaEllipse(A1 rp, D0 x, D1 y[, D2 a, D3 b]) add to it through the
+ * RastPort's AreaInfo (+16); AreaEnd(A1 rp) draws them on the native RastPort with the host's
+ * area fill and a TmpRas the size of its bitmap, and empties the list. */
+static uint32_t g_initarea(qrx_mos_t *m)
+{
+    uint32_t ai = QRX_A(0), max = QRX_D(0) & 0xffff;
+    if (!ai || !qrx_mos_valid(m, ai, 24))
+        return 0;
+    WR32(ai, QRX_A(1));
+    WR32(ai + 4, QRX_A(1));
+    WR32(ai + 8, QRX_A(1) + max * 4);
+    WR32(ai + 12, QRX_A(1) + max * 4);
+    WR16(ai + 16, 0);
+    WR16(ai + 18, max);
+    return 0;
+}
+
+static int area_add(qrx_mos_t *m, uint32_t x, uint32_t y, int flag)
+{
+    uint32_t rp = QRX_A(1), ai = rp ? RD32(rp + 16) : 0, n, base;
+    if (!ai || !qrx_mos_valid(m, ai, 24))
+        return -1;
+    n = RD16(ai + 16);
+    base = RD32(ai);
+    if (n >= RD16(ai + 18) || !qrx_mos_valid(m, base + n * 4, 4))
+        return -1;
+    WR16(base + n * 4, x);
+    WR16(base + n * 4 + 2, y);
+    qrx_mos_wr8(m, RD32(ai + 8) + n, (uint8_t)flag);
+    WR16(ai + 16, n + 1);
+    WR32(ai + 4, base + (n + 1) * 4);
+    WR32(ai + 12, RD32(ai + 8) + n + 1);
+    if (flag == 1) {
+        WR16(ai + 20, x);
+        WR16(ai + 22, y);
+    }
+    return 0;
+}
+
+static uint32_t g_areamove(qrx_mos_t *m) { return (uint32_t)area_add(m, QRX_D(0), QRX_D(1), 1); }
+static uint32_t g_areadraw(qrx_mos_t *m) { return (uint32_t)area_add(m, QRX_D(0), QRX_D(1), 0); }
+
+static uint32_t g_areaellipse(qrx_mos_t *m)
+{
+    uint32_t rp = QRX_A(1), ai = rp ? RD32(rp + 16) : 0;
+    if (!ai || RD16(ai + 16) + 2u > RD16(ai + 18))
+        return (uint32_t)-1;
+    area_add(m, QRX_D(0), QRX_D(1), 2);
+    return (uint32_t)area_add(m, QRX_D(2), QRX_D(3), 3);
+}
+
+static uint32_t g_areaend(qrx_mos_t *m)
+{
+    uint32_t grp = QRX_A(1), ai = grp ? RD32(grp + 16) : 0, n, i, base, flags;
+    if (!ai || !qrx_mos_valid(m, ai, 24))
+        return (uint32_t)-1;
+    n = RD16(ai + 16);
+    base = RD32(ai);
+    flags = RD32(ai + 8);
+#if QRX_MOS_HAVE_GUI
+    {
+        struct RastPort *rp = host_rp(m, grp);
+        if (rp && n) {
+            struct AreaInfo hai, *oai = rp->AreaInfo;
+            struct TmpRas tr, *otr = rp->TmpRas;
+            ULONG w = rp->BitMap ? GetBitMapAttr(rp->BitMap, BMA_WIDTH) : 0;
+            ULONG h = rp->BitMap ? GetBitMapAttr(rp->BitMap, BMA_HEIGHT) : 0;
+            ULONG sz = RASSIZE(w, h);
+            PLANEPTR ras = sz ? AllocVec(sz, MEMF_CHIP | MEMF_CLEAR) : NULL;
+            UBYTE *vec = AllocVec((n + 2) * 5 * 2, MEMF_CLEAR);
+            if (ras && vec) {
+                InitArea(&hai, vec, (WORD)((n + 2) * 2));
+                InitTmpRas(&tr, ras, sz);
+                rp->AreaInfo = &hai;
+                rp->TmpRas = &tr;
+                for (i = 0; i < n; i++) {
+                    WORD x = (WORD)RD16(base + i * 4), y = (WORD)RD16(base + i * 4 + 2);
+                    uint8_t f = qrx_mos_rd8(m, flags + i);
+                    if (f == 2 && i + 1 < n) {
+                        AreaEllipse(rp, x, y, (WORD)RD16(base + (i + 1) * 4), (WORD)RD16(base + (i + 1) * 4 + 2));
+                        i++;
+                    } else if (f == 1)
+                        AreaMove(rp, x, y);
+                    else
+                        AreaDraw(rp, x, y);
+                }
+                AreaEnd(rp);
+                rp->AreaInfo = oai;
+                rp->TmpRas = otr;
+            }
+            if (ras)
+                FreeVec(ras);
+            if (vec)
+                FreeVec(vec);
+        }
+    }
+#endif
+    WR16(ai + 16, 0);
+    WR32(ai + 4, base);
+    WR32(ai + 12, flags);
+    return 0;
+}
+
 /* OwnBlitter/DisownBlitter: no shared blitter to arbitrate */
 
 /* AttemptLockLayerRom(A5 layer): layers are not shared with another task here, always TRUE */
@@ -5061,6 +6018,76 @@ static uint32_t i_obtaingirport(qrx_mos_t *m)
     return gi && qrx_mos_valid(m, gi, 16) ? qrx_mos_rd32(m, gi + 12) : 0;
 }
 
+/* SetGadgetAttrsA(gadget A0, window A1, requester A2, tags A3) of an object that is not one of
+ * QRXOS3's ReAction objects (those are answered in qrx_os3_bridge.c): SetAttrsA(gadget, tags) */
+static uint32_t i_setgadgetattrs(qrx_mos_t *m)
+{
+    uint32_t a1 = QRX_A(1), r;
+    if (!QRX_A(0))
+        return 0;
+    qrx_mos_setreg(m, QRX_MOS_EH_A(1), QRX_A(3));
+    r = qrx_mos_boopsi_setattrs(m);
+    qrx_mos_setreg(m, QRX_MOS_EH_A(1), a1);
+    return r;
+}
+
+/* GetDefaultPubScreen(nameBuffer A0): the default public screen's name (MAXPUBSCREENNAME 139) */
+static uint32_t i_getdefaultpubscreen(qrx_mos_t *m)
+{
+    char name[140] = "Workbench";
+    uint32_t b = QRX_A(0), k;
+#if QRX_MOS_HAVE_GUI
+    if (libs_ok(m)) {
+        UBYTE hn[140];
+        hn[0] = 0;
+        GetDefaultPubScreen(hn);
+        if (hn[0])
+            snprintf(name, sizeof(name), "%s", (const char *)hn);
+    }
+#endif
+    if (b && qrx_mos_valid(m, b, 1))
+        for (k = 0; k < sizeof(name) && qrx_mos_valid(m, b + k, 1); k++) {
+            qrx_mos_wr8(m, b + k, (uint8_t)name[k]);
+            if (!name[k])
+                break;
+        }
+    return 0;
+}
+
+/* CurrentTime(ULONG *seconds A0, ULONG *micros A1): the system time (seconds since 1978) */
+static uint32_t i_currenttime(qrx_mos_t *m)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    if (QRX_A(0))
+        qrx_mos_wr32(m, QRX_A(0), (uint32_t)(tv.tv_sec - 252460800L));
+    if (QRX_A(1))
+        qrx_mos_wr32(m, QRX_A(1), (uint32_t)tv.tv_usec);
+    return 0;
+}
+
+/* GetPrefs / GetDefPrefs(prefs A0, size D0): the defaults of AmigaOS 3's struct Preferences
+ * (FontHeight 0, BaudRate 2, KeyRptSpeed 4, KeyRptDelay 12, DoubleClick 20, PointerTicks 108,
+ * EnableCLI 124): programs read the mouse speed and the double-click time from there */
+static uint32_t i_getprefs(qrx_mos_t *m)
+{
+    uint8_t p[232];
+    uint32_t dst = QRX_A(0), n = QRX_D(0) < sizeof(p) ? QRX_D(0) : (uint32_t)sizeof(p), i;
+    if (!dst || !n || !qrx_mos_valid(m, dst, n))
+        return dst;
+    memset(p, 0, sizeof(p));
+    p[0] = 8;                                       /* TOPAZ_EIGHTY */
+    p[2] = 9600 >> 8; p[3] = 9600 & 255;            /* BaudRate */
+    p[8] = 0x00; p[9] = 0x00; p[10] = 0x9C; p[11] = 0x40;    /* KeyRptSpeed 0 s 40000 us */
+    p[16] = 0x00; p[17] = 0x07; p[18] = 0xA1; p[19] = 0x20;  /* KeyRptDelay 0 s 500000 us */
+    p[24] = 0x00; p[25] = 0x07; p[26] = 0xA1; p[27] = 0x20;  /* DoubleClick 0 s 500000 us */
+    p[109] = 1;                                     /* PointerTicks */
+    p[124] = 0x40;                                  /* EnableCLI (SCREEN_DRAG) */
+    for (i = 0; i < n; i++)
+        qrx_mos_wr8(m, dst + i, p[i]);
+    return dst;
+}
+
 static const qrx_mos_func_t intuition_funcs[] = {
     { -558, "ObtainGIRPort", i_obtaingirport, 0 },
     { -564, "ReleaseGIRPort", any_nop, 0 },
@@ -5076,6 +6103,8 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -222, "RefreshGadgets", i_refreshgadgets, 0 },
     { -246, "ScreenToBack", i_screentoback, 0 },
     { -252, "ScreenToFront", i_screentofront, 0 },
+    { -282, "ShowTitle", i_showtitle, 0 },
+    { -816, "SetWindowPointerA", any_nop, 0 },
     { -432, "RefreshGList", i_refreshglist, 0 },
     { -438, "AddGList", i_addglist, 0 },
     { -444, "RemoveGList", i_removeglist, 0 },
@@ -5087,7 +6116,10 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -528, "UnlockPubScreenList", any_nop, 0 },
     { -54, "ClearMenuStrip", i_clearmenustrip, 0 },
     { -72, "CloseWindow", i_closewindow, 0 },
+    { -84, "CurrentTime", i_currenttime, 0 },
     { -96, "DisplayBeep", i_displaybeep, 0 },
+    { -126, "GetDefPrefs", i_getprefs, 0 },
+    { -132, "GetPrefs", i_getprefs, 0 },
     { -144, "ItemAddress", i_itemaddress, 0 },
     { -150, "ModifyIDCMP", i_modifyidcmp, 0 },
     { -168, "MoveWindow", i_movewindow, 0 },
@@ -5107,9 +6139,11 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -456, "RefreshWindowFrame", i_refreshwindowframe, 0 },
     { -486, "ChangeWindowBox", i_changewindowbox, 0 },
     { -510, "LockPubScreen", i_lockpubscreen, 0 },
+    { -582, "GetDefaultPubScreen", i_getdefaultpubscreen, 0 },
     { -516, "UnlockPubScreen", i_unlockpubscreen, 0 },
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
     { -216, "PrintIText", i_printitext, 0 },
+    { -330, "IntuiTextLength", i_intuitextlength, 0 },
     { -114, "DrawImage", i_drawimage, 0 },
     { -42, "AddGadget", i_addgadget, 0 },
     { -348, "AutoRequest", i_autorequest, 0 },
@@ -5121,6 +6155,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -636, "NewObjectA", qrx_mos_boopsi_newobject, 0 },
     { -642, "DisposeObject", qrx_mos_boopsi_dispose, 0 },
     { -648, "SetAttrsA", qrx_mos_boopsi_setattrs, 0 },
+    { -660, "SetGadgetAttrsA", i_setgadgetattrs, 0 },
     { -654, "GetAttr", qrx_mos_boopsi_getattr, 0 },
     { -666, "NextObject", i_nextobject, 0 },
     { -690, "GetScreenDrawInfo", i_getscreendrawinfo, 0 },
@@ -5137,6 +6172,16 @@ const qrx_mos_libdef_t qrx_mos_intuition_lib = {
     sizeof(intuition_funcs) / sizeof(intuition_funcs[0])
 };
 
+/* VBeamPos(): the beam's line on a PAL display (312 lines, 50 frames a second) from the clock;
+ * BitSkim and others take it as a little randomness */
+static uint32_t g_vbeampos(qrx_mos_t *m)
+{
+    struct timespec ts;
+    (void)m;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    return (uint32_t)((uint64_t)(ts.tv_nsec / 1000 % 20000) * 312u / 20000u);
+}
+
 static const qrx_mos_func_t graphics_funcs[] = {
     { -30, "BltBitMap", g_bltbitmap, 0 },
     { -54, "TextLength", g_textlength, 0 },
@@ -5151,6 +6196,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -240, "Move", g_move, 0 },
     { -246, "Draw", g_draw, 0 },
     { -270, "WaitTOF", g_waittof, 0 },
+    { -384, "VBeamPos", g_vbeampos, 0 },
     { -222, "LoadView", g_nop, 0 },          /* the chips' own display is the program's copper list (QRXOS3) */
     { -306, "RectFill", g_rectfill, 0 },
     { -36, "BltTemplate", g_blttemplate, 0 },
@@ -5164,6 +6210,10 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -342, "SetAPen", g_setapen, 0 },
     { -348, "SetBPen", g_setbpen, 0 },
     { -354, "SetDrMd", g_setdrmd, 0 },
+    { -858, "GetAPen", g_getapen, 0 },
+    { -864, "GetBPen", g_getbpen, 0 },
+    { -870, "GetDrMd", g_getdrmd, 0 },
+    { -876, "GetOutlinePen", g_getolpen, 0 },
     { -396, "ScrollRaster", g_scrollraster, 0 },
     { -402, "WaitBOVP", g_waitbovp, 0 },
     /* the guest's layers are drawn through the bridge one call at a time: nothing to lock */
@@ -5172,6 +6222,11 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -654, "AttemptLockLayerRom", g_attemptlocklayerrom, 0 },
     { -468, "InitTmpRas", g_inittmpras, 0 },
     { -330, "Flood", g_flood, 0 },
+    { -186, "AreaEllipse", g_areaellipse, 0 },
+    { -252, "AreaMove", g_areamove, 0 },
+    { -258, "AreaDraw", g_areadraw, 0 },
+    { -264, "AreaEnd", g_areaend, 0 },
+    { -282, "InitArea", g_initarea, 0 },
     { -456, "OwnBlitter", g_nop, 0 },
     { -462, "DisownBlitter", g_nop, 0 },
     { -1050, "BestModeIDA", g_bestmodeida, 0 },
@@ -5180,6 +6235,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -840, "ObtainBestPenA", g_obtainbestpen, 0 },
     { -894, "SetABPenDrMd", g_setabpendrmd, 0 },
     { -948, "ReleasePen", g_releasepen, 0 },
+    { -1008, "FindColor", g_findcolor, 0 },
     { -960, "GetBitMapAttr", g_getbitmapattr, 0 },
     { -1038, "SetRPAttrsA", g_setrpattrs, 0 },
     { -1044, "GetRPAttrsA", g_getrpattrs, 0 },
@@ -5210,6 +6266,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -504, "AndRectRegion", g_andrectregion, 0 },
     { -510, "OrRectRegion", g_orrectregion, 0 },
     { -516, "NewRegion", g_newregion, 0 },
+    { -522, "ClearRectRegion", g_clearrectregion, 0 },
     { -528, "ClearRegion", g_clearregion, 0 },
     { -534, "DisposeRegion", g_disposeregion, 0 },
     { -612, "OrRegionRegion", g_orregionregion, 0 },
@@ -5231,6 +6288,9 @@ static const qrx_mos_func_t layers_funcs[] = {
     { -144, "NewLayerInfo", l_newlayerinfo, 0 },
     { -150, "DisposeLayerInfo", l_disposelayerinfo, 0 },
     { -174, "InstallClipRegion", l_installclipregion, 0 },
+    /* the host layers fill backgrounds themselves; the old hook is the default one */
+    { -198, "InstallLayerHook", any_nop, 0 },
+    { -204, "InstallLayerInfoHook", any_nop, 0 },   /* the old hook: none (LAYERS_BACKFILL) */
 };
 
 const qrx_mos_libdef_t qrx_mos_layers_lib = {
@@ -5256,6 +6316,7 @@ static const qrx_mos_func_t cgx_funcs[] = {
     { -168, "LockBitMapTagList", c_lockbitmap, 0 },
     { -174, "UnLockBitMap", c_unlockbitmap, 0 },
     { -180, "UnLockBitMapTagList", c_unlockbitmap, 0 },
+    { -198, "WriteLUTPixelArray", c_writelutpixelarray, 0 },
     { -216, "WritePixelArrayAlpha", c_writepixelarrayalpha, 0 },
 };
 
@@ -5373,8 +6434,55 @@ static uint32_t k_maprawkeyucs4(qrx_mos_t *m)
     return (uint32_t)(int32_t)n;
 }
 
+/* MapANSI(string A0, count D0, buffer A1, length D1, keyMap A2): for each character the raw key
+ * and qualifier (byte pairs, dead keys first) that type it; D0 = pairs, 0 none, -1 no room */
+static uint32_t k_mapansi(qrx_mos_t *m)
+{
+    uint32_t str = QRX_A(0), cnt = QRX_D(0), buf = QRX_A(1), len = QRX_D(1);
+    if (!cnt || !qrx_mos_valid(m, str, cnt) || !buf || !qrx_mos_valid(m, buf, len))
+        return 0;
+#ifdef __AROS__
+    if (!KeymapBase)
+        KeymapBase = OpenLibrary((CONST_STRPTR)"keymap.library", 36);
+    if (!KeymapBase)
+        return 0;
+    return (uint32_t)(int32_t)MapANSI((CONST_STRPTR)(m->mem + str), (LONG)cnt, (STRPTR)(m->mem + buf),
+                                      (LONG)len, NULL);
+#else
+    {
+        static const char lower[] = "`1234567890-=\\ 0qwertyuiop[] 123asdfghjkl;'  456 zxcvbnm,./ .789";
+        static const char upper[] = "~!@#$%^&*()_+| 0QWERTYUIOP{} 123ASDFGHJKL:\"  456 ZXCVBNM<>? .789";
+        uint32_t i, n = 0;
+        for (i = 0; i < cnt; i++) {
+            char c = (char)qrx_mos_rd8(m, str + i);
+            int code = -1, qual = 0, k;
+            if (c == ' ') code = 0x40;
+            else if (c == '\r' || c == '\n') code = 0x44;
+            else if (c == 9) code = 0x42;
+            else if (c == 8) code = 0x41;
+            else if (c == 27) code = 0x45;
+            for (k = 0; code < 0 && k < 0x40; k++) {
+                if (lower[k] == c && c != ' ' && !(c >= '0' && c <= '9' && k > 0x0a))
+                    code = k;
+                else if (upper[k] == c && c != ' ' && !(c >= '0' && c <= '9' && k > 0x0a))
+                    code = k, qual = 1;   /* IEQUALIFIER_LSHIFT */
+            }
+            if (code < 0)
+                return 0;
+            if (2 * n + 2 > len)
+                return (uint32_t)-1;
+            qrx_mos_wr8(m, buf + 2 * n, (uint8_t)code);
+            qrx_mos_wr8(m, buf + 2 * n + 1, (uint8_t)qual);
+            n++;
+        }
+        return n;
+    }
+#endif
+}
+
 static const qrx_mos_func_t keymap_funcs[] = {
     { -42, "MapRawKey", k_maprawkey, 0 },
+    { -48, "MapANSI", k_mapansi, 0 },
     { -54, "MapRawKeyUCS4", k_maprawkeyucs4, 0 },
     { -84, "", 0, 0 },
 };
@@ -5382,3 +6490,147 @@ static const qrx_mos_func_t keymap_funcs[] = {
 const qrx_mos_libdef_t qrx_mos_keymap_lib = {
     "keymap.library", 51, 0, 256, keymap_funcs, sizeof(keymap_funcs) / sizeof(keymap_funcs[0])
 };
+
+/* ------------------------------------------------------------ input.device */
+
+/* input.device's commands from a program that feeds input (asynergyc: the keyboard and mouse of a
+ * Synergy server; commodities that type text): IND_WRITEEVENT and IND_ADDEVENT put the guest's
+ * InputEvents into AROS' input.device, so they reach whatever window is active in QRX OS One, the
+ * program's own as well as native ones.  struct InputEvent (68k): ie_NextEvent 0, ie_Class 4,
+ * ie_SubClass 5, ie_Code 6, ie_Qualifier 8, ie_X/ie_EventAddress 10, ie_Y 12, ie_TimeStamp 14.
+ * IECLASS_NEWPOINTERPOS with IESUBCLASS_PIXEL points at an IEPointerPixel (screen 0, X 4, Y 6).
+ * Handlers (IND_ADDHANDLER) are kept for QRXOS3 (qrx_os3.c, keyboard_run); the settings are accepted. */
+#ifdef __AROS__
+#include <devices/input.h>
+#include <devices/inputevent.h>
+
+static void input_write(qrx_mos_t *m, uint32_t ev, int chain)
+{
+    static struct MsgPort *port;
+    static struct IOStdReq *req;
+    static int tried;
+    int guard = 0;
+    if (!tried) {
+        tried = 1;
+        if ((port = CreateMsgPort()) != NULL &&
+            (req = (struct IOStdReq *)CreateIORequest(port, sizeof(*req))) != NULL &&
+            OpenDevice((CONST_STRPTR)"input.device", 0, (struct IORequest *)req, 0) != 0) {
+            DeleteIORequest((struct IORequest *)req);
+            req = NULL;
+        }
+        if (!req)
+            qrx_mos_log(m, "input.device: AROS' input.device does not open, events are dropped");
+    }
+    while (req && ev && guard++ < 64 && qrx_mos_valid(m, ev, 22)) {
+        struct InputEvent ie;
+        struct IEPointerPixel pp;
+        memset(&ie, 0, sizeof(ie));
+        ie.ie_Class = qrx_mos_rd8(m, ev + 4);
+        ie.ie_SubClass = qrx_mos_rd8(m, ev + 5);
+        ie.ie_Code = qrx_mos_rd16(m, ev + 6);
+        ie.ie_Qualifier = qrx_mos_rd16(m, ev + 8);
+        if (ie.ie_Class == IECLASS_NEWPOINTERPOS && ie.ie_SubClass == IESUBCLASS_PIXEL) {
+            uint32_t gp = qrx_mos_rd32(m, ev + 10);
+            if (!gp || !qrx_mos_valid(m, gp, 8))
+                goto next;
+            pp.iepp_Screen = host_scr(m, qrx_mos_rd32(m, gp));
+            if (!pp.iepp_Screen && libs_ok(m))
+                pp.iepp_Screen = IntuitionBase->FirstScreen;
+            pp.iepp_Position.X = (WORD)qrx_mos_rd16(m, gp + 4);
+            pp.iepp_Position.Y = (WORD)qrx_mos_rd16(m, gp + 6);
+            ie.ie_EventAddress = &pp;
+        } else if (ie.ie_Class == IECLASS_NEWPOINTERPOS) {
+            goto next;          /* tablets: not here */
+        } else {
+            ie.ie_X = (WORD)qrx_mos_rd16(m, ev + 10);
+            ie.ie_Y = (WORD)qrx_mos_rd16(m, ev + 12);
+        }
+        if (m->trace || qrx_mos_env_on("QRX_INPUT_LOG"))
+            qrx_mos_log(m, "input.device: event class %u sub %u code %04x qual %04x x %d y %d", ie.ie_Class,
+                        ie.ie_SubClass, ie.ie_Code, ie.ie_Qualifier, ie.ie_X, ie.ie_Y);
+        req->io_Command = IND_WRITEEVENT;
+        req->io_Data = &ie;
+        req->io_Length = sizeof(ie);
+        req->io_Flags = 0;
+        DoIO((struct IORequest *)req);
+        if (libs_ok(m)) {
+            /* where the pointer is now, for a program that reads IntuitionBase's MouseX/MouseY
+             * (asynergyc checks where a relative move landed) */
+            uint32_t gib = qrx_mos_find_lib(m, "intuition.library", 0);
+            struct Screen *hs;
+            if (gib && qrx_mos_valid(m, gib, 72)) {
+                qrx_mos_wr16(m, gib + 68, (uint16_t)IntuitionBase->MouseY);
+                qrx_mos_wr16(m, gib + 70, (uint16_t)IntuitionBase->MouseX);
+            }
+            for (hs = IntuitionBase->FirstScreen; hs; hs = hs->NextScreen) {
+                gobj_t *o = find_host(m, K_SCR, hs);   /* Screen.MouseY 16, MouseX 18 */
+                if (o) {
+                    qrx_mos_wr16(m, o->guest + 16, (uint16_t)hs->MouseY);
+                    qrx_mos_wr16(m, o->guest + 18, (uint16_t)hs->MouseX);
+                }
+            }
+        }
+next:
+        if (!chain)
+            break;
+        ev = qrx_mos_rd32(m, ev);
+    }
+}
+#else
+static void input_write(qrx_mos_t *m, uint32_t ev, int chain)
+{
+    int guard = 0;
+    while (ev && guard++ < 64 && qrx_mos_valid(m, ev, 22)) {
+        if (m->trace || qrx_mos_env_on("QRX_INPUT_LOG"))
+            qrx_mos_log(m, "input.device: event class %u sub %u code %04x qual %04x x %d y %d",
+                        qrx_mos_rd8(m, ev + 4), qrx_mos_rd8(m, ev + 5), qrx_mos_rd16(m, ev + 6),
+                        qrx_mos_rd16(m, ev + 8), (int16_t)qrx_mos_rd16(m, ev + 10),
+                        (int16_t)qrx_mos_rd16(m, ev + 12));
+        if (!chain)
+            break;
+        ev = qrx_mos_rd32(m, ev);
+    }
+}
+#endif
+
+int qrx_mos_inputdev_io(qrx_mos_t *m, uint32_t io)
+{
+    uint16_t cmd = qrx_mos_rd16(m, io + 28);
+    if (m->trace)
+        qrx_mos_log(m, "input.device: command %u, data %08x", cmd, qrx_mos_rd32(m, io + 40));
+    qrx_mos_wr8(m, io + 31, 0);
+    switch (cmd) {
+    case 11:            /* IND_WRITEEVENT: one event */
+        input_write(m, qrx_mos_rd32(m, io + 40), 0);
+        return 1;
+    case 24:            /* IND_ADDEVENT (V50): a chain, timestamps filled in */
+        input_write(m, qrx_mos_rd32(m, io + 40), 1);
+        return 1;
+    case 9: {           /* IND_ADDHANDLER: by its priority (ln_Pri) */
+        uint32_t is = qrx_mos_rd32(m, io + 40), i, k;
+        if (!is || !qrx_mos_valid(m, is, 22) || m->n_in_handlers >= 8)
+            return 1;
+        for (i = 0; i < m->n_in_handlers && (int8_t)qrx_mos_rd8(m, m->in_handler[i] + 9) >= (int8_t)qrx_mos_rd8(m, is + 9); i++)
+            ;
+        for (k = m->n_in_handlers; k > i; k--)
+            m->in_handler[k] = m->in_handler[k - 1];
+        m->in_handler[i] = is;
+        m->n_in_handlers++;
+        return 1;
+    }
+    case 10: {          /* IND_REMHANDLER */
+        uint32_t is = qrx_mos_rd32(m, io + 40), i, k;
+        for (i = 0; i < m->n_in_handlers; i++)
+            if (m->in_handler[i] == is) {
+                for (k = i; k + 1 < m->n_in_handlers; k++)
+                    m->in_handler[k] = m->in_handler[k + 1];
+                m->n_in_handlers--;
+                break;
+            }
+        return 1;
+    }
+    case 12: case 13: case 14: case 15: case 16:
+        return 1;       /* settings */
+    }
+    return 0;
+}

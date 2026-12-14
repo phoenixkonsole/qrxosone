@@ -15,6 +15,7 @@
 #include <stdarg.h>
 #include <stdlib.h>
 #include <string.h>
+static int trace_skip(const char *name);
 
 #define SENTINEL (QA_STUBS)            /* returning here ends a guest call */
 #define NVEC 400u                      /* vectors of every library base (unknown ones log) */
@@ -246,6 +247,7 @@ uint64_t qa_call_guest(qa_ctx *q, uint64_t fn, int nargs, const uint64_t *args, 
         for (i = nargs - 1; i >= 6; i--) { c->r[X64_RSP] -= 8; qa_wr64(q, c->r[X64_RSP], args[i]); }
         if (nargs > 6 && (nargs - 6) % 2) { c->r[X64_RSP] -= 8; }
         for (i = 0; i < nargs && i < 6; i++) c->r[regs[i]] = args[i];
+        if (q->call_base) { c->r[X64_R12] = q->call_base; q->call_base = 0; }   /* a library function's base */
         c->r[X64_RSP] -= 8;
         qa_wr64(q, c->r[X64_RSP], SENTINEL);
         c->eip = fn;
@@ -264,12 +266,21 @@ uint64_t qa_call_guest(qa_ctx *q, uint64_t fn, int nargs, const uint64_t *args, 
 void qa_log(qa_ctx *q, const char *fmt, ...)
 {
     va_list ap;
+#ifdef __AROS__
+    /* QRX OS One 64: the messages go with the program's output. A process started with Run gets
+     * the error stream of the shell it came from, and once that shell has ended (a script) the
+     * first write there never returns: the program stood still after its first message. */
+    FILE *o = stdout;
+#else
+    FILE *o = stderr;
+#endif
     (void)q;
-    fputs("[aros86] ", stderr);
+    fputs("[aros86] ", o);
     va_start(ap, fmt);
-    vfprintf(stderr, fmt, ap);
+    vfprintf(o, fmt, ap);
     va_end(ap);
-    fputc('\n', stderr);
+    fputc('\n', o);
+    fflush(o);
 }
 
 static int trap(qa_ctx *q, uint32_t idx)
@@ -284,9 +295,11 @@ static int trap(qa_ctx *q, uint32_t idx)
     q->lib_calls++;
     q->cur_lib = li;
     q->cur_lvo = (int16_t)(-(int)vec * 6);
+    q->last_ret = q->arm ? q->ca.x[30] : q->is64 ? qa_rd64(q, q->c64.r[X64_RSP]) : qa_rd32(q, q->c32.r[X86_ESP]);
+    snprintf(q->last_call, sizeof(q->last_call), "%s vector %u", lib->def->name, vec);
     for (i = 0; i < lib->def->nfuncs; i++)
         if (lib->def->funcs[i].lvo == q->cur_lvo && lib->def->funcs[i].fn) {
-            if (q->trace)
+            if (q->trace && !trace_skip(lib->def->funcs[i].name))
                 qa_log(q, "%s/%s(%llx, %llx, %llx, %llx)", lib->def->name, lib->def->funcs[i].name,
                        (unsigned long long)qa_arg(q, 0), (unsigned long long)qa_arg(q, 1),
                        (unsigned long long)qa_arg(q, 2), (unsigned long long)qa_arg(q, 3));
@@ -315,8 +328,31 @@ static int svc_hook(a64cpu *c, uint32_t imm) { return imm == QA_TRAP_VECTOR && t
 static int int32_hook(x86cpu *c, int v) { return v == QA_TRAP_VECTOR && trap((qa_ctx *)c->user, c->r[X86_EAX]); }
 static int int64_hook(x64cpu *c, int v) { return v == QA_TRAP_VECTOR && trap((qa_ctx *)c->user, (uint32_t)c->r[X64_RAX]); }
 
+/* QRX_AROS86_TRACE_SKIP=name,name...: calls --trace leaves out (a program's hot loops; in QRX OS One
+ * 64 every trace line goes through the console and slows the program down) */
+static int trace_skip(const char *name)
+{
+    static char list[1024];
+    static int init;
+    const char *p;
+    size_t n = strlen(name);
+    if (!init) {
+        const char *e = getenv("QRX_AROS86_TRACE_SKIP");
+        init = 1;
+        snprintf(list, sizeof(list), ",%s,", e ? e : "");
+    }
+    for (p = list; (p = strstr(p, name)) != NULL; p++)
+        if (p[-1] == ',' && p[n] == ',') return 1;
+    return 0;
+}
+
 /* --------------------------------------------------------------- libraries */
-static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib };
+static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib,
+                                          &qa_autoinit_lib, &qa_timer_dev, &qa_bsdsocket_lib, &qa_iffparse_lib,
+                                          &qa_rexxsyslib_lib };
+
+static uint64_t make_lib(qa_ctx *q, const qa_libdef *def);
+uint64_t qa_make_lib(qa_ctx *q, const qa_libdef *def) { return make_lib(q, def); }
 
 static uint64_t make_lib(qa_ctx *q, const qa_libdef *def)
 {
@@ -360,6 +396,104 @@ static uint64_t make_lib(qa_ctx *q, const qa_libdef *def)
     return base;
 }
 
+static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, uint64_t at, int is_lib);
+
+/* A library from disk: an AROS ELF library of the program's architecture, as LDDemon finds it (the
+ * name as given, PROGDIR:, PROGDIR:Libs/, LIBS:). It is loaded after the program, its ROMTag's
+ * InitTable builds the base (the function table's pointers become the jump table), InitLib runs and
+ * then the library's Open vector, as exec's OpenLibrary does. Its code then runs like the program's,
+ * and its own calls go to this layer's libraries. x86_64 for now: the base travels in %r12. */
+static uint64_t disk_library(qa_ctx *q, const char *name, const char *b, uint32_t version)
+{
+    static const char *const dirs[] = { "", "PROGDIR:", "PROGDIR:Libs/", "LIBS:" };
+    char path[QA_PATH], host[QA_PATH];
+    uint64_t entry, start, end, a, tag = 0, init, ft, dsize, initfn, blk, base, n, k, p = q->psize, r;
+    uint8_t *e = NULL;
+    size_t size = 0;
+    unsigned d;
+    int ok = 0, li = (int)q->nlibs;
+    qa_libdef *def;
+    if (li >= QA_MAX_LIBS) return 0;
+    for (d = 0; d < sizeof(dirs) / sizeof(dirs[0]) && !e; d++) {
+        FILE *f;
+        long sz;
+        if (d == 0) snprintf(path, sizeof(path), "%s", name);
+        else snprintf(path, sizeof(path), "%s%s", dirs[d], b);
+        if (!qa_host_path(q, path, host, sizeof(host)) || !(f = fopen(host, "rb"))) continue;
+        if (fseek(f, 0, SEEK_END) == 0 && (sz = ftell(f)) > 64 && sz < (64L << 20) && fseek(f, 0, SEEK_SET) == 0
+            && (e = (uint8_t *)malloc((size_t)sz)) && fread(e, 1, (size_t)sz, f) == (size_t)sz) size = (size_t)sz;
+        else { free(e); e = NULL; }
+        fclose(f);
+        if (e && (size < 20 || memcmp(e, "\177ELF", 4) || (e[18] | e[19] << 8) != (q->arm ? 183 : q->is64 ? 62 : 3))) { free(e); e = NULL; }
+    }
+    if (!e) return 0;
+    start = (q->image_end + 0xFFFF) & ~(uint64_t)0xFFFF;
+    q->error[0] = 0;
+    if (load_at(q, e, size, &entry, start, 1)) {
+        qa_log(q, "OpenLibrary(\"%s\"): %s", path, q->error);
+        q->error[0] = 0;
+        free(e);
+        return 0;
+    }
+    free(e);
+    end = q->image_end;
+    for (a = start; a + 64 <= end && !tag; a += 2)            /* the ROMTag: RTC_MATCHWORD, rt_MatchTag = itself */
+        if (qa_rd16(q, a) == 0x4AFC && qa_rdptr(q, a + p) == a) tag = a;
+    if (!tag || !(qa_rd8(q, tag + 3 * p) & 0x80)) {           /* RTF_AUTOINIT */
+        qa_log(q, "OpenLibrary(\"%s\"): no auto-init ROMTag", path);
+        return 0;
+    }
+    init = qa_rdptr(q, tag + 3 * p + 4 + 2 * p);               /* rt_Init: dataSize, funcTable, dataTable, initRoutine */
+    if (p == 8) init = qa_rdptr(q, tag + 48);
+    dsize = qa_rdptr(q, init); ft = qa_rdptr(q, init + p); initfn = qa_rdptr(q, init + 3 * p);
+    for (n = 0; n < 1024 && qa_rdptr(q, ft + n * p) != (p == 8 ? ~(uint64_t)0 : 0xFFFFFFFFu); n++) ;
+    if (!n || n >= 1024 || dsize < L->Library_SIZE || dsize > 65536) {
+        qa_log(q, "OpenLibrary(\"%s\"): unexpected InitTable", path);
+        return 0;
+    }
+    blk = qa_alloc(q, n * p + dsize, 1);
+    if (!blk) return 0;
+    base = blk + n * p;
+    for (k = 0; k < n; k++) qa_wrptr(q, base - (k + 1) * p, qa_rdptr(q, ft + k * p));
+    qa_wr8(q, base + L->Library_lib_Node + L->Node_ln_Type, 9);         /* NT_LIBRARY */
+    qa_wrptr(q, base + L->Library_lib_Node + L->Node_ln_Name, qa_rdptr(q, tag + (p == 8 ? 32 : 16)));
+    qa_wr16(q, base + L->Library_lib_NegSize, (uint16_t)(n * p));
+    qa_wr16(q, base + L->Library_lib_PosSize, (uint16_t)dsize);
+    qa_wr16(q, base + L->Library_lib_Version, qa_rd8(q, tag + 3 * p + 1));
+    qa_wrptr(q, base + L->Library_lib_IdString, qa_rdptr(q, tag + (p == 8 ? 40 : 20)));
+    if (initfn) {
+        uint64_t args[3];
+        args[0] = base; args[1] = 0; args[2] = q->sysbase;
+        r = qa_call_guest(q, initfn, 3, args, &ok);
+        if (!ok || !r) { qa_log(q, "OpenLibrary(\"%s\"): its init routine failed", path); return 0; }
+        base = r;
+    }
+    if (qa_rd16(q, base + L->Library_lib_Version) < version) {
+        qa_log(q, "OpenLibrary(\"%s\", %u): version %u", path, version, qa_rd16(q, base + L->Library_lib_Version));
+        return 0;
+    }
+    {   /* LVO 1: Open(version); the base in %r12 (x86_64) or as the last argument (i386, AArch64) */
+        uint64_t args[2];
+        args[0] = version;
+        args[1] = base;
+        if (q->is64 && !q->arm) q->call_base = base;
+        r = qa_call_guest(q, qa_rdptr(q, base - p), 2, args, &ok);
+        if (!ok || !r) { qa_log(q, "OpenLibrary(\"%s\"): its Open vector failed", path); return 0; }
+    }
+    def = (qa_libdef *)calloc(1, sizeof(*def));
+    if (!def) return r;
+    def->name = strdup(b);
+    def->version = qa_rd16(q, base + L->Library_lib_Version);
+    def->nvec = (uint32_t)n + 1;
+    q->libs[li].def = def;
+    q->libs[li].base = base;
+    q->libs[li].nvec = (uint32_t)n + 1;
+    q->libs[li].disk = 1;
+    q->nlibs++;
+    if (q->trace) qa_log(q, "OpenLibrary(\"%s\"): loaded at %llx, %llu vectors", path, (unsigned long long)start, (unsigned long long)n);
+    return r;
+}
+
 uint64_t qa_open_library(qa_ctx *q, const char *name, uint32_t version)
 {
     const char *b = strrchr(name, '/');
@@ -373,7 +507,17 @@ uint64_t qa_open_library(qa_ctx *q, const char *name, uint32_t version)
             return known[i]->version >= version ? make_lib(q, known[i]) : 0;
     {
         const qa_libdef *d = qa_crt_libdef(q, b);
+        if (d) {
+            uint64_t base = make_lib(q, d);
+            if (base && q->ctype_off && (!strcmp(b, "stdc.library") || !strcmp(b, "stdlib.library"))) qa_crt_ctype(q, base + q->ctype_off);
+            return base;
+        }
+        d = qa_gui_libdef(q, b, version);
         if (d) return make_lib(q, d);
+    }
+    {
+        uint64_t base = disk_library(q, name, b, version);
+        if (base) return base;
     }
     qa_log(q, "OpenLibrary(\"%s\", %u): not available in QRXAROS86", name, version);
     return 0;
@@ -508,15 +652,39 @@ static void arm_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff, 
     for (k = 1; k < n; k++) {
         const uint8_t *sy = e + off + k * 24;
         uint64_t a = SYM_ADDR(sy), lit, var;
-        uint32_t w[6];
+        uint32_t w[6], vec;
         const char *nm = SYM_NAME(sy);
         int i;
         if ((sy[4] & 15) != 2 /* STT_FUNC */ || !a || !*nm) continue;
+        if (!strcmp(nm, "__ctype_init")) {   /* __ctype_b_ptr = &StdCBase->__ctype_b: the field's offset */
+            uint32_t o;
+            for (o = 0; o < 256 && !q->ctype_off; o++) {
+                if (q->arm) {
+                    uint32_t x = qa_rd32(q, a + (o & ~3u));
+                    if (!(o & 3) && (x & 0xFFC003E0u) == 0x91000000u) q->ctype_off = (x >> 10) & 0xFFF;   /* add xd, x0, #off */
+                } else if (qa_rd8(q, a + o) == 0x48 && qa_rd8(q, a + o + 1) == 0x8D) {               /* lea off(%rdx),%rax */
+                    if (qa_rd8(q, a + o + 2) == 0x82) q->ctype_off = qa_rd32(q, a + o + 3);
+                    else if (qa_rd8(q, a + o + 2) == 0x42) q->ctype_off = qa_rd8(q, a + o + 3);
+                }
+            }
+            if (q->ctype_off >= 512) q->ctype_off = 0;
+        }
         for (i = 0; i < 6; i++) w[i] = qa_rd32(q, a + 4u * i);
-        if ((w[0] & 0xFF00001Fu) != 0x58000010u || w[1] != 0xF9400210u || (w[2] & 0xFFE0001Fu) != 0xD2800011u
-            || w[3] != 0xCB110211u || w[4] != 0xF9400231u || w[5] != 0xD61F0220u) continue;
-        lit = a + (uint64_t)(((int64_t)(int32_t)(w[0] << 8) >> 13) * 4);
-        var = qa_rd64(q, lit);
+        if (!q->arm) {   /* x86_64: movabs $XBase,%r11 ; mov (%r11),%r11 ; jmp *-vec*8(%r11) */
+            int32_t disp;
+            if ((w[0] & 0xFFFF) != 0xBB49u || qa_rd32(q, a + 10) != 0x411B8B4Du
+                || (qa_rd32(q, a + 14) & 0xFFFF) != 0xA3FFu) continue;
+            disp = (int32_t)qa_rd32(q, a + 16);
+            if (disp >= 0 || (-disp) % 8) continue;
+            var = qa_rd64(q, a + 2);
+            vec = (uint32_t)(-disp) / 8;
+        } else {
+            if ((w[0] & 0xFF00001Fu) != 0x58000010u || w[1] != 0xF9400210u || (w[2] & 0xFFE0001Fu) != 0xD2800011u
+                || w[3] != 0xCB110211u || w[4] != 0xF9400231u || w[5] != 0xD61F0220u) continue;
+            lit = a + (uint64_t)(((int64_t)(int32_t)(w[0] << 8) >> 13) * 4);
+            var = qa_rd64(q, lit);
+            vec = ((w[2] >> 5) & 0xFFFF) / 8;
+        }
         for (j = 1; j < n; j++) {
             const uint8_t *s2 = e + off + j * 24;
             const char *bn = SYM_NAME(s2);
@@ -529,7 +697,7 @@ static void arm_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff, 
             t += q->narmstub++;
             for (c = 0; c < L - 4 && c < 16; c++) t->lib[c] = (char)(bn[c] >= 'A' && bn[c] <= 'Z' ? bn[c] + 32 : bn[c]);
             strcpy(t->lib + c, ".library");
-            t->v.vec = (unsigned short)(((w[2] >> 5) & 0xFFFF) / 8);
+            t->v.vec = (unsigned short)vec;
             {   /* "__mkdir_PosixCBase_wrapper": a stub the SDK names after its base */
                 size_t nl = strlen(nm), bl = strlen(bn);
                 if (nl > bl + 11 && !strncmp(nm, "__", 2) && !strcmp(nm + nl - 8, "_wrapper")
@@ -545,15 +713,22 @@ static void arm_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff, 
 #undef SYM_NAME
 }
 
+static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, uint64_t at, int is_lib);
 int qa_load(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry)
 {
+    return load_at(q, e, size, entry, QA_IMAGE, 0);
+}
+
+static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, uint64_t at, int is_lib)
+{
     int is64;
-    uint64_t shoff, *sbase = NULL, at = QA_IMAGE, common = 0;
+    uint64_t shoff, *sbase = NULL, common = 0;
     uint32_t shnum, shentsz, i, symsec = 0;
     if (size < 64 || memcmp(e, "\177ELF", 4) || e[5] != 1) { snprintf(q->error, sizeof(q->error), "not a little-endian ELF file"); return -1; }
     is64 = e[4] == 2;
     if (is64 != q->is64 || le16(e + 16) != 1 /* ET_REL */ || le16(e + 18) != (q->arm ? 183 : is64 ? 62 : 3)) {
-        snprintf(q->error, sizeof(q->error), "not an AROS %s executable (ET_REL)", q->arm ? "AArch64" : q->is64 ? "x86_64" : "i386");
+        snprintf(q->error, sizeof(q->error), "not an AROS %s %s (ET_REL)", q->arm ? "AArch64" : q->is64 ? "x86_64" : "i386",
+                 is_lib ? "library" : "executable");
         return -1;
     }
     shoff = is64 ? le64(e + 40) : le32(e + 32);
@@ -579,6 +754,7 @@ int qa_load(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry)
         if (al < 16) al = 16;
         at = (at + al - 1) & ~(al - 1);
         sbase[i] = at;
+        if (getenv("QRX_AROS86_MAP")) fprintf(stderr, "[aros86] section %u at %llx size %llx\n", i, (unsigned long long)at, (unsigned long long)sz);
         if (!map(q, at & ~(uint64_t)0xFFF, ((at + sz + 0xFFF) & ~(uint64_t)0xFFF) - (at & ~(uint64_t)0xFFF))) goto fail;
         if (SH_TYPE(i) != 8 /* NOBITS */) {
             if (SH_OFF(i) + sz > size) goto fail;
@@ -637,7 +813,26 @@ int qa_load(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry)
             }
         }
     }
-    if (q->arm && symsec) arm_stubs(q, e, size, shoff, shentsz, shnum, symsec, sbase);
+    if ((q->arm || q->is64) && symsec && !is_lib) arm_stubs(q, e, size, shoff, shentsz, shnum, symsec, sbase);
+    if (!q->arm && !is64 && symsec && !is_lib) {   /* i386: where __ctype_init stores StdlibBase's tables */
+        uint64_t so = SH_OFF(symsec), sn = SH_SIZE(symsec) / 16, k;
+        uint32_t lk = SH_LINK(symsec);
+        if (lk < shnum && so + sn * 16 <= size && SH_OFF(lk) + SH_SIZE(lk) <= size)
+            for (k = 1; k < sn; k++) {
+                const uint8_t *sy = e + so + k * 16;
+                uint32_t nm = le32(sy), o;
+                uint16_t sx = le16(sy + 14);
+                uint64_t a;
+                if (nm >= SH_SIZE(lk) || strcmp((const char *)e + SH_OFF(lk) + nm, "__ctype_init")) continue;
+                if (!sx || sx >= shnum || !sbase[sx]) break;
+                a = sbase[sx] + le32(sy + 4);
+                for (o = 0; o < 160 && !q->ctype_off; o++)
+                    if (qa_rd8(q, a + o) == 0x83 && qa_rd8(q, a + o + 1) == 0xC0 && qa_rd8(q, a + o + 3) == 0xA3)
+                        q->ctype_off = qa_rd8(q, a + o + 2);
+                break;
+            }
+    }
+    q->image_end = common > q->image_end ? common : q->image_end;
     free(sbase);
     if (!*entry) { snprintf(q->error, sizeof(q->error), "no code section"); return -1; }
     return 0;
@@ -669,6 +864,9 @@ int qa_init(qa_ctx *q, int arch)
         a64.Process_pr_COS += 16; a64.Process_pr_ConsoleTask += 16; a64.Process_pr_WindowPtr += 16;
         a64.Process_pr_HomeDir += 16; a64.Process_pr_Flags += 16; a64.Process_pr_CLI += 16;
         a64.Process_pr_Arguments += 16; a64.Process_pr_CES += 16; a64.Process_SIZE += 16;
+        a64.IntuitionBase_ActiveWindow += 16; a64.IntuitionBase_ActiveScreen += 16; a64.IntuitionBase_FirstScreen += 16;
+        a64.IntuitionBase_SIZE += 16; a64.ExecBase_TaskReady += 16; a64.ExecBase_TaskWait += 16;
+        a64.ExecBase_AttnFlags += 16; a64.ExecBase_MaxLocMem += 16; a64.ExecBase_SIZE += 16;
         q->L = &a64;
     }
     if (q->arm) { a64_init(&q->ca); q->ca.user = q; q->ca.svc_hook = svc_hook; }
@@ -685,6 +883,8 @@ int qa_init(qa_ctx *q, int arch)
     }
     q->sysbase = qa_open_library(q, "exec.library", 0);
     if (!q->sysbase) return -1;
+    qa_newlist(q, q->sysbase + q->L->ExecBase_TaskReady);   /* the other tasks (qrx_aros86_task.c) */
+    qa_newlist(q, q->sysbase + q->L->ExecBase_TaskWait);
     qa_dos_init(q);
     return 0;
 }
@@ -722,22 +922,31 @@ int qa_run(qa_ctx *q, uint64_t entry, const char *args)
         q->sig_recvd |= 1u << 8;                                   /* SIGF_DOS */
         a[0] = 0; a[1] = 0;
     }
-    r = qa_call_guest(q, entry, 3, a, &ok);
+    qa_task_init(q);
+    r = qa_task_run(q, entry, 3, a, &ok);
+    if (!ok && !q->exited) {   /* describe the fault now: the atexit functions below change the CPU state */
+        char buf[400];
+        if (q->arm) a64_describe_fault(&q->ca, buf, sizeof(buf));
+        else if (q->is64) x64_describe_fault(&q->c64, buf, sizeof(buf)); else x86_describe_fault(&q->c32, buf, sizeof(buf));
+        if (q->last_call[0])
+            snprintf(q->error, sizeof(q->error), "%s\nQRXAROS86: last library call: %s, returning to %llx", buf, q->last_call,
+                     (unsigned long long)q->last_ret);
+        else
+            snprintf(q->error, sizeof(q->error), "%s", buf);
+    }
     {   /* atexit functions of the C runtime (they may call exit() again: ignored) */
         int was = q->exited;
         q->exited = 0;
         if (q->arm) q->ca.stop = 0; else if (q->is64) q->c64.stop = 0; else q->c32.stop = 0;
         qa_crt_exit(q);
+        qa_net_cleanup(q);
+        qa_mui_cleanup(q);
+        qa_cx_cleanup(q);
+        qa_rexx_cleanup(q);
         q->exited = was;
     }
     if (q->exited) return (int)q->exit_code;
-    if (!ok) {
-        char buf[400];
-        if (q->arm) a64_describe_fault(&q->ca, buf, sizeof(buf));
-        else if (q->is64) x64_describe_fault(&q->c64, buf, sizeof(buf)); else x86_describe_fault(&q->c32, buf, sizeof(buf));
-        snprintf(q->error, sizeof(q->error), "%s", buf);
-        return -1;
-    }
+    if (!ok) return -1;
     return (int)(int32_t)r;
 }
 
@@ -751,5 +960,8 @@ void qa_free_all(qa_ctx *q)
     for (i = 0; i < q->narmstub; i++) free((void *)q->armstub[i].v.name);
     for (i = 0; i < 6; i++) { free(q->armfuncs[i]); free((void *)q->armdef[i].names); }
     free(q->armstub);
+    for (i = 0; i < q->nlibs; i++)
+        if (q->libs[i].disk) { free((void *)q->libs[i].def->name); free((void *)q->libs[i].def); }
+    qa_task_free(q);
     free(q->blk);
 }

@@ -430,3 +430,115 @@ int qrx_mos_native_call(qrx_mos_t *m, uint32_t base, int32_t lvo, uint32_t *resu
     *result = qrx_mos_call_68k(m, RD32(e + 2), regs);
     return 1;
 }
+
+/* ------------------------------------------------------------ objdata.library
+ * MorphOS 3.20's objdata.library makes a seglist out of an ELF object held in
+ * memory; Hollywood applets (MorphOS-CDPlayer) load the plugins linked into
+ * their own file that way and search the segments for the plugin header.
+ * Calls (SysV, r3 the base):
+ *   LVO -66 (tags): an object; OBJDATA_Buffer 0x80023301, OBJDATA_Size 0x80023302
+ *   LVO -72 (object): frees the handle (the seglist stays loaded)
+ *   LVO -78 (object, r5, tags): OBJDATA_SegList 0x80023004 -> BPTR */
+#define OD_BUFFER 0x80023301u
+#define OD_SIZE 0x80023302u
+#define OD_SEGLIST 0x80023004u
+#ifndef SHF_ALLOC
+#define SHF_ALLOC 2
+#endif
+
+static uint32_t od_tag(qrx_mos_t *m, uint32_t tags, uint32_t id, uint32_t *v)
+{
+    uint32_t n;
+    for (n = 0; tags && n < 256 && qrx_mos_valid(m, tags, 8); n++, tags += 8) {
+        uint32_t t = RD32(tags);
+        if (t == 0)            /* TAG_DONE */
+            return 0;
+        if (t == 2) {          /* TAG_MORE */
+            tags = RD32(tags + 4) - 8;
+            continue;
+        }
+        if (t == 3)            /* TAG_SKIP */
+            tags += 8 * RD32(tags + 4);
+        else if (t == id) {
+            *v = RD32(tags + 4);
+            return 1;
+        }
+    }
+    return 0;
+}
+
+static uint32_t od_new(qrx_mos_t *m)
+{
+    uint32_t tags = QRX_R(4), buf = 0, size = 0, h, i, first = 0;
+    qrx_mos_section_t *saved;
+    uint32_t snsec, sentry, ssda, sabox;
+    qrx_mos_status_t st;
+    if (!od_tag(m, tags, OD_BUFFER, &buf) || !od_tag(m, tags, OD_SIZE, &size) ||
+        size < 52 || !qrx_mos_valid(m, buf, size))
+        return 0;
+    if (!(saved = (qrx_mos_section_t *)malloc(sizeof(m->sec))))
+        return 0;
+    memcpy(saved, m->sec, sizeof(m->sec));
+    snsec = m->nsec; sentry = m->entry; ssda = m->sda_base; sabox = (uint32_t)m->has_abox;
+    memset(m->sec, 0, sizeof(m->sec));
+    {
+        /* the loader reads the object from host memory: a copy, as guest
+         * memory may move under a growing heap */
+        uint8_t *copy = (uint8_t *)malloc(size);
+        if (!copy) {
+            st = QRX_MOS_ERR_MEMORY;
+        } else {
+            memcpy(copy, m->mem + buf, size);
+            st = qrx_mos_load(m, copy, size);
+            free(copy);
+        }
+    }
+    for (i = 0; st == QRX_MOS_OK && i < m->nsec; i++)
+        if (m->sec[i].base && (m->sec[i].flags & SHF_ALLOC) && m->sec[i].size) {
+            first = m->sec[i].base;
+            break;
+        }
+    if (st != QRX_MOS_OK)
+        qrx_mos_log(m, "objdata: %s (%s)", qrx_mos_status_string(st), m->error);
+    memcpy(m->sec, saved, sizeof(m->sec));
+    m->nsec = snsec; m->entry = sentry; m->sda_base = ssda; m->has_abox = (int)sabox;
+    free(saved);
+    if (!first || !(h = qrx_mos_alloc(m, 16, MEMF_CLEAR)))
+        return 0;
+    qrx_mos_jit_flush(m);
+    WR32(h + 0, 0x4F424A44);            /* 'OBJD' */
+    WR32(h + 4, (first - 4u) >> 2);     /* the seglist: the loader chained the sections */
+    return h;
+}
+
+static uint32_t od_dispose(qrx_mos_t *m)
+{
+    uint32_t h = QRX_R(4);
+    if (h && qrx_mos_valid(m, h, 16) && RD32(h) == 0x4F424A44) {
+        WR32(h, 0);
+        qrx_mos_dealloc(m, h);
+    }
+    return 0;
+}
+
+static uint32_t od_get(qrx_mos_t *m)
+{
+    uint32_t h = QRX_R(4), tags = QRX_R(6) ? QRX_R(6) : QRX_R(5), dst;
+    if (!h || !qrx_mos_valid(m, h, 16) || RD32(h) != 0x4F424A44)
+        return 0;
+    if (od_tag(m, tags, OD_SEGLIST, &dst) && dst && qrx_mos_valid(m, dst, 4)) {
+        WR32(dst, RD32(h + 4));
+        return 1;
+    }
+    return 0;
+}
+
+static const qrx_mos_func_t objdata_funcs[] = {
+    { -66, "CreateObjDataTagList", od_new, 1 },
+    { -72, "DeleteObjData", od_dispose, 1 },
+    { -78, "GetObjDataAttrsTagList", od_get, 1 },
+    { -120, "", 0, 0 },
+};
+const qrx_mos_libdef_t qrx_mos_objdata_lib = {
+    "objdata.library", 51, 0, 256, objdata_funcs, sizeof(objdata_funcs) / sizeof(objdata_funcs[0])
+};

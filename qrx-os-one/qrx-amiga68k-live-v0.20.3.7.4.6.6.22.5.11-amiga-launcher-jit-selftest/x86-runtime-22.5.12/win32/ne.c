@@ -5,6 +5,7 @@
  * time are only a starter for a 32-bit one, and those are recognised and replaced:
  *
  *  - NAME.EXE next to NAME.W32 (Humongous games): the .w32 is the program.
+ *  - A DOS ARJ self-extractor unpacks into its folder and ends (qw_dos_sfx).
  *  - An InstallShield 3 SETUP.EXE next to _INST32I.EX_: the archive holds the 32-bit engine
  *    (INSTALL.EXE, stored as _INSnnnn._MP) and its DLLs. They are unpacked beside SETUP.EXE,
  *    where the engine then finds SETUP.INS and the cabinets, and the engine starts instead.
@@ -327,14 +328,14 @@ static void mkdirs(const char *path)
     for (k = 1; t[k]; k++) if (t[k] == '/') { t[k] = 0; mkdir(t, 0755); t[k] = '/'; }
     mkdir(t, 0755);
 }
-static int wzse_unpack(qwin *w, const char *exe, const char *dir, char *setup, size_t max)
+static int wzse_unpack(qwin *w, const char *exe, const char *dir, char *setup, size_t max, char *prog, size_t pmax, unsigned *nprog)
 {
     FILE *f = fopen(exe, "rb");
     uint8_t *a = NULL;
     long n;
-    uint32_t eocd = 0, cd, cdsize, count, delta, i, p;
+    uint32_t eocd = 0, cd, cdsize, count, delta, i, p, scan, total;
     int ok = 0;
-    setup[0] = 0;
+    setup[0] = 0; prog[0] = 0; *nprog = 0;
     if (!f) return 0;
     fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
     if (n > 64 && n < (256L << 20) && (a = (uint8_t *)malloc((size_t)n)) && fread(a, 1, (size_t)n, f) == (size_t)n) ok = 1;
@@ -342,9 +343,21 @@ static int wzse_unpack(qwin *w, const char *exe, const char *dir, char *setup, s
     if (!ok) { free(a); return 0; }
     for (i = (uint32_t)n - 22u; i > 0 && i + 65557u > (uint32_t)n; i--) if (le32(a + i) == 0x06054B50u) { eocd = i; break; }
     if (!eocd) { free(a); return 0; }
+    mkdirs(dir);
+    total = 0;
+    /* InstallShield's ExeBuilder stub (Star Wars: Battle for Naboo) appends one small ZIP per
+       file, so every end record whose central directory checks out is one archive; a plain
+       WinZip extractor has just the one at the end. */
+    for (scan = 0; ok; scan = eocd + 22u) {
+        for (eocd = 0, i = scan; i + 22u <= (uint32_t)n; i++)
+            if (a[i] == 'P' && le32(a + i) == 0x06054B50u) {
+                uint32_t cs = le32(a + i + 12);
+                if (cs >= 46u && cs <= i && le32(a + i - cs) == 0x02014B50u && le32(a + i + 16) <= i - cs) { eocd = i; break; }
+            }
+        if (!eocd) break;
     count = le16(a + eocd + 10); cdsize = le32(a + eocd + 12); cd = le32(a + eocd + 16);
     delta = eocd - cdsize - cd;                              /* archive start in the file */
-    mkdirs(dir);
+    total += count;
     for (i = 0, p = eocd - cdsize; i < count && ok; i++) {
         uint32_t method, csize, usize, nl, xl, cl, lho, data;
         char name[260], path[1500];
@@ -371,11 +384,237 @@ static int wzse_unpack(qwin *w, const char *exe, const char *dir, char *setup, s
         }
         if ((f = fopen(path, "wb"))) { ok = fwrite(out, 1, usize, f) == usize; fclose(f); } else ok = 0;
         free(out);
-        if (!strchr(name, '/') && !strcasecmp(name, "setup.exe")) snprintf(setup, max, "%s", path);
+        if (!strchr(name, '/') && !strcasecmp(name, "setup.exe")) snprintf(setup, max, "%s", name);
+        else if (!strchr(name, '/') && nl > 4 && !strcasecmp(name + nl - 4, ".exe")) { if (!prog[0]) snprintf(prog, pmax, "%s", name); (*nprog)++; }
+    }
     }
     free(a);
-    if (ok) qw_log(w, "WinZip: %u files unpacked into %s", (unsigned)count, dir);
-    return ok && setup[0];
+    if (ok) qw_log(w, "WinZip: %u files unpacked into %s", (unsigned)total, dir);
+    return ok;
+}
+/* ---------------------------------------------------------------- ARJ self-extractor (DOS) */
+/* A DOS ARJ self-extractor (Earthworm Jim's EWJFILES.EXE) unpacks its files into its own folder
+   and ends; the user then starts the game. Methods 0 (stored) and 1-3 (LZ77 with Huffman codes,
+   the decoder of UNARJ) are supported; each file is checked against its CRC-32. */
+#define ARJ_NC 510
+#define ARJ_NP 17
+#define ARJ_NT 19
+typedef struct {
+    const uint8_t *in; size_t n, pos;
+    unsigned bitbuf, subbitbuf; int bitcount, bad;
+    uint16_t left[2 * ARJ_NC - 1], right[2 * ARJ_NC - 1];
+    uint8_t c_len[ARJ_NC], pt_len[ARJ_NT];
+    uint16_t c_table[4096], pt_table[256];
+    unsigned blocksize;
+} arj_t;
+static void arj_fill(arj_t *s, int n)
+{
+    s->bitbuf = (s->bitbuf << n) & 0xFFFFu;
+    while (n > s->bitcount) {
+        s->bitbuf |= (s->subbitbuf << (n -= s->bitcount)) & 0xFFFFu;
+        s->subbitbuf = s->pos < s->n ? s->in[s->pos++] : 0u;
+        s->bitcount = 8;
+    }
+    s->bitbuf |= s->subbitbuf >> (s->bitcount -= n);
+}
+static unsigned arj_bits(arj_t *s, int n) { unsigned x = s->bitbuf >> (16 - n); arj_fill(s, n); return x; }
+static void arj_table(arj_t *s, int nchar, const uint8_t *bitlen, int tablebits, uint16_t *table)
+{
+    unsigned count[17], weight[17], start[18], i, k, len, ch, jutbits, avail, nextcode, mask;
+    uint16_t *p;
+    for (i = 1; i <= 16; i++) count[i] = 0;
+    for (i = 0; i < (unsigned)nchar; i++) { if (bitlen[i] > 16) { s->bad = 1; return; } count[bitlen[i]]++; }
+    start[1] = 0;
+    for (i = 1; i <= 16; i++) start[i + 1] = start[i] + (count[i] << (16 - i));
+    if (start[17] != 65536u) { s->bad = 1; return; }
+    jutbits = 16u - (unsigned)tablebits;
+    for (i = 1; i <= (unsigned)tablebits; i++) { start[i] >>= jutbits; weight[i] = 1u << (tablebits - (int)i); }
+    for (; i <= 16; i++) weight[i] = 1u << (16 - i);
+    i = start[tablebits + 1] >> jutbits;
+    for (k = 1u << tablebits; i < k; i++) table[i] = 0;
+    avail = (unsigned)nchar;
+    mask = 1u << (15 - tablebits);
+    for (ch = 0; ch < (unsigned)nchar; ch++) {
+        if (!(len = bitlen[ch])) continue;
+        k = start[len]; nextcode = k + weight[len];
+        if ((int)len <= tablebits) { for (i = k; i < nextcode; i++) table[i] = (uint16_t)ch; }
+        else {
+            p = &table[k >> jutbits];
+            for (i = len - (unsigned)tablebits; i; i--) {
+                if (!*p) { if (avail >= 2 * ARJ_NC - 1) { s->bad = 1; return; } s->right[avail] = s->left[avail] = 0; *p = (uint16_t)avail++; }
+                p = (k & mask) ? &s->right[*p] : &s->left[*p];
+                k <<= 1;
+            }
+            *p = (uint16_t)ch;
+        }
+        start[len] = nextcode;
+    }
+}
+static void arj_pt_len(arj_t *s, int nn, int nbit, int special)
+{
+    int i, n = (int)arj_bits(s, nbit), c;
+    if (!n) {
+        c = (int)arj_bits(s, nbit);
+        for (i = 0; i < nn; i++) s->pt_len[i] = 0;
+        for (i = 0; i < 256; i++) s->pt_table[i] = (uint16_t)c;
+        return;
+    }
+    for (i = 0; i < n && i < nn; ) {
+        c = (int)(s->bitbuf >> 13);
+        if (c == 7) { unsigned m = 1u << 12; while (m & s->bitbuf) { m >>= 1; c++; } }
+        arj_fill(s, c < 7 ? 3 : c - 3);
+        s->pt_len[i++] = (uint8_t)c;
+        if (i == special) { c = (int)arj_bits(s, 2); while (--c >= 0 && i < nn) s->pt_len[i++] = 0; }
+    }
+    while (i < nn) s->pt_len[i++] = 0;
+    arj_table(s, nn, s->pt_len, 8, s->pt_table);
+}
+static void arj_c_len(arj_t *s)
+{
+    int i, n = (int)arj_bits(s, 9), c;
+    if (!n) {
+        c = (int)arj_bits(s, 9);
+        for (i = 0; i < ARJ_NC; i++) s->c_len[i] = 0;
+        for (i = 0; i < 4096; i++) s->c_table[i] = (uint16_t)c;
+        return;
+    }
+    for (i = 0; i < n && i < ARJ_NC; ) {
+        c = s->pt_table[s->bitbuf >> 8];
+        if (c >= ARJ_NT) { unsigned m = 1u << 7; do { c = (s->bitbuf & m) ? s->right[c] : s->left[c]; m >>= 1; } while (c >= ARJ_NT && m); }
+        arj_fill(s, s->pt_len[c < ARJ_NT ? c : 0]);
+        if (c <= 2) {
+            c = c == 0 ? 1 : c == 1 ? (int)arj_bits(s, 4) + 3 : (int)arj_bits(s, 9) + 20;
+            while (--c >= 0 && i < ARJ_NC) s->c_len[i++] = 0;
+        } else s->c_len[i++] = (uint8_t)(c - 2);
+    }
+    while (i < ARJ_NC) s->c_len[i++] = 0;
+    arj_table(s, ARJ_NC, s->c_len, 12, s->c_table);
+}
+static unsigned arj_code(arj_t *s)
+{
+    unsigned j, m;
+    if (!s->blocksize) {
+        s->blocksize = arj_bits(s, 16);
+        arj_pt_len(s, ARJ_NT, 5, 3);
+        arj_c_len(s);
+        arj_pt_len(s, ARJ_NP, 5, -1);
+    }
+    s->blocksize--;
+    j = s->c_table[s->bitbuf >> 4];
+    if (j >= ARJ_NC) { m = 1u << 3; do { j = (s->bitbuf & m) ? s->right[j] : s->left[j]; m >>= 1; } while (j >= ARJ_NC && m); }
+    if (j >= ARJ_NC) { s->bad = 1; return 0; }
+    arj_fill(s, s->c_len[j]);
+    return j;
+}
+static unsigned arj_dist(arj_t *s)
+{
+    unsigned j = s->pt_table[s->bitbuf >> 8], m;
+    if (j >= ARJ_NP) { m = 1u << 7; do { j = (s->bitbuf & m) ? s->right[j] : s->left[j]; m >>= 1; } while (j >= ARJ_NP && m); }
+    if (j >= ARJ_NP) { s->bad = 1; return 0; }
+    arj_fill(s, s->pt_len[j]);
+    if (j) { j--; j = (1u << j) + arj_bits(s, (int)j); }
+    return j;
+}
+static int arj_decode(const uint8_t *in, size_t n, uint8_t *out, size_t size)
+{
+    arj_t *s = (arj_t *)calloc(1, sizeof(arj_t));
+    size_t r = 0;
+    if (!s) return 0;
+    s->in = in; s->n = n;
+    arj_fill(s, 16);
+    while (r < size && !s->bad) {
+        unsigned c = arj_code(s);
+        if (c <= 255) out[r++] = (uint8_t)c;
+        else {
+            size_t len = c - 253u, d = arj_dist(s) + 1u;      /* 256 - THRESHOLD(3) = 253 */
+            if (d > r) { s->bad = 1; break; }
+            while (len-- && r < size) { out[r] = out[r - d]; r++; }
+        }
+    }
+    n = !s->bad && r == size;
+    free(s);
+    return (int)n;
+}
+static uint32_t crc32_of(const uint8_t *p, size_t n)
+{
+    static uint32_t t[256];
+    uint32_t c = 0xFFFFFFFFu;
+    size_t i;
+    if (!t[1]) { uint32_t k, j, v; for (k = 0; k < 256; k++) { v = k; for (j = 0; j < 8; j++) v = v & 1 ? 0xEDB88320u ^ (v >> 1) : v >> 1; t[k] = v; } }
+    for (i = 0; i < n; i++) c = t[(c ^ p[i]) & 0xFF] ^ (c >> 8);
+    return c ^ 0xFFFFFFFFu;
+}
+/* One ARJ header at o: 0x60 0xEA, size, basic header, its CRC, extended headers. Returns the
+   offset after the headers (where the data starts), 0 if there is none, 1 at the end marker. */
+static size_t arj_header(const uint8_t *a, size_t n, size_t o, const uint8_t **h, unsigned *hs)
+{
+    unsigned sz, ext;
+    if (o + 4 > n || a[o] != 0x60 || a[o + 1] != 0xEA) return 0;
+    sz = le16(a + o + 2);
+    if (!sz) return 1;
+    if (sz > 2600 || o + 8u + sz > n || le32(a + o + 4 + sz) != crc32_of(a + o + 4, sz)) return 0;
+    *h = a + o + 4; *hs = sz;
+    o += 8u + sz;
+    while (o + 2 <= n && (ext = le16(a + o)) != 0) o += 2u + ext + 4u;
+    return o + 2 <= n ? o + 2 : 0;
+}
+static int arj_sfx_unpack(qwin *w, const char *exe, const char *dir)
+{
+    FILE *f = fopen(exe, "rb");
+    uint8_t *a = NULL;
+    long n;
+    size_t o, d = 0;
+    const uint8_t *h;
+    unsigned hs, files = 0;
+    int ok = 0;
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);
+    if (n > 64 && n < (256L << 20) && (a = (uint8_t *)malloc((size_t)n)) && fread(a, 1, (size_t)n, f) == (size_t)n) ok = 1;
+    fclose(f);
+    if (!ok || a[0] != 'M' || a[1] != 'Z') { free(a); return 0; }
+    /* the main header: the first one whose CRC holds and whose type is 2 (archive) */
+    for (o = 0; o + 4 < (size_t)n; o++)
+        if (a[o] == 0x60 && a[o + 1] == 0xEA && (d = arj_header(a, (size_t)n, o, &h, &hs)) > 1 && hs > 7 && h[6] == 2) break;
+    if (o + 4 >= (size_t)n || d <= 1) { free(a); return 0; }
+    for (o = d; ok; ) {
+        uint32_t csize, osize, crc;
+        char name[260], path[1500];
+        size_t k;
+        uint8_t *out;
+        d = arj_header(a, (size_t)n, o, &h, &hs);
+        if (d == 1) break;                              /* end of the archive */
+        if (!d || hs < 30 || h[0] > hs) { ok = 0; break; }
+        csize = le32(h + 12); osize = le32(h + 16); crc = le32(h + 20);
+        if (d + csize > (size_t)n || osize > (128u << 20)) { ok = 0; break; }
+        snprintf(name, sizeof(name), "%.*s", (int)strnlen((const char *)h + h[0], hs - h[0]), (const char *)h + h[0]);
+        for (k = 0; name[k]; k++) if (name[k] == '\\') name[k] = '/';
+        snprintf(path, sizeof(path), "%s%s%s", dir, dir[0] && dir[strlen(dir) - 1] != '/' && dir[strlen(dir) - 1] != ':' ? "/" : "", name);
+        o = d + csize;
+        if (h[6] == 3) { mkdirs(path); continue; }       /* a directory */
+        if (h[6] > 1) continue;                          /* labels, chapters */
+        { char d2[1500]; dir_of(path, d2, sizeof(d2)); if (d2[0]) mkdirs(d2); }
+        out = (uint8_t *)malloc(osize ? osize : 1u);
+        if (!out) { ok = 0; break; }
+        if (h[5] == 0 && csize == osize) memcpy(out, a + d, osize);
+        else if (h[5] < 1 || h[5] > 3 || !arj_decode(a + d, csize, out, osize)) {
+            qw_log(w, "ARJ: %s does not unpack (method %u)", name, h[5]); free(out); ok = 0; break;
+        }
+        if (crc32_of(out, osize) != crc) { qw_log(w, "ARJ: %s: CRC error", name); free(out); ok = 0; break; }
+        if ((f = fopen(path, "wb"))) { ok = fwrite(out, 1, osize, f) == osize; fclose(f); } else ok = 0;
+        free(out);
+        if (ok) files++;
+    }
+    free(a);
+    if (ok) qw_log(w, "ARJ: %u files unpacked into %s", files, dir[0] ? dir : ".");
+    return ok && files;
+}
+/* path: a DOS program. A self-extractor unpacks here, as it would under DOS; 1 if it was one. */
+int qw_dos_sfx(qwin *w, const char *path)
+{
+    char dir[1024];
+    if (image_kind(path) != 0) return 0;
+    dir_of(path, dir, sizeof(dir));
+    return arj_sfx_unpack(w, path, dir);
 }
 /* path: an AmigaDOS path of a 16-bit program. Fills out with the 32-bit program to run. */
 int qw_ne_redirect(qwin *w, const char *path, char *out, size_t max)
@@ -401,19 +640,63 @@ int qw_ne_redirect(qwin *w, const char *path, char *out, size_t max)
         FILE *f = fopen(path, "rb");
         int zip = 0;
         if (f) {
-            uint8_t t[22];
-            if (!fseek(f, -22, SEEK_END) && fread(t, 1, 22, f) == 22 && le32(t) == 0x06054B50u) zip = 1;
+            uint8_t t[1024];
+            long len, k;
+            /* the end record near the end: NFS II has a stray byte after it */
+            fseek(f, 0, SEEK_END); len = ftell(f);
+            if (len > 22 && !fseek(f, len > (long)sizeof(t) ? len - (long)sizeof(t) : 0, SEEK_SET)) {
+                long got = (long)fread(t, 1, sizeof(t), f);
+                for (k = got - 22; k >= 0 && !zip; k--) if (le32(t + k) == 0x06054B50u && k + 22 + le16(t + k + 20) <= got) zip = 1;
+            }
             fclose(f);
         }
         snprintf(tmp, sizeof(tmp), "%s%s%s", dir, dir[0] && dir[strlen(dir) - 1] != '/' && dir[strlen(dir) - 1] != ':' ? "/" : "", sub);
-        if (zip && wzse_unpack(w, path, tmp, setup, sizeof(setup)) && image_kind(setup) == 1) {
+        if (zip) {
             extern void qw_fs_force_root(const char *root, const char *cwd);
-            const char *sb = strrchr(setup, '/');
-            qw_log(w, "%s is a WinZip self-extractor: running %s", base, setup);
-            qw_fs_force_root(dir[0] ? dir : ".", sub);
-            snprintf(w->exe_win, sizeof(w->exe_win), "C:\\WINDOWS\\TEMP\\WZSE0.TMP\\%s", sb ? sb + 1 : "SETUP.EXE");
-            snprintf(out, max, "%s", setup);
-            return 1;
+            char prog[260], run[1500], dest[1300], top[64];
+            unsigned nprog;
+            size_t k;
+            if (wzse_unpack(w, path, tmp, setup, sizeof(setup), prog, sizeof(prog), &nprog)) {
+                if (setup[0]) {
+                    snprintf(run, sizeof(run), "%s/%s", tmp, setup);
+                    if (image_kind(run) == 1) {
+                        qw_log(w, "%s is a WinZip self-extractor: running %s", base, run);
+                        qw_fs_force_root(dir[0] ? dir : ".", sub);
+                        snprintf(w->exe_win, sizeof(w->exe_win), "C:\\WINDOWS\\TEMP\\WZSE0.TMP\\%s", setup);
+                        snprintf(out, max, "%s", run);
+                        return 1;
+                    }
+                    if (image_kind(run) == 2) {
+                        /* a 16-bit InstallShield 3 starter in the archive (ExeBuilder's): its
+                           32-bit engine runs in the temporary folder */
+                        qw_fs_force_root(dir[0] ? dir : ".", sub);
+                        if (qw_ne_redirect(w, run, out, max)) {
+                            const char *eb = strrchr(out, '/');
+                            snprintf(w->exe_win, sizeof(w->exe_win), "C:\\WINDOWS\\TEMP\\WZSE0.TMP\\%s", eb ? eb + 1 : out);
+                            return 1;
+                        }
+                    }
+                } else if (nprog == 1) {
+                    /* No setup program: a self-extracting game (Need for Speed II's demo, whose
+                       16-bit stub copies the folders install.win names). It goes to C:\NAME, the
+                       archive's name, and its one program starts there. */
+                    snprintf(top, sizeof(top), "%s", base);
+                    if ((dot = strrchr(top, '.'))) *dot = 0;
+                    for (k = 0; top[k]; k++) top[k] = (char)toupper((unsigned char)top[k]);
+                    snprintf(dest, sizeof(dest), "%s%s%s", dir, dir[0] && dir[strlen(dir) - 1] != '/' && dir[strlen(dir) - 1] != ':' ? "/" : "", top);
+                    snprintf(run, sizeof(run), "%s/%s", dest, prog);
+                    if (image_kind(run) != 1) {          /* not there yet: move the unpacked folder */
+                        if (rename(tmp, dest) != 0) { qw_log(w, "%s: cannot move %s to %s", base, tmp, dest); return 0; }
+                    }
+                    if (image_kind(run) == 1) {
+                        qw_log(w, "%s is a self-extracting program: unpacked to C:\\%s, running %s", base, top, prog);
+                        qw_fs_force_root(dir[0] ? dir : ".", top);
+                        snprintf(w->exe_win, sizeof(w->exe_win), "C:\\%s\\%s", top, prog);
+                        snprintf(out, max, "%s", run);
+                        return 1;
+                    }
+                }
+            }
         }
     }
     if (find_in(dir, "_INST32I.EX_", alt, sizeof(alt))) {

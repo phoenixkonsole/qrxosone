@@ -37,6 +37,7 @@ enum { B_NONE = 0, B_BUTTON, B_STATIC, B_EDIT, B_DIALOG, B_LISTBOX, B_SCROLLBAR,
 static uint32_t def_window_proc(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp);
 static void win_destroy(qwin *w, qwnd *x);
 static void set_focus(qwin *w, uint32_t h);
+static uint32_t dlg_next_tab(qwin *w, uint32_t hdlg, uint32_t from, int back);
 static void activate_top(qwin *w, uint32_t h);
 static qwnd *find_ctl(qwin *w, qwnd *p, uint32_t id);
 struct qsheet;
@@ -112,11 +113,79 @@ static qclass *add_class(qwin *w, const wchar16 *name)
 }
 
 /* ====================================================================== messages */
+/* SendMessage to a window of another program thread runs in that thread, while it waits for
+ * messages, as under Windows: the IExpress extractor's worker thread reports the end so, and
+ * the dialog procedure then ends that worker with TerminateThread before its EndDialog. The
+ * sender waits; after 5 s without the owner taking it, it runs here as before (an owner that
+ * never waits for messages would otherwise hang both). */
+#define SENT_MAX 16
+typedef struct { int used, done; uint32_t tid, h, msg, wp, lp, result; } qsent;
+static qsent g_sent[SENT_MAX];
+static unsigned g_sent_seq;                   /* counts messages run for their senders */
+static int g_modal_pump;                      /* user_pump runs for a modal loop */
+/* A guest window procedure; an ANSI one gets the text of WM_SETTEXT as ANSI (the system works
+   in UTF-16 inside). What it hands on to DefWindowProcA is widened again there. */
+static uint32_t call_proc(qwin *w, qwnd *x, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
+{
+    if (msg == WM_SETTEXT && x->ansi && lp && x->wndproc - QW_THUNK_BASE >= (uint32_t)w->nthunk) {
+        wchar16 t[QW_WTEXT];
+        char s[QW_WTEXT * 2];
+        uint32_t g, i, n, r;
+        qw_rd_wstr(w, lp, t, QW_WTEXT);
+        w2a(s, t, (int)sizeof(s));
+        n = (uint32_t)strlen(s);
+        g = qw_alloc(w, n + 1);
+        for (i = 0; i <= n; i++) x86_wr8(C, g + i, (uint8_t)s[i]);
+        r = qw_call(w, x->wndproc, 4, h, msg, wp, g);
+        qw_free(w, g);
+        return r;
+    }
+    return qw_call(w, x->wndproc, 4, h, msg, wp, lp);
+}
+int qw_sent_dispatch(qwin *w)
+{
+    uint32_t me = qw_thread_current_id();
+    int i, n = 0;
+    for (i = 0; i < SENT_MAX; i++) {
+        qsent *s = &g_sent[i];
+        if (s->used && !s->done && s->tid == me) {
+            qwnd *x = W(w, s->h);
+            s->done = 2;                                 /* taken */
+            s->result = x && !w->exiting ? call_proc(w, x, s->h, s->msg, s->wp, s->lp) : 0;
+            s->done = 1;
+            n++;
+            g_sent_seq++;
+        }
+    }
+    return n;
+}
 uint32_t win_send(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
 {
     qwnd *x = W(w, h);
+    uint32_t me;
     if (!x || w->exiting) return 0;
-    return qw_call(w, x->wndproc, 4, h, msg, wp, lp);
+    me = qw_thread_current_id();
+    if (x->tid && x->tid != me && qw_thread_guest_alive(me) && qw_thread_guest_alive(x->tid)) {
+        int i;
+        for (i = 0; i < SENT_MAX; i++) if (!g_sent[i].used) break;
+        if (i < SENT_MAX) {
+            qsent *s = &g_sent[i];
+            uint64_t t0 = w->be->now(w);
+            uint32_t r;
+            s->used = 1; s->done = 0; s->tid = x->tid; s->h = h; s->msg = msg; s->wp = wp; s->lp = lp; s->result = 0;
+            while (s->done != 1 && !w->exiting && qw_thread_guest_alive(s->tid)) {
+                if (!s->done && w->be->now(w) - t0 > 5000) break;
+                qw_thread_block(w, 2);
+            }
+            if (s->done == 1) { r = s->result; s->used = 0; return r; }
+            if (s->done == 2) { s->used = 0; return 0; }   /* the owner ended inside it */
+            s->used = 0;
+            if (w->exiting) return 0;
+            x = W(w, h);
+            if (!x) return 0;
+        }
+    }
+    return call_proc(w, x, h, msg, wp, lp);
 }
 void win_post(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
 {
@@ -124,7 +193,17 @@ void win_post(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
     if (n == w->qh) { qw_log(w, "message queue full, dropping %04x", msg); return; }
     w->q[w->qt].hwnd = h; w->q[w->qt].msg = msg; w->q[w->qt].wp = wp; w->q[w->qt].lp = lp;
     w->q[w->qt].time = (uint32_t)w->be->now(w); w->q[w->qt].x = w->mouse_x; w->q[w->qt].y = w->mouse_y;
+    w->q[w->qt].tid = 0;
     w->qt = n;
+}
+/* A message for a thread's own loop (no window): Road Rash hands jobs to its loader thread so. */
+FN(u_PostThreadMessage) {
+    int n = (w->qt + 1) % QW_MAXQ;
+    if (!qw_thread_guest_alive(a[0])) { w->last_error = 1444; return 0; }   /* ERROR_INVALID_THREAD_ID */
+    if (n == w->qh) { w->last_error = 1816; return 0; }                     /* ERROR_NOT_ENOUGH_QUOTA */
+    win_post(w, 0, a[1], a[2], a[3]);
+    w->q[(w->qt + QW_MAXQ - 1) % QW_MAXQ].tid = a[0];
+    return 1;
 }
 
 void win_invalidate(qwin *w, qwnd *x, int erase)
@@ -174,6 +253,7 @@ static qwnd *alloc_wnd(qwin *w)
             memset(&w->wnd[i], 0, sizeof(qwnd));
             w->wnd[i].used = 1;
             w->wnd[i].h = WND_BASE + ((uint32_t)i << 2);
+            w->wnd[i].tid = qw_thread_current_id();
             return &w->wnd[i];
         }
     return NULL;
@@ -204,6 +284,7 @@ static uint32_t create_window(qwin *w, uint32_t exstyle, qclass *cls, const wcha
     n->style = style;
     n->exstyle = exstyle;
     n->wndproc = cls->wndproc;
+    n->ansi = cls->ansi;
     n->hinst = hinst;
     n->enabled = !(style & WS_DISABLED);
     n->nextra = (int)cls->cbwnd + 16;
@@ -241,8 +322,18 @@ static uint32_t create_window(qwin *w, uint32_t exstyle, qclass *cls, const wcha
     cs = qw_alloc(w, 48);
     {
         uint32_t tp = qw_alloc(w, 2u * (uint32_t)wlen16(n->text) + 8u), cp = qw_alloc(w, 132);
-        qw_wr_wstr(w, tp, n->text, wlen16(n->text) + 1);
-        qw_wr_wstr(w, cp, cls->name, 64);
+        if (n->ansi) {
+            /* an ANSI window procedure gets CREATESTRUCTA: InstallShield's setup.exe takes the
+               name of its GIF resource from the text of a control in its dialog */
+            int i;
+            for (i = 0; n->text[i]; i++) x86_wr8(C, tp + (uint32_t)i, n->text[i] < 256 ? (uint8_t)n->text[i] : '?');
+            x86_wr8(C, tp + (uint32_t)i, 0);
+            for (i = 0; i < 63 && cls->name[i]; i++) x86_wr8(C, cp + (uint32_t)i, cls->name[i] < 256 ? (uint8_t)cls->name[i] : '?');
+            x86_wr8(C, cp + (uint32_t)i, 0);
+        } else {
+            qw_wr_wstr(w, tp, n->text, wlen16(n->text) + 1);
+            qw_wr_wstr(w, cp, cls->name, 64);
+        }
         WR32(cs, param); WR32(cs + 4, hinst); WR32(cs + 8, menu); WR32(cs + 12, parent);
         WR32(cs + 16, (uint32_t)cy); WR32(cs + 20, (uint32_t)cx); WR32(cs + 24, (uint32_t)y); WR32(cs + 28, (uint32_t)x);
         WR32(cs + 32, style); WR32(cs + 36, tp); WR32(cs + 40, cp); WR32(cs + 44, exstyle);
@@ -290,6 +381,11 @@ static void win_destroy(qwin *w, qwnd *x)
     for (i = 0; i < QW_MAXTIMER; i++) if (w->timer[i].used && w->timer[i].hwnd == h) w->timer[i].used = 0;
     if (!(x->style & WS_CHILD) && x->be && w->be->destroy) w->be->destroy(w, x);
     x->destroyed = 1;
+    {   /* what was posted to it dies with it: the handle comes back for the next window (NSIS
+           posts WM_CLOSE to a page, destroys it and creates the next page under that handle) */
+        int j;
+        for (j = w->qh; j != w->qt; j = (j + 1) % QW_MAXQ) if (w->q[j].hwnd == h) { w->q[j].hwnd = 0; w->q[j].msg = 0; }
+    }
     if (w->focus == h) w->focus = 0;
     if (w->capture == h) w->capture = 0;
     if (w->active == h) {
@@ -331,6 +427,12 @@ static uint32_t brush_rgb(qwin *w, uint32_t hbr, uint32_t def)
     if (hbr <= 31) return sys_color((int)hbr - 1);
     o = O(w, hbr, GO_BRUSH);
     return o && o->style != 1 ? o->color : def;
+}
+
+static int brush_hollow(qwin *w, uint32_t hbr)
+{
+    qobj *o = hbr > 31 ? O(w, hbr, GO_BRUSH) : NULL;
+    return o && o->style == 1;               /* BS_HOLLOW */
 }
 
 static void draw_border(qwin *w, qwnd *x)
@@ -524,6 +626,7 @@ static uint32_t u_LoadBitmapW(qwin *w, uint32_t *a);
 FN(h_ToolbarProc);
 FN(h_StatusProc);
 FN(h_ListViewProc);
+FN(h_TreeViewProc);
 static uint32_t static_proc(qwin *w, uint32_t *a)
 {
     qwnd *x = W(w, a[0]);
@@ -698,6 +801,63 @@ static void edit_paint_ml(qwin *w, qwnd *x, qdc *d)
     }
 }
 
+/* RichEdit's EM_STREAMIN: pull the stream through the guest's callback and keep its plain text.
+   RTF is reduced to its text: destinations such as font and colour tables are skipped, \par breaks lines. */
+static int rtf_text(const uint8_t *r, int n, wchar16 *o, int max)
+{
+    int i = 0, k = 0, depth = 0, skip = -1;
+    while (i < n && k < max - 2) {
+        uint8_t c = r[i++];
+        if (c == '{') { depth++; continue; }
+        if (c == '}') { if (skip == depth) skip = -1; depth--; continue; }
+        if (c == '\r' || c == '\n') continue;
+        if (c == '\\') {
+            char word[32]; int wl = 0;
+            if (i >= n) break;
+            c = r[i];
+            if (c == '\\' || c == '{' || c == '}') { i++; if (skip < 0) o[k++] = c; continue; }
+            if (c == '\'') { int v = 0, j; i++; for (j = 0; j < 2 && i < n; j++, i++) { int d = r[i]; v = v * 16 + (d <= '9' ? d - '0' : (d | 32) - 'a' + 10); } if (skip < 0) o[k++] = (wchar16)(v & 0xFF); continue; }
+            if (c == '*') { i++; if (skip < 0) skip = depth; continue; }
+            while (i < n && ((r[i] | 32) >= 'a' && (r[i] | 32) <= 'z')) { if (wl < 31) word[wl++] = (char)r[i]; i++; }
+            word[wl] = 0;
+            if (i < n && (r[i] == '-' || (r[i] >= '0' && r[i] <= '9'))) { i++; while (i < n && r[i] >= '0' && r[i] <= '9') i++; }
+            if (i < n && r[i] == ' ') i++;
+            if (!wl) { i++; continue; }
+            if (skip < 0 && (!strcmp(word, "fonttbl") || !strcmp(word, "colortbl") || !strcmp(word, "stylesheet") || !strcmp(word, "info") || !strcmp(word, "pict"))) skip = depth;
+            if (skip >= 0) continue;
+            if (!strcmp(word, "par") || !strcmp(word, "line")) { o[k++] = '\r'; o[k++] = '\n'; }
+            else if (!strcmp(word, "tab")) o[k++] = ' ';
+            continue;
+        }
+        if (skip < 0) o[k++] = c;
+    }
+    o[k] = 0;
+    return k;
+}
+
+static uint32_t edit_streamin(qwin *w, qwnd *x, uint32_t fmt, uint32_t es)
+{
+    static uint8_t raw[65536];
+    uint32_t buf = qw_alloc(w, 4096 + 4), got = 0, fn = RD32(es + 8);
+    int n = 0, guard = 0;
+    if (!fn) { qw_free(w, buf); return 0; }
+    for (;;) {
+        uint32_t r, j;
+        WR32(buf + 4096, 0);
+        r = qw_call(w, fn, 4, RD32(es), buf, 4096, buf + 4096);
+        got = RD32(buf + 4096);
+        if (r) WR32(es + 4, r);
+        if (r || !got || got > 4096 || ++guard > 4096) break;
+        for (j = 0; j < got && n < (int)sizeof raw; j++) raw[n++] = x86_rd8(C, buf + j);
+    }
+    qw_free(w, buf);
+    if (fmt & 2) n = rtf_text(raw, n, x->text, QW_WTEXT);            /* SF_RTF */
+    else { int i; if (n > QW_WTEXT - 1) n = QW_WTEXT - 1; for (i = 0; i < n; i++) x->text[i] = raw[i]; x->text[n] = 0; }
+    x->escroll = 0;
+    win_invalidate(w, x, 1);
+    return (uint32_t)n;
+}
+
 static uint32_t edit_proc(qwin *w, uint32_t *a)
 {
     qwnd *x = W(w, a[0]);
@@ -782,12 +942,14 @@ static uint32_t edit_proc(qwin *w, uint32_t *a)
         for (i = 0; i < k && n < QW_WTEXT - 1; i++) x->text[n++] = t[i];
         x->text[n] = 0; win_invalidate(w, x, 1); return 0; }
     case 0x00CF: if (a[2]) x->style |= 0x800; else x->style &= ~0x800u; win_invalidate(w, x, 1); return 1;  /* EM_SETREADONLY */
+    case 0x0449: return a[3] ? edit_streamin(w, x, a[2], a[3]) : 0;                     /* EM_STREAMIN (RichEdit) */
     }
+    if (msg >= 0x0400 && msg < 0x0500 && x->cls && x->cls->name[0] == 'R') return 0;   /* other RichEdit EM_ messages */
     return def_window_proc(w, a[0], msg, a[2], a[3]);
 }
 
 /* listbox: items kept in host memory per window (extra[] holds an index) */
-typedef struct qlb { int n, sel; wchar16 item[64][64]; uint32_t data[64]; } qlb;
+typedef struct qlb { int n, sel, combo; wchar16 item[64][64]; uint32_t data[64]; } qlb;
 static qlb *lb_of(qwin *w, qwnd *x)
 {
     qlb *l;
@@ -796,7 +958,7 @@ static qlb *lb_of(qwin *w, qwnd *x)
     if (!l) { l = (qlb *)calloc(1, sizeof(qlb)); l->sel = -1; memcpy(x->extra + x->nextra - 8, &l, sizeof(l)); }
     return l;
 }
-static uint32_t listbox_proc(qwin *w, uint32_t *a)
+static uint32_t listbox_proc(qwin *w, uint32_t *a, int as_combo)
 {
     qwnd *x = W(w, a[0]);
     qlb *l;
@@ -804,7 +966,11 @@ static uint32_t listbox_proc(qwin *w, uint32_t *a)
     int combo;
     if (!x) return 0;
     l = lb_of(w, x);
-    combo = x->cls && x->cls->builtin == B_COMBOBOX;
+    /* a program's own class over ComboBox (Delphi's TComboBox) reaches us through
+       CallWindowProc with the ComboBox procedure: the window is a combo box from then on */
+    if (as_combo) l->combo = 1;
+    combo = l->combo || (x->cls && x->cls->builtin == B_COMBOBOX);
+    if (getenv("QRX_LB_LOG") && msg >= 0x140 && msg < 0x1B0) qw_log(w, "listbox %x msg %x wp %x lp %x (n %d sel %d) l %p nx %d", x->h, msg, a[2], a[3], l->n, l->sel, (void *)l, x->nextra);
     if (combo) {                                           /* the same list, under other numbers */
         static const struct { uint16_t cb, lb; } map[] = {
             { 0x143, 0x180 }, { 0x144, 0x182 }, { 0x146, 0x18B }, { 0x147, 0x188 }, { 0x148, 0x189 }, { 0x149, 0x18A }, { 0x14A, 0x181 },
@@ -819,8 +985,12 @@ static uint32_t listbox_proc(qwin *w, uint32_t *a)
         case 0x0153: return 0;                                 /* CB_SETITEMHEIGHT */
         case 0x0154: return (uint32_t)gdi_font_height(0) + 2;  /* CB_GETITEMHEIGHT */
         case WM_GETDLGCODE: return 1;                          /* wants the arrows */
-        case WM_GETTEXT: return l->sel >= 0 && l->sel < l->n ? (uint32_t)qw_wr_wstr(w, a[3], l->item[l->sel], (int)a[2]) : (a[2] ? (x86_wr16(C, a[3], 0), 0u) : 0u);
-        case WM_GETTEXTLENGTH: return l->sel >= 0 && l->sel < l->n ? (uint32_t)wlen16(l->item[l->sel]) : 0;
+        /* A combo box with an edit field (CBS_SIMPLE, CBS_DROPDOWN) shows the text it was given
+           while no entry is selected (OOTP 3's setup: the Program Manager group) */
+        case WM_GETTEXT: return l->sel >= 0 && l->sel < l->n ? (uint32_t)qw_wr_wstr(w, a[3], l->item[l->sel], (int)a[2]) : (x->style & 3u) != 3u ? (uint32_t)qw_wr_wstr(w, a[3], x->text, (int)a[2]) : (a[2] ? (x86_wr16(C, a[3], 0), 0u) : 0u);
+        case WM_GETTEXTLENGTH: return l->sel >= 0 && l->sel < l->n ? (uint32_t)wlen16(l->item[l->sel]) : (x->style & 3u) != 3u ? (uint32_t)wlen16(x->text) : 0;
+        case WM_SETTEXT: def_window_proc(w, a[0], WM_SETTEXT, a[2], a[3]); l->sel = -1; win_invalidate(w, x, 1); return 1;
+        case 0x0184: x->text[0] = 0; break;                    /* CB_RESETCONTENT empties the edit field too */
         case WM_KEYDOWN:
             if ((a[2] == 0x26 || a[2] == 0x28) && l->n) {
                 int to = l->sel + (a[2] == 0x28 ? 1 : -1);
@@ -842,6 +1012,7 @@ static uint32_t listbox_proc(qwin *w, uint32_t *a)
                 rc[0] = 4; rc[1] = 2; rc[2] = x->cw - 18; rc[3] = x->ch - 2;
                 d->bkmode = 1; d->textcol = 0;
                 if (l->sel >= 0 && l->sel < l->n) gdi_drawtext(d, l->item[l->sel], wlen16(l->item[l->sel]), rc, 0x820);
+                else if ((x->style & 3u) != 3u && x->text[0]) gdi_drawtext(d, x->text, wlen16(x->text), rc, 0x820);
                 { static wchar16 arrow[2] = { 'v', 0 }; rc[0] = x->cw - 13; rc[2] = x->cw - 2; gdi_drawtext(d, arrow, 1, rc, 0x820); }
             }
             qw_call(w, qw_thunk(w, "user32", "EndPaint"), 2, x->h, ps, 0, 0);
@@ -972,7 +1143,21 @@ static uint32_t dlg_proc(qwin *w, uint32_t *a)
             if (c->used && !c->destroyed && c->parent == x->h && c->cls && c->cls->builtin == B_BUTTON && btype(c) == 1) return 0x534B0000u | (c->id & 0xFFFF);
         }
         return 0; }
-    case WM_INITDIALOG: return 1;
+    case WM_INITDIALOG: return x->dlgproc ? 0 : 1;            /* the DLGPROC's FALSE: it placed the focus itself (NSIS) */
+    case 0x0028: {                                         /* WM_NEXTDLGCTL: a given control, or the next/previous tab stop */
+        uint32_t to = (a[3] & 0xFFFF) ? a[2] : dlg_next_tab(w, x->h, w->focus, a[2] != 0);
+        if (getenv("QRX_DLG_LOG")) qw_log(w, "WM_NEXTDLGCTL %x %x to %x (guest ret %08x)", a[2], a[3], to, x86_rd32(&w->cpu, w->cpu.r[X86_ESP]));
+        if (to && W(w, to)) set_focus(w, to);
+        return 0; }
+    case 0x0401: {                                         /* DM_SETDEFID: that push button is the default one now */
+        int i;
+        for (i = 1; i < QW_MAXWND; i++) {                  /* NSIS moves it to Next / I Agree on every page */
+            qwnd *c = &w->wnd[i];
+            if (!c->used || c->destroyed || c->parent != x->h || !c->cls || c->cls->builtin != B_BUTTON || btype(c) > 1) continue;
+            if ((c->id & 0xFFFF) == (a[2] & 0xFFFF)) c->style |= 1u; else c->style &= ~1u;
+            win_invalidate(w, c, 1);
+        }
+        return 1; }
     case WM_CTLCOLORDLG: case WM_CTLCOLORSTATIC: case WM_CTLCOLORBTN: return 0;
     }
     return def_window_proc(w, a[0], msg, a[2], a[3]);
@@ -1097,7 +1282,10 @@ static uint32_t create_dialog(qwin *w, uint32_t tpl, uint32_t parent, uint32_t d
     dw = W(w, h);
     if (!dw) return 0;
     if (font) win_send(w, h, WM_SETFONT, font, 0);
-    if (qw_call(w, dw->wndproc, 4, h, WM_INITDIALOG, focusctl, param) && focusctl) set_focus(w, focusctl);
+    /* As Windows does: a hidden DS_CONTROL page does not take the focus (NSIS has put it on its
+       Next button and the license text already; the first tab stop would be the Back button) */
+    if (qw_call(w, dw->wndproc, 4, h, WM_INITDIALOG, focusctl, param) && focusctl && W(w, h) &&
+        (!(style & 0x400u) || (style & WS_VISIBLE))) set_focus(w, focusctl);
     dw = W(w, h);
     if (!dw) return 0;
     if (style & WS_VISIBLE) { dw->visible = 1; dw->style |= WS_VISIBLE; show_top(w, dw); win_invalidate(w, dw, 1); }
@@ -1227,6 +1415,7 @@ static int dlg_key(qwin *w, uint32_t hdlg, uint32_t hwnd, uint32_t msg, uint32_t
         if (c && hwnd != hdlg && c->cls && c->cls->builtin == B_BUTTON && btype(c) <= 1) id = c->id;
         else if (((def = win_send(w, hdlg, 0x0400, 0, 0)) >> 16) == 0x534B) id = def & 0xFFFF;
         { qwnd *d = W(w, hdlg), *t = d ? find_ctl(w, d, id) : NULL; if (t && !t->enabled) return 1; }
+        if (getenv("QRX_DLG_LOG")) qw_log(w, "dialog %x: Return with focus %x -> id %u", hdlg, hwnd, id);
         dlg_command(w, hdlg, id);
         return 1; }
     case 0x1B:                                             /* Escape */
@@ -1251,7 +1440,11 @@ static int run_modal(qwin *w, uint32_t h)
     w->modal_depth++;
     /* A fault in a window procedure stops all guest code: nothing could end this loop. */
     while ((x = W(w, h)) && !x->modal_done && !w->exiting && !C->fault) {
-        if (!user_pump(w, 1, &m, 0)) { if (w->quit_posted) break; continue; }
+        int got;
+        g_modal_pump++;
+        got = user_pump(w, 1, &m, 0);
+        g_modal_pump--;
+        if (!got) { if (w->quit_posted) break; continue; }
         if (m.msg == WM_QUIT) { w->quit_posted = 1; break; }
         if (dlg_key(w, h, m.hwnd, m.msg, m.wp)) continue;
         {
@@ -1585,6 +1778,7 @@ static void set_focus(qwin *w, uint32_t h)
     uint32_t old = w->focus;
     if (W(w, h)) activate_top(w, h);
     if (old == h) return;
+    if (getenv("QRX_DLG_LOG")) qw_log(w, "focus %x -> %x", old, h);
     w->focus = h;
     if (W(w, old)) win_send(w, old, WM_KILLFOCUS, h, 0);
     if (W(w, h)) win_send(w, h, WM_SETFOCUS, old, 0);
@@ -1640,8 +1834,11 @@ static void mouse_event(qwin *w, qwnd *top, int type, int x, int y, int button)
     else if (type == QE_MOUSEDOWN) msg = button == 2 ? WM_RBUTTONDOWN : button == 3 ? WM_MBUTTONDOWN : WM_LBUTTONDOWN;
     else msg = button == 2 ? WM_RBUTTONUP : button == 3 ? WM_MBUTTONUP : WM_LBUTTONUP;
     if (type == QE_MOUSEUP) mk = 0;
-    if (type == QE_MOUSEDOWN) w->keystate[button == 2 ? 2 : button == 3 ? 4 : 1] = 0x80;
-    if (type == QE_MOUSEUP) w->keystate[button == 2 ? 2 : button == 3 ? 4 : 1] = 0;
+    {   extern void qw_dinput_mbutton(qwin *w, int b, int down);
+        int vb = button == 2 ? 2 : button == 3 ? 4 : 1, db = button == 2 ? 1 : button == 3 ? 2 : 0;
+        if (type == QE_MOUSEDOWN) { if (!w->keystate[vb]) qw_dinput_mbutton(w, db, 1); w->keystate[vb] = 0x80; }
+        if (type == QE_MOUSEUP) { if (w->keystate[vb]) qw_dinput_mbutton(w, db, 0); w->keystate[vb] = 0; }
+    }
     /* hover tracking (TrackMouseEvent TME_LEAVE) */
     {
         int i;
@@ -1738,6 +1935,7 @@ static void key_event(qwin *w, int type, int vk, int ch)
         if (ch) g_vkchar[vk] = (uint8_t)ch;
     }
     if (!tgt || win_top(w, tgt) != top) tgt = top;
+    if (getenv("QRX_DLG_LOG") && type == QE_KEYDOWN) qw_log(w, "key %x: focus %x active %x -> %x", vk, w->focus, w->active, tgt ? tgt->h : 0);
     if (!tgt) return;
     /* Not a Windows function, but what people expect of it: works for every DirectDraw game. */
     if (type == QE_KEYDOWN && vk == 0x0D && w->keystate[0x12] && w->frames > 0 && !was_down) {
@@ -1876,8 +2074,19 @@ static int script_event(qwin *w, qevent *ev)
     qwnd *top = active_top(w);
     switch (ev->type) {
     case QE_CLICKID: {
-        qwnd *c = top ? find_ctl(w, top, (uint32_t)ev->id) : NULL;
+        qwnd *c = NULL;
         int ax, ay;
+        if (top) {                                /* the newest shown one: NSIS's frame has a static banner
+                                                     with the id of the license page's radio */
+            int i;
+            for (i = QW_MAXWND - 1; i > 0 && !c; i--) {
+                qwnd *x = &w->wnd[i], *q;
+                if (!x->used || x->destroyed || !(x->style & WS_CHILD) || x->id != (uint32_t)ev->id || !x->visible) continue;
+                for (q = W(w, x->parent); q && q != top && (q->style & WS_CHILD) && q->visible; q = W(w, q->parent)) ;
+                if (q == top) c = x;
+            }
+            if (!c) c = find_ctl(w, top, (uint32_t)ev->id);
+        }
         if (!c) {
             /* deeper down (an MFC form view inside an MDI child): any visible control with that id,
                clicked through its top-level window */
@@ -1975,7 +2184,7 @@ static int script_event(qwin *w, qevent *ev)
         return 1; }
     case QE_KEYDOWN: case QE_KEYUP: case QE_CHAR: key_event(w, ev->type, ev->vk, ev->ch); return 1;
     case QE_ACTIVATE: if (W(w, ev->win)) w->active = ev->win; return 1;
-    case QE_QUIT: win_post(w, 0, WM_QUIT, 0, 0); w->quit_posted = 1; return 1;
+    case QE_QUIT: win_post(w, 0, WM_QUIT, 0, 0); w->quit_posted = 1; w->quit_tid = 0; return 1;
     }
     return 0;
 }
@@ -2015,7 +2224,18 @@ static qwnd *first_dirty(qwin *w, uint32_t parent, int top)
 /* qrx-win64: does a window belong to the calling thread? Messages, timers and painting of a window go
    to the thread that made it, as on Windows (NULL: one thread, every window is its) */
 int (*qw_hwnd_mine)(uint32_t hwnd);
-#define MINE(h) (!qw_hwnd_mine || !(h) || qw_hwnd_mine(h))
+/* qrx-win32: the same rule by the thread that created the window, while it lives. A second
+   thread with a message loop of its own must not take the menu's keys (Road Rash). */
+static int win_mine(qwin *w, uint32_t h)
+{
+    qwnd *x;
+    uint32_t me;
+    if (qw_hwnd_mine) return qw_hwnd_mine(h);
+    if (!h || !(x = W(w, h)) || !x->tid) return 1;
+    me = qw_thread_current_id();
+    return x->tid == me || !qw_thread_guest_alive(x->tid) || !qw_thread_guest_alive(me);
+}
+#define MINE(h) win_mine(w, (h))
 int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
 {
     int spins = 0;
@@ -2029,6 +2249,7 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
             qmsg *m = &w->q[i];
             if (filt && m->hwnd != filt) continue;
             if (!MINE(m->hwnd)) continue;
+            if (m->tid && m->tid != qw_thread_current_id() && qw_thread_guest_alive(m->tid)) continue;
             *out = *m;
             /* remove i */
             {
@@ -2038,7 +2259,9 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
             }
             return 1;
         }
-        if (w->quit_posted) { memset(out, 0, sizeof(*out)); out->msg = WM_QUIT; out->wp = (uint32_t)w->quit_code; return 1; }
+        if (w->quit_posted && (!w->quit_tid || w->quit_tid == qw_thread_current_id() || !qw_thread_guest_alive(w->quit_tid))) {
+            memset(out, 0, sizeof(*out)); out->msg = WM_QUIT; out->wp = (uint32_t)w->quit_code; return 1;
+        }
         /* present finished frames before serving timers: on a slow host a timer may be
          * due again as soon as painting ends, which would otherwise starve the display */
         if (!first_dirty(w, 0, 1)) user_render_all(w);
@@ -2078,10 +2301,17 @@ int user_pump(qwin *w, int block, qmsg *out, uint32_t filt)
             uint64_t next = now + 1000000u;
             qevent ev;
             int r;
-            for (i = 0; i < QW_MAXTIMER; i++) if (w->timer[i].used && w->timer[i].next < next) next = w->timer[i].next;
+            /* only timers this thread would get: another thread's due timer would make this a
+               busy wait that never lets that thread run (NSIS's progress timer while it unpacks) */
+            for (i = 0; i < QW_MAXTIMER; i++) if (w->timer[i].used && w->timer[i].next < next && (!filt || w->timer[i].hwnd == filt) && MINE(w->timer[i].hwnd)) next = w->timer[i].next;
             memset(&ev, 0, sizeof(ev));
             if (w->verbose > 1) { static int nw; if (nw++ < 40) qw_log(w, "pump: wait %lu ms", (unsigned long)(next > now ? next - now : 0)); }
-            r = qw_be_wait(w, (uint32_t)(next > now ? next - now : 0), &ev);
+            {
+                unsigned seq = g_sent_seq;
+                r = qw_be_wait(w, (uint32_t)(next > now ? next - now : 0), &ev);
+                /* A message another thread sent may have ended the dialog (EndDialog). */
+                if (g_modal_pump && seq != g_sent_seq && r == 0) return 0;
+            }
             if (r < 0) {
                 /* backend finished (script end / window system gone): ask the program to close */
                 qwnd *t = active_top(w);
@@ -2125,7 +2355,9 @@ static uint32_t def_window_proc(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, 
     case WM_ERASEBKGND: {
         qdc *d = DCP(w, wp);
         uint32_t br = x->cls ? x->cls->brush : 0;
-        if (d && br) gdi_fill(d, 0, 0, x->cw, x->ch, brush_rgb(w, br, sys_color(15)));
+        /* A hollow class brush (NULL_BRUSH) erases nothing: Road Rash's menu buttons lie over
+           its DirectDraw screen that way. */
+        if (d && br && !brush_hollow(w, br)) gdi_fill(d, 0, 0, x->cw, x->ch, brush_rgb(w, br, sys_color(15)));
         return br ? 1 : 0; }
     case WM_PAINT: {
         uint32_t ps = qw_alloc(w, 64);
@@ -2135,6 +2367,7 @@ static uint32_t def_window_proc(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, 
         return 0; }
     case WM_SETTEXT:
         qw_rd_wstr(w, lp, x->text, QW_WTEXT);
+        if (getenv("QRX_TEXT_HEX")) qw_log(w, "def WM_SETTEXT %x lp %x: %04x %04x %04x %04x", h, lp, x->text[0], x->text[1], x->text[2], x->text[3]);
         if (w->verbose && (x->style & WS_CHILD)) { char t[260]; w2a(t, x->text, 260); qw_log(w, "text %u: %s", x->id, t); }
         if (!(x->style & WS_CHILD) && x->be && w->be->title) w->be->title(w, x);
         return 1;
@@ -2180,6 +2413,11 @@ FN(u_RegisterClassExW) {
     if (!c) c = add_class(w, n);
     if (!c) return 0;
     c->style = RD32(a[0] + 4); c->wndproc = RD32(a[0] + 8); c->cbcls = RD32(a[0] + 12); c->cbwnd = RD32(a[0] + 16);
+    memset(c->extra, 0, sizeof(c->extra));
+    c->ansi = qw_reg_ansi;
+    /* a superclass of ComboBox (Delphi's TComboBox, Inno Setup's setup types) is still a
+       combo box: its CB_ messages work on the list */
+    if (c->wndproc == qw_thunk(w, "user32", "qrx_ComboBoxProc")) c->builtin = B_COMBOBOX;
     c->hinst = RD32(a[0] + 20); c->icon = RD32(a[0] + 24); c->cursor = RD32(a[0] + 28); c->brush = RD32(a[0] + 32);
     if (mn && mn < 0x10000u) c->menuid = mn; else if (mn) qw_rd_wstr(w, mn, c->menuname, 64);
     return c->atom;
@@ -2427,7 +2665,7 @@ FN(u_DefDlgProcW) { return dlg_proc(w, a); }
 FN(u_CallWindowProcW) { return qw_call(w, a[0], 4, a[1], a[2], a[3], a[4]); }
 FN(u_SendMessageW) { return win_send(w, a[0], a[1], a[2], a[3]); }
 FN(u_PostMessageW) { win_post(w, a[0], a[1], a[2], a[3]); return 1; }
-FN(u_PostQuitMessage) { w->quit_posted = 1; w->quit_code = (int)a[0]; return 0; }
+FN(u_PostQuitMessage) { w->quit_posted = 1; w->quit_code = (int)a[0]; w->quit_tid = qw_thread_current_id(); return 0; }
 static void put_msg(qwin *w, uint32_t p, qmsg *m)
 {
     WR32(p, m->hwnd); WR32(p + 4, m->msg); WR32(p + 8, m->wp); WR32(p + 12, m->lp); WR32(p + 16, m->time);
@@ -2487,7 +2725,15 @@ FN(u_IsDialogMessageW) {
     c = W(w, hwnd);
     while (c && c != d && (c->style & WS_CHILD)) c = W(w, c->parent);
     if (c != d) return 0;
-    if (dlg_key(w, a[0], hwnd, RD32(a[1] + 4), RD32(a[1] + 8))) return 1;
+    {   /* Return and Escape go to the outermost dialog: a DS_CONTROL page inside another one (NSIS) has no buttons */
+        uint32_t h = a[0], m = RD32(a[1] + 4), k = RD32(a[1] + 8);
+        if (m == WM_KEYDOWN && (k == 0x0D || k == 0x1B)) {
+            qwnd *p;
+            while ((d->style & (WS_CHILD | 0x400u)) == (WS_CHILD | 0x400u) && (p = W(w, d->parent)) != NULL && p->is_dialog) d = p;
+            h = d->h;
+        }
+        if (dlg_key(w, h, hwnd, m, k)) return 1;
+    }
     u_TranslateMessage(w, a + 1);
     u_DispatchMessageW(w, a + 1);
     return 1;
@@ -2510,7 +2756,7 @@ FN(u_BeginPaint) {
     for (i = 0; i < 64; i += 4) WR32(a[1] + (uint32_t)i, 0);
     WR32(a[1], hdc);
     draw_border(w, x);
-    if (x->erase) { uint32_t r = win_send(w, x->h, WM_ERASEBKGND, hdc, 0); WR32(a[1] + 4, r ? 0 : 1); }
+    if (x->erase) { uint32_t r; x->erase = 0; r = win_send(w, x->h, WM_ERASEBKGND, hdc, 0); WR32(a[1] + 4, r ? 0 : 1); }   /* cleared first, as Windows does: a handler that calls BeginPaint itself must not get the message again */
     x = W(w, a[0]);
     if (x) {
         WR32(a[1] + 8, 0); WR32(a[1] + 12, 0); WR32(a[1] + 16, (uint32_t)x->cw); WR32(a[1] + 20, (uint32_t)x->ch);
@@ -2558,6 +2804,45 @@ FN(u_InvalidateRect) {
     win_invalidate(w, x, (int)a[2]);
     return 1;
 }
+/* Windows are invalidated whole: the update area is the client area while a paint is due. MS Soccer
+   draws in WM_PAINT only what GetUpdateRect names; an empty rectangle left its menus black. */
+FN(u_GetUpdateRect) {
+    qwnd *x = W(w, a[0]);
+    int due = x && x->dirty;
+    if (a[1]) { WR32(a[1], 0); WR32(a[1] + 4, 0); WR32(a[1] + 8, due ? (uint32_t)x->cw : 0); WR32(a[1] + 12, due ? (uint32_t)x->ch : 0); }
+    if (due && a[2] && x->erase) { x->erase = 0; win_send(w, x->h, WM_ERASEBKGND, dc_for_window(w, x, 1), 0); }
+    return due && x->cw > 0 && x->ch > 0;
+}
+FN(u_GetUpdateRgn) {
+    qwnd *x = W(w, a[0]);
+    const qhle *e = qw_find_hle("gdi32", "SetRectRgn");
+    uint32_t b[5];
+    int due = x && x->dirty && x->cw > 0 && x->ch > 0;
+    if (!x) return 0;
+    b[0] = a[1]; b[1] = 0; b[2] = 0; b[3] = due ? (uint32_t)x->cw : 0; b[4] = due ? (uint32_t)x->ch : 0;
+    if (e) e->fn(w, b);
+    return due ? 2u : 1u;                                /* SIMPLEREGION : NULLREGION */
+}
+/* VkKeyScan: the key and shift state that type a character (US layout) */
+static uint32_t vk_scan(uint32_t ch)
+{
+    static const char *plain = "`-=[]\\;',./", *shifted = "~_+{}|:\"<>?";
+    static const uint8_t vk[] = { 0xC0, 0xBD, 0xBB, 0xDB, 0xDD, 0xDC, 0xBA, 0xDE, 0xBC, 0xBE, 0xBF };
+    static const char *digs = ")!@#$%^&*(";
+    const char *q;
+    if (ch >= 'a' && ch <= 'z') return ch - 32;
+    if (ch >= 'A' && ch <= 'Z') return 0x100u | ch;
+    if (ch >= '0' && ch <= '9') return ch;
+    if (ch && (q = strchr(digs, (int)ch)) != NULL) return 0x100u | (uint32_t)('0' + (q - digs));
+    if (ch == ' ') return 0x20;
+    if (ch == 8 || ch == 9 || ch == 13 || ch == 27) return ch;
+    if (ch == 10) return 0x200u | 13u;
+    if (ch && (q = strchr(plain, (int)ch)) != NULL) return vk[q - plain];
+    if (ch && (q = strchr(shifted, (int)ch)) != NULL) return 0x100u | vk[q - shifted];
+    return 0xFFFFu;
+}
+FN(u_VkKeyScanA) { (void)w; return vk_scan(a[0] & 0xFF); }
+FN(u_VkKeyScanW) { (void)w; return a[0] < 128 ? vk_scan(a[0]) : 0xFFFFu; }
 FN(u_ValidateRect) { qwnd *x = W(w, a[0]); if (x) x->dirty = 0; return 1; }
 FN(u_RedrawWindow) {
     qwnd *x = W(w, a[0]);
@@ -2618,11 +2903,28 @@ FN(u_MoveWindow) {
     ncw = ow - x->nl - x->nr; nch = oh - x->nt - x->nb;
     if (ncw < 0) ncw = 0;
     if (nch < 0) nch = 0;
+    {
+    int moved = x->x != (int32_t)a[1] + x->nl || x->y != (int32_t)a[2] + x->nt, sized = ncw != x->cw || nch != x->ch;
     x->x = (int32_t)a[1] + x->nl; x->y = (int32_t)a[2] + x->nt;
-    if (ncw != x->cw || nch != x->ch) {
-        x->cw = ncw; x->ch = nch;
+    if (sized) { x->cw = ncw; x->ch = nch; }
+    /* Windows tells the window where it is now: WM_WINDOWPOSCHANGED, then WM_SIZE and WM_MOVE.
+       SDL 1.2 takes its window's screen place from it and blits a windowed DirectDraw frame
+       there (Weird Worlds' launcher drew at the window's first position without it). */
+    if (moved || sized) {
+        uint32_t wp = qw_alloc(w, 28);
+        if (wp) {
+            WR32(wp, x->h); WR32(wp + 4, 0); WR32(wp + 8, a[1]); WR32(wp + 12, a[2]); WR32(wp + 16, (uint32_t)ow); WR32(wp + 20, (uint32_t)oh);
+            WR32(wp + 24, (moved ? 0u : 2u) | (sized ? 0u : 1u) | 4u);           /* SWP_NOMOVE, SWP_NOSIZE, SWP_NOZORDER */
+            win_send(w, x->h, WM_WINDOWPOSCHANGED, 0, wp);
+            qw_free(w, wp);
+            if (!W(w, a[0])) return 1;
+        }
+    }
+    if (sized) {
         if (!(x->style & WS_CHILD)) { surf_resize(&x->surf, x->cw, x->ch); if (x->be && w->be->destroy) { w->be->destroy(w, x); x->be = NULL; if (x->visible) show_top(w, x); } }
         win_send(w, x->h, WM_SIZE, 0, ((uint32_t)x->ch << 16) | (uint32_t)x->cw);
+    }
+    if (moved && W(w, a[0])) win_send(w, x->h, WM_MOVE, 0, ((uint32_t)(x->y & 0xFFFF) << 16) | (uint32_t)(x->x & 0xFFFF));
     }
     if (x->style & WS_CHILD) { qwnd *p = W(w, x->parent); if (p) win_invalidate(w, p, 1); }
     win_invalidate(w, x, 1);
@@ -2713,6 +3015,35 @@ FN(u_GetSystemMetrics) {
     }
 }
 FN(u_GetDesktopWindow) { UNUSED; return 0x0000FFF0u; }
+/* A single interactive window station (WinSta0) and desktop (Default): Chromium treats a
+   NULL process window station as fatal (IMMEDIATE_CRASH), so hand back valid pseudo-handles. */
+FN(u_GetProcessWindowStation) { UNUSED; return 0x0000FFE0u; }
+FN(u_GetThreadDesktop) { UNUSED; return 0x0000FFE1u; }
+/* GetUserObjectInformationW(hObj, nIndex, pvInfo, nLength, lpnLengthNeeded): Chromium probes the
+   window station for its name (must be "WinSta0") and WSF_VISIBLE to confirm an interactive session. */
+FN(u_GetUserObjectInformationW) {
+    int is_desk = (a[0] == 0x0000FFE1u);
+    switch (a[1]) {
+    case 1:                                              /* UOI_FLAGS: USEROBJECTFLAGS{fInherit,fReserved,dwFlags} */
+        if (a[2]) { WR32(a[2], 0); WR32(a[2] + 4, 0); WR32(a[2] + 8, 1 /*WSF_VISIBLE*/); }
+        if (a[4]) WR32(a[4], 12);
+        return 1;
+    case 2: case 3: {                                    /* UOI_NAME / UOI_TYPE */
+        const char *s = a[1] == 3 ? (is_desk ? "Desktop" : "WindowStation") : (is_desk ? "Default" : "WinSta0");
+        wchar16 wb[16]; a2w(wb, s, 16);
+        uint32_t need = (uint32_t)(strlen(s) + 1) * 2u;
+        if (a[4]) WR32(a[4], need);
+        if (!a[2] || a[3] < need) { w->last_error = 122 /*ERROR_INSUFFICIENT_BUFFER*/; return 0; }
+        qw_wr_wstr(w, a[2], wb, (int)(a[3] / 2));
+        return 1; }
+    default:
+        if (a[4]) WR32(a[4], 0);
+        return 1;
+    }
+}
+FN(u_SetProcessWindowStation) { UNUSED; return 1; }
+FN(u_CloseWindowStation) { UNUSED; return 1; }
+FN(u_CloseDesktop) { UNUSED; return 1; }
 /* GetWindowPlacement(hwnd, WINDOWPLACEMENT { length, flags, showCmd, ptMin, ptMax, rcNormal }) */
 FN(u_GetWindowPlacement) {
     qwnd *x = W(w, a[0]);
@@ -2725,6 +3056,16 @@ FN(u_GetWindowPlacement) {
     return 1;
 }
 FN(u_GetParent) { qwnd *x = W(w, a[0]); if (!x) return 0; return (x->style & WS_CHILD) ? x->parent : x->owner; }
+/* GetAncestor(hwnd, flags): GA_PARENT 1 (the desktop for a top-level window), GA_ROOT 2,
+ * GA_ROOTOWNER 3 (SDL 1.2 asks for its window's root) */
+FN(u_GetAncestor) {
+    qwnd *x = W(w, a[0]);
+    if (!x) return 0;
+    if (a[1] == 1) return (x->style & WS_CHILD) ? x->parent : 0x0000FFF0u;
+    x = win_top(w, x);
+    if (a[1] == 3) { int k; for (k = 0; k < 64 && W(w, x->owner); k++) x = win_top(w, W(w, x->owner)); }
+    return x->h;
+}
 FN(u_GetWindow) {
     qwnd *x = W(w, a[0]);
     int i;
@@ -2768,6 +3109,7 @@ FN(u_EnableWindow) {
     if (!x) return 0;
     was = !x->enabled;
     x->enabled = a[1] != 0;
+    if (getenv("QRX_DLG_LOG")) qw_log(w, "EnableWindow(%x, %u)", a[0], a[1]);
     if (x->enabled) x->style &= ~WS_DISABLED; else x->style |= WS_DISABLED;
     if (was == x->enabled) { win_send(w, x->h, WM_ENABLE, a[1], 0); win_invalidate(w, x, 1); }
     return (uint32_t)was;
@@ -2838,7 +3180,22 @@ FN(u_SetCapture) { uint32_t o = w->capture; w->capture = a[0]; return o; }
 FN(u_ReleaseCapture) { UNUSED; w->capture = 0; return 1; }
 FN(u_GetCapture) { UNUSED; return w->capture; }
 FN(u_GetActiveWindow) { UNUSED; return w->active; }
-FN(u_SetActiveWindow) { uint32_t o = w->active; if (W(w, a[0])) w->active = a[0]; return o; }
+/* Activating a top-level window tells both windows (WM_ACTIVATE); the newly active one gets the
+ * keyboard unless its WM_ACTIVATE put it on one of its controls. Delphi's ShowModal ends with
+ * SetActiveWindow(the window active before), and the form puts the focus back on its control
+ * there (Inno Setup after its Browse dialog). */
+FN(u_SetActiveWindow) {
+    uint32_t o = w->active;
+    qwnd *x = W(w, a[0]), *f;
+    if (!x) return 0;
+    if (x->style & WS_CHILD) { w->active = a[0]; return o; }
+    if (getenv("QRX_DLG_LOG")) qw_log(w, "SetActiveWindow(%x), was %x", a[0], o);
+    activate_top(w, a[0]);
+    f = W(w, w->focus);
+    while (f && f != x && (f->style & WS_CHILD) && W(w, f->parent)) f = W(w, f->parent);
+    if (f != x && x->visible && x->enabled) set_focus(w, a[0]);
+    return o;
+}
 FN(u_FindWindowW) {
     wchar16 cn[64], tn[256];
     int i;
@@ -2866,8 +3223,20 @@ FN(u_LoadStringW) {
         return k;
     }
 }
-FN(u_LoadIconW) { uint32_t h = gdi_new(w, GO_ICON); (void)a; return h; }
-FN(u_LoadCursorW) { uint32_t h = gdi_new(w, GO_CURSOR); (void)a; return h; }
+/* LoadIcon/LoadCursor hand out shared handles: the same resource gives the same handle (games
+ * that call SetCursor(LoadCursor(...)) every frame filled the object table, Moonbase Commander) */
+static uint32_t shared_res(qwin *w, uint32_t inst, uint32_t id, int type)
+{
+    static struct { uint32_t inst, id, h; int type; } c[128];
+    static int n;
+    int i;
+    for (i = 0; i < n; i++) if (c[i].inst == inst && c[i].id == id && c[i].type == type) return c[i].h;
+    if (n == 128) return gdi_new(w, type);
+    c[n].inst = inst; c[n].id = id; c[n].type = type; c[n].h = gdi_new(w, type);
+    return c[n++].h;
+}
+FN(u_LoadIconW) { return shared_res(w, a[0], a[1], GO_ICON); }
+FN(u_LoadCursorW) { return shared_res(w, a[0], a[1], GO_CURSOR); }
 FN(u_LoadCursorFromFile) { (void)a; return gdi_new(w, GO_CURSOR); }   /* drawn as the normal pointer */
 FN(u_LoadBitmapW) {
     uint32_t d, s;
@@ -2953,7 +3322,18 @@ FN(u_MonitorFromRect) { UNUSED; return 0x00012340u; }
 FN(u_GetMonitorInfoW) {
     WR32(a[1] + 4, 0); WR32(a[1] + 8, 0); WR32(a[1] + 12, 1024); WR32(a[1] + 16, 768);
     WR32(a[1] + 20, 0); WR32(a[1] + 24, 0); WR32(a[1] + 28, 1024); WR32(a[1] + 32, 740); WR32(a[1] + 36, 1);
-    UNUSED; return 1;
+    if (RD32(a[1]) >= 72) { static const char dev[] = "\\\\.\\DISPLAY1"; uint32_t i; for (i = 0; i < 32; i++) { uint8_t c = i < sizeof(dev) ? (uint8_t)dev[i] : 0; if (RD32(a[1]) >= 104) x86_wr16(C, a[1] + 40 + i * 2, c); else x86_wr8(C, a[1] + 40 + i, c); } }
+    return 1;
+}
+/* EnumDisplayMonitors(hdc, clip, proc, data): the one monitor, with the handle that
+ * MonitorFromWindow gives, so Delphi's Screen.Monitors finds the form's monitor */
+FN(u_EnumDisplayMonitors) {
+    static uint32_t r;
+    if (!a[2]) return 0;
+    if (!r) r = qw_alloc(w, 16);
+    WR32(r, 0); WR32(r + 4, 0); WR32(r + 8, 1024); WR32(r + 12, 768);
+    qw_call(w, a[2], 4, 0x00012340u, a[0], r, a[3]);
+    return 1;
 }
 /* LOGFONT in the ANSI or wide form: as long as the structure's size says. */
 static void spi_font(qwin *w, uint32_t p, int wide)
@@ -3057,17 +3437,47 @@ static uint32_t wlong(qwin *w, qwnd *x, int32_t idx, int set, uint32_t v)
     return old;
 }
 FN(u_GetWindowLongW) { qwnd *x = W(w, a[0]); return x ? wlong(w, x, (int32_t)a[1], 0, 0) : 0; }
-FN(u_SetWindowLongW) { qwnd *x = W(w, a[0]); return x ? wlong(w, x, (int32_t)a[1], 1, a[2]) : 0; }
+FN(u_SetWindowLongW) { qwnd *x = W(w, a[0]); if (x && (int32_t)a[1] == -4) x->ansi = 0; return x ? wlong(w, x, (int32_t)a[1], 1, a[2]) : 0; }
+/* SetWindowLongA(GWL_WNDPROC): the new procedure is ANSI (a subclassed control that copies the
+   text of WM_SETTEXT before DefWindowProcA: the Gentee installer of Gish) */
+FN(u_SetWindowLongA) { qwnd *x = W(w, a[0]); uint32_t r = x ? wlong(w, x, (int32_t)a[1], 1, a[2]) : 0; if (x && (int32_t)a[1] == -4) x->ansi = a[2] - QW_THUNK_BASE >= (uint32_t)w->nthunk; return r; }
+/* 16-bit window words: the extra bytes, or GWW_ID / GWW_HINSTANCE (Road Rash keeps its menu items' numbers there). */
+static uint32_t wword(qwin *w, uint32_t h, int32_t idx, int set, uint16_t v)
+{
+    qwnd *x = W(w, h);
+    uint16_t old = 0;
+    if (!x) return 0;
+    if (idx == -12 || idx == -6) {
+        uint32_t o = wlong(w, x, idx, 0, 0);
+        if (set) wlong(w, x, idx, 1, (o & 0xFFFF0000u) | v);
+        return o & 0xFFFFu;
+    }
+    if (idx < 0 || idx + 2 > x->nextra) { w->last_error = 1413; return 0; }   /* ERROR_INVALID_INDEX */
+    memcpy(&old, x->extra + idx, 2);
+    if (set) memcpy(x->extra + idx, &v, 2);
+    return old;
+}
+FN(u_GetWindowWord) { return wword(w, a[0], (int32_t)a[1], 0, 0); }
+FN(u_SetWindowWord) { return wword(w, a[0], (int32_t)a[1], 1, (uint16_t)a[2]); }
 FN(u_GetClassLongW) {
     qwnd *x = W(w, a[0]);
     if (!x || !x->cls) return 0;
-    switch ((int32_t)a[1]) { case -10: return x->cls->brush; case -14: return x->cls->icon; case -24: return x->cls->wndproc; case -26: return x->cls->style; default: return 0; }
+    if ((int32_t)a[1] >= 0) return (a[1] & 3) || a[1] + 4 > x->cls->cbcls || a[1] >= 128 ? 0 : x->cls->extra[a[1] / 4];
+    switch ((int32_t)a[1]) { case -10: return x->cls->brush; case -12: return x->cls->cursor; case -14: return x->cls->icon; case -16: return x->cls->hinst;
+    case -18: return x->cls->cbwnd; case -20: return x->cls->cbcls; case -24: return x->cls->wndproc; case -26: return x->cls->style;
+    case -32: return x->cls->atom; default: return 0; }
 }
 FN(u_SetClassLongW) {
     qwnd *x = W(w, a[0]);
     uint32_t o = 0;
     if (!x || !x->cls) return 0;
-    if ((int32_t)a[1] == -10) { o = x->cls->brush; x->cls->brush = a[2]; }
+    if ((int32_t)a[1] >= 0) {                          /* the class's extra bytes */
+        if ((a[1] & 3) || a[1] + 4 > x->cls->cbcls || a[1] >= 128) { w->last_error = 1413; return 0; }   /* ERROR_INVALID_INDEX */
+        o = x->cls->extra[a[1] / 4]; x->cls->extra[a[1] / 4] = a[2];
+    }
+    else if ((int32_t)a[1] == -10) { o = x->cls->brush; x->cls->brush = a[2]; }
+    else if ((int32_t)a[1] == -12) { o = x->cls->cursor; x->cls->cursor = a[2]; }
+    else if ((int32_t)a[1] == -24) { o = x->cls->wndproc; x->cls->wndproc = a[2]; }
     else if ((int32_t)a[1] == -14 || (int32_t)a[1] == -34) { o = x->cls->icon; x->cls->icon = a[2]; }
     return o;
 }
@@ -3102,6 +3512,7 @@ FN(u_MapDialogRect) {
 FN(u_GetDialogBaseUnits) { UNUSED; return (BASEY << 16) | BASEX; }
 /* menus */
 FN(u_LoadMenuW) { uint32_t d, s; if (!res_find_in(w, a[0], 4, a[1], &d, &s)) return 0; return menu_load(w, d); }
+FN(u_LoadMenuIndirectW) { UNUSED; return a[0] ? menu_load(w, a[0]) : 0; }   /* the template holds wide strings for A and W */
 FN(u_CreateMenu) { UNUSED; return menu_new(w); }
 FN(u_DestroyMenu) { qmenu *m = M(w, a[0]); if (m) m->used = 0; return m != NULL; }
 FN(u_GetMenu) { qwnd *x = W(w, a[0]); return x ? x->menu : 0; }
@@ -3220,7 +3631,8 @@ static uint32_t h_ButtonProc(qwin *w, uint32_t *a) { return button_proc(w, a); }
 static uint32_t h_StaticProc(qwin *w, uint32_t *a) { return static_proc(w, a); }
 static uint32_t h_EditProc(qwin *w, uint32_t *a) { return edit_proc(w, a); }
 static uint32_t h_DialogProc(qwin *w, uint32_t *a) { return dlg_proc(w, a); }
-static uint32_t h_ListBoxProc(qwin *w, uint32_t *a) { return listbox_proc(w, a); }
+static uint32_t h_ListBoxProc(qwin *w, uint32_t *a) { return listbox_proc(w, a, 0); }
+static uint32_t h_ComboBoxProc(qwin *w, uint32_t *a) { return listbox_proc(w, a, 1); }
 static uint32_t h_ScrollBarProc(qwin *w, uint32_t *a) { return scrollbar_proc(w, a); }
 static uint32_t h_MenuProc(qwin *w, uint32_t *a) { return menu_popup_proc(w, a); }
 
@@ -3695,14 +4107,17 @@ const qhle qw_user32[] = {
     U("CallWindowProcW", u_CallWindowProcW, 5), U("SendMessageW", u_SendMessageW, 4), U("PostMessageW", u_PostMessageW, 4),
     U("PostQuitMessage", u_PostQuitMessage, 1), U("GetMessageW", u_GetMessageW, 4), U("PeekMessageW", u_PeekMessageW, 5),
     U("WaitMessage", u_WaitMessage, 0), U("TranslateMessage", u_TranslateMessage, 1), U("DispatchMessageW", u_DispatchMessageW, 1),
-    U("IsDialogMessageW", u_IsDialogMessageW, 2), U("BeginPaint", u_BeginPaint, 2), U("EndPaint", u_EndPaint, 2),
+    U("IsDialogMessageW", u_IsDialogMessageW, 2), U("BeginPaint", u_BeginPaint, 2), U("GetUpdateRect", u_GetUpdateRect, 3), U("GetUpdateRgn", u_GetUpdateRgn, 3), U("EndPaint", u_EndPaint, 2),
     U("GetDC", u_GetDC, 1), U("WindowFromDC", u_WindowFromDC, 1), U("GetWindowDC", u_GetDC, 1), U("ReleaseDC", u_ReleaseDC, 2),
     U("InvalidateRect", u_InvalidateRect, 3), U("InvalidateRgn", u_InvalidateRect, 3), U("ValidateRect", u_ValidateRect, 2),
     U("RedrawWindow", u_RedrawWindow, 4), U("BeginDeferWindowPos", u_BeginDeferWindowPos, 1), U("DeferWindowPos", u_DeferWindowPos, 8), U("EndDeferWindowPos", u_EndDeferWindowPos, 1), U("GetClientRect", u_GetClientRect, 2), U("GetWindowRect", u_GetWindowRect, 2),
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),
     U("AdjustWindowRectEx", u_AdjustWindowRectEx, 4), U("ClientToScreen", u_ClientToScreen, 2), U("ScreenToClient", u_ScreenToClient, 2),
     U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("GetWindowPlacement", u_GetWindowPlacement, 2), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
-    U("GetParent", u_GetParent, 1), U("GetWindow", u_GetWindow, 2), U("GetTopWindow", u_GetTopWindow, 1), U("IsWindow", u_IsWindow, 1), U("IsWindowVisible", u_IsWindowVisible, 1),
+    U("GetProcessWindowStation", u_GetProcessWindowStation, 0), U("GetThreadDesktop", u_GetThreadDesktop, 1),
+    U("GetUserObjectInformationW", u_GetUserObjectInformationW, 5), U("GetUserObjectInformationA", u_GetUserObjectInformationW, 5),
+    U("SetProcessWindowStation", u_SetProcessWindowStation, 1), U("CloseWindowStation", u_CloseWindowStation, 1), U("CloseDesktop", u_CloseDesktop, 1),
+    U("GetParent", u_GetParent, 1), U("GetAncestor", u_GetAncestor, 2), U("GetWindow", u_GetWindow, 2), U("GetTopWindow", u_GetTopWindow, 1), U("IsWindow", u_IsWindow, 1), U("IsWindowVisible", u_IsWindowVisible, 1),
     U("IsWindowEnabled", u_IsWindowEnabled, 1), U("IsChild", u_IsChild, 2), U("IsIconic", u_IsIconic, 1), U("IsZoomed", u_IsIconic, 1),
     U("EnableWindow", u_EnableWindow, 2), U("GetDlgItem", u_GetDlgItem, 2), U("GetDlgCtrlID", u_GetDlgCtrlID, 1),
     U("SetWindowTextW", u_SetWindowTextW, 2), U("GetWindowTextW", u_GetWindowTextW, 3), U("GetWindowTextLengthW", u_GetWindowTextLengthW, 1),
@@ -3727,35 +4142,35 @@ const qhle qw_user32[] = {
     U("InflateRect", u_InflateRect, 3), U("IsRectEmpty", u_IsRectEmpty, 1), U("PtInRect", u_PtInRect, 3), U("IntersectRect", u_IntersectRect, 3),
     U("UnionRect", u_UnionRect, 3), U("EqualRect", u_EqualRect, 2),
     U("MonitorFromRect", u_MonitorFromRect, 2), U("MonitorFromWindow", u_MonitorFromRect, 2), U("MonitorFromPoint", u_MonitorFromRect, 3),
-    U("GetMonitorInfoW", u_GetMonitorInfoW, 2), U("SystemParametersInfoW", u_SystemParametersInfoW, 4),
+    U("GetMonitorInfoW", u_GetMonitorInfoW, 2), U("GetMonitorInfoA", u_GetMonitorInfoW, 2), U("EnumDisplayMonitors", u_EnumDisplayMonitors, 4), U("SystemParametersInfoW", u_SystemParametersInfoW, 4),
     U("LoadAcceleratorsW", u_LoadAcceleratorsW, 2), U("TranslateAcceleratorW", u_TranslateAcceleratorW, 3),
     U("SetTimer", u_SetTimer, 4), U("KillTimer", u_KillTimer, 2), U("GetMessageTime", u_GetMessageTime, 0), U("GetMessagePos", u_GetMessagePos, 0),
     U("RegisterWindowMessageW", u_RegisterWindowMessageW, 1),
     U("GetWindowLongW", u_GetWindowLongW, 2), U("SetWindowLongW", u_SetWindowLongW, 3),
     /* ANSI forms without string arguments (string forms: ansi.c) */
-    U("GetWindowLongA", u_GetWindowLongW, 2), U("SetWindowLongA", u_SetWindowLongW, 3),
+    U("GetWindowLongA", u_GetWindowLongW, 2), U("SetWindowLongA", u_SetWindowLongA, 3), U("GetWindowWord", u_GetWindowWord, 2), U("SetWindowWord", u_SetWindowWord, 3),
     U("GetClassLongA", u_GetClassLongW, 2), U("SetClassLongA", u_SetClassLongW, 3),
     U("GetMessageA", u_GetMessageW, 4), U("PeekMessageA", u_PeekMessageW, 5), U("DispatchMessageA", u_DispatchMessageW, 1),
     U("PostMessageA", u_PostMessageW, 4), U("TranslateAcceleratorA", u_TranslateAcceleratorW, 3),
     U("IsDialogMessageA", u_IsDialogMessageW, 2), U("DefDlgProcA", u_DefDlgProcW, 4),
-    U("SystemParametersInfoA", u_SystemParametersInfoW, 4), U("MapVirtualKeyA", u_MapVirtualKeyExW, 2),
+    U("SystemParametersInfoA", u_SystemParametersInfoW, 4), U("MapVirtualKeyA", u_MapVirtualKeyExW, 2), U("VkKeyScanA", u_VkKeyScanA, 1), U("VkKeyScanW", u_VkKeyScanW, 1), U("VkKeyScanExA", u_VkKeyScanA, 2), U("VkKeyScanExW", u_VkKeyScanW, 2),
     U("GetWindowTextLengthA", u_GetWindowTextLengthW, 1), U("SetWindowsHookExA", u_SetWindowsHookEx, 4),
     U("GetWindowLongPtrW", u_GetWindowLongW, 2), U("SetWindowLongPtrW", u_SetWindowLongW, 3),
     U("GetClassLongW", u_GetClassLongW, 2), U("SetClassLongW", u_SetClassLongW, 3),
-    U("TrackMouseEvent", u_TrackMouseEvent, 1),
+    U("TrackMouseEvent", u_TrackMouseEvent, 1), { "comctl32", "_TrackMouseEvent", 1, u_TrackMouseEvent },
     U("CreateDialogParamW", u_CreateDialogParamW, 5), U("CreateDialogIndirectParamW", u_CreateDialogIndirectParamW, 5), U("CreateDialogIndirectParamA", u_CreateDialogIndirectParamW, 5), U("DialogBoxIndirectParamA", u_DialogBoxIndirectParamW, 5),
     U("DialogBoxParamW", u_DialogBoxParamW, 5), U("DialogBoxIndirectParamW", u_DialogBoxIndirectParamW, 5), U("EndDialog", u_EndDialog, 2),
     U("GetNextDlgTabItem", u_GetNextDlgTabItem, 3), U("GetNextDlgGroupItem", u_GetNextDlgGroupItem, 3), U("MapDialogRect", u_MapDialogRect, 2), U("GetDialogBaseUnits", u_GetDialogBaseUnits, 0),
-    U("LoadMenuW", u_LoadMenuW, 2), U("CreateMenu", u_CreateMenu, 0), U("CreatePopupMenu", u_CreateMenu, 0), U("DestroyMenu", u_DestroyMenu, 1),
+    U("LoadMenuW", u_LoadMenuW, 2), U("LoadMenuIndirectW", u_LoadMenuIndirectW, 1), U("LoadMenuIndirectA", u_LoadMenuIndirectW, 1), U("CreateMenu", u_CreateMenu, 0), U("CreatePopupMenu", u_CreateMenu, 0), U("DestroyMenu", u_DestroyMenu, 1),
     U("GetMenu", u_GetMenu, 1), U("SetMenu", u_SetMenu, 2), U("GetSubMenu", u_GetSubMenu, 2), U("GetMenuItemCount", u_GetMenuItemCount, 1),
     U("GetMenuItemID", u_GetMenuItemID, 2), U("CheckMenuItem", u_CheckMenuItem, 3), U("EnableMenuItem", u_EnableMenuItem, 3),
     U("CheckMenuRadioItem", u_CheckMenuRadioItem, 5), U("GetMenuState", u_GetMenuState, 3), U("AppendMenuW", u_AppendMenuW, 4),
     U("InsertMenuItemA", u_InsertMenuItemA, 4), U("InsertMenuItemW", u_InsertMenuItemW, 4), U("ModifyMenuW", u_ModifyMenuW, 5), U("DeleteMenu", u_DeleteMenu, 3), U("RemoveMenu", u_DeleteMenu, 3), U("GetMenuStringW", u_GetMenuStringW, 5),
     U("DrawMenuBar", u_DrawMenuBar, 1), U("TrackPopupMenu", u_TrackPopupMenu, 7), U("TrackPopupMenuEx", u_TrackPopupMenu, 6),
     U("GetSystemMenu", u_GetSystemMenu, 2), U("SetWindowContextHelpId", u_one, 2), U("WinHelpW", u_one, 4),
-    U("SetWindowsHookExW", u_SetWindowsHookEx, 4), U("UnhookWindowsHookEx", u_UnhookWindowsHookEx, 1), U("CallNextHookEx", u_zero, 4),
-    U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_ToolbarProc", h_ToolbarProc, 4), U("qrx_StatusProc", h_StatusProc, 4), U("qrx_ListViewProc", h_ListViewProc, 4), U("qrx_EditProc", h_EditProc, 4),
-    U("qrx_DialogProc", h_DialogProc, 4), U("qrx_ListBoxProc", h_ListBoxProc, 4), U("qrx_ScrollBarProc", h_ScrollBarProc, 4),
+    U("SetWindowsHookExW", u_SetWindowsHookEx, 4), U("PostThreadMessageA", u_PostThreadMessage, 4), U("PostThreadMessageW", u_PostThreadMessage, 4), U("UnhookWindowsHookEx", u_UnhookWindowsHookEx, 1), U("CallNextHookEx", u_zero, 4),
+    U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_ToolbarProc", h_ToolbarProc, 4), U("qrx_StatusProc", h_StatusProc, 4), U("qrx_ListViewProc", h_ListViewProc, 4), U("qrx_TreeViewProc", h_TreeViewProc, 4), U("qrx_EditProc", h_EditProc, 4),
+    U("qrx_DialogProc", h_DialogProc, 4), U("qrx_ListBoxProc", h_ListBoxProc, 4), U("qrx_ComboBoxProc", h_ComboBoxProc, 4), U("qrx_ScrollBarProc", h_ScrollBarProc, 4),
     U("qrx_MenuProc", h_MenuProc, 4), U("qrx_MDIClientProc", h_MDIClientProc, 4), U("qrx_DispDibProc", h_DispDibProc, 4),
     { NULL, NULL, 0, NULL }
 };
@@ -3788,6 +4203,19 @@ static void dbg_brk_hook(x86cpu *c)
             char t[160]; int L = 0;
             for (k = 0; k < 8; k++) L += snprintf(t + L, sizeof(t) - (size_t)L, " %08x", x86_rd32(c, at + k * 4));
             qw_log(w, "  peek %08x:%s", at, t);
+        }
+    }
+    {   /* QRX_BRK_STR=reg,offset[;reg,offset...]: the string each pointer at reg+offset points to */
+        const char *e = getenv("QRX_BRK_STR");
+        while (e && *e) {
+            char *q, t[96];
+            unsigned r = (unsigned)strtoul(e, &q, 0) & 7u, k;
+            uint32_t at = c->r[r] + (*q == ',' ? (uint32_t)strtoul(q + 1, &q, 0) : 0u), p = x86_rd32(c, at);
+            for (k = 0; k + 1 < sizeof(t) && x86_is_mapped(c, p + k); k++) { t[k] = (char)x86_rd8(c, p + k); if (!t[k]) break; if ((unsigned char)t[k] < 32) t[k] = '.'; }
+            t[k < sizeof(t) ? k : sizeof(t) - 1] = 0;
+            qw_log(w, "  str [%08x] -> %08x \"%s\"", at, p, t);
+            e = strchr(q, ';');
+            if (e) e++;
         }
     }
 }
@@ -3986,6 +4414,275 @@ static void lvx_text(qwin *w, uint32_t p, int wide, char *out, size_t max)
     }
     out[k] = 0;
 }
+/* ---- SysTreeView32: items in a tree with expand/collapse, selection and the notifications
+ * setup programs build folder pickers with (TVN_ITEMEXPANDING fills a folder's children,
+ * TVN_SELCHANGED shows the chosen path). Drawn as indented text lines; no image lists. */
+#define TV_MAX 4096
+#define TV_ROW 16
+typedef struct { int used; uint32_t wnd, parent, first, next, lparam, state; int children, image, simage; char text[128]; } tvitem;
+static tvitem g_tv[TV_MAX];
+static uint32_t g_tv_sel[64][2];                          /* window -> selected item */
+#define TVH(i) (0x00F00000u + (uint32_t)(i))
+static tvitem *tv_of(uint32_t wnd, uint32_t h) { uint32_t i = h - 0x00F00000u; return i > 0 && i < TV_MAX && g_tv[i].used && g_tv[i].wnd == wnd ? &g_tv[i] : NULL; }
+static uint32_t tv_sel(uint32_t wnd, uint32_t set, int doset)
+{
+    int i, f = -1;
+    for (i = 0; i < 64; i++) { if (g_tv_sel[i][0] == wnd) break; if (f < 0 && !g_tv_sel[i][0]) f = i; }
+    if (i == 64) { if (!doset || f < 0) return 0; i = f; g_tv_sel[i][0] = wnd; }
+    if (doset) g_tv_sel[i][1] = set;
+    return g_tv_sel[i][1];
+}
+static uint32_t tv_first_root(uint32_t wnd)
+{
+    int i;
+    for (i = 1; i < TV_MAX; i++) if (g_tv[i].used && g_tv[i].wnd == wnd && !g_tv[i].parent) {
+        /* the first root is the one no other root names as next */
+        int k, isnext = 0;
+        for (k = 1; k < TV_MAX && !isnext; k++) if (g_tv[k].used && g_tv[k].wnd == wnd && !g_tv[k].parent && g_tv[k].next == TVH(i)) isnext = 1;
+        if (!isnext) return TVH(i);
+    }
+    return 0;
+}
+static void tv_free(uint32_t wnd, uint32_t h)
+{
+    tvitem *t = tv_of(wnd, h);
+    uint32_t c, n;
+    if (!t) return;
+    for (c = t->first; c; c = n) { tvitem *ct = tv_of(wnd, c); n = ct ? ct->next : 0; tv_free(wnd, c); }
+    t->used = 0;
+}
+static void tv_unlink(uint32_t wnd, uint32_t h)
+{
+    tvitem *t = tv_of(wnd, h), *p;
+    uint32_t c;
+    if (!t) return;
+    p = tv_of(wnd, t->parent);
+    if (p && p->first == h) { p->first = t->next; return; }
+    c = p ? p->first : tv_first_root(wnd);
+    if (c == h) return;                                   /* the first root: the next one becomes first by itself */
+    while (c) { tvitem *ct = tv_of(wnd, c); if (!ct) break; if (ct->next == h) { ct->next = t->next; return; } c = ct->next; }
+}
+/* a TVITEM (A or W) into an item */
+static void tv_set(qwin *w, tvitem *t, uint32_t p, int wide)
+{
+    uint32_t mask = RD32(p);
+    if (mask & 1u) {
+        uint32_t s = RD32(p + 16);
+        t->text[0] = 0;
+        if (s && s != 0xFFFFFFFFu) {
+            if (wide) { wchar16 tw[128]; qw_rd_wstr(w, s, tw, 128); w2a(t->text, tw, 128); }
+            else qw_rd_str(w, s, t->text, 128);
+        }
+    }
+    if (mask & 2u) t->image = (int)RD32(p + 24);
+    if (mask & 4u) t->lparam = RD32(p + 36);
+    if (mask & 8u) { uint32_t sm = RD32(p + 12); t->state = (t->state & ~sm) | (RD32(p + 8) & sm); }
+    if (mask & 0x20u) t->simage = (int)RD32(p + 28);
+    if (mask & 0x40u) t->children = (int)RD32(p + 32);
+}
+static void tv_get(qwin *w, tvitem *t, uint32_t h, uint32_t p, int wide, uint32_t selected)
+{
+    uint32_t mask = RD32(p);
+    WR32(p + 4, h);
+    if (mask & 1u) {
+        uint32_t s = RD32(p + 16), n = RD32(p + 20), k;
+        for (k = 0; s && n && k + 1 < n && t->text[k]; k++) { if (wide) x86_wr16(C, s + 2 * k, (uint8_t)t->text[k]); else x86_wr8(C, s + k, (uint8_t)t->text[k]); }
+        if (s && n) { if (wide) x86_wr16(C, s + 2 * k, 0); else x86_wr8(C, s + k, 0); }
+    }
+    if (mask & 2u) WR32(p + 24, (uint32_t)t->image);
+    if (mask & 4u) WR32(p + 36, t->lparam);
+    if (mask & 8u) WR32(p + 8, (t->state | (selected == h ? 2u : 0u)) & (RD32(p + 12) ? RD32(p + 12) : 0xFFFFu));
+    if (mask & 0x20u) WR32(p + 28, (uint32_t)t->simage);
+    if (mask & 0x40u) WR32(p + 32, (uint32_t)(t->children || t->first ? 1 : 0));
+}
+/* WM_NOTIFY with an NMTREEVIEW: returns the parent's answer */
+static uint32_t tv_notify(qwin *w, qwnd *x, int32_t code, uint32_t action, uint32_t oldh, uint32_t newh)
+{
+    qwnd *p = W(w, x->parent);
+    uint32_t nm, r;
+    tvitem *t;
+    if (!p) return 0;
+    nm = qw_alloc(w, 104);
+    for (r = 0; r < 104; r += 4) WR32(nm + r, 0);
+    WR32(nm, x->h); WR32(nm + 4, x->id); WR32(nm + 8, (uint32_t)code); WR32(nm + 12, action);
+    WR32(nm + 16, 0x3Fu); WR32(nm + 20, oldh); if ((t = tv_of(x->h, oldh)) != NULL) { WR32(nm + 24, t->state); WR32(nm + 52, t->lparam); }
+    WR32(nm + 56, 0x3Fu); WR32(nm + 60, newh); if ((t = tv_of(x->h, newh)) != NULL) { WR32(nm + 64, t->state); WR32(nm + 92, t->lparam); }
+    r = win_send(w, p->h, 0x004E, x->id, nm);
+    qw_free(w, nm);
+    return r;
+}
+static uint32_t tv_expand(qwin *w, qwnd *x, uint32_t h, uint32_t code)
+{
+    tvitem *t = tv_of(x->h, h);
+    int open;
+    if (!t) return 0;
+    open = (code & 3u) == 2u ? 1 : (code & 3u) == 1u ? 0 : !(t->state & 0x20u);
+    if (open == !!(t->state & 0x20u)) return 1;
+    if (tv_notify(w, x, -405, open ? 2u : 1u, 0, h)) return 0;     /* TVN_ITEMEXPANDINGA: nonzero stops it */
+    t = tv_of(x->h, h);
+    if (!t) return 0;
+    if (open) t->state |= 0x20u | 0x40u; else t->state &= ~0x20u;
+    tv_notify(w, x, -406, open ? 2u : 1u, 0, h);                    /* TVN_ITEMEXPANDEDA */
+    win_invalidate(w, x, 1);
+    return 1;
+}
+static void tv_select(qwin *w, qwnd *x, uint32_t h)
+{
+    uint32_t old = tv_sel(x->h, 0, 0);
+    if (old == h) return;
+    if (tv_notify(w, x, -401, 0, old, h)) return;                   /* TVN_SELCHANGINGA */
+    tv_sel(x->h, h, 1);
+    tv_notify(w, x, -402, 0, old, h);                               /* TVN_SELCHANGEDA */
+    win_invalidate(w, x, 1);
+}
+/* the visible rows in order: calls f for each, stops when it returns nonzero */
+static uint32_t tv_walk(uint32_t wnd, uint32_t h, int depth, int *row, int want, int *wdepth)
+{
+    while (h) {
+        tvitem *t = tv_of(wnd, h);
+        if (!t) break;
+        if (*row == want) { if (wdepth) *wdepth = depth; return h; }
+        (*row)++;
+        if ((t->state & 0x20u) && t->first) { uint32_t r = tv_walk(wnd, t->first, depth + 1, row, want, wdepth); if (r) return r; }
+        h = t->next;
+    }
+    return 0;
+}
+static int tv_row_of(uint32_t wnd, uint32_t h)
+{
+    int row, d;
+    for (row = 0; row < TV_MAX; row++) { int r = 0; uint32_t f = tv_walk(wnd, tv_first_root(wnd), 0, &r, row, &d); if (!f) return -1; if (f == h) return row; }
+    return -1;
+}
+FN(h_TreeViewProc) {
+    qwnd *x = W(w, a[0]);
+    uint32_t msg = a[1], wide = 0;
+    int i;
+    if (!x) return 0;
+    switch (msg) {
+    case 0x1132: wide = 1; /* fall through */          /* TVM_INSERTITEMW */
+    case 0x1100: {                                      /* TVM_INSERTITEMA */
+        uint32_t par = RD32(a[3]), after = RD32(a[3] + 4), h;
+        tvitem *t, *p;
+        if (par == 0xFFFF0000u) par = 0;
+        if (par && !tv_of(x->h, par)) return 0;
+        for (i = 1; i < TV_MAX && g_tv[i].used; i++) ;
+        if (i == TV_MAX) return 0;
+        h = TVH(i); t = &g_tv[i];
+        memset(t, 0, sizeof(*t));
+        t->used = 1; t->wnd = x->h; t->parent = par;
+        tv_set(w, t, a[3] + 8, (int)wide);
+        p = tv_of(x->h, par);
+        {
+            uint32_t first = p ? p->first : tv_first_root(x->h), c = first, prev = 0;
+            if (after == 0xFFFF0001u || !first) { t->next = first; if (p) p->first = h; }
+            else {
+                if (after == 0xFFFF0003u) {             /* TVI_SORT */
+                    while (c) { tvitem *ct = tv_of(x->h, c); if (!ct || strcasecmp(ct->text, t->text) > 0) break; prev = c; c = ct->next; }
+                } else if (after != 0xFFFF0002u && tv_of(x->h, after)) { prev = after; }
+                else { while (c) { tvitem *ct = tv_of(x->h, c); if (!ct) break; prev = c; c = ct->next; } }
+                if (!prev) { t->next = first; if (p) p->first = h; }
+                else { tvitem *pt = tv_of(x->h, prev); t->next = pt->next; pt->next = h; }
+                /* a new first root: the old first must name it */
+                if (!p && !prev && first && first != h) { /* t->next == first already */ }
+            }
+        }
+        win_invalidate(w, x, 1);
+        return h; }
+    case 0x1101: {                                      /* TVM_DELETEITEM */
+        if (!a[3] || a[3] == 0xFFFF0000u) { for (i = 1; i < TV_MAX; i++) if (g_tv[i].used && g_tv[i].wnd == x->h) g_tv[i].used = 0; tv_sel(x->h, 0, 1); }
+        else { if (!tv_of(x->h, a[3])) return 0; tv_unlink(x->h, a[3]); tv_free(x->h, a[3]); if (!tv_of(x->h, tv_sel(x->h, 0, 0))) tv_sel(x->h, 0, 1); }
+        win_invalidate(w, x, 1);
+        return 1; }
+    case 0x1102: return tv_expand(w, x, a[3], a[2]);   /* TVM_EXPAND */
+    case 0x1104: {                                      /* TVM_GETITEMRECT */
+        int r = tv_row_of(x->h, RD32(a[3]));
+        if (r < 0) return 0;
+        WR32(a[3], 0); WR32(a[3] + 4, (uint32_t)(r * TV_ROW)); WR32(a[3] + 8, (uint32_t)x->cw); WR32(a[3] + 12, (uint32_t)(r * TV_ROW + TV_ROW));
+        return 1; }
+    case 0x1105: { uint32_t n = 0; for (i = 1; i < TV_MAX; i++) n += g_tv[i].used && g_tv[i].wnd == x->h; return n; }
+    case 0x1106: return 16;                             /* TVM_GETINDENT */
+    case 0x1107: case 0x1108: case 0x1109: return 0;    /* SETINDENT, GET/SETIMAGELIST */
+    case 0x110A: {                                      /* TVM_GETNEXTITEM */
+        tvitem *t = tv_of(x->h, a[3]);
+        switch (a[2]) {
+        case 0: return tv_first_root(x->h);
+        case 1: return t ? t->next : 0;
+        case 2: { uint32_t c = t ? (tv_of(x->h, t->parent) ? tv_of(x->h, t->parent)->first : tv_first_root(x->h)) : 0;
+                  while (c) { tvitem *ct = tv_of(x->h, c); if (!ct) break; if (ct->next == a[3]) return c; c = ct->next; } return 0; }
+        case 3: return t ? t->parent : 0;
+        case 4: return t ? t->first : 0;
+        case 5: return tv_first_root(x->h);
+        case 6: { int r = tv_row_of(x->h, a[3]), z = 0; return r < 0 ? 0 : tv_walk(x->h, tv_first_root(x->h), 0, &z, r + 1, NULL); }
+        case 7: { int r = tv_row_of(x->h, a[3]), z = 0; return r <= 0 ? 0 : tv_walk(x->h, tv_first_root(x->h), 0, &z, r - 1, NULL); }
+        case 9: return tv_sel(x->h, 0, 0);
+        }
+        return 0; }
+    case 0x110B:                                        /* TVM_SELECTITEM */
+        if (a[2] == 9) { if (a[3] && !tv_of(x->h, a[3])) return 0; tv_select(w, x, a[3]); }
+        return 1;
+    case 0x113E: wide = 1; /* fall through */          /* TVM_GETITEMW */
+    case 0x110C: { tvitem *t = tv_of(x->h, RD32(a[3] + 4)); if (!t) return 0; tv_get(w, t, RD32(a[3] + 4), a[3], (int)wide, tv_sel(x->h, 0, 0)); return 1; }
+    case 0x113F: wide = 1; /* fall through */          /* TVM_SETITEMW */
+    case 0x110D: { tvitem *t = tv_of(x->h, RD32(a[3] + 4)); if (!t) return 0; tv_set(w, t, a[3], (int)wide); win_invalidate(w, x, 1); return 1; }
+    case 0x110E: case 0x110F: return 0;                 /* no label editing */
+    case 0x1110: return (uint32_t)(x->ch / TV_ROW);     /* TVM_GETVISIBLECOUNT */
+    case 0x1111: {                                      /* TVM_HITTEST */
+        int z = 0, y = (int32_t)RD32(a[3] + 4);
+        uint32_t h = y >= 0 ? tv_walk(x->h, tv_first_root(x->h), 0, &z, y / TV_ROW, NULL) : 0;
+        WR32(a[3] + 8, h ? 4u : 1u); WR32(a[3] + 12, h);
+        return h; }
+    case 0x1113: case 0x1114: case 0x1115: return 1;   /* sort, ensure visible */
+    case WM_LBUTTONDOWN: case WM_LBUTTONDBLCLK: {
+        int z = 0, d = 0, y = (int16_t)(a[3] >> 16), mx = (int16_t)(a[3] & 0xFFFF);
+        uint32_t h = tv_walk(x->h, tv_first_root(x->h), 0, &z, y / TV_ROW, &d);
+        set_focus(w, x->h);
+        if (!h) return 0;
+        if (msg == WM_LBUTTONDBLCLK || (mx >= d * 16 && mx < d * 16 + 14)) tv_expand(w, x, h, 3);
+        tv_select(w, x, h);
+        return 0; }
+    case WM_KEYDOWN: {
+        uint32_t s = tv_sel(x->h, 0, 0), n = 0;
+        int r = tv_row_of(x->h, s), z = 0;
+        if (a[2] == 0x28) n = tv_walk(x->h, tv_first_root(x->h), 0, &z, r + 1, NULL);
+        else if (a[2] == 0x26 && r > 0) n = tv_walk(x->h, tv_first_root(x->h), 0, &z, r - 1, NULL);
+        else if (a[2] == 0x27 && s) tv_expand(w, x, s, 2);
+        else if (a[2] == 0x25 && s) tv_expand(w, x, s, 1);
+        if (n) tv_select(w, x, n);
+        return 0; }
+    case WM_GETDLGCODE: return 1;                       /* DLGC_WANTARROWS */
+    case WM_ERASEBKGND: return 1;
+    case WM_PAINT: {
+        uint32_t ps = qw_alloc(w, 64), hdc, sel = tv_sel(x->h, 0, 0);
+        qdc *d;
+        hdc = qw_call(w, qw_thunk(w, "user32", "BeginPaint"), 2, x->h, ps, 0, 0);
+        d = DCP(w, hdc);
+        if (d) {
+            int row;
+            gdi_fill(d, 0, 0, x->cw, x->ch, 0xFFFFFF);
+            for (row = 0; row * TV_ROW < x->ch; row++) {
+                int z = 0, dep = 0, n, k;
+                uint32_t h = tv_walk(x->h, tv_first_root(x->h), 0, &z, row, &dep);
+                tvitem *t = tv_of(x->h, h);
+                wchar16 s[132];
+                if (!t) break;
+                n = (int)strlen(t->text);
+                s[0] = (t->children || t->first) ? ((t->state & 0x20u) ? '-' : '+') : ' '; s[1] = ' ';
+                for (k = 0; k < n && k < 128; k++) s[k + 2] = (uint8_t)t->text[k];
+                if (h == sel) gdi_fill(d, dep * 16 + 14, row * TV_ROW, x->cw, row * TV_ROW + TV_ROW, 0x800000);
+                gdi_text(d, dep * 16 + 2, row * TV_ROW + 1, s, 1, 0);
+                gdi_text(d, dep * 16 + 16, row * TV_ROW + 1, s + 2, k, h == sel ? 0xFFFFFF : 0);
+            }
+            gdi_frame3d(d, 0, 0, x->cw, x->ch, 1, 0);
+        }
+        qw_call(w, qw_thunk(w, "user32", "EndPaint"), 2, x->h, ps, 0, 0);
+        qw_free(w, ps);
+        return 0; }
+    case WM_DESTROY: for (i = 1; i < TV_MAX; i++) if (g_tv[i].used && g_tv[i].wnd == x->h) g_tv[i].used = 0; tv_sel(x->h, 0, 1); break;
+    }
+    return def_window_proc(w, a[0], msg, a[2], a[3]);
+}
+
 FN(h_ListViewProc) {
     int t = lvx_find(a[0], a[1] == 0x0001 || a[1] == 0x0081), i, wide = 0;
     qwnd *x = W(w, a[0]);
@@ -4065,14 +4762,16 @@ void user_init(qwin *w)
 {
     static const struct { const char *name, *proc; int b; int extra; } bi[] = {
         { "Button", "qrx_ButtonProc", B_BUTTON, 0 }, { "Static", "qrx_StaticProc", B_STATIC, 0 }, { "Edit", "qrx_EditProc", B_EDIT, 0 },
+        { "RichEdit", "qrx_EditProc", B_EDIT, 0 }, { "RichEdit20A", "qrx_EditProc", B_EDIT, 0 }, { "RichEdit20W", "qrx_EditProc", B_EDIT, 0 },   /* riched32/riched20: an Edit with EM_STREAMIN */
         { "#32770", "qrx_DialogProc", B_DIALOG, 30 }, { "ListBox", "qrx_ListBoxProc", B_LISTBOX, 0 }, { "ScrollBar", "qrx_ScrollBarProc", B_SCROLLBAR, 0 },
-        { "ComboBox", "qrx_ListBoxProc", B_COMBOBOX, 0 }, { "#32768", "qrx_MenuProc", B_MENU, 0 },
+        { "ComboBox", "qrx_ComboBoxProc", B_COMBOBOX, 0 }, { "#32768", "qrx_MenuProc", B_MENU, 0 },
         { "msctls_progress32", "qrx_StaticProc", B_STATIC, 0 },          /* comctl32 progress bar: shown as an empty static for now */
         { "MDIClient", "qrx_MDIClientProc", B_NONE, 0 },                  /* MFC's CMDIFrameWnd (Monster Truck Madness, Hellbender) */
         { "DisplayDibWindow", "qrx_DispDibProc", B_NONE, 0 },             /* DISPDIB.DLL's full-screen window */
         { "ToolbarWindow32", "qrx_ToolbarProc", B_NONE, 0 },              /* comctl32 toolbar (MFC's CToolBar) */
         { "msctls_statusbar32", "qrx_StatusProc", B_NONE, 0 },            /* comctl32 status bar (MFC's CStatusBar) */
         { "SysListView32", "qrx_ListViewProc", B_NONE, 0 },               /* comctl32 list view, report style */
+        { "SysTreeView32", "qrx_TreeViewProc", B_NONE, 0 },               /* comctl32 tree view (folder pickers of setups) */
     };
     unsigned i;
     w->caption_h = 19; w->frame_w = 3; w->menu_bar_h = 19;

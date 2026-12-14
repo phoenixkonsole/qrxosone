@@ -67,6 +67,9 @@
  * service 8, and [7] the context the stream draws with. */
 #define QEC64_HOST_GL3          13u
 #define QEC64_FEATURE_GL3       8u
+/* service 13 also makes OpenGL ES 3.1 (or 3.0) contexts: OP_CREATE with flags (qrx_gl3.c). Some hosts
+ * have only these (a Raspberry Pi 4: desktop OpenGL 2.1/3.1), and then GL3 is not set */
+#define QEC64_FEATURE_GLES      4096u
 /* Service 14 is ggml's matrix products for llama.cpp (qrx_ggml_door.h, guest side tools/llama) */
 #define QEC64_HOST_GGML         14u
 #define QEC64_FEATURE_GGML      16u

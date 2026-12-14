@@ -183,10 +183,24 @@ startet einen emulierten Task, der direkt in den Gast-Dispatcher des Quellobjekt
 `MUIM_Process_Signal` signalisiert ihn, `MUIM_Process_Kill` setzt kill, schickt CTRL-C und wartet
 (der Aufruf läuft alle 20 ms erneut), `MUIA_Process_Task` liefert ihn, DisposeObject wartet auf sein
 Ende. Unterklassen von Process.mui (`MUI_CreateCustomClass(…, "Process.mui", …)`) bekommen
-Semaphore.mui als Zune-Oberklasse; ihre Process-Methoden laufen über `super_dispatch` hier. Grenze:
-in einem verschachtelten Aufruf (das DoSuperMethod einer Unterklasse über CallHookPkt) kann Kill
-nicht warten; der Task endet, sobald der Aufrufer weiterläuft. `mos-tests/proc.c` prüft beides in
+Semaphore.mui als Zune-Oberklasse; ihre Process-Methoden laufen über `super_dispatch` hier. In einem
+verschachtelten Aufruf (das DoSuperMethod einer Unterklasse über CallHookPkt) wartet Kill über
+`qrx_mos_nested_until` (siehe unten). `mos-tests/proc.c` prüft beides in
 `test_mos_mui.sh` (Zune in QRX OS One 64). Anlass: Odyssey unter QRXOS4.
+
+#### Warten in einem verschachtelten Aufruf
+
+Ein Task kann sonst nur auf oberster Ebene blockieren: Ruft das System das Programm zurück (ein
+MUI-Dispatcher, ein Hook), liegt der Aufruf auf dem Host-Stack. Wait und WaitPort lassen dort
+jetzt die anderen Tasks laufen (`qrx_mos_nested_wait` in qrx_mos.c, ein Scheduler-Durchlauf auf
+oberster Ebene), bis eines der Signale eintrifft. Vorher kam sofort CTRL-C zurück („would block
+forever“). Ebenso warten ObtainSemaphore auf ein Semaphor eines anderen Tasks sowie Kill und
+DisposeObject von Process.mui (bis der Prozess endet); dafür gibt es `qrx_mos_nested_until` mit
+einer Bedingung und optionaler Frist. Verschachtelte Wartende enden in umgekehrter Reihenfolge:
+Ein äußerer Task geht erst weiter, wenn der innere fertig ist. `QRX_MOS_NONESTWAIT` schaltet das ab (zum Vergleich),
+`QRX_MOS_SCHEDDEBUG` protokolliert es. Test: `mos-tests/threads` (ein Hook wartet auf das Signal
+und die Nachricht eines Prozesses). Anlass: Odyssey unter QRXOS4, das in einem Dispatcher auf
+seine Threads wartet.
 
 #### Listtree.mcc
 
@@ -198,9 +212,70 @@ Richtungen: aus DoMethod, aus DoSuperMethod einer Unterklasse (RapaGUI) und wenn
 Unterklasse des Programms aufruft. `MUIA_Listtree_Active` und die Display-, Sort-, Construct-
 und Destruct-Hooks sind ebenfalls abgedeckt. AROS' Listtree liefert bei OM_GET von
 `MUIA_Listtree_Active` den Knoten von NListtree statt des eigenen; die Brücke bildet ihn
-zurück ab. Test: `mos-tests/lt` in `test_mos_mui.sh`, wenn der AROS-Build Listtree.mcc hat
+zurück ab. AROS' Listtree nimmt die Hooks nur in OM_NEW an; laut Autodoc sind sie [IS.], und
+RapaGUI setzt sie per SetAttrs. Deshalb bekommt das Programm für „Listtree.mcc“ eine
+Unterklasse der Brücke (`lt_class`). Diese gibt Zune immer eigene Construct-, Destruct- und
+Display-Hooks, die zu den Hooks des Programms weiterleiten, auch zu später gesetzten. Ohne Hook
+des Programms verhalten sie sich wie Zune ohne Hook. Test: `mos-tests/lt` in `test_mos_mui.sh`, wenn der AROS-Build Listtree.mcc hat
 (`classes-zune-nlist-class-quick classes-zune-nlisttree-class-quick
 workbench-classes-zune-listtree`).
+
+#### Layout-Hooks und Clip-Regionen
+
+`MUIA_Group_LayoutHook` (LumiGram): Zune ruft den Hook mit einer `struct MUI_LayoutMsg` im
+Host-Speicher. Die Brücke legt eine Gastfassung an (`lm_Type` 0, `lm_Children` 4 als MinList
+der Gast-Stellvertreter, `lm_MinMax` 8 mit sechs WORDs, `lm_Layout` 20; 36 Bytes), ruft den
+Hook des Programms und schreibt MinMax und Layout zurück. Ohne diese Übersetzung meldeten die
+Gruppen keine Mindestgröße, und LumiGrams Fenster öffneten 8 px breit. Dazu kommen
+`MUI_Layout` (-126), `MUI_AddClipRegion`/`MUI_RemoveClipRegion` (-180/-186; MUI übernimmt die
+Region und gibt sie beim Entfernen frei, die Brücke vergisst deshalb die Gast-Region),
+`ClearRectRegion` (graphics -522), `InstallLayerHook` (layers -198, ohne Wirkung) und
+`CurrentTime` (intuition -84).
+
+#### Scrollgroup.mui als externe Klasse
+
+Ist Zunes Scrollgroup als externe Klasse gebaut (`Classes/Zune/Scrollgroup.mui`, wie im
+Desktop-Prebuilt), fehlt OM_GET in dem Dispatcher, den genmodule aus `scrollgroup.conf` erzeugt.
+`MUIA_Scrollgroup_Contents`, `_VertBar` und `_HorizBar` lieferten deshalb 0, und RapaGUI-Programme
+(Vault unter QRXOS4) riefen danach Methoden auf NULL auf. Die AROS-Korrektur steht in
+`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-scrollgroup.patch`. Für ältere Builds beantwortet
+die Brücke die drei Attribute selbst (`sg_get`), wenn Zune 0 liefert. Sie nimmt dafür die Gruppe,
+die Scrollgroups OM_NEW anlegt: Inhalt, senkrechter Balken, waagrechter Balken, Knopf. Test:
+`mos-tests/lt` in `test_mos_mui.sh`; mit `QRX_ZUNE_CLASSES=<Verzeichnis>` kopiert das Skript
+weitere Zune-Klassen in den Gast. Ohne Scrollgroup.mui meldet der Test SKIP.
+
+#### MUIM_List_Display
+
+`MUIM_List_Display` (entry, array, entry_pos, preparses) übergibt Arrays von String-Zeigern, eines
+pro Spalte; `array[-1]` ist die Position des Eintrags. Bisher gingen Zunes Host-Arrays als gekürzte
+64-Bit-Zeiger an das Programm. Rief eine Unterklasse (RapaGUIs Listen in Vault) DoSuperMethod mit
+einer eigenen Kopie der Nachricht auf, schrieb Zune die Strings an eine falsche Adresse. Die
+Listen blieben leer. Jetzt bekommt jede Seite eigene Arrays. Was die andere Seite geschrieben hat,
+kopiert die Brücke zurück: in `msg_to_guest` und `mcc_dispatch` für Nachrichten von Zune, in
+`do_method` (`ld_do`) für Aufrufe des Programms. Gibt die Unterklasse Zunes eigene Nachricht
+weiter, sieht das Programm danach auch, was Zunes List eingetragen hat. Zunes Arrays haben Platz
+für die Spalten und zehn weitere. Zunes eigene Strings (Preparses aus dem Format) kopiert die
+Brücke deshalb nur aus den ersten zehn Spalten. Test: `mos-tests/lt` (List.mui mit Display-Hook,
+eine Unterklasse und eine Unterklasse, die die Nachricht kopiert).
+
+`\33A[Adresse]` in Strings für Zunes Text-Engine (MUI 4) zeigt auf eine `struct MUI_AlphaData`
+(Breite, Höhe, zwei LONGs, dann ARGB). Im Gast ist das eine Gast-Adresse, mit der Zune nichts
+anfangen kann. RapaGUI (Vault) schreibt außerdem `\33A[Adresse,Länge]` in seine Listeneinträge.
+Für Strings aus Display-Hooks und Display-Methoden bekommt Zune deshalb eine Kopie mit
+Host-Adresse. Zeigt die Adresse auf eine `MUI_AlphaData` im Gast, wird nur die Adresse übersetzt
+(gleiches Layout). Steht dort eine PNG- oder JPEG-Datei, wird sie dekodiert und zwischengespeichert;
+die Decoder gibt es nur in QRXOS4 (`qrx_os4_png_decode`, schwache Platzhalter in QRXMorphOS). Mit
+`QRX_MOS_MUILOG` protokolliert die Brücke die ersten 16 Bytes jedes solchen Bildes und das
+Ergebnis. Test: `mos-tests/lt`.
+
+Listenformate aus MUI 4/5 (`COL=`, `HIDDEN`, `MINWIDTH=<n>px`, `SORTABLE` mit Sortieren per Klick
+auf den Spaltentitel und einem Dreieck für die Sortierrichtung, `ORDER`, `ISOBJECT` für Objekte
+statt Texten, `ELIDE` zum Kürzen mit "...") und `MUIA_List_SortColumn` versteht Zune selbst, mit `tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-list-format.patch`
+(muimaster.library neu bauen). Ohne den Patch scheiterte Zunes ReadArgs am Format, und Zune zeigte
+alle Spalten unformatiert, in Vault die versteckte ID-Spalte. Die Brücke folgt Zeigern in Zunes
+Strings-Array nur in den Gastspeicher. Das Array hat ohne den Patch nur Platz für die Spalten.
+Test: `mos-tests/mui` (eine Liste mit dem Format `H,SORTABLE BAR,E=RIGHT` und Titel im Fenster; der
+Test klickt zweimal auf den Titel).
 
 #### Eigene MUI-Klassen (MUI_CreateCustomClass)
 
@@ -289,7 +364,7 @@ BlueFox (UXP, mehrere Millionen Zeilen gcc-Code) fand weitere Fehler im Kern:
 | Test | Prüft | Ergebnis |
 | --- | --- | --- |
 | `tools/qrxppc/test_mos.sh` (Host) | `hello`, `apitest` (38 Prüfungen exec/dos/utility/timer), `ReadArgs` inkl. Fehlerpfad, CPU-Differentialtest, Ablehnung von Nicht-ELF; mit `WAYFARER=…` das echte Wayfarer-Startprogramm | 0 Fehler |
-| `tools/qrxppc/test_mos_guest.sh` (QRX OS One 64) | dieselben Programme im EC64-Gast auf 2 Kernen, dann vier MorphOS-Programme (eines davon mit vier Tasks) gleichzeitig neben der nativen Shell auf 4 Kernen (`QRX_EC64_SMP_SPREAD=1`) | 0 Fehler |
+| `tools/qrxppc/test_mos_guest.sh` (QRX OS One 64) | dieselben Programme im EC64-Gast auf 2 Kernen, dann vier MorphOS-Programme (eines davon mit vier Tasks) gleichzeitig neben der nativen Shell auf 4 Kernen (`QRX_EC64_SMP_SPREAD=1`), dann Start über den Namen (ohne `QRXMorphOS`) und aus der Workbench (`WBOpen`, Tool-Icon) | 0 Fehler |
 | `mos-tests/threads.c` | vier Prozesse über `CreateNewProc`, ein gemeinsamer Zähler unter einer Semaphore (Lesen-Ändern-Schreiben über mehrere Zeitscheiben), `Delay`, Ergebnisse per `PutMsg` an den Port des Haupttasks | Zähler 800/800, nie zwei Halter, Host und Gast |
 | `tools/qrxppc/test_mos_gui.sh` (QRX OS One 64 mit Grafik) | `mos-tests/gui.c` öffnet ein Fenster, zeichnet mit Pens, RGB-Füllung, Farbverlauf (WritePixelArray), Ellipse, Polygon und Text, liest Pixel zurück, hängt ein GadTools-Menü an; eingespeiste Ereignisse tippen „qrx“, klicken ins Fenster und wählen About, Toggle (Häkchen) und Quit | 12 Prüfungen, 0 Fehler |
 | `tools/qrxppc/test_mos_mui.sh` (QRX OS One 64 mit Zune und STACKED-Patch) | `mos-tests/mui.c`: MUI-Objekte, Klassen-Dispatcher, GetAttr einer Zeichenkette, Fenster offen; eingespeiste Klicks lösen am Knopf ReturnID, MUIM_Set mit Gast-Zeichenkette und MUIM_CallHook in PPC-Code aus, das Schließgadget ReturnID_Quit | 8 Prüfungen, 0 Fehler |
@@ -308,9 +383,9 @@ Gast-Test nachstellen:
 ```sh
 git fetch origin prebuilt-toolchains        # LLVM mit m68k64 und AROS 64, siehe docs/armithlon/prebuilt-toolchains.md
 upstream/armithlon/2.6/tools/fetch-musashi.sh
-cmake -G Ninja -DQRX_ENABLE_MUSASHI=ON upstream/armithlon/2.6/engine -B /tmp/eng && ninja -C /tmp/eng qrxboot
+cmake -G Ninja -DQRX_ENABLE_MUSASHI=ON upstream/armithlon/2.6/engine -B /tmp/eng && ninja -C /tmp/eng qrx_ec64_run
 tools/qrxppc/build64.sh <tc/bin> <aros bin> <out>
-QRXBOOT=/tmp/eng/qrxboot tools/qrxppc/test_mos_guest.sh <out>/QRXMorphOS <aros bin>
+QRX_EC64_RUN=/tmp/eng/qrx_ec64_run tools/qrxppc/test_mos_guest.sh <out>/QRXMorphOS <aros bin>
 ```
 
 ## Wayfarer
@@ -333,13 +408,53 @@ vorhandenen MorphOS-Installation. Den Ladepfad dafür gibt es jetzt (Abschnitt �
 nicht vor, und objdata.library dürfte selbst MorphOS-Interna erwarten. Danach bräuchte Wayfarer
 WebKit-Umfang: bsdsocket, Threads auf mehreren Kernen und weit mehr MUI.
 
+## Start wie ein natives Programm (2026-12-09)
+
+In QRX OS One 64 startet ein MorphOS-Programm wie jedes andere, ohne `QRXMorphOS` davor und ohne
+Optionen:
+
+    1> cd SYS:BlueFox
+    1> bluefox
+
+Das gilt auch über `Path`, `Run`, Skripte und den Doppelklick auf das Icon in der Workbench.
+Möglich macht das ein kleiner AROS-Patch (`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-foreign-programs.patch`):
+`LoadSeg()` erkennt eine 32-Bit-PowerPC-ELF vom Typ ET_REL (das Format von MorphOS-Programmen) und
+lädt stattdessen `C:QRXMorphOS`. QRXMorphOS sieht dann, dass sein Befehlsname nicht `QRXMorphOS` ist,
+und findet das Programm selbst: aus der Shell über PROGDIR: (die Shell setzt es auf die Schublade des
+Programms) und den getippten Namen, aus der Workbench über die WBStartup-Nachricht (das Programm
+bekommt dann selbst eine WBStartup-Nachricht, wie mit `--wb`). Alle Argumente gehören dem Programm.
+Derselbe Patch ordnet AmigaOS-4-Programme (PowerPC-ELF, ET_EXEC) `C:QRXOS4` zu (QRXOS4 findet sie
+seit d756798e ebenso selbst; Odyssey startet so per Name und aus der Workbench) und auf m68k64
+68k-HUNK-Programme `C:QRXOS3`.
+
+Ohne `--mem` wählt QRXMorphOS den Gastspeicher nach der Programmgröße: 96 MiB, ab 2 MiB Programm
+256 MiB, ab 16 MiB 1024 MiB (BlueFox), höchstens drei Viertel des größten freien Blocks.
+
+Geprüft mit BlueFox (2 Kerne, 2 GB): Die Startup-Sequence enthält nur `CD SYS:BlueFox` und
+`bluefox`. BlueFox zeichnet seine Oberfläche, und eine eingetippte Adresse (`about:license`) ist
+nach 240 s geladen, wie mit `QRXMorphOS --mem 1024 bluefox`:
+
+![BlueFox, gestartet als „bluefox“ ohne QRXMorphOS davor](screenshots/qrxmorphos-bluefox-by-name.png)
+
+(Bei Testläufen jedes Mal eine frische Kopie des Profils nehmen: ein durch abgebrochene Läufe
+verschmutztes Profil ließ BlueFox Eingaben ignorieren oder sich gleich beenden.)
+
+Die Workbench startet ein Programm ohne eigenes Icon als Shell-Programm (wie AmigaOS); echte
+Programme bringen ihre Icons mit. Test: `test_mos_guest.sh` startet `hello`, `args` und `libtest`
+über den Namen (auch über `Path` aus RAM:) und `wbstart` mit einem Tool-Icon über `WBOpen`
+(`OpenWorkbenchObjectA`, wie ein Doppelklick). Die Textausgabe eines von der Workbench gestarteten
+Programms geht wie unter MorphOS in ein `CON:`-Fenster, das beim ersten Schreiben aufgeht; der
+Test prüft, dass sie zurückkommt. (Ohne gadtools.library in LIBS: hängt AROS' con-handler beim
+Menü seines Fensters; ein vollständiges System hat sie immer, das schlanke Testsystem bekommt sie
+jetzt mit.)
+
 ## BlueFox
 
 BlueFox (<https://bluefox.morphos.me>, UXP/Gecko für MorphOS, quelloffen und unverschlüsselt) ersetzt
 Wayfarer als großes Zielprogramm. Das Archiv `BlueFox` (155 MB: `bluefox` 95 MB PPC-ELF, `omni.ja`,
 ICU-Daten) läuft unverändert unter QRXMorphOS:
 
-    cd BlueFox && QRXMorphOS --mem 1024 bluefox
+    cd BlueFox && bluefox          (oder: QRXMorphOS bluefox)
 
 Stand (2026-11-30):
 
@@ -379,8 +494,14 @@ Stand (2026-11-30):
   Ohne diese Einstellung treibt Gecko' Software-Vsync-Thread (`SoftwareVsyncThread`, ein Chromium-
   `base::Thread`) den Refresh-Driver; der bleibt nach dem Start in einem Warten ohne Frist stehen, und
   spätere Änderungen kommen erst mit dem nächsten `IDCMP_REFRESHWINDOW` (Größenänderung) auf den
-  Bildschirm. `layout.frame_rate = 0` (ASAP) lässt den Refresh-Driver über nsITimer laufen. Warum das
-  Wecken des Vsync-Threads ausbleibt, ist offen.
+  Bildschirm. `layout.frame_rate = 0` (ASAP) lässt den Refresh-Driver über nsITimer laufen.
+  Nachprüfung am 9.12.: Mit dem heutigen Stand ist die Einstellung nicht mehr nötig. Ohne sie (Profil
+  ohne `layout.frame_rate`, keine Größenänderung) zeichnet BlueFox die Startseite von selbst, und
+  eingetipptes `about:license` erscheint nach 24 s. Der Vsync-Thread (`pthread thread #17`) stellt
+  dabei laufend Timer-Anfragen von 10 bis 16 ms (`QRX_MOS_TIMERLOG` protokolliert jede Anfrage mit
+  Task, Unit und Frist). BlueFox' `libpthread` wartet über `UNIT_MICROHZ`; `UNIT_WAITUTC` öffnet es
+  nur zur Versionsprüfung. Welche der seitherigen Korrekturen (Timer-Units, Scheduler, Sockets) das
+  Wecken repariert hat, lässt sich nicht mehr eindeutig sagen.
   Auf dem Weg gefunden und behoben:
   - timer.device: die Units waren verschoben. `UNIT_ECLOCK` (2) ist eine relative Wartezeit in
     E-Clock-Takten, `UNIT_WAITUNTIL` (3) eine absolute Systemzeit, `UNIT_WAITECLOCK` (4) ein absoluter
@@ -476,11 +597,21 @@ Was BlueFox dafür brauchte, neben den Kernkorrekturen oben:
     wenn keiner mehr frei ist.
   - Ein nicht blockierendes `connect` wartet bis zu 0,5 s auf den Aufbau: seit die Host-Sockets wirklich
     nicht blockieren, sah NSPR seine Verbindung nie zustande kommen (keine Seite lud).
-  - Die Verkettung des x86-64-JIT ist vorerst aus (`QRX_PPC_CHAIN=1` schaltet sie ein): mit ihr stürzte
+  - Die Verkettung des x86-64-JIT ist seit dem 9.12. wieder an (`QRX_PPC_NOCHAIN` schaltet sie ab; vom
+    2. bis 9.12. war sie aus und `QRX_PPC_CHAIN=1` schaltete sie ein): mit ihr stürzte
     BlueFox in QRX OS One 64 in 3 von 7 Läufen ab (zerstörte AROS-Semaphore, einmal die Engine selbst in
     übersetztem Code), ohne sie lief es 4 von 4 Mal durch. Der neue Stresstest `test_chain.c`
     (Programme aus vielen Blöcken, Budgets, Codeänderungen mit Invalidierung) findet keinen Unterschied
     zum Interpreter; die Ursache ist offen.
+    Nachprüfung am 9.12.: 16 BlueFox-Läufe mit `QRX_PPC_CHAIN=1` (2 Kerne, 500 bis 900 s, 6 davon mit der
+    Ton-Seite von `http://127.0.0.1:8080/ton.html`, je 3 bis 10 Millionen verkettete Sprünge) liefen alle
+    durch, 12 mit dem aktuellen Stand und 4 mit Engine und QRXMorphOS vom 2.12. (`engE`, `out64b`). Bei
+    3 von 7 Abstürzen wären 16 saubere Läufe in Folge sehr unwahrscheinlich (unter 0,2 %); die damaligen
+    Abstürze hängen also eher an etwas anderem aus diesen Läufen (an demselben Tag liefen z. B. viele
+    Vergleiche mit übrig gebliebenen `SetEnv`-Schaltern, siehe unten). `test_chain N far` prüft jetzt auch
+    Kollisionen in der Blocktabelle (drei Programmteile im Abstand von 4 MB), Übersetzungen, die über
+    viele Programme stehen bleiben, und mit `-DARENA=65536u` eine volle Arena: 0 Unterschiede. Danach
+    wieder eingeschaltet; bei einem Absturz zuerst mit `QRX_PPC_NOCHAIN=1` vergleichen.
   - Die Läufe streuen: mit denselben Einstellungen lag die Tonleiter zwischen 3,4 s (eine Lücke) und
     4,4 s (59 Lücken). Ein einzelner Absturz von input.device mit der Engine vom Abend ließ sich nicht
     wiederholen (die Wiederholung lief 900 s durch).
@@ -620,5 +751,336 @@ AROS-eigene Bibliotheken in LIBS: werden am ELF-Kopf erkannt und übersprungen.
      BlueFox läuft auf 16 MiB: rund 70 Threads mit je 16 MiB (1,2 GB), beim `<audio>`-Laden lief der
      Heap über („BlueFox is out of memory“). Neue Tasks bekommen höchstens 4 MiB
      (`QRX_MOS_MAXSTACK` in MiB); der Heap bleibt jetzt bei 360–640 MB statt bis 1 GB.
-7. **Start ohne Präfix:** MorphOS-ELFs am `__abox__`-Marker erkennen und aus der Shell direkt starten
-   (wie `binfmt_misc` für Wine).
+7. **Start ohne Präfix:** erledigt (2026-12-09), siehe „Start wie ein natives Programm“.
+
+## --seconds, --start-at und SystemTagList (2026-12-08)
+
+- `QRXMorphOS --seconds s` beendet das Programm nach s Sekunden (unbeaufsichtigte Läufe), auch wenn es
+  in einem Requester (EasyRequest, MUI_RequestA) oder im Warten auf MUI-Signale steht; unter
+  `--seconds` erscheint MUI_RequestA als System-Requester mit denselben Knopfnummern.
+  `--start-at s` wartet auf dem 68100EC64-Board, bis die Maschine s Sekunden läuft (wie QRXOS3).
+- dos `SystemTagList` startet in QRX OS One: ein MorphOS-Programm (ELF, PowerPC) über
+  `C:QRXMorphOS`, ein AmigaOS-3-Programm (HUNK) über `C:QRXOS3`, alles andere über die Shell des
+  Systems; Ein- und Ausgabe sind NIL:, `SYS_Asynch` wird beachtet, eine laufende `--seconds`-Frist
+  geht an das Kind weiter. Auf einem Host gibt es keine Shell (-1). Gilt auch für QRXOS3.
+- `z.library` (2026-12-08): zlib als Bibliothek, Funktionen wie in AROS'
+  `workbench/devs/diskimage/sfd/z_lib.sfd` (ZlibVersion bis InflateSync, 68k-Register), auf der zlib des
+  Systems; jeder z_stream des Programms hat einen Host-z_stream daneben. QRXMorphOS wird dafür mit
+  `-l:libz.static.a` gebunden.
+- `sdl2.library` (2026-12-09, `qrx_mos_sdl.c`): MorphOS' SDL2-Port v53. Die Vektortabelle erzeugt
+  `gen_mos_sdl.py` aus dem `sdl2_lib.fd` des Ports (github.com/BeWorld2018/SDL, Zweig
+  release-2.32.x-MOS): Basis in r12, Argumente ab r3; `SDL_InitTGL`/`SDL_InitTGL2`/`SDL_SetExitPointer`
+  mit der Basis in r3 (der Startcode des Programms übergibt damit die Adressen seiner Variablen
+  `__tglContext` und `TinyGLBase`, die `SDL_GL_CreateContext` füllt). Ein Fenster; Ereignisse aus
+  denselben IntuiMessages wie bei powersdl, im SDL2-Layout (56 Bytes; Tasten mit Scancode nach
+  USB-HID und Keycode, Maus in logischen Koordinaten des Renderers, Fokus, Schließen →
+  WINDOWEVENT_CLOSE + QUIT). 2D-Renderer: Texturen in zehn Pixelformaten als Host-ARGB-Kopien,
+  RenderClear/FillRect/Copy (nächster Nachbar, Alpha-Blending, Farbmodulation) in einen Host-Rahmen,
+  RenderSetLogicalSize mit Letterbox, RenderPresent über WritePixelArray. OpenGL über die GL-Tür
+  wie bei powersdl. Audio: SDL_OpenAudioDevice mit Callback (U8/S8/S16/U16 LSB/MSB, F32), der
+  Callback wird aufgerufen, wann immer das Programm vorbeikommt, und auf 48 kHz Stereo gewandelt
+  in den Audio-Ring gemischt. Speicher-/String-Hilfen, Zeit (GetTicks64 und Performance-Counter
+  mit 64-Bit-Ergebnis in r3:r4), Hints. Joysticks: keine. RWops im SDL2-Layout (Datei, Speicher; die
+  Funktionszeiger im RWops zeigen auf die eigenen Vektoren), SDL_LoadWAV_RW, SDL_BuildAudioCVT/
+  ConvertAudio, SDL_ConvertSurfaceFormat. Noch nicht: SDL_vsnprintf/vsscanf, Atomics.
+- `ixemul.library` (2026-12-09, `qrx_mos_ixemul.c`): MorphOS' native ixemul (v50+). Programme rufen
+  nicht über Vektoren: der Startcode nimmt die Funktionstabelle von Basis+36 (`basearray`), jeder
+  libc-Stub lädt Eintrag n-1 für Funktion n aus ixemuls `include/sys/syscall.def` und springt (SysV).
+  Startpfad: `__init_stk_limit` (Grenze 0: kein Stack-Wachstum), `__stkext_startup` springt mit
+  denselben Argumenten nach r10, `ix_startup(aline, alen, expand, wb, start_stdio, &errno)` baut
+  argv und ruft start_stdio, das `ix_get_vars` nach `_ctype_`, SysBase, DOSBase, `__sF` fragt.
+  Umgesetzt ist, was Terminalprogramme brauchen: Speicher, Zeichenketten, printf-Familie (auch
+  va_list), Dateien als Host-Deskriptoren (ixemul-Namen: `/vol/x` ist `vol:x`), stat, die Konsole
+  (tcgetattr/tcsetattr schalten den Rohmodus, poll wartet auf die Konsole, `__srget` liest);
+  auf AROS über SetMode/WaitForChar/Read des Konsolenfensters, wobei Output() gelesen wird, wenn
+  Input() keine Konsole ist (`<>CON:` aus einem Skript), die Fenstergröße kommt aus der
+  Fenstergrenzen-Abfrage (CSI 0 q), und CHA (CSI n G) wird zu CUP, Scrollbereiche und private
+  Modi entfallen. Keine Prozesse (fork/exec/pipe: ENOSYS), keine Sockets. Nummern, die die
+  öffentliche syscall.def nicht hat: 595 (ix_get_long, errno bei +3244), 688 stpcpy, 754 poll.
+- `xadmaster.library` (2026-12-09, `qrx_mos_xad.c`): xadmaster v13 mit zwei eingebauten Clients,
+  LhA (lh0, lh4-lh7 mit kanonischen Huffman-Tabellen, Header-Stufen 0, 1, 2) und Zip (stored,
+  deflate über zlib). xadAllocObjectA/FreeObjectA, xadRecogFileA, xadGetInfoA (Datei oder Speicher,
+  xadArchiveInfo 76 Byte, xadFileInfo 100 Byte mit Name, Größen, Datum, Kommentar), xadFileUnArcA
+  (Ausgabe in Datei mit Verzeichnisanlage und Überschreiben, oder in Speicher), xadFreeInfo,
+  xadGetErrorText, xadGetClientInfo. Keine Disk-Archive (DMS, ADF), keine weiteren Packer.
+  MUI dazu: `Textinput.mcc` wird als String-Klasse, `Textinputscroll.mcc` als TextEditor gebaut;
+  GetAttr spiegelt die Area-Daten eines herausgegebenen Objekts (Programme lesen `_rp(obj)`).
+- `objdata.library` (2026-12-09, `qrx_mos_native.c`): MorphOS 3.20s Lader für ELF-Objekte im
+  Speicher. LVO -66 (Tags 0x80023301 Puffer, 0x80023302 Größe) lädt das Objekt mit dem
+  Programmlader (Sektionen mit 8 Byte Segmentkopf, verkettet), -78 gibt mit Tag 0x80023004 die
+  Segmentliste als BPTR, -72 gibt den Griff frei. Alle SysV. Hollywood-Applets durchsuchen die
+  Segmente nach ihrem Modulkopf ("HOLIWOOD") und rufen dessen Init.
+- `charsets.library` (2026-12-09, `qrx_mos_stubs.c`): -78 GetByteSize(src, len, srcMIB, dstMIB),
+  ohne Basis in r3, mit abschließender Null; -84 ConvertTagList(base, src, len, dst, dstlen,
+  srcMIB, dstMIB, tags). MIBs 106 (UTF-8), 3, 4, 2252; 0 und -1 sind der Systemzeichensatz
+  (ISO-8859-1).
+- `datatypes.library` (2026-12-09, `qrx_mos_datatypes.c`): Dateityp-Erkennung. ObtainDataTypeA
+  auf einen Lock (DTST_FILE) oder Speicher (DTST_MEMORY, DTA_SourceSize) liest die ersten 2 KB
+  und gibt ein struct DataType mit Header (Name, BaseName, GroupID, ID, Flags) zurück;
+  Verzeichnisse sind "directory". ReleaseDataType, GetDTString (Fehlertexte, Gruppennamen).
+  Objekte (NewDTObjectA...) gibt es nicht: die Aufrufe liefern 0. QRXOS3 behält seine eigene
+  datatypes.library für Bilder: OpenLibrary sucht jetzt von hinten, die von QRXOS3
+  hinzugefügten Bibliotheken zuerst.
+- exec `FindResident("MorphOS")`: ein Resident mit rt_Version 3 (Programme lesen daraus die
+  Systemversion).
+- dos `NextDosEntry`/`FindDosEntry` (2026-12-09): LockDosList baut die Liste jedes Mal neu, auf
+  AROS aus der DosList des Systems (Volumes, Geräte, Assigns), sonst aus den `--assign`-Namen.
+  Einträge sind struct DosList (44 Byte, dol_Type bei 4, dol_Name als BSTR bei 40). Geräte und
+  Volumes tragen in dol_Task den Handler-Port der Dateien (Dateimanager wie EasyFiles lassen
+  Einträge ohne dol_Task als nicht eingehängt weg; vorher fehlten QRXSYS: und RAM Disk:).
+- MUI: `MUIM_Application_Input(&sigs)` wird wie NewInput behandelt (nur Ausgabe). Scintilla.mcc
+  wird ein TextEditor, auch als Oberklasse in MUI_CreateCustomClass und bei NewObject.
+- Direkte SysV-Sprünge in Vektoren, deren HLE-Funktion die 68k-Form hat: `qrx_mos_direct_func`
+  (qrx_mos_os3libs.c) liefert eine eigene Funktion. z.library: -90 inflateInit2_(strm,
+  windowBits, version, size), -96 inflate(strm, flush), -102 inflateEnd(strm), ohne Basis (Diapos).
+- `ttengine.library` (2026-12-09): Platzhalter (v11), alle Aufrufe liefern 0.
+- `openssl4.library` (2026-12-09): Platzhalter (Version 4), damit Programme, die sie beim Start
+  verlangen (EasyFiles, Cardex, Diapos), starten; alle Aufrufe liefern 0, TLS gibt es nicht.
+- Musik in powersdl_mixer und sdl2_mixer (2026-12-09, `qrx_vorbis.c`, `qrx_mod.c`): ein eigener
+  Ogg-Vorbis-I-Decoder (Ogg-Seiten, Codebücher mit Lookup 1/2, Floor 1, Residue 0/1/2, Kanalkopplung,
+  IMDCT über eine komplexe FFT, Fenster und Überlappung; Ausgabe Stereo 16 Bit) und ein
+  ProTracker-Player (M.K./M!K!/FLT4/FLT8/xCHN/xxCH und das alte 15-Sample-Format, 4–32 Kanäle, alle
+  Effekte 0–F samt Exy, Amiga-Panorama L R R L). Mix_LoadMUS/_RW/LoadMUSType_RW halten die Datei auf
+  der Hostseite (das Mix_Music des Gasts ist ein 'QMUS'-Kennzeichen mit Index), Mix_PlayMusic/
+  FadeInMusic öffnet einen Decoder darauf, mix_pump rechnet das Ergebnis linear auf 48 kHz um und
+  mischt es mit den Effekten. Schleifen (-1 endlos), VolumeMusic, Halt/Pause/Resume/Rewind,
+  FadeOutMusic, PlayingMusic/PausedMusic/FadingMusic, GetMusicType (MUS_OGG 5, MUS_MOD 3) und
+  HookMusicFinished (der Rückruf läuft beim nächsten Durchgang durch den Mixer). Geprüft: alle 24
+  Ogg-Dateien der Kenta-Cho-Spiele (Länge = Granule-Position, Pegel), 41 Module aus dem Gast-Baum, im
+  Gast PARSEC47 mit Musik und Effekten im Spiel (mitgeschnitten). A7Xpg hält die Musik im Titel selbst an.
+- `sdl2_image.library`, `sdl2_mixer.library`, `sdl2_ttf.library` (2026-12-09, `qrx_mos_sdl.c`): die
+  Vektoren aus den FDs der Ports (BeWorld2018/SDL_image, SDL_mixer, SDL_ttf, Zweig SDL2-MOS).
+  IMG_Load/IMG_Load_RW: PNG über denselben Decoder wie QRXOS4, Ergebnis eine ARGB8888-Fläche.
+  Mix_*: wie powersdl_mixer (WAVE-Effekte und Musik, Ogg Vorbis/MOD, in den Audio-Ring).
+  TTF_*: die Schrift muss als Datei da sein, gezeichnet wird aber mit dem eingebauten 8x8-Font,
+  auf die Punktgröße skaliert und vierfach überabgetastet (Blended mit Alpha, Solid mit Colorkey).
+  `tglGetProcAddress` (TinyGL-Vektor 4440, über ihn geht SDL_GL_GetProcAddress des Programms)
+  liefert 0: keine Erweiterungen, PolyPanzer nimmt dann seinen Weg ohne VBOs.
+- `powersdl.library`, `powersdl_mixer.library`, `tinygl.library` (2026-12-08, `qrx_mos_sdl.c`): SDL 1.2
+  und TinyGL für MorphOS-Spiele (Kenta Chos Portierungen). Die Vektortabellen macht
+  `gen_mos_sdl.py` aus den ppcinline-Headern des PowerSDL-SDKs (Aminet dev/misc/powersdl_sdk.lha) und
+  Free Pascals `tinygl.inc`; die GL-Funktionen von TinyGL gehen dabei gleich an die GL-Tür
+  (`tools/qrxgl68k/guest`, jetzt Teil von QRXMorphOS). Aufrufkonventionen: powersdl Basis in r3,
+  Argumente ab r4; powersdl_mixer Basis in r12, Argumente ab r3; tinygl lädt die Funktion aus dem
+  Vektor von TinyGLBase und übergibt den GLContext in r3, die Argumente ab r4/f1. Die Offsets der
+  Header zeigen auf das Adresswort des Vektors (LVO − 2). Drei TinyGL-Vektoren außerhalb der FPC-Liste
+  wurden an ihren Aufrufstellen erkannt (406 glPixelStorei, 1258 glFinish, 3886 glVertex2f).
+  SDL_SetVideoMode öffnet ein Fenster in Modusgröße; SDL_OPENGL-Modi und GLAInitializeContextWindowed
+  bekommen einen Kontext der GL-Tür, dessen Bild bei SDL_GL_SwapBuffers/GLASwapBuffers per
+  WritePixelArray ins Fenster geht; Software-Surfaces werden bei SDL_Flip/UpdateRect(s) nach ARGB
+  gewandelt. Ereignisse: RAWKEY (SDL-Tasten nach Rohcode), Maus, Schließknopf (SDL_QUIT), Aktivierung.
+  Surfaces, Pixelformate, Paletten und SDL_RWops sind Gaststrukturen im Layout von SDL 1.2 (Blit mit
+  Farbschlüssel und Alpha, SDL_LoadBMP 1/4/8/16/24/32 Bit). Der Mixer lädt WAVE-Dateien (PCM 8/16 Bit,
+  mono/stereo, jede Rate) als 48-kHz-Stereo-Chunks und mischt bis zu 32 Kanäle (Lautstärke je Kanal
+  und Chunk, Schleifen, Zeitlimit, Pause) in den Audio-Ring der Karte (derselbe wie ahi.device), immer
+  wenn das Programm vorbeikommt (Ereignisse, Swap, Delay; 100 ms Vorlauf). Musik (Ogg Vorbis,
+  ProTracker-MOD) läuft als weitere Quelle in diesem Mix (siehe unten). `QRX_MOS_MIXLOG=1` protokolliert Laden und Abspielen. Threads, Timer-Callbacks, Joysticks und CD fehlen.
+
+## Method IDs of IPTR-array messages: Cardex (2026-12-09)
+
+Zune sends some methods to a program's custom class as an IPTR array (`DoMethod(obj,
+MUIM_List_Display, entry, array, pos, preparses)`). `Msg` declares MethodID as a ULONG at the
+start, so on the big-endian 64-bit host the ID of such a message sits in the second ULONG, and
+reading `msg->MethodID` gives 0. The class bridge (`msg_id` in qrx_mos_mui.c) now takes the low half
+of the first IPTR when the ULONG reads 0. Before, Cardex' list subclass never saw
+MUIM_List_Display, so all its columns stayed empty and zero pixels wide; now it lists its cards
+([picture](screenshots/qrxmos-cardex.png)).
+
+The same goes for the fields after the ID: in an IPTR array a ULONG argument sits in the low half
+of its 8-byte slot, so the bridge reads MUIM_Draw's flags as `(uint32_t)a[1]` (Diapos' canvas
+stayed empty while the flags read 0).
+
+## ttengine.library: TrueType text for Diapos (2026-12-09)
+
+`qrx_mos_ttengine.c` answers ttengine.library (version 11) with its own TrueType reader and
+rasterizer, `qrx_ttf.c` (cmap formats 4 and 12, simple and composite glyf outlines, TrueType
+collections, kern format 0; coverage by signed-area accumulation, bold by a horizontal smear,
+italic by a shear). TT_OpenFontA takes TT_FontFile, TT_FontSize, TT_FontStyle and TT_FontWeight;
+TT_SetAttrsA keeps antialiasing, encoding (UTF-8, UTF-16, UTF-32, Latin-1), screen, window,
+colour map, transparency and scaling per guest RastPort. TT_Text renders every glyph and blends it
+with ReadPixelArray/WritePixelArray in ARGB into the RastPort, so the layers clip it; on a
+bitmap of 8 planes or less it uses BltTemplate in the pen. The colour is the RastPort's RGB
+foreground, or its pen (read as UBYTE: pens above 127 read negative, and GetRGB32 does not
+check the pen against the table) in the screen's colour map, the default public screen's for an
+off-screen RastPort. TT_TextLength, TT_TextExtent, TT_TextFit, TT_GetAttrsA (ascender/descender),
+TT_GetPixmapA and TT_FreePixmap are there too. QRX_MOS_TTLOG=1 logs the calls.
+
+Diapos finds its fonts with `MatchFirst("SYS:Fonts/_ttf/#?.ttf")`, so dos.library's
+MatchFirst/MatchNext/MatchEnd are real now (AnchorPath with ap_Info, ap_Buf and an AChain whose
+lock is the directory). The distribution build copies the DejaVu fonts with their licence into
+SYS:Fonts/_ttf (`QRX_TTF_DIR`, default the build host's /usr/share/fonts/truetype/dejavu).
+Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
+([picture](screenshots/qrxmos-diapos.png)).
+
+## Papio-Design: colour pickers, PNG checks and early area reads (2026-12-09)
+
+- **Coloradjust.mui** (Zune, disk class) opens `gadgets/colorwheel.gadget` and
+  `gadgets/gradientslider.gadget`, but if the wheel's Boopsi object exists it calls
+  `ConvertRGBToHSB` through `data->colorwheelbase` without checking it. Zune's Boopsi.mui
+  creates the object even when the BOOPSI class is missing, so without the gadget the call
+  goes through a NULL base: bus fault at `-48(NULL)`. Found natively (a small m68k64 test
+  program crashed the same way) and located by assembling the class with a label per
+  instruction. The distribution now carries both gadgets, built from the AROS tree
+  (`make workbench-gadgets-colorwheel-quick workbench-gadgets-gradientslider-quick`), in
+  `SYS:Classes/Gadgets`; `build-qrxos64.sh` copies them. Poppen and every MUI colour picker
+  needed them too.
+- **z.library -150** is `crc32(crc, buf, len)` for direct SysV callers (Pixelios checks each
+  PNG chunk with it; with a failing check it fell back to multimedia.class, which is a stub).
+- **png.library** is a placeholder library so Momento starts.
+- **Area mirrors after a window opens**: Graphos reads `_mri(obj)->mri_WindowObject` and
+  `_mwidth(obj)` of its own objects straight after `set(win, MUIA_Window_Open, TRUE)`. The
+  mirrors were only refreshed when Zune called one of the program's classes, so `_mri` was
+  still NULL. Opening a window through the bridge's SetAttrs now refreshes every mirror.
+- Papio-Music: Arrangio, Composito and Pulsio open their windows; sound needs
+  fluidsynth.library and vorbisfile.library, Resonance needs Piano.mcc, Amplitude Reggae
+  (`multimedia/*.stream`, `audio.output`).
+
+## Resonance: Piano.mcc, vorbisfile.library, PeekQualifier (2026-12-09)
+
+- **Piano.mcc** is a host class in `qrx_mos_mui.c` (Area subclass) that Resonance subclasses.
+  Its protocol comes from how Resonance uses it: tags `0xfed90003` (octaves) and `0xfed90004`
+  (first octave, C of octave n = MIDI 12*(n+1)), method `0xfed90001 (note, state)` lights or
+  clears a key, `0xfed90002` clears all. Mouse presses, drags and releases send
+  `0xfed90001` to the object, so the program's subclass hears them. Messages on the 64-bit
+  host are IPTR arrays: the class reads the method with `msg_id()` and the fields by index.
+- Resonance plays a note-on only while `PeekQualifier()` (input.device -42) shows the left
+  button. The new `qrx-input.hle` gives input.device that vector: the host's qualifier plus
+  the buttons the Piano class saw go down (events injected into the guest do not pass the
+  host input.device).
+- **EmulCallDirectOS** on a base QRXMorphOS does not know (Resonance's input.device base)
+  now follows the vector: a `JMP` to a library's magic address names the library.
+- **vorbisfile.library** (PPC SysV, `qrx_mos_datatypes.c`): `-30 ov_clear`, `-96 ov_pcm_total`
+  (64-bit in r3:r4), `-156 ov_info`, `-168 ov_read` (8/16 bit, either endianness, signed or
+  not), `-636 ov_fopen`, taken from Resonance's calls. A file is decoded once with
+  `qrx_vorbis.c` into PCM; the last file stays cached because Resonance opens one sample for
+  several neighbouring keys. Loading the 88 keys takes about 2.5 minutes in the guest.
+- **List display hooks** with `MUIV_List_ConstructHook_String`: the entry is a host copy, so
+  the hook gets a guest copy and column pointers into it map back.
+- **"VOL:/name"** means the parent's `name` again (Resonance: `PROGDIR:/Shared/Piano`). The
+  BlueFox reading (`PROGDIR:/icudt78b.dat` = the drawer itself) is only taken when the parent
+  has no such entry.
+- Still missing: fluidsynth.library (General MIDI for Resonance, Arrangio, Composito, Pulsio)
+  and Reggae for Amplitude.
+
+## fluidsynth.library: our own SoundFont synthesizer (2026-12-09)
+
+- `qrx_mos_fluid.c` implements the functions of FluidSynth's MorphOS port that Papio-Music
+  calls (PPC SysV, base in r12). The offsets follow FluidSynth 2's headers in order and were
+  checked against the call sites in Arrangio: settings (`new_fluid_settings` -54, `setnum`
+  -114, `setint` -138), synth (`new_fluid_synth` -186, `noteon` -210, `noteoff` -216, `cc`
+  -222, `pitch_bend` -240, `program_change` -264, `program_select` -294, `system_reset` -324,
+  `all_notes_off` -330, `get_voicelist` -378, `sfload` -384, `set_gain` -738,
+  `get_active_voice_count` -762, `write_s16` -840, `write_float` -858, `set_channel_type`
+  -882) and voices (-2232 .. -2280, for level meters). Reverb, chorus and mode settings are
+  accepted and do nothing.
+- The synthesizer reads SoundFont 2 files itself: presets, instruments, zones with key and
+  velocity ranges, generators (sample offsets, loops and loop modes, root key, coarse and fine
+  tune, scale tuning, attenuation with EMU's 0.4 factor, pan, delay/attack/hold/decay/
+  sustain/release, exclusive classes). Channels keep volume, expression, pan, sustain pedal,
+  pitch bend and its range, bank and program; channel 10 and channels set to type 1 play bank
+  128. No filters, LFOs or modulation envelopes. 64 voices, linear interpolation.
+- Downloading FluidSynth's own MorphOS port was not possible from here, so this is the
+  distribution's fluidsynth.library.
+- vorbisfile.library keeps decoded files in `SYS:T/QRXVorbisCache` (about 80 MB for
+  Papio-Music's piano): the first start decodes for about two and a half minutes, later starts
+  read the PCM back.
+- Guest memory without `--mem` is at least 384 MB when three quarters of the largest free block
+  is 1 GB or more: Resonance and Composito keep 88 decoded keys of about 2.5 MB each.
+
+## Composito: CFF outlines and UTF-8 counts in ttengine.library (2026-12-09)
+
+- `qrx_ttf.c` reads OpenType fonts with PostScript outlines: the `CFF ` table's INDEXes and
+  DICTs (CharStrings, Private, local and global Subrs) and a Type 2 charstring interpreter
+  (moves, lines, the curve operators, flex, hint masks, subroutine calls with their bias).
+  Curves are cubic Béziers, flattened like the quadratic ones. CID-keyed CFF fonts (FDArray,
+  FDSelect) are not read. Composito draws its score with Bravura.otf (SMuFL).
+- `TT_Text`, `TT_TextLength` and `TT_GetPixmap` count characters, also in UTF-8: Composito
+  draws each SMuFL symbol (three UTF-8 bytes) with a count of 1.
+
+## Guest memory reserved, not filled (2026-12-09)
+
+- The guest's memory (one block: PPC programs address it with 32-bit pointers, and Zune keeps
+  pointers into it, so it cannot move or grow) is now taken with `malloc` instead of `calloc`.
+  Only the low area and the stacks are cleared at start; heap blocks are cleared when the program
+  asks for it (MEMF_CLEAR, as on MorphOS; the loader's sections always are). QRX OS One 64's RAM
+  comes from the host page by page, so pages the program never touches cost nothing.
+- So the reservation is large: half of the largest free block, at most 1 GB (`--mem` still sets
+  it). Resonance with its piano samples: 772 MB for the whole guest, against 287 MB without a
+  program; the 1 GB reservation itself costs only what is used. AROS counts the reservation as
+  used (the taskbar's RAM figure shows it).
+
+## Reggae (multimedia.class) and picture paths for Zune (2026-12-09)
+
+- `qrx_mos_reggae.c`: our own Reggae for sound programs. multimedia.class's
+  MediaNewObjectTagList decodes a file.stream or memory.stream at once (WAV PCM, float, A-law,
+  mu-law and IMA ADPCM; AIFF/AIFC; 8SVX and 16SV; Ogg Vorbis) behind one MMFC_AUDIO_INT16 port;
+  NewObjectA of memory.stream, file.stream, rawaudio.filter and audio.output gives objects that
+  MediaConnectTagList chains; MMM_Pull, MMM_Seek, MMM_GetPort/SetPort, MMM_Play, MMM_Pause,
+  MMM_Stop, MMM_SignalAtEnd, GetAttr and SetAttrsA work on them. audio.output plays in the same
+  48 kHz ring as ahi.device. MP3 and FLAC are not decoded.
+- Dtpic.mui names and "5:" image specs with a volume or a directory go to Zune as host paths
+  (PROGDIR: of the program is not Zune's PROGDIR:).
+
+
+## Amplitude and the datatypes (2026-12-09)
+
+- Amplitude (Papio-Music) plays through `qrx_mos_reggae.c`: memory.stream → rawaudio.filter →
+  audio.output, MMM_Play on the output; the Play button and the space bar start it. Amplitude
+  needs about 40 s in the guest before its window takes input (it decodes the sound and draws
+  the wave first); clicks before that are lost.
+- Zune's Dtpic.mui reads the PNG toolbar icons through datatypes. The guest now carries AROS's
+  picture.datatype, png.datatype, png.library (needs z1.library) and the Devs/DataTypes
+  descriptors (built with the `-quick` make targets), and the startup has to run
+  `AddDataTypes REFRESH QUIET`; without that the toolbars of Amplitude and Resonance are empty.
+
+## TheBar.mcc (2026-12-09)
+
+- TheBar.mcc, TheBarVirt.mcc, TheButton.mcc and TheBar.mcp are built for Zune from the free
+  source (github.com/amiga-mui/thebar, LGPL): copied to contrib/zune/classes/thebar in the AROS
+  tree, `include/mccinit.c` replaced by the one from workbench/classes/zune/texteditor, and
+  `-DAROS_ABI_V1` added to the three mmakefile.src; then `make contrib-zune-classes-thebar-mcc-quick
+  contrib-zune-classes-thebar-mccv-quick contrib-zune-classes-thebar-mcp-quick
+  contrib-zune-classes-thebutton-mcc-quick`. They go to SYS:Classes/Zune.
+- The MUI bridge (`qrx_mos_mui.c`, `tb_value`) converts TheBar's structures for the host:
+  MUIA_TheBar_Buttons (struct MUIS_TheBar_Button[], 32 → 48 bytes, the guest class to its Zune
+  class), Images/SelImages/DisImages and the StripBrushes (struct MUIS_TheBar_Brush; the colors
+  pointer is at 18 on 68k, at 20 on PPC; the pixel data is big-endian on both sides and is used
+  in place), Pics/SelPics/DisPics, PicsDrawer and the Strips (guest paths as host paths).
+  LumiSnap (QRXOS3) shows its toolbar with icons and help bubbles.
+
+## Papio-3D: TinyGL bitmaps and the method ID (2026-12-10)
+
+- Modulo renders its 3D view with TinyGL into a bitmap: `GLAInitializeContextBitMap` (LVO -1074)
+  attaches a context of the bitmap's size, `glFinish`/`glFlush` copy the frame into it
+  (WritePixelArray, ARGB), `GLADestroyContextBitMap` (-1080) detaches. The bitmap comes from
+  `qrx_mos_gui_host_of` kind 3. Also new: glPolygonMode (-60), glColor3ub (-126), glFinish (-2364).
+- Zune builds some messages field by field (Group's MUIM_AskMinMax to its children). On the
+  big-endian 64-bit host a STACKED_ULONG MethodID is in the low half of its slot and the high half
+  holds stack garbage. `msg_id` now reads the low half first. Before, Stratos' model view got
+  method 0x000000ff instead of MUIM_AskMinMax, Zune laid it out at 0x0 pixels and never drew it.
+- Zune's Dtpic.mui blended alpha with a ULONG whose low byte it took as alpha (little-endian).
+  It now works on bytes (A, R, G, B in memory): tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-dtpic-be.patch,
+  applied by build-linux.sh.
+
+## TheBar methods and notifications (2026-12-10)
+
+- TheBar's method structures used `STACKED ULONG`, the high half of the slot that DoMethod()
+  fills, so every TheBar method read ID 0 (MUIM_TheBar_GetObject gave the same button for every
+  ID). build-linux.sh turns them into STACKED_ULONG/STACKED_LONG when it fetches TheBar.
+- TheButton forwards a notification itself (MUIM_TheButton_SendNotify). It took the parameters
+  from the slot after FollowParams' own address, 4 bytes off on this CPU, and cloned them into a
+  ULONG array. It now takes them after struct MUIP_Notify, as IPTRs (also in build-linux.sh).
+- The MUI bridge turns MUIM_TheBar_Notify/KillNotify into MUIM_Notify/KillNotify(Obj) on the
+  button (MUIM_TheBar_GetObject), so the destination and the method are translated like any
+  notification. LumiSnap's "Screen" button now takes a screenshot.
+- Diagnostics (QRX_MOS_MUILOG): the guest's event handlers, HandleEvent results, NewInput return
+  IDs; QRX_MOS_MUITREE also prints each object's input mode.
+
+## Zune Scrollgroup: FreeHoriz/FreeVert (2026-12-10)
+
+- Zune ignored MUIA_Scrollgroup_FreeHoriz/FreeVert. oybED's tab bar, a Scrollgroup that only
+  scrolls sideways around a Virtgroup at most 12 pixels high, took half the window. In a direction
+  that is not free, the Scrollgroup now takes the contents' default size, at most their maximum
+  (plus the other direction's scroller), and never shows a scroller there. Both stay TRUE by
+  default. Patch: tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-scrollgroup-free.patch, applied by
+  build-linux.sh.

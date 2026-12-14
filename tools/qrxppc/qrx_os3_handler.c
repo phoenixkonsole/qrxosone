@@ -660,7 +660,7 @@ void qrx_os3_handler_end(qrx_mos_t *m)
  * volume of AROS (another QRXOS3's --mount, an AROS file system) as a guest DosList whose dol_Task
  * is a stand-in port; DoPkt to it sends the packet to the native port. Only packets with plain
  * numbers for arguments can cross (ACTION_DIE, FLUSH, IS_FILESYSTEM, INHIBIT, MORE_CACHE). */
-#define HB_PROXIES 8
+#define HB_PROXIES 32
 static struct { uint32_t guest; struct MsgPort *port; } proxy[HB_PROXIES];
 
 static uint32_t proxy_of(qrx_mos_t *m, struct MsgPort *p)
@@ -683,6 +683,12 @@ static uint32_t proxy_of(qrx_mos_t *m, struct MsgPort *p)
             return g;
         }
     return 0;
+}
+
+/* the guest port of an AROS handler (the DOS list's dol_Task: DoPkt on it reaches the handler) */
+uint32_t qrx_os3_handler_proxy(qrx_mos_t *m, void *port)
+{
+    return port ? proxy_of(m, (struct MsgPort *)port) : 0;
 }
 
 int qrx_os3_handler_call(qrx_mos_t *m, int32_t lvo, uint32_t *r)
@@ -765,6 +771,12 @@ void qrx_os3_handler_end(qrx_mos_t *m)
 int qrx_os3_handler_call(qrx_mos_t *m, int32_t lvo, uint32_t *r)
 {
     (void)m; (void)lvo; (void)r;
+    return 0;
+}
+
+uint32_t qrx_os3_handler_proxy(qrx_mos_t *m, void *port)
+{
+    (void)m; (void)port;
     return 0;
 }
 

@@ -25,6 +25,10 @@
 #include <time.h>
 #include <unistd.h>
 #include <fcntl.h>
+#ifdef __AROS__
+#include <proto/dos.h>
+#include <dos/dostags.h>
+#endif
 
 #define RD32(a) qrx_mos_rd32(m, (a))
 #define WR32(a, v) qrx_mos_wr32(m, (a), (v))
@@ -151,6 +155,7 @@ static void apply_relative(char *out, size_t size, const char *base,
 }
 
 static int host_path_(qrx_mos_t *m, const char *amiga, char *out, size_t size);
+static int host_path_vol(qrx_mos_t *m, const char *amiga, const char *colon, char *out, size_t size);
 
 #ifndef __AROS__
 /* Amiga names are not case sensitive, the host's are: a name that does not exist as written is
@@ -197,13 +202,83 @@ static void case_fix(char *path)
 }
 #endif
 
+#ifdef __AROS__
+/* Unix "." and ".." components in an Amiga path (clib4 stats "dir/.." when it opens a
+ * directory; fontconfig found no fonts at all when that failed): AROS takes them as names.
+ * "a/b/../c" becomes "a/c", "VOL:dir/.." "VOL:", a leading ".." the Amiga parent "/". */
+static void unix_dots(char *p)
+{
+    char *start = strchr(p, ':'), buf[QRX_MOS_PATH * 2], *comp[256], *r;
+    size_t n = 0, i, o = 0;
+    int dots = 0;
+    start = start ? start + 1 : p;
+    if (strlen(start) >= sizeof(buf))
+        return;
+    strcpy(buf, start);
+    for (r = buf;;) {           /* split at '/'; an empty part is an Amiga parent ("a//b") */
+        char *e = strchr(r, '/');
+        if (e)
+            *e = 0;
+        if (!strcmp(r, ".") || !strcmp(r, ".."))
+            dots = 1;
+        if (n < 256)
+            comp[n++] = r;
+        if (!e)
+            break;
+        r = e + 1;
+    }
+    if (!dots)
+        return;
+    if (n > 1 && !comp[n - 1][0])
+        n--;                    /* "a/" */
+    for (i = 0; i < n; i++) {
+        if (!strcmp(comp[i], "."))
+            continue;
+        if (!strcmp(comp[i], "..")) {
+            if (o && comp[o - 1][0])    /* comp[0..o) are the parts kept so far */
+                o--;
+            else
+                comp[o++] = (char *)"";
+            continue;
+        }
+        comp[o++] = comp[i];
+    }
+    r = start;
+    for (i = 0; i < o; i++) {
+        size_t l = strlen(comp[i]);
+        if (i)
+            *r++ = '/';
+        memcpy(r, comp[i], l);
+        r += l;
+    }
+    if (o == 1 && !comp[0][0])
+        *r++ = '/';             /* just the parent */
+    *r = 0;
+}
+#endif
+
 static int host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size)
 {
     int r = host_path_(m, amiga, out, size);
+#ifdef __AROS__
+    if (r)
+        unix_dots(out);
+#endif
 #ifndef __AROS__
     if (r)
         case_fix(out);
 #endif
+    /* the CA bundle of AmigaOS 4 (ENV:SYS/Certificates/ca-bundle.crt, DEVS:curl-ca-bundle.crt):
+     * QRX OS One has none, but programs such as Odyssey ship their own next to the executable
+     * (curl error 77 otherwise) */
+    if (r && (!strcasecmp(amiga, "DEVS:curl-ca-bundle.crt") ||
+              !strcasecmp(amiga, "ENV:SYS/Certificates/ca-bundle.crt"))) {
+        struct stat st;
+        char alt[QRX_MOS_PATH];
+        if (stat(out, &st) != 0 && host_path_(m, "PROGDIR:curl-ca-bundle.crt", alt, sizeof(alt)) &&
+            stat(alt, &st) == 0)
+            snprintf(out, size, "%s", alt);
+    }
     if (m->trace)
         qrx_mos_log(m, "  path \"%s\" -> \"%s\"", amiga, r ? out : "-");
     return r;
@@ -212,8 +287,6 @@ static int host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size)
 static int host_path_(qrx_mos_t *m, const char *amiga, char *out, size_t size)
 {
     const char *colon = strchr(amiga, ':');
-    char vol[64], fixed[QRX_MOS_PATH];
-    uint32_t i;
 
     /* Unix devices MorphOS programs open by name */
     if (strcmp(amiga, "/dev/urandom") == 0 || strcmp(amiga, "/dev/random") == 0 ||
@@ -225,18 +298,37 @@ static int host_path_(qrx_mos_t *m, const char *amiga, char *out, size_t size)
 #endif
         return 1;
     }
-    /* "VOL:/name": MorphOS programs build paths as dir + "/" + name; with an
-     * assign such as PROGDIR: the result means the drawer itself, not its
-     * parent (BlueFox: "PROGDIR:/icudt78b.dat") */
+    /* "VOL:/name" is the parent's "name" in AmigaDOS (Resonance: "PROGDIR:/Shared/Piano").  Some
+     * MorphOS programs build paths as dir + "/" + name and mean the drawer itself (BlueFox:
+     * "PROGDIR:/icudt78b.dat"): that meaning is taken when the parent has no such entry. */
     if (colon && colon[1] == '/' && colon[2] != '/' && colon[2]) {
         size_t n = (size_t)(colon - amiga) + 1u;
+        char fixed[QRX_MOS_PATH], chk[QRX_MOS_PATH * 2];
+        struct stat st;
+        if (host_path_vol(m, amiga, colon, out, size)) {
+            snprintf(chk, sizeof(chk), "%s", out);
+#ifdef __AROS__
+            unix_dots(chk);
+#else
+            case_fix(chk);
+#endif
+            if (stat(chk, &st) == 0)
+                return 1;
+        }
         if (n + strlen(colon + 2) < sizeof(fixed)) {
             memcpy(fixed, amiga, n);
             strcpy(fixed + n, colon + 2);
-            amiga = fixed;
-            colon = amiga + n - 1;
+            return host_path_vol(m, fixed, fixed + n - 1, out, size);
         }
     }
+    return host_path_vol(m, amiga, colon, out, size);
+}
+
+/* host_path_() of a path with its volume part (colon: its ':' or NULL) */
+static int host_path_vol(qrx_mos_t *m, const char *amiga, const char *colon, char *out, size_t size)
+{
+    char vol[64];
+    uint32_t i;
 
     if (!colon) {
         const char *cwd = m->cur_dir ? lock_path(m, m->cur_dir) : "";
@@ -269,6 +361,28 @@ static int host_path_(qrx_mos_t *m, const char *amiga, char *out, size_t size)
         return 1;
     }
 #ifdef __AROS__
+    /* AmigaOS 4 and MorphOS keep TrueType fonts in FONTS:_TrueType and FONTS:_ttf, AROS in
+     * FONTS:TrueType (Odyssey's fontconfig finds no "serif" otherwise and aborts): when the
+     * drawer is not there, it is FONTS:TrueType (a system with FONTS:_ttf keeps its own) */
+    if (strcmp(vol, "FONTS") == 0) {
+        static signed char have[2] = { -1, -1 };   /* FONTS:_TrueType, FONTS:_ttf there? */
+        const char *rest = colon + 1, *t = NULL;
+        int k = -1;
+        if (!strncasecmp(rest, "_TrueType", 9))
+            t = rest + 9, k = 0;
+        else if (!strncasecmp(rest, "_ttf", 4))
+            t = rest + 4, k = 1;
+        if (t && (!*t || *t == '/') && have[k] < 0) {
+            BPTR l = Lock((CONST_STRPTR)(k ? "FONTS:_ttf" : "FONTS:_TrueType"), SHARED_LOCK);
+            have[k] = l != 0;
+            if (l)
+                UnLock(l);
+        }
+        if (t && (!*t || *t == '/') && !have[k]) {
+            snprintf(out, size, "FONTS:TrueType%s", t);
+            return 1;
+        }
+    }
     /* On AROS every other volume name is real. */
     snprintf(out, size, "%s", amiga);
     return 1;
@@ -400,6 +514,12 @@ static const char *lock_path(qrx_mos_t *m, uint32_t bptr)
 {
     qrx_mos_lock_t *l = lock_get(m, bptr);
     return l ? l->path : NULL;
+}
+
+/* the host path of a lock (datatypes' ObtainDataTypeA on a file) */
+const char *qrx_mos_dos_lock_host(qrx_mos_t *m, uint32_t bptr)
+{
+    return lock_path(m, bptr);
 }
 
 static uint32_t lock_new(qrx_mos_t *m, const char *host, const char *name,
@@ -909,6 +1029,17 @@ static uint32_t d_write(qrx_mos_t *m)
         if (pw != -2)
             return (uint32_t)pw;
     }
+    if (f->fp == stdin) {
+        /* Write(Input()): on AmigaOS the console of a shell is one handle for both ways (bebboget
+         * asks it for the window size that way); stdin's FILE would hold the bytes until exit */
+#ifdef __AROS__
+        return (uint32_t)Write(Input(), m->mem + buf, (LONG)len);
+#else
+        n = (uint32_t)fwrite(m->mem + buf, 1, len, stdout);
+        fflush(stdout);
+        return n == len ? n : (uint32_t)-1;
+#endif
+    }
     if (!f_fill(f))
         return set_err(m, ERROR_DISK_FULL), (uint32_t)-1;
     n = (uint32_t)fwrite(m->mem + buf, 1, len, f->fp);
@@ -936,6 +1067,16 @@ static uint32_t d_seek(qrx_mos_t *m)
     if (!f || f->is_std)
         return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
     f->ungot = -1;
+    if (m->cpu68_run) {
+        /* AmigaOS 3 (FFS, OFS, SFS): a position past the end is an error and the position stays;
+         * bebbossh seeks +1 in an empty known_hosts and then writes at 0 */
+        off_t cur = f_pos(f), size = f_size(f), target;
+        if (cur >= 0 && size >= 0) {
+            target = (whence == SEEK_SET ? 0 : whence == SEEK_END ? size : cur) + (off_t)pos;
+            if (target < 0 || target > size)
+                return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
+        }
+    }
     {
         off_t o;
         if (f_seek(f, pos, whence, &o) != 0)
@@ -1062,13 +1203,167 @@ static uint32_t d_remdosentry(qrx_mos_t *m)
     return DOSTRUE;
 }
 
+/* The DosList a program walks (file managers list the drives from it): rebuilt at every
+ * LockDosList from the system's own volumes, devices and assigns (on AROS) or from the
+ * assigns QRXMorphOS knows (elsewhere). Entries are struct DosList, 44 bytes: dol_Next (BPTR) 0,
+ * dol_Type 4, dol_Task 8 (devices and volumes: the files' handler port), dol_Lock 12, the
+ * volume's date 16, dol_Name (BSTR) 40; the head is a dummy whose dol_Next is the first entry. */
+#define DLT_DEVICE 0
+#define DLT_DIRECTORY 1
+#define DLT_VOLUME 2
+#define LDF_DEVICES 4u
+#define LDF_VOLUMES 8u
+#define LDF_ASSIGNS 16u
+
+static uint32_t dl_head;
+
+/* dol_Task of a device and its volume: one guest port per host handler, so a file manager
+ * pairs RAM with "Ram Disk" and HF50 with QRXSYS by comparing them (LittleFile); the
+ * first handler gets the port every file and lock has */
+static uint32_t dl_port(qrx_mos_t *m, const void *host)
+{
+    static qrx_mos_t *owner;
+    static const void *hosts[16];
+    static uint32_t ports[16];
+    static unsigned n;
+    unsigned k;
+    if (owner != m) {
+        owner = m;
+        n = 0;
+    }
+    for (k = 0; k < n; k++)
+        if (hosts[k] == host)
+            return ports[k];
+    if (n == 0 || n >= 16 || !host) {
+        if (n < 16 && host) {
+            hosts[n] = host;
+            ports[n++] = handler_port(m);
+        }
+        return handler_port(m);
+    }
+    ports[n] = qrx_mos_perm(m, 40, 4);
+    if (!ports[n])
+        return handler_port(m);
+    qrx_mos_wr8(m, ports[n] + 8, 4);        /* NT_MSGPORT */
+    qrx_mos_wr8(m, ports[n] + 14, 2);       /* PA_IGNORE */
+    WR32(ports[n] + 20, ports[n] + 24);
+    WR32(ports[n] + 28, ports[n] + 20);
+    hosts[n] = host;
+    return ports[n++];
+}
+
+static void dl_add(qrx_mos_t *m, uint32_t *prev, const char *name, uint32_t type, const void *task)
+{
+    size_t n = strlen(name), i;
+    uint32_t e, b;
+    if (n == 0 || n > 100)
+        return;
+    e = qrx_mos_alloc(m, 44 + 4 + (uint32_t)n, MEMF_CLEAR);
+    if (!e)
+        return;
+    b = e + 44;                           /* the BSTR, longword aligned like the entry */
+    WR32(e + 4, type);
+    if (type != DLT_DIRECTORY)            /* dol_Task: a mounted volume, a running handler */
+        WR32(e + 8, dl_port(m, task));    /* (file managers skip entries without one) */
+    qrx_mos_wr8(m, b, (uint8_t)n);
+    for (i = 0; i < n; i++)
+        qrx_mos_wr8(m, b + 1 + (uint32_t)i, (uint8_t)name[i]);
+    WR32(e + 40, b >> 2);
+    WR32(*prev, e >> 2);
+    *prev = e;
+}
+
 static uint32_t d_lockdoslist(qrx_mos_t *m)
 {
-    /* the start of the list (FindDosEntry/NextDosEntry walk from it): an empty one */
-    static uint32_t head;
-    if (!head)
-        head = qrx_mos_perm(m, 44, 4);
-    return head;
+    uint32_t prev, e, k;
+    if (!dl_head)
+        dl_head = qrx_mos_perm(m, 44, 4);
+    if (!dl_head)
+        return 0;
+    /* the last list goes (a program keeps no entry past UnLockDosList) */
+    for (e = RD32(dl_head) << 2, k = 0; e && k < 512; k++) {
+        uint32_t next = RD32(e) << 2;
+        qrx_mos_dealloc(m, e);
+        e = next;
+    }
+    WR32(dl_head, 0);
+    prev = dl_head;
+#ifdef __AROS__
+    {
+        BPTR ram = Lock((CONST_STRPTR)"RAM:", SHARED_LOCK);   /* mounts "Ram Disk" */
+        struct DosList *dl;
+        if (ram)
+            UnLock(ram);
+        dl = LockDosList(LDF_READ | LDF_ALL);
+        while ((dl = NextDosEntry(dl, LDF_ALL)) != NULL) {
+            char nm[104];
+            int len = dl->dol_Name ? AROS_BSTR_strlen(dl->dol_Name) : 0;
+            uint32_t t = dl->dol_Type == DLT_VOLUME ? DLT_VOLUME
+                       : dl->dol_Type == DLT_DEVICE ? DLT_DEVICE : DLT_DIRECTORY;
+            if (len > 0 && len < (int)sizeof(nm)) {
+                memcpy(nm, AROS_BSTR_ADDR(dl->dol_Name), (size_t)len);
+                nm[len] = 0;
+                dl_add(m, &prev, nm, t, dl->dol_Task);
+            }
+        }
+        UnLockDosList(LDF_READ | LDF_ALL);
+    }
+#else
+    for (k = 0; k < m->nassigns; k++)
+        dl_add(m, &prev, m->assigns[k].name, DLT_VOLUME, NULL);
+#endif
+    return dl_head;
+}
+
+static int dl_match(uint32_t type, uint32_t flags)
+{
+    if (type == DLT_DEVICE)
+        return (flags & LDF_DEVICES) != 0;
+    if (type == DLT_VOLUME)
+        return (flags & LDF_VOLUMES) != 0;
+    return (flags & LDF_ASSIGNS) != 0;
+}
+
+/* NextDosEntry(dlist D1, flags D2): the next entry of those kinds, or 0 */
+static uint32_t d_nextdosentry(qrx_mos_t *m)
+{
+    uint32_t e = QRX_D(1), k;
+    if (!e || !qrx_mos_valid(m, e, 44))
+        return 0;
+    for (k = 0; k < 512; k++) {
+        e = RD32(e) << 2;
+        if (!e || !qrx_mos_valid(m, e, 44))
+            return 0;
+        if (dl_match(RD32(e + 4), QRX_D(2)))
+            return e;
+    }
+    return 0;
+}
+
+/* FindDosEntry(dlist D1, name D2, flags D3): the entry of that name (no colon), or 0 */
+static uint32_t d_finddosentry(qrx_mos_t *m)
+{
+    char want[108], have[108];
+    uint32_t e = QRX_D(1), k, j, b;
+    size_t n;
+    qrx_mos_str(m, QRX_D(2), want, sizeof(want));
+    n = strcspn(want, ":");
+    want[n] = 0;
+    for (k = 0; e && k < 512 && qrx_mos_valid(m, e, 44); k++) {
+        e = RD32(e) << 2;
+        if (!e || !qrx_mos_valid(m, e, 44))
+            return 0;
+        b = RD32(e + 40) << 2;
+        n = qrx_mos_rd8(m, b);
+        if (n >= sizeof(have))
+            continue;
+        for (j = 0; j < n; j++)
+            have[j] = (char)qrx_mos_rd8(m, b + 1 + j);
+        have[n] = 0;
+        if (dl_match(RD32(e + 4), QRX_D(3)) && !strcasecmp(have, want))
+            return e;
+    }
+    return 0;
 }
 
 static uint32_t d_unlockdoslist(qrx_mos_t *m)
@@ -1500,6 +1795,8 @@ static uint32_t d_exit(qrx_mos_t *m)
 #define NP_NAME 0x800003F4u
 #define NP_PRIORITY 0x800003F5u
 #define NP_ARGUMENTS 0x800003FDu
+#define NP_EXITCODE 0x80000400u
+#define NP_EXITDATA 0x80000401u
 #define NP_USERDATA 0x80000403u
 #define NP_TASKMSGPORT 0x80000405u
 #define NP_PPC_ARG1 0x8000044Du    /* ..NP_PPC_ARG8 = +7: r3..r10 of a PPC entry */
@@ -1592,8 +1889,22 @@ static uint32_t d_createnewproc(qrx_mos_t *m)
     }
     if (tag_get(m, tags, NP_PRIORITY, &v))
         qrx_mos_wr8(m, p + 9, (uint8_t)v);
-    if (tag_get(m, tags, NP_ARGUMENTS, &v))
+    if (tag_get(m, tags, NP_ARGUMENTS, &v)) {
+        int i = qrx_mos_task_index(m, p);
         WR32(p + 204, v);
+        if (m->cpu68_run && i >= 0 && v) {
+            /* the entry gets the argument line in A0, its length in D0
+             * (SDL's threads parse their data pointer from it: AmiDuke) */
+            char a[256];
+            qrx_mos_str(m, v, a, sizeof(a));
+            m->tasks[i].cpu.gpr[QRX_M68_A(0)] = v;
+            m->tasks[i].cpu.gpr[QRX_M68_D(0)] = (uint32_t)strlen(a);
+        }
+    }
+    if (tag_get(m, tags, NP_EXITCODE, &v))
+        WR32(p + 196, v);                      /* pr_ExitCode (kept: not called at the end) */
+    if (tag_get(m, tags, NP_EXITDATA, &v))
+        WR32(p + 200, v);                      /* pr_ExitData: bebbosshd's shell task finds its channel there */
     return p;
 }
 
@@ -1636,6 +1947,11 @@ static uint32_t d_datestamp(qrx_mos_t *m)
     return ds;
 }
 
+static int delay_over(qrx_mos_t *m, void *arg)
+{
+    return qrx_mos_now_ms() >= *(uint64_t *)arg;
+}
+
 static uint32_t d_delay(qrx_mos_t *m)
 {
     uint32_t ticks = QRX_D(1);
@@ -1646,6 +1962,15 @@ static uint32_t d_delay(qrx_mos_t *m)
         m->block = QRX_MOS_BLOCK_SLEEP;
         m->block_until = qrx_mos_now_ms() + (uint64_t)ticks * 20u;
         return 0;
+    }
+    if (m->ext_magic && m->depth > 1 && ticks) {
+        /* QRXOS4, in a nested call (Odyssey's exit, from a hook, polls with Delay(1) until its
+         * threads end): the other tasks run meanwhile, as in a nested Wait */
+        uint64_t until = qrx_mos_now_ms() + (uint64_t)ticks * 20u, now;
+        qrx_mos_nested_until(m, delay_over, &until, until);
+        if ((now = qrx_mos_now_ms()) >= until)
+            return 0;
+        ticks = (uint32_t)((until - now + 19u) / 20u);
     }
     ts.tv_sec = (time_t)(ticks / 50u);
     ts.tv_nsec = (long)(ticks % 50u) * 20000000L;
@@ -1670,6 +1995,9 @@ static uint32_t d_parentdir(qrx_mos_t *m)
     else
         return 0; /* root */
     join(host, sizeof(host), l->path, "..");
+#ifdef __AROS__
+    unix_dots(host);            /* AROS takes ".." as a name: clib4's opendir() failed on it */
+#endif
     return lock_new(m, host, name, (uint32_t)-2);
 }
 
@@ -1677,6 +2005,17 @@ static uint32_t d_isinteractive(qrx_mos_t *m)
 {
     qrx_mos_file_t *f = fh_get(m, QRX_D(1));
     return f && f->interactive ? DOSTRUE : 0;
+}
+
+/* fh is Input() with the argument line still in its buffer (qrx_mos_run) */
+static int args_left(qrx_mos_t *m, uint32_t fh)
+{
+    return m->in_args && fh == m->in_fh;
+}
+
+static int args_getc(qrx_mos_t *m)
+{
+    return m->mem[m->argstr + m->arglen - m->in_args--];
 }
 
 static uint32_t d_fgetc(qrx_mos_t *m)
@@ -1690,6 +2029,8 @@ static uint32_t d_fgetc(qrx_mos_t *m)
         f->ungot = -1;
         return (uint32_t)c;
     }
+    if (args_left(m, QRX_D(1)))
+        return (uint32_t)args_getc(m);
     if (f->fp == stdin)
         fflush(stdout);
     if (f->past_set)
@@ -1727,6 +2068,16 @@ static uint32_t d_fread(qrx_mos_t *m)
     uint64_t total = (uint64_t)bs * n;
     if (!f || !bs || total > 0xFFFFFFFFu || !qrx_mos_valid(m, buf, (uint32_t)total))
         return 0;
+    if (args_left(m, QRX_D(1))) {
+        uint32_t k = 0;
+        for (; k < (uint32_t)total && m->in_args; k++)
+            m->mem[buf + k] = (uint8_t)args_getc(m);
+        if (k < (uint32_t)total && !f->past_set) {
+            fflush(stdout);
+            k += (uint32_t)fread(m->mem + buf + k, 1, (uint32_t)total - k, f->fp);
+        }
+        return k / bs;
+    }
     if (f->fp == stdin)
         fflush(stdout);
     if (f->past_set)
@@ -1755,6 +2106,14 @@ static uint32_t d_fgets(qrx_mos_t *m)
     uint32_t buf = QRX_D(2), len = QRX_D(3);
     if (!f || len == 0 || !qrx_mos_valid(m, buf, len))
         return 0;
+    if (args_left(m, QRX_D(1))) {
+        uint32_t k = 0;
+        int c = 0;
+        while (k + 1 < len && m->in_args && c != '\n')
+            m->mem[buf + k++] = (uint8_t)(c = args_getc(m));
+        m->mem[buf + k] = 0;
+        return buf;
+    }
     if (f->fp == stdin)
         fflush(stdout);
     if (!fgets((char *)m->mem + buf, (int)len, f->fp))
@@ -1819,6 +2178,8 @@ static uint32_t d_vprintf(qrx_mos_t *m)
 static uint32_t d_flush(qrx_mos_t *m)
 {
     qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    if (QRX_D(1) == m->in_fh)
+        m->in_args = 0;
     if (f)
         fflush(f->fp);
     return DOSTRUE;
@@ -1850,6 +2211,25 @@ static uint32_t d_writechars(qrx_mos_t *m)
     fwrite(m->mem + buf, 1, len, f->fp);
     fflush(f->fp);
     return len;
+}
+
+/* Get/SetConsoleTask (pr_ConsoleTask 164), Get/SetFileSysTask (pr_FileSystemTask 168): the
+ * process' own fields; the Set functions return the old port */
+static uint32_t d_getconsoletask(qrx_mos_t *m) { return RD32(m->process + 164); }
+static uint32_t d_getfilesystask(qrx_mos_t *m) { return RD32(m->process + 168); }
+
+static uint32_t d_setconsoletask(qrx_mos_t *m)
+{
+    uint32_t old = RD32(m->process + 164);
+    WR32(m->process + 164, QRX_D(1));
+    return old;
+}
+
+static uint32_t d_setfilesystask(qrx_mos_t *m)
+{
+    uint32_t old = RD32(m->process + 168);
+    WR32(m->process + 168, QRX_D(1));
+    return old;
 }
 
 static uint32_t d_selectinput(qrx_mos_t *m)
@@ -1886,9 +2266,22 @@ static uint32_t d_namefromlock(qrx_mos_t *m)
     uint32_t buf = QRX_D(2), len = QRX_D(3);
     const char *name;
     size_t n;
-    if (!l)
+    char cwd[512];
+    if (!QRX_D(1)) {
+        /* lock 0: here the directory the program was started in (relative names are the host's
+         * current directory's); in QRX OS One 64 that is an AROS path with its volume. clib4's
+         * getcwd asks for it in a process whose current directory is 0. */
+        name = "PROGDIR:";
+#ifdef __AROS__
+        if (getcwd(cwd, sizeof(cwd)) && strchr(cwd, ':'))
+            name = cwd;
+#else
+        (void)cwd;
+#endif
+    } else if (!l)
         return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
-    name = lock_fullname(l);
+    else
+        name = lock_fullname(l);
     n = strlen(name);
     if (n + 1 > len)
         return set_err(m, ERROR_LINE_TOO_LONG), 0;
@@ -2456,6 +2849,7 @@ static uint32_t d_readargs(qrx_mos_t *m)
         qrx_mos_get(m, src, line, len);
         line[len] = 0;
     } else {
+        m->in_args = 0;           /* ReadArgs reads the line out of Input()'s buffer */
         qrx_mos_str(m, m->argstr, line, sizeof(line));
     }
     p = line;
@@ -2698,24 +3092,253 @@ static uint32_t d_findarg(qrx_mos_t *m)
     return (uint32_t)-1;
 }
 
-/* Execute/SystemTagList run host commands only when explicitly allowed. */
+/* SystemTagList(command D1, tags D2). In QRX OS One a command whose program is a MorphOS
+ * executable (ELF, PowerPC) runs through C:QRXMorphOS, an AmigaOS 3 one (HUNK) through C:QRXOS3,
+ * anything else through the system's shell; its input and output are NIL:. SYS_Asynch: 0 when it
+ * started. On a host there is no shell, so the call fails with -1. */
+#define SYS_ASYNCH 0x80000023u
 static uint32_t d_systemtaglist(qrx_mos_t *m)
 {
-    char cmd[512];
+    char cmd[512], prog[512], host[1024], line[2048];
+    const char *rest, *c;
+    unsigned char hd[20];
+    uint32_t async = 0;
+    size_t i = 0;
+    FILE *fp;
+    int kind = 0;                        /* 1 MorphOS ELF, 2 AmigaOS 3 HUNK */
     qrx_mos_str(m, QRX_D(1), cmd, sizeof(cmd));
-    qrx_mos_log(m, "SystemTagList(\"%s\") refused: no Amiga shell in QRXMorphOS", cmd);
+    tag_get(m, QRX_D(2), SYS_ASYNCH, &async);
+    for (c = cmd; *c == ' ' || *c == '\t'; c++)
+        ;
+    if (*c == '"') {
+        for (c++; *c && *c != '"' && i + 1 < sizeof(prog); )
+            prog[i++] = *c++;
+        if (*c == '"')
+            c++;
+    } else {
+        while (*c && *c != ' ' && *c != '\t' && i + 1 < sizeof(prog))
+            prog[i++] = *c++;
+    }
+    prog[i] = 0;
+    rest = c;
+    if (prog[0] && qrx_mos_host_path(m, prog, host, sizeof(host)) && (fp = fopen(host, "rb"))) {
+        if (fread(hd, 1, sizeof(hd), fp) == sizeof(hd)) {
+            if (memcmp(hd, "\177ELF", 4) == 0 && hd[18] == 0 && hd[19] == 20)   /* EM_PPC, big endian */
+                kind = 1;
+            else if (hd[0] == 0 && hd[1] == 0 && hd[2] == 3 && hd[3] == 0xF3)
+                kind = 2;
+        }
+        fclose(fp);
+    }
+    if (kind) {
+        /* an unattended run (--seconds) ends its children with it */
+        char lim[32] = "";
+        uint64_t now = qrx_mos_now_ms();
+        if (m->deadline_ms > now)
+            snprintf(lim, sizeof(lim), " --seconds %u", (unsigned)((m->deadline_ms - now + 999u) / 1000u));
+        snprintf(line, sizeof(line), "C:%s --mem %u%s \"%s\"%s", kind == 1 ? "QRXMorphOS" : "QRXOS3",
+                 (unsigned)(m->mem_size >> 20), lim, host, rest);
+    }
+    else
+        snprintf(line, sizeof(line), "%s", cmd);
+#ifdef __AROS__
+    {
+        BPTR in = Open((CONST_STRPTR)"NIL:", MODE_OLDFILE), out = Open((CONST_STRPTR)"NIL:", MODE_NEWFILE);
+        LONG rc;
+        qrx_mos_log(m, "SystemTagList(\"%s\")%s", line, async ? " (asynchronous)" : "");
+        rc = SystemTags((CONST_STRPTR)line, SYS_Input, (IPTR)in, SYS_Output, (IPTR)out,
+                        SYS_Asynch, (IPTR)(async ? TRUE : FALSE), TAG_DONE);
+        if (!async || rc == -1) {
+            Close(in);
+            Close(out);
+        }
+        if (rc == -1)
+            set_err(m, ERROR_OBJECT_NOT_FOUND);
+        return async && rc != -1 ? 0u : (uint32_t)rc;
+    }
+#else
+    qrx_mos_log(m, "SystemTagList(\"%s\") refused: no Amiga shell on the host", line);
     return (uint32_t)-1;
+#endif
+}
+
+/* Execute(command D1, input D2, output D3): the command through SystemTagList, synchronously,
+ * with NIL: for its streams; DOSTRUE when it could be started */
+static uint32_t d_execute(qrx_mos_t *m)
+{
+    uint32_t d2 = QRX_D(2), rc;
+    qrx_mos_setreg(m, QRX_MOS_EH_D(2), 0);
+    rc = d_systemtaglist(m);
+    qrx_mos_setreg(m, QRX_MOS_EH_D(2), d2);
+    return rc == (uint32_t)-1 ? 0u : (uint32_t)-1;
+}
+
+/* MatchFirst/MatchNext/MatchEnd: one directory level, the pattern in its last part (the
+ * subset of pat_match: #?, *, ?). struct AnchorPath: ap_Base 0, ap_Last 4, ap_BreakBits 8,
+ * ap_FoundBreak 12, ap_Flags 16, ap_Strlen 18 (a WORD: ap_Buf's size, 0 for none), ap_Info 20
+ * (the FileInfoBlock), ap_Buf 280. ap_Base/ap_Last point to one AChain (an_Child 0,
+ * an_Parent 4, an_Lock 8: the directory, an_Info 12) for programs that CurrentDir() to it.
+ * Diapos finds its fonts with MatchFirst("SYS:Fonts/_ttf/#?.ttf"). */
+static int pat_match(const char *p, const char *s, int nocase);
+static uint32_t lock_new(qrx_mos_t *m, const char *host, const char *name, uint32_t mode);
+
+#define MAX_MATCH 16
+static struct {
+    qrx_mos_t *m;
+    uint32_t anchor, chain;
+    DIR *dir;
+    char host[QRX_MOS_PATH * 2], amiga[QRX_MOS_PATH], pat[QRX_MOS_PATH];
+    int single;                 /* no wildcards: the one file, once */
+} matches[MAX_MATCH];
+
+static int match_slot(qrx_mos_t *m, uint32_t anchor, int make)
+{
+    int i, f = -1;
+    for (i = 0; i < MAX_MATCH; i++) {
+        if (matches[i].m == m && matches[i].anchor == anchor)
+            return i;
+        if (!matches[i].m && f < 0)
+            f = i;
+    }
+    return make ? f : -1;
+}
+
+static void match_free(int i)
+{
+    qrx_mos_t *m = matches[i].m;
+    if (matches[i].dir)
+        closedir(matches[i].dir);
+    if (m && matches[i].chain) {
+        if (RD32(matches[i].chain + 8))
+            lock_free(m, RD32(matches[i].chain + 8));
+        qrx_mos_dealloc(m, matches[i].chain);
+        if (qrx_mos_valid(m, matches[i].anchor, 8)) {
+            WR32(matches[i].anchor, 0);
+            WR32(matches[i].anchor + 4, 0);
+        }
+    }
+    memset(&matches[i], 0, sizeof(matches[i]));
+}
+
+/* the next entry that matches into the anchor: 0, or ERROR_NO_MORE_ENTRIES */
+static uint32_t match_step(qrx_mos_t *m, int i)
+{
+    uint32_t ap = matches[i].anchor;
+    struct dirent *de;
+    for (;;) {
+        char name[256], p[QRX_MOS_PATH * 3];
+        struct stat st;
+        if (matches[i].single) {
+            if (matches[i].single > 1)
+                return set_err(m, ERROR_NO_MORE_ENTRIES), ERROR_NO_MORE_ENTRIES;
+            matches[i].single = 2;
+            snprintf(name, sizeof(name), "%s", matches[i].pat);
+        } else {
+            if (!matches[i].dir || !(de = readdir(matches[i].dir)))
+                return set_err(m, ERROR_NO_MORE_ENTRIES), ERROR_NO_MORE_ENTRIES;
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..") ||
+                !pat_match(matches[i].pat, de->d_name, 1))
+                continue;
+            snprintf(name, sizeof(name), "%s", de->d_name);
+        }
+        join(p, sizeof(p), matches[i].host, name);
+        if (stat(p, &st) != 0) {
+            if (matches[i].single)
+                return set_err(m, ERROR_OBJECT_NOT_FOUND), ERROR_OBJECT_NOT_FOUND;
+            continue;
+        }
+        fill_fib(m, ap + 20, name, &st);
+        {
+            uint32_t len = qrx_mos_rd16(m, ap + 18);
+            if (len) {
+                char full[QRX_MOS_PATH * 2];
+                size_t n;
+                snprintf(full, sizeof(full), "%s%s", matches[i].amiga, name);
+                n = strlen(full);
+                if (n >= len) {
+                    qrx_mos_wr8(m, ap + 16, (uint8_t)(qrx_mos_rd8(m, ap + 16) | 32)); /* APF_ITSWILD..: buffer short */
+                    n = len - 1;
+                }
+                qrx_mos_put(m, ap + 280, full, (uint32_t)n);
+                qrx_mos_wr8(m, ap + 280 + (uint32_t)n, 0);
+            }
+        }
+        return 0;
+    }
 }
 
 static uint32_t d_matchfirst(qrx_mos_t *m)
 {
-    (void)m;
-    return ERROR_NO_MORE_ENTRIES;
+    char pat[QRX_MOS_PATH], dir[QRX_MOS_PATH], *cut;
+    uint32_t ap = QRX_D(2);
+    int i;
+    if (!ap || !qrx_mos_valid(m, ap, 280))
+        return set_err(m, ERROR_REQUIRED_ARG_MISSING), ERROR_REQUIRED_ARG_MISSING;
+    if ((i = match_slot(m, ap, 0)) >= 0)
+        match_free(i);
+    i = match_slot(m, ap, 1);
+    if (i < 0)
+        return set_err(m, ERROR_NO_FREE_STORE), ERROR_NO_FREE_STORE;
+    qrx_mos_str(m, QRX_D(1), pat, sizeof(pat));
+    snprintf(dir, sizeof(dir), "%s", pat);
+    cut = strrchr(dir, '/');
+    if (!cut || (strrchr(dir, ':') && strrchr(dir, ':') > cut))
+        cut = strrchr(dir, ':');
+    matches[i].m = m;
+    matches[i].anchor = ap;
+    if (cut) {
+        snprintf(matches[i].pat, sizeof(matches[i].pat), "%s", cut + 1);
+        cut[1] = 0;
+    } else {
+        snprintf(matches[i].pat, sizeof(matches[i].pat), "%s", pat);
+        dir[0] = 0;
+    }
+    snprintf(matches[i].amiga, sizeof(matches[i].amiga), "%s", dir);
+    {
+        char d2[QRX_MOS_PATH];
+        snprintf(d2, sizeof(d2), "%s", dir);
+        if (d2[0] && d2[strlen(d2) - 1] == '/')
+            d2[strlen(d2) - 1] = 0;          /* ("SYS:Fonts/_ttf/" -> "SYS:Fonts/_ttf") */
+        if (!d2[0]) {
+            if (m->cur_dir)
+                snprintf(matches[i].host, sizeof(matches[i].host), "%s", lock_path(m, m->cur_dir));
+            else
+                snprintf(matches[i].host, sizeof(matches[i].host), "%s", cwd_host());
+        } else if (!host_path(m, d2, matches[i].host, sizeof(matches[i].host))) {
+            match_free(i);
+            return set_err(m, ERROR_DIR_NOT_FOUND), ERROR_DIR_NOT_FOUND;
+        }
+    }
+    matches[i].single = !(strchr(matches[i].pat, '#') || strchr(matches[i].pat, '?') ||
+                          strchr(matches[i].pat, '*'));
+    if (!matches[i].single && !(matches[i].dir = opendir(matches[i].host))) {
+        match_free(i);
+        return set_err(m, ERROR_DIR_NOT_FOUND), ERROR_DIR_NOT_FOUND;
+    }
+    matches[i].chain = qrx_mos_alloc(m, 300, MEMF_CLEAR);
+    if (matches[i].chain) {
+        WR32(matches[i].chain + 8, lock_new(m, matches[i].host, matches[i].amiga, (uint32_t)-2));
+        WR32(ap, matches[i].chain);
+        WR32(ap + 4, matches[i].chain);
+    }
+    if (m->trace)
+        qrx_mos_log(m, "MatchFirst(\"%s\"): \"%s\" in %s", pat, matches[i].pat, matches[i].host);
+    return match_step(m, i);
+}
+
+static uint32_t d_matchnext(qrx_mos_t *m)
+{
+    int i = match_slot(m, QRX_D(1), 0);
+    if (i < 0)
+        return set_err(m, ERROR_NO_MORE_ENTRIES), ERROR_NO_MORE_ENTRIES;
+    return match_step(m, i);
 }
 
 static uint32_t d_matchend(qrx_mos_t *m)
 {
-    (void)m;
+    int i = match_slot(m, QRX_D(1), 0);
+    if (i >= 0)
+        match_free(i);
     return 0;
 }
 
@@ -2806,6 +3429,21 @@ static uint32_t d_waitforchar(qrx_mos_t *m)
 {
     (void)m;
     return 0;
+}
+
+/* SetMode(D1 fh, D2 mode): raw (1) or cooked (0) console mode. The program's console is the
+ * process' own on QRX OS One: its mode changes there; elsewhere the call only succeeds. Files that
+ * are not a console fail as on AmigaOS. */
+static uint32_t d_setmode(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    if (!f || !f->interactive)
+        return 0;
+#ifdef __AROS__
+    if (f->fp == stdin || f->fp == stdout || f->fp == stderr)
+        return SetMode(f->fp == stdin ? Input() : Output(), (LONG)QRX_D(2)) ? DOSTRUE : 0;
+#endif
+    return DOSTRUE;
 }
 
 static uint32_t d_comparedates(qrx_mos_t *m)
@@ -3008,6 +3646,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -204, "WaitForChar", d_waitforchar, 0 },
     { -210, "ParentDir", d_parentdir, 0 },
     { -216, "IsInteractive", d_isinteractive, 0 },
+    { -426, "SetMode", d_setmode, 0 },
     { -228, "AllocDosObject", d_allocdosobject, 0 },
     { -234, "FreeDosObject", d_freedosobject, 0 },
     { -294, "SelectInput", d_selectinput, 0 },
@@ -3046,9 +3685,12 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -594, "SetProgramDir", d_setstub, 0 },
     { -600, "GetProgramDir", d_getprogramdir, 0 },
     { -606, "SystemTagList", d_systemtaglist, 0 },
+    { -222, "Execute", d_execute, 0 },
     { -612, "AssignLock", d_assignlock, 0 },
     { -654, "LockDosList", d_lockdoslist, 0 },
     { -660, "UnLockDosList", d_unlockdoslist, 0 },
+    { -684, "FindDosEntry", d_finddosentry, 0 },
+    { -690, "NextDosEntry", d_nextdosentry, 0 },
     { -672, "RemDosEntry", d_remdosentry, 0 },
     { -678, "AddDosEntry", d_adddosentry, 0 },
     { -696, "MakeDosEntry", d_makedosentry, 0 },
@@ -3063,11 +3705,15 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -804, "FindArg", d_findarg, 0 },
     { -816, "StrToLong", d_strtolong, 0 },
     { -822, "MatchFirst", d_matchfirst, 0 },
-    { -828, "MatchNext", d_matchfirst, 0 },
+    { -828, "MatchNext", d_matchnext, 0 },
     { -834, "MatchEnd", d_matchend, 0 },
     { -840, "ParsePattern", d_parsepattern, 0 },
     { -846, "MatchPattern", d_matchpattern, 0 },
     { -858, "FreeArgs", d_freeargs, 0 },
+    { -510, "GetConsoleTask", d_getconsoletask, 0 },
+    { -516, "SetConsoleTask", d_setconsoletask, 0 },
+    { -522, "GetFileSysTask", d_getfilesystask, 0 },
+    { -528, "SetFileSysTask", d_setfilesystask, 0 },
     { -870, "FilePart", d_filepart, 0 },
     { -876, "PathPart", d_pathpart, 0 },
     { -882, "AddPart", d_addpart, 0 },

@@ -211,7 +211,7 @@ stubs in RAM, so that programs can read the code behind a vector (CopyMemAIO's b
 Programs that play on the sound chips themselves (ProTracker and P61 replays, ApolloLib's Arne
 sounds) are heard: `qrx_os3_audio.c` follows Paula's four channels ($DFF0A0, 8-bit, volume 0-64,
 channels 0/3 left, 1/2 right) and Arne's sixteen ($DFF400: 8/16-bit, stereo, one-shot, volume
-0-255 per side; channels 0-3 are Paula's voices) at the PAL colour clock, reloads a playing
+0-$40 per side as Paula's, more is full; channels 0-3 are Paula's voices) at the PAL colour clock, reloads a playing
 channel's buffer from its registers when it ends (as the chips do: players double-buffer so), and
 mixes them to 48 kHz stereo 100 ms ahead into the board's audio ring, next to AHI's requests.
 DMACON ($DFF096) and DMACON2 ($DFF296) are taken from the chip area after every slice, so that a
@@ -404,6 +404,98 @@ logs the registers whenever the program passes there, and goes on; `QRX_REACTION
 the program's next 300 library calls after a gadget-up, the bridged BOOPSI ones with their tags.
 Note: `--tracelib` matches the full library name (`bsdsocket.library`, not `bsdsocket`).
 
+## ReAction: space.gadget, texteditor.gadget, window hooks (2026-12-08)
+
+AmiRocket (Rocket.Chat) runs unchanged in the QRXDesktop
+([picture](aminet/amirocket-rocketchat-qrxos3-qrxdesktop.png)). What it needed:
+
+- **space.gadget** draws through `SPACE_RenderHook` (A0 hook, A2 object, A1 a gpRender with the
+  window's RastPort). `SPACE_AreaBox` is an IBox in window coordinates, `SPACE_MouseX/Y` the last
+  click in it. The window is no longer blitted as a whole: a space with a render hook is left out
+  of the blit unless the window is fully refreshed (open, NEWSIZE, REFRESHWINDOW) or the space moved,
+  and only then is its hook called, so what the program drew itself stays.
+- **WINDOW_IDCMPHook / WINDOW_IDCMPHookBits**: the hook sees each IntuiMessage of those classes
+  before it is replied.
+- **texteditor.gadget** is editable. A click goes through the object's class (GM_HITTEST,
+  GM_GOACTIVE, then GM_HANDLEINPUT with RAWKEY events), so a program's subclass sees the keys first
+  (AmiRocket sends on Return). Methods: ExportText (an AllocVec copy, the program FreeVecs it),
+  ClearText, InsertText (cursor/top/bottom), BlockInfo (no block). Attributes: Contents,
+  CursorX/Y, ReadOnly, HasChanged. NDK 3.2's `gadgets/texteditor.h` redefines `TEXTEDITOR_Dummy` as
+  0x45000 before its methods, so programs pass `GA_TEXTEDITOR_*` as 0x45000+n; both numberings work.
+- Intuition semantics of string gadgets: a click only activates (no GADGETUP); Return and Tab end
+  it with a GADGETUP (Tab with code 9, after moving the focus). Vanilla keys 13/9/8/127 reach a
+  program's gadget as rawkeys 0x44/0x42/0x41/0x46.
+- `SCROLLER_Orientation`/`SLIDER_Orientation` take FREEVERT (4) for vertical.
+- `QRX_REACTION_TREE=1` prints the layout tree with boxes once per window size;
+  `QRX_REACTION_LOG=1` also logs texteditor attributes and unknown methods.
+
+## MUI: AmiScord, NListtree, PushMethod, Zune on a big-endian 64-bit CPU (2026-12-08)
+
+AmiScord (Discord, MUI) runs unchanged in the QRXDesktop
+([picture](aminet/amiscord-discord-qrxos3-qrxdesktop.png)) against the Discord test server in
+`tools/qrxppc/os3-tests/discord` (`mock_discord.py`: REST and a zlib-stream gateway on port 443;
+`mkcerts.py` makes a test CA whose `<hash>.0` goes into `AmiSSL/Certs`, valid from 1970 because a
+guest without a battery clock starts at 01.01.). What it needed:
+
+- **NListtree.mcc** is bridged like Listtree (same node layout: MinNode, tn_Name, tn_Flags,
+  tn_User). Its hooks (Construct, Destruct, Display, Compare, Open/Close, MultiTest, CopyToClip,
+  FindName, FindUserData) get A1 as an array {HookID, arguments}, translated both ways.
+- **MUIM_Application_PushMethod** makes its destination object and method message host values
+  (`method_to_host`, shared with MUIM_Notify). Zune keeps the copy and sends it later, so guest
+  pointers in it crashed the host. Arguments after a MUIM_CallHook hook stay guest values (the
+  hook runs in the guest).
+- **Object mirrors** have room for MUI_NotifyData and MUI_AreaData (68 bytes, which sync_area
+  writes; plain objects had 20 bytes before, so the next heap block was overwritten), and
+  carry `mnd_GlobalInfo` from the first application on: `_app(obj)` works for objects that were
+  added at run time (InitChange, OM_ADDMEMBER, ExitChange) and not called since.
+- The scheduler's idle loop polls Zune's signals (`qrx_mos_mui_poll`): with the program's network
+  tasks waiting on timeouts, the main task's Wait() for its MUI signal never ran the GUI pump.
+- **bsdsocket errno is per task**: SetErrnoPtr / SBTC_ERRNO*PTR, Errno() and h_errno belong to the
+  task that opened its own base. AmiScord's REST task saw the gateway task's EINPROGRESS and closed
+  its TLS connection.
+- exec AllocSignal/FreeSignal take a byte (68k code does `move.b #-1,d0`).
+- **Zune's `get()` macro** (muimaster, NList, TextEditor;
+  `aros-5b5fd4c-qrx-zune-get-be64.patch`) converts the IPTR to the storage's type instead of
+  overlaying both in a union. On a big-endian 64-bit CPU a LONG in that union was the IPTR's
+  upper half (0): Balance always thought its group was vertical (so a horizontal group with a
+  Balance had a fixed height), Scrollgroup lost its virtual size.
+- 68k libraries of the distribution: `tools/armithlon/fetch-libs68.sh` fetches from Aminet into
+  `Libs68k/` what Aminet programs commonly expect and users would otherwise have to hunt for:
+  codesets.library (+ Charsets), AmiSSL 5 and 6 (68020-40 builds, amisslmaster, CA certs),
+  regex.library, controlpad.library, utf8rastport.library, xpkmaster + compressors,
+  freetype2/harfbuzz. Each archive's licence/readme goes to `Libs68k/Licenses/<name>`.
+  `build-qrxos64.sh` copies them (QRX_LIBS68): Libs68k → SYS:Libs68k, Charsets →
+  LIBS:Charsets, Certs → AmiSSL:Certs.
+- Debugging: `QRX_MOS_MUILOG=1` also logs MUIM_Notify targets, CallHook hooks and the MinMax of
+  the program's own classes; `QRX_MOS_MUITREE=n` prints every window's object tree (class, box,
+  MinMax) n seconds after the first NewInput, `QRX_MOS_MUITREE=exit` the group after each
+  MUIM_Group_ExitChange.
+
+## input.device and clipboard.device; asynergyc (2026-12-08)
+
+asynergyc (a Synergy client: the keyboard and mouse of a PC on the Amiga) runs unchanged, with
+its MUI settings program Synergy
+([picture](aminet/asynergyc-synergy-qrxos3-qrxdesktop.png)); `tools/qrxppc/os3-tests/synergy/
+mock_synergy.py` is a Synergy 1.6 server that sends a script of pointer moves, clicks and text.
+
+- **input.device**: IND_WRITEEVENT (one event) and IND_ADDEVENT (a chain) put the guest's
+  InputEvents into AROS' input.device, so they reach the active window of QRX OS One, native
+  windows as well (the test types into the QRX Terminal). IECLASS_NEWPOINTERPOS with
+  IESUBCLASS_PIXEL gets its IEPointerPixel's screen translated (else the front screen).
+  Afterwards the guest IntuitionBase's MouseX/MouseY (70/68) and every mirrored screen's
+  MouseX/MouseY (18/16) hold the pointer, which also LockIBase and the screen mirror fill in.
+  IND_ADDHANDLER and the settings commands are accepted (handlers are not called).
+  `QRX_INPUT_LOG=1` logs each event.
+- **clipboard.device** works on the clip files iffparse uses (CLIPS:<unit>, where AROS'
+  clipboard.device keeps them): CMD_READ (io_Offset advances, io_Data NULL skips), CMD_WRITE
+  (collected), CMD_UPDATE (the clip is written), CBD_POST, CBD_CURRENTREADID/WRITEID;
+  CBD_CHANGEHOOK is accepted and not called.
+- keymap.library **MapANSI** (the system keymap on AROS, the US layout elsewhere), intuition
+  **GetPrefs/GetDefPrefs** (AmigaOS 3's defaults: PointerTicks 1, double-click and key repeat).
+- AROS applies its mouse acceleration to relative moves, so asynergyc's check of where a move
+  landed fails for large moves and it warps the pointer (its own fallback): the pointer ends
+  where the server put it.
+
 ## File system handlers as AROS devices: `--mount` (2026-12-08)
 
 A 68k DOS handler (AmiNFSv3's `L:nfs-handler`, NFSv3 over TCP) runs as a real AROS device:
@@ -513,3 +605,281 @@ chunk and hands it to the stream when it is popped, with all sizes filled in. St
 PropChunk(s)/FindProp, CollectionChunk(s)/FindCollection, StopOnExit, CurrentChunk/ParentChunk,
 the local context items and GoodID/GoodType/IDtoStr work; entry and exit handlers are accepted and
 not called. FindPlus (Aminet util/dir) runs with it: docs/screenshots/qrxos3-findplus.png.
+
+## nonvolatile.library (2026-12-08)
+
+HLE in `qrx_mos_os3libs.c`. Jeder Eintrag ist eine Datei `ENVARC:nv/<App>/<Titel>` (fehlt ENVARC:,
+dann ENV:, T: oder SYS:). Größen in Zehn-Byte-Einheiten wie bei AmigaOS, Speicher 1 MB.
+GetCopyNV, GetNVInfo und GetNVList geben je einen Gastblock zurück, den FreeNVData freigibt;
+GetNVList(NULL) liefert jede App (NVEF_APPNAME) mit ihren Titeln. Die Sperre (NVEF_DELETE) steht
+in der Datei `.<Titel>` daneben, DeleteNV verweigert gesperrte Titel.
+
+## commodities: --cx-popup (2026-12-08)
+
+There is no input handler, so commodity hotkeys never fire. `QRXOS3 --cx-popup` stands in for
+Exchange's "Show" and one press of the hotkey: the first broker that is activated gets a
+CXM_COMMAND/CXCMD_APPEAR message, and the first CX_SEND object (port and ID kept by CreateCxObj) a
+CXM_IEVENT with its ID. CxMsgType, CxMsgID and CxMsgData answer these messages. Beam68 opens its
+launcher window this way.
+
+## DOS list and openurl.library: DefBrowser (2026-12-08)
+
+- `NextDosEntry` was answered by the --mount handler bridge with 0 before the DOS list was looked at,
+  so programs that walk the list (DefBrowser: volumes, then devices, then assigns) saw nothing. Now only
+  `FindDosEntry` of a device goes to the bridge first; everything else walks the list LockDosList built.
+- Each AROS handler has a guest port of its own in `dol_Task` (the bridge's proxy, so DoPkt on it
+  reaches the handler); a volume and its device share it. Programs name a volume by its device
+  that way (DefBrowser shows `HFS0:Network/AWeb_APL/AWeb`). Before, every entry had the same port.
+- A library the HLE only has as a placeholder (qrx_mos_stubs.c: no functions) yields to a 68k file
+  of that name: `openurl.library` 7.18 (68k, public domain/LGPL) comes from Aminet via
+  `tools/armithlon/fetch-libs68.sh` into SYS:Libs68k and is opened instead of the stub.
+- `--tracelib dos.library` also logs LockDosList (with the list), NextDosEntry and FindDosEntry.
+- JPEG pictures: build64.sh now builds libjpeg (build_jpeg.sh) once and links it into QRXOS3 too, not
+  only QRXOS4, so NewDTObject reads JPEG files (LumiGram's chat background).
+
+## Console, RawDoFmt, sockets: bebboget (2026-12-09)
+
+bebboget (comm/net, own TLS 1.3 over bsdsocket) downloads in the QRXDesktop guest; bebboget00 (68000)
+too. What it needed:
+
+- `RawDoFmt` with a 68k PutChProc: the procedure advances A3 itself (`move.b d0,(a3)+`); the A3 it
+  leaves is kept for the next character (`call68_a3`). Before, every character landed on the same
+  byte and `-?` grew its buffer without end.
+- `SetMode(fh, mode)` (-426): raw mode on the shell's console (AROS: `SetMode` on `Input()`/`Output()`).
+- `Write(Input(), ...)`: on AmigaOS the shell's console is one handle both ways; bebboget sends the
+  window-size query `CSI 0 SP q` to `Input()` and waits for the answer with `WaitForChar`. That write now
+  goes to the console; before it stayed in stdin's FILE until the process ended, and the console's
+  answer then sat in the shell's input, which waited for a line end.
+- `shutdown()` shuts a direction once; at program end the sockets the program left open are closed and
+  bsdsocket.library is closed (as `CloseLibrary` does for an opener on AmigaOS).
+- Test certificates (os3-tests/discord/mkcerts.py) end in 2037: bebboget's TLS reads the dates
+  with a 32-bit `time_t`, a certificate valid until 2049 counts as expired.
+
+## Input() buffer, Seek, NP_ExitData: bebbossh (2026-12-09)
+
+bebbossh, bebboscp and bebbosshkeygen (comm/net, libcryptossh.library in Libs68k) work in the
+QRXDesktop guest against OpenSSH. What they needed:
+
+- The argument line in `Input()`'s buffer: AmigaOS' RunCommand leaves it there, so `FGetC`, `FGets`
+  and `FRead` on `Input()` read it first, and `Flush(Input())` or `ReadArgs` drops it. bebbossh reads a
+  character and flushes at start, so that its "yes" prompt reads what the user types next. Before, the
+  `FGetC` waited on the console for a line (in a script: for good). `Read()` (unbuffered) does not see
+  the line.
+- `Seek` past the end of a file fails with ERROR_SEEK_ERROR, and the position stays, as on FFS/SFS
+  (AmigaOS 3 programs only; MorphOS programs keep the positions past the end that sqlite needs).
+  bebbossh seeks +1 in an empty known_hosts and then writes at 0; before, the file started with a 0 byte.
+- `CreateNewProc` takes `NP_ExitData` (pr_ExitData +200) and `NP_ExitCode` (+196). bebbosshd's shell
+  task finds its channel in pr_ExitData.
+- Host build: `WaitSelect` widens nfds to the open sockets below 64. A stack numbers an opener's
+  sockets from 0, Linux from 3, and bebbosshd passes nfds 1 for its first socket.
+
+Open: bebbosshd runs a command with native `SystemTags` and NIL: for input and output. Its own
+filehandles (fh_Type = a port in the guest, a packet console with ACTION_WAIT_CHAR...) would need a
+native handler that forwards to that port while the guest keeps running.
+
+## Program gadgets, VBeamPos, ENVARC: BitSkim (2026-12-09)
+
+- A program's own `struct Gadget` (a boolean gadget it filled in itself, with Images, Borders or
+  IntuiTexts) is rebuilt on the host when it is a GadTools gadget's `previous`, is in a window's
+  gadget list (`WA_Gadgets`, NewWindow) or goes to `AddGList`/`AddGadget`. The host list follows the
+  guest's links. BitSkim hangs its arrow buttons behind the GadTools context. Before, `CreateGadgetA`
+  refused a `previous` it did not know, and BitSkim quit. Proportional and string gadgets of the
+  program's own are not rebuilt yet (logged with --trace).
+- graphics `VBeamPos` (-384): the beam line of a PAL frame from the clock.
+- QRX OS One 64 assigns `ENVARC:` to SYS:Prefs/Env-Archive and copies it to ENV: at boot, as AmigaOS
+  does (build-qrxos64.sh). Programs that keep settings there (BitSkim, bebbossh) now find it.
+
+
+## NP_Arguments in A0/D0: AmiDuke (2026-12-09)
+
+A process created by CreateNewProc with NP_Entry and NP_Arguments starts
+with the argument line in A0 and its length in D0, as on AmigaOS. The SDL
+port in AmiDuke passes its thread data as a decimal pointer in that line
+and parses it with strtol(A0). With the registers at zero, the thread
+jumped into its own Task structure ("instruction 0048 c9d0 is not
+supported"). Both AmiDuke builds now start and stop at the missing
+DUKE3D.GRP.
+
+## Keyboard, joystick, CIA TOD; blitter in the guest engine: Bruce (2026-12-09)
+
+- **Blitter in the guest:** the blitter runs inside the 68k core (qrx_amiga_chips.h). The 68k door
+  of the host engine executes it, so `qrx_ec64_run` has to be built from a source tree that has it.
+  An engine from before 2026-12-08 skipped every blit. In Bruce, the second screen buffer still held
+  the ADPCM samples decoded into it as scratch: noise behind the menu.
+- **Keyboard for programs that read the chips:** when QRXOS3 opens its own screen for the chips'
+  picture, it puts a borderless backdrop window behind the picture to take RAWKEY and the mouse
+  buttons. Keys from the program's own windows go into the same queue. Each frame delivers one key:
+  - CIA-A's serial register `$BFEC01` gets the code as the keyboard sends it (inverted, rotated
+    left, bit 0 set for key up).
+  - SP is set in the ICR and PORTS in INTREQ.
+  - The key goes to the program's own level 2 handler (VBR + `$68`, when INTENA enables PORTS), or
+    else to ciaa.resource's SP interrupt.
+- **Mouse buttons and joystick:** the left mouse button is /FIR0 in CIA-A's PRA, the right one bit
+  10 of POTGOR. The cursor keys act as a joystick in port 2 (JOY1DAT) and either Alt key as its fire
+  button (/FIR1). The joystick state follows the delivered keys, so a short tap holds for a frame.
+- **CIA TOD:** CIA-A's TOD counts the vertical blanks (50 a second) and CIA-B's counts the lines
+  (15625 a second). A value the program writes, with CRB's ALARM bit clear, counts on from there.
+  Bruce's main loop waits for CIA-A's TOD to change.
+- **Testing without a screen:** `QRX_OS3_KEYS="3:0x44,3.1:0xc4"` sends raw keys at those times (in
+  seconds). `QRX_OCS_PPM=file` writes every 50th chip frame as a PPM.
+
+## VERTB without a handler, INTREQ at once, ICR read-clear: La noche más corta (2026-12-09)
+
+- **VERTB without a handler:** VERTB is now set in INTREQR every 20 ms even when the program has no
+  level 3 handler of its own. La noche más corta waits for frames by clearing VERTB in INTREQ and
+  polling INTREQR.
+- **INTENA and INTREQ at once:** the core (qrx_amiga_chips.h) applies set and clear writes to
+  INTENAR and INTREQR as soon as they are written, not on QRXOS3's next look at the chip registers.
+  A "clear, then poll" loop therefore no longer sees the old bit.
+- **ICR read-clear:** reading a CIA's ICR ($BFED01, $BFDD00) clears it, as on the 8520 (in the
+  core's rd). A key's SP is seen once; before this, a program that polls the ICR read the same key
+  every frame until the key-up arrived.
+- Both core changes need the guest engine `qrx_ec64_run` rebuilt.
+
+## input.device handlers, mouse counters, superhires HAM: BlockQuest (2026-12-09)
+
+- **input.device handlers:** IND_ADDHANDLER and IND_REMHANDLER keep the handlers (struct
+  Interrupt) in priority order. Every frame QRXOS3 sends them the new key (IECLASS_RAWKEY), the
+  mouse's movement (IECLASS_RAWMOUSE with IEQUALIFIER_RELATIVEMOUSE) and button changes
+  (IECODE_LBUTTON/RBUTTON) as an InputEvent chain. Each handler gets A0 = the events and A1 =
+  is_Data, and returns the chain it passes on in D0.
+- **Mouse for programs with their own windows:** while handlers are installed, the program's host
+  windows also report MOUSEBUTTONS and MOUSEMOVE. The handlers get these; the program gets them
+  only if it asked for those IDCMP classes. The movement comes from the change in pointer position.
+- **Mouse on the chips' screen:** the backdrop input window now also goes on a screen the program
+  opened itself, as long as the program has no window there. It reports the movement as
+  DELTAMOVE, which counts on in JOY0DAT's counters (the mouse in port 1).
+- **Superhires HAM:** both superhires pixels of each hires pixel now go through HAM's hold, and the
+  two are shown blended. BlockQuest's HAM7 sets one colour component per superhires pixel;
+  sampling only every other pixel had lost the green.
+- **Testing without a screen:** `QRX_OS3_MOUSE="seconds:dx:dy:buttons,..."` moves the mouse and
+  sets its buttons (bit 0 left, bit 1 right) at those times.
+
+## cybergraphics WriteLUTPixelArray: Grafx2 (2026-12-09)
+
+Grafx2 2.9 (SDL 1.2 backend on an RTG screen) draws its 8-bit screen with
+`WriteLUTPixelArray` (LVO -198: src A0, srcx D0, srcy D1, srcmod D2, rp A1, ctable A2,
+destx D3, desty D4, width D5, height D6, format D7). The HLE (qrx_mos_gui.c,
+`c_writelutpixelarray`) supports CTABFMT_XRGB8 (0): every index is looked up in the
+guest's big-endian ULONG table, whose bytes are already A,R,G,B in memory, and the
+row is written with `WritePixelArray(RECTFMT_ARGB)`. In the QRXDesktop guest the main
+window shows the toolbar, the palette and the info dialog
+([picture](aminet/grafx2-qrxos3-qrxdesktop.png)).
+
+BlockQuest's RTG version accepts the mouse click in the guest and gets to
+"Generating the world..." (the bar is almost full at about 180 s of guest time).
+
+## a-graph (2026-12-09)
+
+a-graph 0.9.5 opens its own 24-bit RTG screen in the guest, shows the start page,
+the "New Document" dialog (a click on "New file") and, after "Create", the editor
+with its tool bar, layers and colour picker
+([picture](aminet/a-graph-qrxos3.png)). The only things that were missing were
+intuition `ShowTitle` (LVO -282, passed to the host screen) and `SetWindowPointerA`
+(LVO -816, a no-op: the host pointer stays).
+
+## FormatDate, pen getters, area fill: Trasfondo (2026-12-09)
+
+- locale.library `FormatDate` (LVO -60): the template goes through `strftime` (English names;
+  `%q`/`%Q` are the hours without a leading zero). Each character and then the final NUL go to
+  the guest's putCharFunc hook (A0 hook, A2 locale, A1 character), as in AmigaOS.
+- graphics.library `GetAPen`/`GetBPen`/`GetDrMd`/`GetOutlinePen` (LVOs -858 … -876) read the
+  guest RastPort's own fields (FgPen 25, BgPen 26, DrawMode 28, AOlPen 27).
+- graphics.library area fill: `InitArea` (-282) sets up the guest's AreaInfo over its own buffer.
+  `AreaMove`/`AreaDraw`/`AreaEllipse` (-252/-258/-186) collect the vertices there.
+  `AreaEnd` (-264) replays them on the native RastPort with the host's area fill and a TmpRas
+  the size of the bitmap.
+- layers.library `InstallLayerInfoHook` (-204) is a no-op that returns the old hook (none).
+
+TrasfondoPanel (Trasfondo's panel with clock, calendar and notifications) draws in the guest
+([picture](aminet/batch2-2026-12-09-qrxos3.png), right). The same session also checked
+AMP, AmiNeoGeo, AmiArcadia, AmiMSX, Wzonka-Lad, GoMenuHint, Herald, Lupa, AmiSnip,
+AmiGameBoyCE and JMRIController in the guest; they needed no change. The commodities
+(Herald, Lupa, AmiSnip) show their window with `--cx-popup`.
+
+## expansion.library, AddMemHandler, ObtainDataTypeA: Identify, AmbianceMC (2026-12-09)
+
+- expansion.library (qrx_mos_os3libs.c, v40) describes a system without Zorro boards.
+  ExpansionBase's BoardList (+60) is an empty list (made in `make_library`), `FindConfigDev`
+  finds nothing, `AllocConfigDev`/`FreeConfigDev` allocate and free a 68-byte ConfigDev, and
+  the other vectors return 0. identify.library would not initialise without it, and AmbianceMC
+  opens it at start.
+- exec `AddMemHandler`/`RemMemHandler` (-774/-780) are no-ops.
+- datatypes `ObtainDataTypeA`/`ReleaseDataType` (-36/-42) answer 0 ("no DataType records").
+
+Identify's ListExp, Guru and Function run in the guest. AmbianceMC's interface works with
+the cursor keys ([picture](aminet/ambiancemc-qrxos3.png)).
+
+## NList hooks and methods, Execute, console task: ZodiTV (2026-12-09)
+
+- MUI bridge (qrx_mos_mui.c): NList.mcc's classic hooks get List's arguments. Those are
+  `MUIA_NList_DisplayHook`/`ConstructHook`/`DestructHook`/`CompareHook`, 0x9d510050 to
+  0x9d510053; for the display hook, array[-1] holds the entry position as an IPTR.
+  `MUIM_NList_InsertSingle`/`Insert`/`GetEntry` (0x9d510076/75/74) are translated like
+  List's (Insert with Flags after Pos). Before this, the entry's guest address reached NList
+  as a number, and QRXOS3 failed with a privilege violation as soon as the list drew it.
+  `MUIA_NList_Format` is a string.
+- dos `Execute` (-222) runs the command synchronously through `SystemTagList`, with NIL:
+  streams. `GetConsoleTask`/`SetConsoleTask`/`GetFileSysTask`/`SetFileSysTask`
+  (-510 … -528) are the process fields pr_ConsoleTask (164) and pr_FileSystemTask (168).
+- QRX OS One 64 has to ship TextEditor.mcc in SYS:Classes/Zune. build-linux.sh builds it
+  and build-qrxos64.sh copies all of Classes/Zune; an older image may lack it.
+
+ZodiTV opens its main window in the guest ([picture](aminet/zoditv-qrxos3.png)).
+
+## The program's windows in LockIBase's screens: EdgeSnap (2026-12-09)
+
+`LockIBase` now also fills in the window chain of the screens it mirrors into the guest
+IntuitionBase (ActiveScreen 56, FirstScreen 60): Screen+4 (FirstWindow) and Window+0
+(NextWindow) link the program's own windows on that screen, in the order they were opened.
+Other programs' windows are not in its memory and are left out. edgesnap.library (MorphOS)
+validates windows this way; before, every window of its test program was "stale". Now
+esnaptest passes all checks except those about stacking order ("a window behind A and B").
+
+## Text counts are UWORDs: PSBShot (2026-12-09)
+
+graphics `Text`, `TextLength` and `TextExtent` take their count in D0 as a UWORD, as in
+AmigaOS. PSBShotGUI-GT leaves garbage in D0's upper half (`ffff000b`). The HLE checked
+the whole 32-bit value as a string length, so it measured every label as 0 pixels wide,
+and the GadTools gadgets ended up on top of their labels.
+([picture](aminet/psbshot-qrxos3.png) after the fix.)
+
+## 16-bit screens on the 32-bit display: ZeldaROTH (2026-12-09)
+
+The native display only has 32-bit modes. A program that opens a 15/16-bit screen there now sees
+16-bit memory (R5G6B5, big endian) instead of the host's ARGB32, so SDL draws in its own format
+and does not convert every pixel in 68k code (ZeldaROTH's AMMX-libSDL ran at about one frame per
+second in its logo before). The screen's bitmap and the bitmaps allocated as its friends (or with
+`BMF_SPECIALFMT` and `PIXFMT_RGB16`) are marked (`bm16` in qrx_mos_gui.c): their guest shadow has two
+bytes per pixel and is converted to and from ARGB when it is synced with the host bitmap;
+`LockBitMap`, `GetCyberMapAttr` (PIXFMT_RGB16, BPPIX 2, DEPTH 16, XMOD width×2) and RECTFMT_RAW
+`WritePixelArray`/`ReadPixelArray` answer for 16 bits. `GetCyberIDAttr` reports RGB16/16/2 for the
+display mode of the open 16-bit screen, because SDL builds its pixel masks from the mode's format,
+not the bitmap's. `QRX_OS3_NO16` turns this off. ZeldaROTH now shows its logo, title and player
+select in the right colours, plays its AHI music and reacts to the keyboard
+([title](aminet/zeldaroth-qrxos3.png), [menu](aminet/zeldaroth-menu-qrxos3.png)).
+
+## Arne volume and string gadgets: Monster Smash, DOpus4Vamp (2026-12-09)
+
+Arne's AUDxVOL ($DFF4x8, left byte, right byte) is mixed on Paula's scale: $40 is full, more is
+full too. Monster Smash scales its voices to a maximum and writes at most about $1C per side;
+read as 0-255, its effects played at a tenth and its music at 1 %. The scale is inferred from
+the program (the SAGA documentation was not reachable from here).
+
+The programs' own string gadgets (GTYP_STRGADGET with a StringInfo, not GadTools') are rebuilt on
+the host like their boolean gadgets: a host StringInfo with its own buffers, the StringExtend
+pens when GFLG_STRINGEXTEND is set (the font stays the window's). The guest's text goes to the
+host on AddGList, RefreshGList and RefreshGadgets, and back (buffer, positions, LongInt) with
+every IDCMP message about the gadget. DOpus4Vamp's path fields show the directory now
+([picture](aminet/dopus4vamp-qrxos3.png)). Its lists were never broken: it starts without a
+directory, and its drive buttons read one. Proportional gadgets are still the program's own.
+`QRX_MOS_GADLOG=1` logs every imported gadget.
+
+## DOS list: RAM: for file managers (2026-12-09)
+
+LittleFile lists a device only when a volume with the same `dol_Task` exists. AROS mounts the
+RAM handler's volume ("RAM Disk") on first access, so the list built by `LockDosList` had the
+RAM device without a volume and LittleFile showed only HFS0: and the assigns. `dl_build`
+(QRXOS3) and `d_lockdoslist` (QRXMorphOS) now lock and unlock `RAM:` once before reading the
+system list. QRXMorphOS also gives each host handler its own guest port (`dl_port`), as QRXOS3
+already did, so a device and its volume can be paired.

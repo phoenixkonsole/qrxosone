@@ -13,9 +13,12 @@
 #
 # QRX_STORE_MIRROR=URL takes the archives from URL/<file name> instead (tests, an offline mirror).
 #
-# Trust: the catalog comes with the image and pins every archive by SHA-256. BusyBox wget cannot
-# check TLS certificates, so the check of the archive's hash is what keeps a changed or swapped
-# download from being installed. The catalog is never fetched from the network.
+# Trust: the catalog pins every archive by SHA-256. BusyBox wget cannot check TLS certificates, so
+# the check of the archive's hash is what keeps a changed or swapped download from being installed.
+# The catalog comes with the image; newer ones (new apps, new versions: the app then shows "update")
+# come from the catalog channel only with an Ed25519 signature by the system's update key and a
+# higher serial (qrx-update catalog, at most every 6 hours in the background; qrx-update
+# catalog-path names the one in use).
 #
 # The system itself: the entry "qrx-system" (QRX OS One, in Updates) is not in the catalog but
 # comes from qrx-update: the update channel's manifest, signed with Ed25519 (/etc/qrx/update.pub),
@@ -25,7 +28,8 @@
 # Files: $QRX_APPS_DIR/<id>/ holds an app (APPS:<id> in QRX OS One), .qrx-store in it its version;
 # $QRX_APPS_DIR/.store/ the downloads in progress and their status.
 PATH=/usr/sbin:/usr/bin:/sbin:/bin
-CAT=${QRX_STORE_CATALOG:-/qrx/appstore/catalog.tsv}
+CAT=${QRX_STORE_CATALOG:-$( [ -x /usr/sbin/qrx-update ] && /usr/sbin/qrx-update catalog-path 2>/dev/null)}
+CAT=${CAT:-/qrx/appstore/catalog.tsv}
 APPS=${QRX_APPS_DIR:-/data/Apps}
 WORK=$APPS/.store
 TAB=$(printf '\t')
@@ -83,6 +87,11 @@ fi
 [ -r "$CAT" ] || { echo "no catalog"; exit 1; }
 case "$cmd" in
 store-catalog)
+    # a newer catalog, at most every 6 hours (in the background; this answer uses the current one)
+    if [ -x /usr/sbin/qrx-update ] && [ -z "$(find /data/system/appstore/.checked -mmin -360 2>/dev/null)" ]; then
+        mkdir -p /data/system/appstore && touch /data/system/appstore/.checked 2>/dev/null
+        (/usr/sbin/qrx-update catalog </dev/null >/dev/null 2>&1 &)
+    fi
     mkdir -p "$WORK"
     grep -v '^#' "$CAT" | while IFS="$TAB" read -r id name sub cat ver size isize sha url launch dev lic desc arch; do
         [ -n "$id" ] || continue

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """Generates aros86_vectors.h: the vector number of every function of an AROS library, read from
-its genmodule .conf file (the function list in order; '.skip n' leaves vectors out; the first
+its genmodule .conf file (the function list in order; '.skip n' and every empty line leave vectors out; the first
 function is vector 5, after Open, Close, Expunge and the reserved one, unless the config says
 otherwise).
 
@@ -26,7 +26,10 @@ def parse(path):
             m = re.match(r'\s*options\s+.*\bnoopenclose\b', line)
             continue
         s = line.strip()
-        if not s or s.startswith('#'):
+        if not s:
+            vec += 1                       # genmodule: an empty line reserves a vector
+            continue
+        if s.startswith('#'):
             continue
         if s.startswith('.skip'):
             vec += int(s.split()[1])

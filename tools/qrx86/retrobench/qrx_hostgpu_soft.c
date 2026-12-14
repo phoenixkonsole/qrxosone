@@ -80,6 +80,25 @@ void qrx_hg_clear(bool c, bool d, float r, float g, float b, float a, float z)
         if (d) depth[i] = z;
     }
 }
+void qrx_hg_clear_rect(bool c, bool d, float r, float g, float b, float a, float z, int x, int y, int w, int h)
+{
+    int x1 = x + w, y1 = y + h;
+    if (!tw) return;
+    if (x < 0) x = 0;
+    if (y < 0) y = 0;
+    if (x1 > (int)tw) x1 = (int)tw;
+    if (y1 > (int)th) y1 = (int)th;
+    if (x >= x1 || y >= y1) return;
+    flush();
+    uint8_t q[4] = { to8(r), to8(g), to8(b), to8(a) };
+    pixels_drawn += (uint64_t)(x1 - x) * (uint64_t)(y1 - y);
+    for (int yy = y; yy < y1; yy++)
+        for (int xx = x; xx < x1; xx++) {
+            size_t i = (size_t)yy * tw + (size_t)xx;
+            if (c) memcpy(color + i * 4, q, 4);
+            if (d) depth[i] = z;
+        }
+}
 
 /* ---------------------------------------------------------------- texturing */
 static float u8f[256];          /* k / 255 */

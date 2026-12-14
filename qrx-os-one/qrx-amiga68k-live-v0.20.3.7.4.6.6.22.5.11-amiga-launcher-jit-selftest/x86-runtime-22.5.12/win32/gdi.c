@@ -111,10 +111,13 @@ void gdi_init(qwin *w)
 static uint32_t syscolor_brush(int i) { return I2H(20 + 1 + i); }
 
 /* ---------------------------------------------------------------- DCs */
+static void dib_sync(qwin *w, uint32_t hbm);
 qdc *DCP(qwin *w, uint32_t hdc)
 {
     qobj *o = O(w, hdc, GO_DC);
-    return o ? (qdc *)o->dc : NULL;
+    qdc *d = o ? (qdc *)o->dc : NULL;
+    if (d && d->bitmap) dib_sync(w, d->bitmap);   /* a DIB section in it: the program's pixels first */
+    return d;
 }
 
 static qdc *dc_new(qwin *w, uint32_t *h)
@@ -186,8 +189,8 @@ void dc_release(qwin *w, uint32_t hdc)
 }
 
 /* ---------------------------------------------------------------- primitives (logical coordinates) */
-#define TX(d, x) ((x) + (d)->ox + (d)->vox)
-#define TY(d, y) ((y) + (d)->oy + (d)->voy)
+#define TX(d, x) ((x) + (d)->ox + (d)->vox - (d)->wox)
+#define TY(d, y) ((y) + (d)->oy + (d)->voy - (d)->woy)
 
 static int excluded(const qdc *d, int x, int y)
 {
@@ -341,6 +344,21 @@ static int brush_visible(qobj *b) { return b && b->style != 1; }
 static const qfont_data *FD(int f) { return &qfont_table[f >= 0 && f < QFONT_COUNT ? f : 0]; }
 int gdi_font_height(int font) { return FD(font)->height; }
 
+/* The bitmap fonts hold Latin-1: typographic punctuation folds to its ASCII look, a tab
+ * outside DrawText's DT_EXPANDTABS is a space. */
+static unsigned gch(unsigned c)
+{
+    if (c < 256) return c == '\t' ? ' ' : c;
+    switch (c) {
+    case 0x2018: case 0x2019: case 0x201A: case 0x2032: return '\'';
+    case 0x201C: case 0x201D: case 0x201E: case 0x2033: return '"';
+    case 0x2010: case 0x2011: case 0x2012: case 0x2013: case 0x2014: case 0x2212: return '-';
+    case 0x2022: return 0xB7;
+    case 0x2026: return '.';
+    case 0x2122: return 'T';
+    default: return '?';
+    }
+}
 static const qfont_glyph *glyph(const qfont_data *f, unsigned ch)
 {
     if (ch < (unsigned)f->lo || ch > (unsigned)f->hi) ch = (unsigned)f->hi + 1;
@@ -351,7 +369,7 @@ int gdi_text_width(int font, const wchar16 *s, int n)
 {
     const qfont_data *f = FD(font);
     int i, wdt = 0;
-    for (i = 0; i < n; i++) { const qfont_glyph *g = glyph(f, s[i] < 256 ? s[i] : '?'); wdt += g->kern + g->space; }
+    for (i = 0; i < n; i++) { const qfont_glyph *g = glyph(f, gch(s[i])); wdt += g->kern + g->space; }
     return wdt;
 }
 
@@ -370,7 +388,7 @@ static int text_squeezed(qdc *d, int x, int y, const wchar16 *s, int n, uint32_t
     const qfont_data *f = FD(fi);
     int ax = TX(d, x), ay = TY(d, y), start = ax;
     for (i = 0; i < n; i++) {
-        const qfont_glyph *g = glyph(f, s[i] < 256 ? s[i] : '?');
+        const qfont_glyph *g = glyph(f, gch(s[i]));
         ax += g->kern;
         for (gy = 0; gy < f->height; gy++) {
             uint32_t r = f->rows[g->off + (uint32_t)gy];
@@ -521,6 +539,56 @@ FN(g_GetTextExtentPoint32W) {
     WR32(a[3] + 4, (uint32_t)FD(fi)->height);
     return 1;
 }
+/* Character widths from the selected font. QRX's fonts index their glyphs by character code, so a
+   glyph index is the character (GetGlyphIndices answers so). ABC: a 0, b the advance, c 0. */
+static int char_w(qwin *w, uint32_t hdc, uint32_t ch)
+{
+    qdc *d = DCP(w, hdc);
+    wchar16 t[1];
+    int bold = 0, fi = d ? font_of(w, d, &bold) : 0;
+    t[0] = (wchar16)ch;
+    return gdi_text_width(fi, t, 1) + (bold ? 1 : 0);
+}
+FN(g_GetCharABCWidthsW) {                /* (hdc, first, last, ABC*) */
+    uint32_t i, n;
+    if (a[2] < a[1]) return 0;
+    n = a[2] - a[1] + 1u;                     /* first = last = 0xFFFFFFFF is one entry, not a wrap */
+    for (i = 0; i < n && i < 0x10000u; i++) {
+        uint32_t o = a[3] + i * 12u;
+        WR32(o, 0); WR32(o + 4, (uint32_t)char_w(w, a[0], a[1] + i)); WR32(o + 8, 0);
+    }
+    return 1;
+}
+FN(g_GetCharABCWidthsI) {                /* (hdc, first index, count, indices or NULL, ABC*) */
+    uint32_t i;
+    for (i = 0; i < a[2] && i < 0x10000u; i++) {
+        uint32_t g = a[3] ? x86_rd16(C, a[3] + i * 2) : a[1] + i, o = a[4] + i * 12u;
+        WR32(o, 0); WR32(o + 4, (uint32_t)char_w(w, a[0], g)); WR32(o + 8, 0);
+    }
+    return 1;
+}
+FN(g_GetCharWidthI) {                   /* (hdc, first index, count, indices or NULL, INT*) */
+    uint32_t i;
+    for (i = 0; i < a[2] && i < 0x10000u; i++)
+        WR32(a[4] + i * 4u, (uint32_t)char_w(w, a[0], a[3] ? x86_rd16(C, a[3] + i * 2) : a[1] + i));
+    return 1;
+}
+FN(g_GetCharWidth32W) {                  /* (hdc, first, last, INT*) */
+    uint32_t i;
+    if (a[2] < a[1]) return 0;
+    { uint32_t n = a[2] - a[1] + 1u; for (i = 0; i < n && i < 0x10000u; i++) WR32(a[3] + i * 4u, (uint32_t)char_w(w, a[0], a[1] + i)); }
+    return 1;
+}
+FN(g_GetGlyphIndicesW) {                 /* (hdc, str, count, WORD* out, flags) */
+    uint32_t i;
+    for (i = 0; i < a[2] && i < 0x10000u; i++) x86_wr16(C, a[3] + i * 2, x86_rd16(C, a[1] + i * 2));
+    return a[2];
+}
+FN(g_GetGlyphIndicesA) {
+    uint32_t i;
+    for (i = 0; i < a[2] && i < 0x10000u; i++) x86_wr16(C, a[3] + i * 2, x86_rd8(C, a[1] + i));
+    return a[2];
+}
 FN(g_GetTextExtentExPointW) {            /* (hdc, str, n, max extent, *fit, *widths, *size) */
     uint32_t b[4];
     wchar16 t[512];
@@ -634,6 +702,8 @@ FN(g_CreateSolidBrush) {
     if (o) o->color = rgb_of(a[0]);
     return h;
 }
+/* CreateDIBPatternBrush(packed DIB, usage): a solid brush in the pattern's middle grey */
+FN(g_CreateDIBPatternBrush) { uint32_t b[1] = { 0x00C0C0C0u }; (void)a; return g_CreateSolidBrush(w, b); }
 FN(g_CreateBrushIndirect) {
     uint32_t h = gdi_new(w, GO_BRUSH);
     qobj *o = O(w, h, GO_BRUSH);
@@ -679,19 +749,39 @@ FN(g_SelectObject) {
     }
     return old;
 }
+static uint32_t g_SelectClipRgn(qwin *w, uint32_t *a);
+/* GetCurrentObject(hdc, type): what is selected, else the stock default */
+FN(g_GetCurrentObject) {
+    qdc *d = DCP(w, a[0]);
+    uint32_t h = 0, b[1];
+    if (!d) return 0;
+    switch (a[1]) {
+    case 1: h = d->pen; b[0] = 7; break;          /* OBJ_PEN: BLACK_PEN */
+    case 2: h = d->brush; b[0] = 0; break;        /* OBJ_BRUSH: WHITE_BRUSH */
+    case 5: h = d->pal; b[0] = 15; break;         /* OBJ_PAL: DEFAULT_PALETTE */
+    case 6: h = d->font; b[0] = 13; break;        /* OBJ_FONT: SYSTEM_FONT */
+    case 7: return d->bitmap ? d->bitmap : I2H(31);   /* OBJ_BITMAP */
+    default: return 0;
+    }
+    return h ? h : g_GetStockObject(w, b);
+}
+/* ExtSelectClipRgn(hdc, rgn, mode): RGN_COPY (5) as SelectClipRgn; the others keep the clip */
+FN(g_ExtSelectClipRgn) { if (a[2] == 5 || !a[1]) return g_SelectClipRgn(w, a); UNUSED; return 2; }
 static uint32_t g_realized;                 /* the palette in the system palette */
+static void dib_forget(uint32_t h);
 FN(g_DeleteObject) {
     qobj *o = O(w, a[0], 0);
     if (!o || o->stock || o->type == GO_DC) return o ? 1 : 0;
     free(o->bmp.pix);
     free(o->pal);
     if (a[0] == g_realized) g_realized = 0;
+    if (o->type == GO_BITMAP) dib_forget(a[0]);
     memset(o, 0, sizeof(*o));
     return 1;
 }
 static int dib_get_bits(qwin *w, uint32_t h, uint32_t bytes, uint32_t out, uint32_t *done);
 static int dib_describe(qwin *w, uint32_t h, uint32_t bitmap);
-typedef struct qdib { uint32_t h, mem, stride; int w, h_, bpp, topdown; uint32_t pal[256]; } qdib;
+typedef struct qdib { uint32_t h, mem, stride; int w, h_, bpp, topdown; uint32_t pal[256]; uint8_t *shadow; uint64_t at; } qdib;
 static qdib *dib_of(uint32_t h);
 /* (bitmap, bytes, buffer): rows of 32 bits per pixel, the depth GetObject reports */
 FN(g_GetBitmapBits) {
@@ -755,22 +845,44 @@ static uint32_t rop3(uint32_t rop, uint32_t s, uint32_t dd, uint32_t p)
 /* DIB sections: the program writes pixels into guest memory; the bitmap object is
  * refreshed from it before it is used as a blit source */
 
-static qdib g_dib[32];
+/* DIB sections by bitmap handle: open addressing, deleted entries marked DIB_GONE. Delphi
+   programs keep a DIB section per TBitmap, hundreds of them (Smugglers 3). */
+#define NDIB 4096u
+#define DIB_GONE 0xFFFFFFFFu
+static qdib g_dib[NDIB];
+static uint32_t dib_hash(uint32_t h) { return (h * 2654435761u) >> 12 & (NDIB - 1u); }
+static qdib *dib_of(uint32_t h)
+{
+    uint32_t i = dib_hash(h), k;
+    if (!h || h == DIB_GONE) return NULL;
+    for (k = 0; k < NDIB; k++, i = (i + 1u) & (NDIB - 1u)) {
+        if (g_dib[i].h == h) return &g_dib[i];
+        if (!g_dib[i].h) return NULL;
+    }
+    return NULL;
+}
+static void dib_forget(uint32_t h) { qdib *d = dib_of(h); if (d) { d->h = DIB_GONE; free(d->shadow); d->shadow = NULL; } }
 void qw_dib_register(qwin *w, uint32_t hbm, uint32_t mem, uint32_t bmi, int bw, int bh, int bpp, uint32_t stride)
 {
-    int i, k;
-    /* A handle comes back after DeleteObject: its old entry is stale and must not win. */
-    for (i = 0; i < 32; i++) if (g_dib[i].h == hbm) break;
-    if (i == 32) for (i = 0; i < 32; i++) if (!g_dib[i].h || !O(w, g_dib[i].h, GO_BITMAP)) break;
-    if (i == 32) return;
-    g_dib[i].h = hbm; g_dib[i].mem = mem; g_dib[i].stride = stride; g_dib[i].w = bw; g_dib[i].h_ = bh < 0 ? -bh : bh;
-    g_dib[i].bpp = bpp; g_dib[i].topdown = bh < 0;
+    qdib *d = dib_of(hbm);
+    int k;
+    if (!d) {                                /* the first free or deleted entry on the way */
+        uint32_t i = dib_hash(hbm), n;
+        for (n = 0; n < NDIB; n++, i = (i + 1u) & (NDIB - 1u)) if (!g_dib[i].h || g_dib[i].h == DIB_GONE) { d = &g_dib[i]; break; }
+        if (!d) { qw_log(w, "DIB section table full"); return; }
+    }
+    free(d->shadow);
+    d->h = hbm; d->mem = mem; d->stride = stride; d->w = bw; d->h_ = bh < 0 ? -bh : bh;
+    d->bpp = bpp; d->topdown = bh < 0; d->at = 0;
+    /* what the program's memory held at the last sync: a pixel that differs from it was written
+       by the program, one that does not may have been drawn by GDI (16, 24 and 32 bits) */
+    d->shadow = bpp >= 16 ? (uint8_t *)malloc((size_t)stride * (size_t)d->h_) : NULL;
+    if (d->shadow) x86_read_mem(C, mem, d->shadow, stride * (uint32_t)d->h_);
     for (k = 0; k < 256; k++) {
         uint32_t q = bpp <= 8 ? RD32(bmi + 40 + (uint32_t)k * 4) : 0;   /* RGBQUAD b,g,r */
-        g_dib[i].pal[k] = q & 0xFFFFFF;
+        d->pal[k] = q & 0xFFFFFF;
     }
 }
-static qdib *dib_of(uint32_t h) { int i; for (i = 0; i < 32; i++) if (g_dib[i].h == h) return &g_dib[i]; return NULL; }
 /* A DIB section's pixels are the program's memory, at its own depth; rows come top line first. */
 static int dib_get_bits(qwin *w, uint32_t h, uint32_t bytes, uint32_t out, uint32_t *done)
 {
@@ -816,6 +928,39 @@ uint32_t qw_dib_getcolortable(qwin *w, uint32_t hdc, uint32_t start, uint32_t n,
     for (i = 0; i < n && start + i < max; i++) if (rgbq) WR32(rgbq + i * 4, b->pal[start + i] & 0xFFFFFF);
     return i;
 }
+/* Two-way for 16, 24 and 32 bits: pixels the program wrote since the last sync come in, the
+   others keep what GDI drew there (BitBlt, TextOut into the DIB) and that goes out to the program's
+   memory. The Reflexive Arcade wrapper composes its screen so: pictures and text drawn into a DIB
+   section, which is then blitted to the window. Once per API call. */
+static void dib_sync2(qwin *w, qdib *b, qobj *o)
+{
+    uint8_t row[16384];
+    int y, x, bpp = b->bpp / 8;
+    if (b->at == w->api_calls) return;
+    b->at = w->api_calls;
+    for (y = 0; y < b->h_; y++) {
+        uint32_t *dst = o->bmp.pix + (size_t)y * (size_t)o->bmp.w, gm = b->mem + (uint32_t)(b->topdown ? y : b->h_ - 1 - y) * b->stride;
+        uint8_t *sh = b->shadow + (size_t)(b->topdown ? y : b->h_ - 1 - y) * b->stride;
+        int changed = 0;
+        x86_read_mem(C, gm, row, b->stride);
+        for (x = 0; x < b->w && x < o->bmp.w; x++) {
+            uint8_t *g = row + x * bpp, *s = sh + x * bpp;
+            uint32_t hp = dst[x] & 0xFFFFFFu, gp, e;
+            if (bpp == 2) {
+                uint32_t p = (uint32_t)(g[0] | g[1] << 8);
+                if (g[0] != s[0] || g[1] != s[1]) { dst[x] = ((p >> 10 & 31) << 19) | ((p >> 5 & 31) << 11) | ((p & 31) << 3); continue; }
+                e = ((hp >> 19 & 31) << 10) | ((hp >> 11 & 31) << 5) | (hp >> 3 & 31);
+                if (e != (p & 0x7FFF)) { g[0] = (uint8_t)e; g[1] = (uint8_t)(e >> 8 | (g[1] & 0x80)); changed = 1; }
+            } else {
+                gp = (uint32_t)g[0] | (uint32_t)g[1] << 8 | (uint32_t)g[2] << 16;
+                if (g[0] != s[0] || g[1] != s[1] || g[2] != s[2]) { dst[x] = gp; continue; }
+                if (gp != hp) { g[0] = (uint8_t)hp; g[1] = (uint8_t)(hp >> 8); g[2] = (uint8_t)(hp >> 16); changed = 1; }
+            }
+        }
+        if (changed) x86_write_mem(C, gm, row, b->stride);
+        memcpy(sh, row, b->stride);
+    }
+}
 static void dib_sync(qwin *w, uint32_t hbm)
 {
     qdib *b = dib_of(hbm);
@@ -823,6 +968,7 @@ static void dib_sync(qwin *w, uint32_t hbm)
     uint8_t row[16384];
     int y, x;
     if (!o || !o->bmp.pix || b->stride > sizeof(row)) return;
+    if (b->shadow && o->bmp.w >= b->w && o->bmp.h >= b->h_) { dib_sync2(w, b, o); return; }
     for (y = 0; y < b->h_; y++) {
         uint32_t *dst = o->bmp.pix + (size_t)y * (size_t)o->bmp.w;
         x86_read_mem(C, b->mem + (uint32_t)(b->topdown ? y : b->h_ - 1 - y) * b->stride, row, b->stride);
@@ -1003,6 +1149,30 @@ FN(g_Rectangle) {
     if (pen_visible(p)) { hline(d, x0, x1, y0, p->color); hline(d, x0, x1, y1 - 1, p->color); vline(d, x0, y0, y1, p->color); vline(d, x1 - 1, y0, y1, p->color); }
     return 1;
 }
+/* RoundRect(dc, l, t, r, b, corner width, corner height): rows inset by the corner ellipse */
+FN(g_RoundRect) {
+    qdc *d = DCP(w, a[0]);
+    qobj *p, *b;
+    int x0 = (int32_t)a[1], y0 = (int32_t)a[2], x1 = (int32_t)a[3], y1 = (int32_t)a[4], y, py = 0x7FFFFFFF;
+    double rx = (int32_t)a[5] / 2.0, ry = (int32_t)a[6] / 2.0;
+    if (!d || x1 <= x0 || y1 <= y0) return 0;
+    if (rx > (x1 - x0) / 2.0) rx = (x1 - x0) / 2.0;
+    if (ry > (y1 - y0) / 2.0) ry = (y1 - y0) / 2.0;
+    p = cur_pen(w, d); b = cur_brush(w, d);
+    for (y = y0; y < y1; y++) {
+        double e = y - y0 + 0.5 < ry ? ry - (y - y0 + 0.5) : y1 - y - 0.5 < ry ? ry - (y1 - y - 0.5) : 0, in = 0;
+        int xa, xb;
+        if (e > 0 && ry > 0) { double t = 1.0 - (e / ry) * (e / ry); in = rx - rx * (t > 0 ? qm_sqrt(t) : 0); }
+        xa = x0 + (int)(in + 0.5); xb = x1 - (int)(in + 0.5);
+        if (brush_visible(b)) hline(d, xa, xb, y, b->color);
+        if (pen_visible(p)) {
+            if (y == y0 || y == y1 - 1) hline(d, xa, xb, y, p->color);
+            else { px(d, TX(d, xa), TY(d, y), p->color); px(d, TX(d, xb - 1), TY(d, y), p->color); }
+        }
+        (void)py;
+    }
+    return 1;
+}
 FN(g_Ellipse) {
     qdc *d = DCP(w, a[0]);
     qobj *p, *b;
@@ -1028,7 +1198,7 @@ FN(g_Ellipse) {
         }
     }
     if (pen_visible(p)) {      /* close the outline at top/bottom with x-major sampling */
-        int x, xlo = d->cx0 - d->ox - d->vox - 2, xhi = d->cx1 - d->ox - d->vox + 2;
+        int x, xlo = d->cx0 - d->ox - d->vox + d->wox - 2, xhi = d->cx1 - d->ox - d->vox + d->wox + 2;
         if (x0 < xlo) x0 = xlo;
         if (x1 > xhi) x1 = xhi;
         for (x = x0; x <= x1; x++) {
@@ -1038,6 +1208,19 @@ FN(g_Ellipse) {
             px(d, TX(d, x), TY(d, (int)(cy - hy + 0.5)), p->color);
             px(d, TX(d, x), TY(d, (int)(cy + hy + 0.5)), p->color);
         }
+    }
+    return 1;
+}
+/* Polyline(dc, points, n): lines between the points with the pen, the current position unchanged */
+FN(g_Polyline) {
+    qdc *d = DCP(w, a[0]);
+    qobj *p;
+    uint32_t i;
+    if (!d || a[2] < 2) return 0;
+    p = cur_pen(w, d);
+    if (pen_visible(p)) for (i = 1; i < a[2] && i < 100000; i++) {
+        int xa = (int32_t)RD32(a[1] + (i - 1) * 8), ya = (int32_t)RD32(a[1] + (i - 1) * 8 + 4), xb = (int32_t)RD32(a[1] + i * 8), yb = (int32_t)RD32(a[1] + i * 8 + 4);
+        line_abs(d, TX(d, xa), TY(d, ya), TX(d, xb), TY(d, yb), p->color, p->width);
     }
     return 1;
 }
@@ -1098,6 +1281,11 @@ FN(g_GetDeviceCaps) {
     }
 }
 FN(g_SetViewportOrgEx) { qdc *d = DCP(w, a[0]); if (!d) return 0; if (a[3]) { WR32(a[3], (uint32_t)d->vox); WR32(a[3] + 4, (uint32_t)d->voy); } d->vox = (int32_t)a[1]; d->voy = (int32_t)a[2]; return 1; }
+FN(g_SetWindowOrgEx) { qdc *d = DCP(w, a[0]); if (!d) return 0; if (a[3]) { WR32(a[3], (uint32_t)d->wox); WR32(a[3] + 4, (uint32_t)d->woy); } d->wox = (int32_t)a[1]; d->woy = (int32_t)a[2]; return 1; }
+FN(g_OffsetViewportOrgEx) { qdc *d = DCP(w, a[0]); if (!d) return 0; if (a[3]) { WR32(a[3], (uint32_t)d->vox); WR32(a[3] + 4, (uint32_t)d->voy); } d->vox += (int32_t)a[1]; d->voy += (int32_t)a[2]; return 1; }
+FN(g_OffsetWindowOrgEx) { qdc *d = DCP(w, a[0]); if (!d) return 0; if (a[3]) { WR32(a[3], (uint32_t)d->wox); WR32(a[3] + 4, (uint32_t)d->woy); } d->wox += (int32_t)a[1]; d->woy += (int32_t)a[2]; return 1; }
+FN(g_GetViewportOrgEx) { qdc *d = DCP(w, a[0]); if (!d || !a[1]) return 0; WR32(a[1], (uint32_t)d->vox); WR32(a[1] + 4, (uint32_t)d->voy); return 1; }
+FN(g_GetWindowOrgEx) { qdc *d = DCP(w, a[0]); if (!d || !a[1]) return 0; WR32(a[1], (uint32_t)d->wox); WR32(a[1] + 4, (uint32_t)d->woy); return 1; }
 FN(g_CreatePatternBrush) {
     qobj *bm = O(w, a[0], GO_BITMAP), *o;
     uint32_t h = gdi_new(w, GO_BRUSH);
@@ -1226,6 +1414,34 @@ FN(g_RestoreDC) {
     return 1;
 }
 FN(g_CreateRectRgn) { uint32_t h = gdi_new(w, GO_RGN); qobj *o = O(w, h, GO_RGN); if (o) { o->x = (int32_t)a[0]; o->y = (int32_t)a[1]; o->w = (int32_t)a[2]; o->h = (int32_t)a[3]; } return h; }
+/* ExtCreateRegion(xform, size, RGNDATA): the bounding rectangle of the data (rdh.rcBound) */
+FN(g_ExtCreateRegion) {
+    uint32_t b[4];
+    if (!a[2]) return 0;
+    b[0] = RD32(a[2] + 16); b[1] = RD32(a[2] + 20); b[2] = RD32(a[2] + 24); b[3] = RD32(a[2] + 28);
+    return g_CreateRectRgn(w, b);
+}
+/* TranslateCharsetInfo(src, CHARSETINFO *, flags): Western, code page 1252 */
+FN(g_TranslateCharsetInfo) {
+    uint32_t i;
+    if (!a[1]) return 0;
+    for (i = 0; i < 32; i += 4) WR32(a[1] + i, 0);
+    WR32(a[1] + 4, 1252); WR32(a[1] + 8, 1); WR32(a[1] + 24, 1);
+    return 1;
+}
+/* GetRegionData(hrgn, count, RGNDATA *): regions here are single rectangles */
+FN(g_GetRegionData) {
+    qobj *r = O(w, a[0], GO_RGN);
+    uint32_t n, p = a[2];
+    if (!r) return 0;
+    n = (r->w > r->x && r->h > r->y) ? 1u : 0u;
+    if (!p) return 32u + 16u * n;
+    if (a[1] < 32u + 16u * n) return 0;
+    WR32(p, 32); WR32(p + 4, 1); WR32(p + 8, n); WR32(p + 12, 16u * n);
+    WR32(p + 16, (uint32_t)r->x); WR32(p + 20, (uint32_t)r->y); WR32(p + 24, (uint32_t)r->w); WR32(p + 28, (uint32_t)r->h);
+    if (n) { WR32(p + 32, (uint32_t)r->x); WR32(p + 36, (uint32_t)r->y); WR32(p + 40, (uint32_t)r->w); WR32(p + 44, (uint32_t)r->h); }
+    return 32u + 16u * n;
+}
 FN(g_SelectClipRgn) {
     qdc *d = DCP(w, a[0]);
     qobj *r = O(w, a[1], GO_RGN);
@@ -1367,6 +1583,16 @@ FN(u_DrawTextW) {
     if (!d) return 0;
     if (n < 0) n = qw_rd_wstr(w, a[1], t, 1024);
     else { int i; if (n > 1023) n = 1023; for (i = 0; i < n; i++) t[i] = x86_rd16(C, a[1] + (uint32_t)i * 2); }
+    if (a[4] & 0x40) {                       /* DT_EXPANDTABS: tab stops every 8 columns */
+        wchar16 e[1024];
+        int i, k = 0, col = 0;
+        for (i = 0; i < n && k < 1023; i++) {
+            if (t[i] == '\t') { do e[k++] = ' '; while (++col % 8 && k < 1023); }
+            else { e[k++] = t[i]; col = (t[i] == '\n' || t[i] == '\r') ? 0 : col + 1; }
+        }
+        memcpy(t, e, (size_t)k * sizeof(wchar16));
+        n = k;
+    }
     rect_of(w, a[3], r);
     h = gdi_drawtext(d, t, n, r, a[4]);
     if (a[4] & 0x400) { WR32(a[3] + 8, (uint32_t)r[2]); WR32(a[3] + 12, (uint32_t)r[3]); }
@@ -1383,6 +1609,9 @@ const qhle qw_gdi32[] = {
     G("GetStockObject", g_GetStockObject, 1), G("SetBkMode", g_SetBkMode, 2), G("SetTextColor", g_SetTextColor, 2),
     G("SetBkColor", g_SetBkColor, 2), G("GetTextColor", g_GetTextColor, 1), G("GetBkColor", g_GetBkColor, 1),
     G("SetTextAlign", g_SetTextAlign, 2), G("SetROP2", g_SetROP2, 2),
+    G("GetCharABCWidthsW", g_GetCharABCWidthsW, 4), G("GetCharABCWidthsA", g_GetCharABCWidthsW, 4), G("GetCharABCWidthsI", g_GetCharABCWidthsI, 5), G("GetCharWidthI", g_GetCharWidthI, 5),
+    G("GetCharWidth32W", g_GetCharWidth32W, 4), G("GetCharWidth32A", g_GetCharWidth32W, 4), G("GetCharWidthW", g_GetCharWidth32W, 4),
+    G("GetGlyphIndicesW", g_GetGlyphIndicesW, 5), G("GetGlyphIndicesA", g_GetGlyphIndicesA, 5),
     G("GetTextExtentPoint32W", g_GetTextExtentPoint32W, 4), G("GetTextExtentPointW", g_GetTextExtentPoint32W, 4), G("GetTextExtentExPointW", g_GetTextExtentExPointW, 7), G("StretchDIBits", g_StretchDIBits, 13), G("SetDIBitsToDevice", g_SetDIBitsToDevice, 12), G("SetDIBits", g_SetDIBits, 7),
     G("GetTextMetricsW", g_GetTextMetricsW, 2), G("TextOutW", g_TextOutW, 5), G("ExtTextOutW", g_ExtTextOutW, 8),
     G("CreateCompatibleDC", g_CreateCompatibleDC, 1), G("DeleteDC", g_DeleteDC, 1),
@@ -1394,11 +1623,11 @@ const qhle qw_gdi32[] = {
     G("CreateDIBitmap", g_CreateDIBitmap, 6), G("CreateDCA", g_CreateDCA, 4),
     G("BitBlt", g_BitBlt, 9), G("StretchBlt", g_StretchBlt, 11), G("PatBlt", g_PatBlt, 6),
     G("SetPixel", g_SetPixel, 4), G("SetPixelV", g_SetPixel, 4), G("GetPixel", g_GetPixel, 3),
-    G("MoveToEx", g_MoveToEx, 4), G("LineTo", g_LineTo, 3), G("Rectangle", g_Rectangle, 5), G("Ellipse", g_Ellipse, 5),
-    G("Polygon", g_Polygon, 3), G("GetDeviceCaps", g_GetDeviceCaps, 2), G("SetViewportOrgEx", g_SetViewportOrgEx, 4),
-    G("SaveDC", g_SaveDC, 1), G("RestoreDC", g_RestoreDC, 2), G("CreateRectRgn", g_CreateRectRgn, 4), G("CreateRectRgnIndirect", g_CreateRectRgnIndirect, 1), G("FillRgn", g_FillRgn, 3),
-    G("SelectClipRgn", g_SelectClipRgn, 2), G("IntersectClipRect", g_IntersectClipRect, 5),
-    G("CreatePatternBrush", g_CreatePatternBrush, 1), G("SetBrushOrgEx", g_SetBrushOrgEx, 4), G("ExcludeClipRect", g_ExcludeClipRect, 5),
+    G("MoveToEx", g_MoveToEx, 4), G("LineTo", g_LineTo, 3), G("Rectangle", g_Rectangle, 5), G("Ellipse", g_Ellipse, 5), G("RoundRect", g_RoundRect, 7),
+    G("Polygon", g_Polygon, 3), G("Polyline", g_Polyline, 3), G("GetDeviceCaps", g_GetDeviceCaps, 2), G("SetViewportOrgEx", g_SetViewportOrgEx, 4), G("SetWindowOrgEx", g_SetWindowOrgEx, 4), G("OffsetViewportOrgEx", g_OffsetViewportOrgEx, 4), G("OffsetWindowOrgEx", g_OffsetWindowOrgEx, 4), G("GetViewportOrgEx", g_GetViewportOrgEx, 2), G("GetWindowOrgEx", g_GetWindowOrgEx, 2),
+    G("SaveDC", g_SaveDC, 1), G("RestoreDC", g_RestoreDC, 2), G("CreateRectRgn", g_CreateRectRgn, 4), G("ExtCreateRegion", g_ExtCreateRegion, 3), G("TranslateCharsetInfo", g_TranslateCharsetInfo, 3), G("GetRegionData", g_GetRegionData, 3), G("CreateRectRgnIndirect", g_CreateRectRgnIndirect, 1), G("FillRgn", g_FillRgn, 3),
+    G("SelectClipRgn", g_SelectClipRgn, 2), G("GetCurrentObject", g_GetCurrentObject, 2), G("ExtSelectClipRgn", g_ExtSelectClipRgn, 3), G("IntersectClipRect", g_IntersectClipRect, 5),
+    G("CreatePatternBrush", g_CreatePatternBrush, 1), G("CreateDIBPatternBrush", g_CreateDIBPatternBrush, 2), G("CreateDIBPatternBrushPt", g_CreateDIBPatternBrush, 2), G("SetBrushOrgEx", g_SetBrushOrgEx, 4), G("ExcludeClipRect", g_ExcludeClipRect, 5),
     G("CreatePalette", qw_gdi_CreatePalette, 1), G("SelectPalette", g_SelectPalette, 3), G("RealizePalette", qw_gdi_RealizePalette, 1),
     U("FillRect", u_FillRect, 3), U("FrameRect", u_FrameRect, 3), U("InvertRect", u_InvertRect, 2), U("DrawFocusRect", u_DrawFocusRect, 2),
     U("DrawEdge", u_DrawEdge, 4), U("DrawFrameControl", u_DrawFrameControl, 4), U("DrawStateW", u_DrawStateW, 10),

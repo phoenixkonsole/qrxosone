@@ -524,6 +524,43 @@ was never answered and the first use of RAM: (or a Mount of it) waited for ever.
 `aros-5b5fd4c-qrx-ram-handler.patch` builds it with -fno-builtin. Programs that write to RAM: (StoneBench's
 report under QRXOS3, installers, ENV:) now find it.
 
+`aros-5b5fd4c-qrx-zune-scrollgroup.patch`: when Zune's Scrollgroup is built as an external class
+(`Classes/Zune/Scrollgroup.mui`), genmodule makes its dispatcher from the method list in
+`scrollgroup.conf`, which lacked OM_GET. `Scrollgroup__OM_GET` was never called, so
+`MUIA_Scrollgroup_Contents`, `_HorizBar` and `_VertBar` read as 0 (RapaGUI programs such as Vault
+then called methods on NULL). Built into muimaster, the hand-written dispatcher had it all along.
+
+`aros-5b5fd4c-qrx-zune-list-format.patch` (Zune's List.mui): MUI 4/5 read `MUIA_List_Format` with
+the template `COL=C/K/N,DELTA=D/K/N,PREPARSE=P/K,WEIGHT=W/K/N,MINWIDTH=MIW/K,MAXWIDTH=MAW/K,BAR/S,
+ISOBJECT/S,H=HIDDEN/S,SORTABLE/S,ORDER/K,ELIDE=E/K`. Zune knew only the older keywords, and then
+ReadArgs failed and every column was shown with no format at all (RapaGUI's Vault showed its
+hidden ID column). Zune also read COL= and never used it. With the patch:
+- Zune reads the whole template.
+- COL selects the string (and preparse) a column shows.
+- HIDDEN columns take no room and are not drawn.
+- MINWIDTH/MAXWIDTH take "<n>px".
+- A click on the title of a SORTABLE column sets `MUIA_List_SortColumn` (V21, 0x8042cafb) and
+  sorts the list by that column. Another click on the same title reverses the order.
+  `ORDER=DESC` starts descending.
+- `MUIM_List_Compare` gets the sort column in `sort_type1`.
+- Without a compare hook of the program's, Zune compares the texts the column shows
+  (`MUIM_List_Display`, escape sequences left out).
+- A `MUIA_List_SortColumn` the program sets is also used by `MUIM_List_Sort`.
+- The title of the column the list is sorted by shows a small triangle beside the text: up for
+  ascending, down for descending. A SORTABLE title is 9 pixels wider for it. After a click the
+  title is drawn again (a sort alone redraws only the entries).
+- ISOBJECT: the display hook returns an object (an Image, a Bitmap, ...) instead of a string.
+  Zune turns it into an image with `MUIM_List_CreateImage` (once per object; the images are
+  removed when the list is disposed) and draws it with the `\33O[...]` escape.
+- ELIDE=LEFT, CENTER (CENTRE, MIDDLE) or RIGHT: a text wider than its column, or than the list,
+  is cut and "..." put in at the start, in the middle or at the end. Only for plain texts:
+  a text with escape sequences is drawn as it is.
+- The strings/preparses arrays have room for 64 columns.
+
+Test: `mos-tests/mui` shows a list with the format `H,SORTABLE BAR,E=RIGHT` and a title. The
+test clicks the title twice: first ascending, then descending. The screenshot shows the up
+triangle after the first click.
+
 ## State (2026-11-11)
 
 - Boots on the reference machine: kernel, exec with multitasking, task.resource, utility.library,
@@ -557,3 +594,39 @@ report under QRXOS3, installers, ENV:) now find it.
   names, which ran over the handler's stack and left eight characters of a hex file name as the key
   of a lock (a bus fault in examine). Longer names are now ERROR_OBJECT_NOT_FOUND on lookup and
   ERROR_INVALID_COMPONENT_NAME on create; the Fast File System keeps at most 30 characters.
+
+`aros-5b5fd4c-qrx-intuition-decor-switch.patch` (Intuition and `C:Decoration`): one look for all
+windows, switched while they are open. Stock AROS binds the decorator to a screen in `OpenScreen()`,
+so `ChangeDecoration()` only reached screens opened later. Now it rebinds every screen that follows
+the global decorator and its windows at once (exit, new objects, init, system gadgets laid out
+again, frames redrawn), keeping their border sizes so no layer changes; `DECORATION_DEFAULT` goes
+back to the built-in decorator. `DecorSwitchSem` keeps `OpenWindow()`/`OpenScreen()` from binding
+a window in the middle of a switch. `C:Decoration BUILTIN` returns to bare Intuition, the running
+Decoration keeps its first decorator (the classes later themes reuse), and `WindowTitleColors`
+gives plain titles in the theme's colours (active, inactive); `GadgetsLeft = Yes` puts close,
+depth and zoom all on the left (the Mac look). The themes QRX, WIN and MAC
+(`../themes/make-themes.py`, drawn there, with the built-in decorator's border sizes) and AMI
+(bare Intuition) follow QRXDesktop's look (`qrx_decor_apply()` in `../desktop/qrx_shell.c`).
+
+`aros-5b5fd4c-qrx-foreign-programs.patch` (dos.library's `LoadSeg()`): programs of other systems
+start like native ones, by typing their name in a shell (also through `Path`, `Run` and scripts)
+or by double-clicking their icon. `LoadSeg()` looks at the first 20 bytes of the file and, for
+a program it knows, gives the segments of its runner instead:
+- a 32-bit big-endian PowerPC ELF of type ET_REL (MorphOS) → `C:QRXMorphOS`
+- a 32-bit big-endian PowerPC ELF of type ET_EXEC (AmigaOS 4) → `C:QRXOS4` (ET_DYN files are
+  AmigaOS 4 shared objects, which QRXOS4 loads itself)
+- on m68k64, a 68k HUNK executable (this CPU's AROS cannot run its code) → `C:QRXOS3`
+
+The runner is only used when it is installed; otherwise `LoadSeg()` goes on as before. The
+runner finds the program itself: the shell sets PROGDIR: to the program's drawer and the command
+name to what was typed (`GetProgramDir()`, `GetProgramName()`); the Workbench passes the
+program's drawer and name in the WBStartup message. All arguments are the program's. If the
+runner's own name is its command name (`QRXMorphOS prog`), it works as before. QRXMorphOS and
+QRXOS4 (`qrx-os4.c`) do this. A MorphOS or AmigaOS 4 library that a native program opens from
+LIBS: also loads as the runner; ramlib finds no library in it, and OpenLibrary() returns 0 (tested
+with an OS4 library). On a host directory (`--hostfs`, HOST: or QRXSYS:) every file has `rwed`, with or without the
+Unix x bit (qrx_ec64_hostfs.c maps only r and w), so a copied program runs without `chmod +x`
+(checked: a native program and a MorphOS program with mode 0644, started from HOST:). Test:
+`tools/qrxppc/test_mos_guest.sh` (MorphOS programs started by name and from the Workbench, with
+`WBOpen` from `build64.sh` and a tool icon). The Workbench starts a program without its own icon
+as a CLI program (as on AmigaOS); real programs bring their icons.

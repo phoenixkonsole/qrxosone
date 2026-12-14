@@ -135,7 +135,9 @@ uint32_t qrx_pef_init_tvector(const qrx_pef_t *pef);
 uint32_t qrx_pef_term_tvector(const qrx_pef_t *pef);
 
 /* Resolve one imported symbol.  library is the importing library name, or ""
- * when the container names none.  Returning 0 marks the import unresolved. */
+ * when the container names none.  Returning 0 marks the import unresolved;
+ * QRX_PEF_RESOLVED_ZERO resolves it to address 0 (a missing weak import). */
+#define QRX_PEF_RESOLVED_ZERO 0xFFFFFFFFu
 typedef uint32_t (*qrx_pef_resolver_t)(void *ctx, const char *library,
                                        uint8_t symbol_class, const char *name);
 

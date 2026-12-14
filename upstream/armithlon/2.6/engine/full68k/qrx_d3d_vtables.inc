@@ -35,3 +35,15 @@ static const VMethod vt_IDirect3DTexture8[]={
 static const VMethod vt_IDirect3DSurface8[]={
 {"QueryInterface",3},{"AddRef",1},{"Release",1},{"GetDevice",2},{"SetPrivateData",5},{"GetPrivateData",4},{"FreePrivateData",2},{"GetContainer",3},{"GetDesc",2},{"LockRect",4},{"UnlockRect",1},
 {NULL,0}};
+static const VMethod vt_IDirect3DVertexDeclaration9[]={
+{"QueryInterface",3},{"AddRef",1},{"Release",1},{"GetDevice",2},{"GetDeclaration",3},
+{NULL,0}};
+static const VMethod vt_IDirect3DVertexShader9[]={
+{"QueryInterface",3},{"AddRef",1},{"Release",1},{"GetDevice",2},{"GetFunction",3},
+{NULL,0}};
+static const VMethod vt_IDirect3DPixelShader9[]={
+{"QueryInterface",3},{"AddRef",1},{"Release",1},{"GetDevice",2},{"GetFunction",3},
+{NULL,0}};
+static const VMethod vt_IDirect3DStateBlock9[]={
+{"QueryInterface",3},{"AddRef",1},{"Release",1},{"GetDevice",2},{"Capture",1},{"Apply",1},
+{NULL,0}};

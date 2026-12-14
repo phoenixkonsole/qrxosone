@@ -269,6 +269,62 @@ static uint32_t i_getdiskobjectnew(qrx_mos_t *m)
 
 static uint32_t i_getdefdiskobject(qrx_mos_t *m) { return default_icon(m, QRX_D(0)); }
 
+/* icon.library v44 tags (workbench/icon.h, ICONA_BASE = TAG_USER + 0x9000) */
+#define ICONA(n) (0x80009000u + (n))
+
+static uint32_t icon_tag(qrx_mos_t *m, uint32_t tags, uint32_t tag, uint32_t def)
+{
+    unsigned g = 0;
+    while (tags && g++ < 256) {
+        uint32_t t = RD32(tags), v = RD32(tags + 4);
+        if (t == 0)
+            break;
+        if (t == 2) {                  /* TAG_MORE */
+            tags = v;
+            continue;
+        }
+        if (t == tag)
+            return v;
+        tags += t == 3 ? 8 + 8 * v : 8;   /* TAG_SKIP */
+    }
+    return def;
+}
+
+/* NewDiskObject(type d0): an empty icon of that type */
+static uint32_t i_newdiskobject(qrx_mos_t *m) { return default_icon(m, QRX_D(0)); }
+
+/* GetIconTagList(name a0, tags a1): the icon of name, else (or with ICONGETA_GetDefaultType)
+ * the default icon of a type unless ICONGETA_FailIfUnavailable is set; ICONA_ErrorCode and
+ * ICONGETA_IsDefaultIcon are answered */
+static uint32_t i_geticontaglist(qrx_mos_t *m)
+{
+    uint32_t tags = QRX_A(1), d = 0, isdef = 0;
+    uint32_t deftype = icon_tag(m, tags, ICONA(45), 0xFFFFFFFFu);
+    uint32_t fail = icon_tag(m, tags, ICONA(47), 1);
+    uint32_t err = icon_tag(m, tags, ICONA(1), 0), isd = icon_tag(m, tags, ICONA(49), 0);
+    if (deftype != 0xFFFFFFFFu)
+        d = default_icon(m, deftype), isdef = 1;
+    else if (QRX_A(0)) {
+        d = get_icon(m, QRX_A(0));
+        if (!d && !fail)
+            d = default_icon(m, 3), isdef = 1;     /* WBTOOL */
+    }
+    if (err && qrx_mos_valid(m, err, 4))
+        WR32(err, d ? 0 : 205);                    /* ERROR_OBJECT_NOT_FOUND */
+    if (isd && qrx_mos_valid(m, isd, 4))
+        WR32(isd, isdef);
+    return d;
+}
+
+/* PutIconTagList(name a0, icon a1, tags a2): PutDiskObject */
+static uint32_t i_puticontaglist(qrx_mos_t *m);
+
+static uint32_t i_true(qrx_mos_t *m)
+{
+    (void)m;
+    return 1;
+}
+
 static uint32_t i_freediskobject(qrx_mos_t *m)
 {
     uint32_t d = QRX_A(0), i, k;
@@ -376,6 +432,8 @@ static uint32_t i_putdiskobject(qrx_mos_t *m)
     return 1;
 }
 
+static uint32_t i_puticontaglist(qrx_mos_t *m) { return i_putdiskobject(m); }
+
 /* DupDiskObjectA(A0 diskobj, A1 tags): a copy through the file format, in memory */
 static uint32_t i_dupdiskobject(qrx_mos_t *m)
 {
@@ -434,6 +492,13 @@ static const qrx_mos_func_t icon_funcs[] = {
     { -138, "DeleteDiskObject", i_deletediskobject, 0 },
     { -150, "DupDiskObjectA", i_dupdiskobject, 0 },
     { -156, "IconControlA", i_zero, 0 },          /* no settings: 0 tags handled */
+    { -162, "DrawIconStateA", i_zero, 0 },
+    { -168, "GetIconRectangleA", i_zero, 0 },
+    { -174, "NewDiskObject", i_newdiskobject, 0 },
+    { -180, "GetIconTagList", i_geticontaglist, 0 },
+    { -186, "PutIconTagList", i_puticontaglist, 0 },
+    { -192, "LayoutIconA", i_true, 0 },
+    { -198, "ChangeToSelectedIconColor", i_zero, 0 },
     { -204, "", 0, 0 },
 };
 const qrx_mos_libdef_t qrx_mos_icon_lib = {

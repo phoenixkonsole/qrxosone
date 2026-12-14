@@ -14,10 +14,22 @@
 #define C (&w->cpu)
 #define RD32(x) x86_rd32(C, (x))
 #define WR32(x, v) x86_wr32(C, (x), (v))
+#define WR16(x, v) x86_wr16(C, (x), (uint16_t)(v))
 #define UNUSED (void)w; (void)a
 
-static const char *known_dlls[] = { "lz32", "dsetup", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", NULL };
+static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", "apphelp", NULL };
 #define QW_NKNOWN ((uint32_t)(sizeof(known_dlls) / sizeof(known_dlls[0]) - 1))   /* the list without its NULL; a fixed 27 cut off wsock32 and ws2_32 */
+/* one of the DLLs qrx-win32 provides itself (name with or without ".dll", any case) */
+int qw_known_dll(const char *dll)
+{
+    char n[64];
+    size_t k;
+    uint32_t i;
+    for (k = 0; dll[k] && dll[k] != '.' && k < 63; k++) n[k] = (char)tolower((unsigned char)dll[k]);
+    n[k] = 0;
+    for (i = 0; i < QW_NKNOWN; i++) if (!strcmp(n, known_dlls[i])) return 1;
+    return 0;
+}
 #define QW_MODBASE 0x7E000000u
 
 static double argd(qwin *w, uint32_t addr) { uint64_t u = (uint64_t)RD32(addr) | ((uint64_t)RD32(addr + 4) << 32); double d; memcpy(&d, &u, 8); return d; }
@@ -305,6 +317,17 @@ uint32_t qw_data_import(qwin *w, const char *dll, const char *name)
     if (!strcmp(name, "__initenv") || !strcmp(name, "_environ")) { if (!g_initenv) { uint32_t arr = qw_data(w, 8); g_initenv = qw_data(w, 4); WR32(g_initenv, arr); } return g_initenv; }
     if (!strcmp(name, "__lc_codepage")) { static uint32_t g_codepage; if (!g_codepage) { g_codepage = qw_data(w, 4); WR32(g_codepage, 1252); } return g_codepage; }
     if (!strcmp(name, "__mb_cur_max")) { static uint32_t g_mbmax; if (!g_mbmax) { g_mbmax = qw_data(w, 4); WR32(g_mbmax, 1); } return g_mbmax; }
+    if (!strcmp(name, "_pctype") || !strcmp(name, "_pwctype")) {
+        /* MS ctype table (C locale): pointer to short[256], index -1 (EOF) in front */
+        static uint32_t g_pct, g_tab;
+        if (!g_pct) { int c; g_tab = qw_data(w, 2 * 257);
+            for (c = 0; c < 256; c++) { int f = 0;
+                if (c < 128) { if (isupper(c)) f |= 1; if (islower(c)) f |= 2; if (isdigit(c)) f |= 4; if (isspace(c)) f |= 8;
+                    if (ispunct(c)) f |= 0x10; if (iscntrl(c)) f |= 0x20; if (c == ' ') f |= 0x40; if (isxdigit(c)) f |= 0x80; if (isalpha(c)) f |= 0x100; }
+                x86_wr8(C, g_tab + 2 + 2 * c, (uint8_t)f); x86_wr8(C, g_tab + 3 + 2 * c, (uint8_t)(f >> 8)); }
+            g_pct = qw_data(w, 4); WR32(g_pct, g_tab + 2); }
+        return g_pct;
+    }
     if (!strcmp(name, "_adjust_fdiv")) { static uint32_t g_adj; if (!g_adj) g_adj = qw_data(w, 4); return g_adj; }   /* 0: no Pentium FDIV fix */
     if (!strcmp(name, "_mbctype")) { static uint32_t g_mbt; if (!g_mbt) g_mbt = qw_data(w, 260); return g_mbt; }
     if (!strcmp(name, "_fmode")) { if (!g_fmode) g_fmode = qw_data(w, 4); return g_fmode; }
@@ -343,6 +366,8 @@ static void build_args(qwin *w)
 FN(m___wgetmainargs) { build_args(w); WR32(a[0], g_argc); WR32(a[1], g_wargv); qw_data_import(w, 0, "__winitenv"); WR32(a[2], RD32(g_winitenv)); return 0; }
 FN(m___getmainargs) { build_args(w); WR32(a[0], g_argc); WR32(a[1], g_argv); qw_data_import(w, 0, "__initenv"); WR32(a[2], RD32(g_initenv)); return 0; }
 FN(m_nop) { UNUSED; return 0; }
+/* _clearfp, _statusfp: no floating-point exception flags are kept, so none are set */
+FN(m_zero_fp) { UNUSED; return 0; }
 FN(m_initterm) {
     uint32_t p;
     for (p = a[0]; p < a[1]; p += 4) { uint32_t fn = RD32(p); if (fn) qw_call(w, fn, 0, 0, 0, 0, 0); if (w->exiting || C->fault) break; }
@@ -395,6 +420,27 @@ FN(m_wcscmp) { uint32_t i; for (i = 0;; i++) { int x = x86_rd16(C, a[0] + i * 2)
 FN(m_wcsicmp) { uint32_t i; for (i = 0;; i++) { int x = x86_rd16(C, a[0] + i * 2), y = x86_rd16(C, a[1] + i * 2); if (x >= 65 && x <= 90) x += 32; if (y >= 65 && y <= 90) y += 32; if (x != y) return (uint32_t)(x - y); if (!x) return 0; } }
 FN(m_wcsncmp) { uint32_t i; for (i = 0; i < a[2]; i++) { int x = x86_rd16(C, a[0] + i * 2), y = x86_rd16(C, a[1] + i * 2); if (x != y) return (uint32_t)(x - y); if (!x) return 0; } return 0; }
 FN(m_strcpy) { uint32_t i = 0; uint8_t ch; do { ch = x86_rd8(C, a[1] + i); x86_wr8(C, a[0] + i, ch); i++; } while (ch); return a[0]; }
+/* wcstombs(dst, src, n) and mbstowcs(dst, src, n) in the "C" locale: one byte per character,
+ * '?' for what Latin-1 lacks; a NULL dst asks for the length (FMOD 3 binds both in its DllMain
+ * and fails to load without them). */
+FN(m_wcstombs) {
+    uint32_t i;
+    for (i = 0; !a[0] || i < a[2]; i++) {
+        uint16_t ch = x86_rd16(C, a[1] + i * 2);
+        if (a[0]) x86_wr8(C, a[0] + i, (uint8_t)(ch < 256 ? ch : '?'));
+        if (!ch) return i;
+    }
+    return i;
+}
+FN(m_mbstowcs) {
+    uint32_t i;
+    for (i = 0; !a[0] || i < a[2]; i++) {
+        uint8_t ch = x86_rd8(C, a[1] + i);
+        if (a[0]) x86_wr16(C, a[0] + i * 2, ch);
+        if (!ch) return i;
+    }
+    return i;
+}
 FN(m_wcscpy) { uint32_t i = 0; uint16_t ch; do { ch = x86_rd16(C, a[1] + i * 2); x86_wr16(C, a[0] + i * 2, ch); i++; } while (ch); return a[0]; }
 FN(m_strncpy) { uint32_t i; int end = 0; for (i = 0; i < a[2]; i++) { uint8_t ch = end ? 0 : x86_rd8(C, a[1] + i); if (!ch) end = 1; x86_wr8(C, a[0] + i, ch); } return a[0]; }
 FN(m_wcsncpy) { uint32_t i; int end = 0; for (i = 0; i < a[2]; i++) { uint16_t ch = end ? 0 : x86_rd16(C, a[1] + i * 2); if (!ch) end = 1; x86_wr16(C, a[0] + i * 2, ch); } return a[0]; }
@@ -404,6 +450,13 @@ FN(m_strchr) { uint32_t i; for (i = 0;; i++) { uint8_t ch = x86_rd8(C, a[0] + i)
 FN(m_strrchr) { uint32_t i, r = 0; for (i = 0;; i++) { uint8_t ch = x86_rd8(C, a[0] + i); if (ch == (uint8_t)a[1]) r = a[0] + i; if (!ch) return r; } }
 FN(m_wcschr) { uint32_t i; for (i = 0;; i++) { uint16_t ch = x86_rd16(C, a[0] + i * 2); if (ch == (uint16_t)a[1]) return a[0] + i * 2; if (!ch) return 0; } }
 FN(m_wcsrchr) { uint32_t i, r = 0; for (i = 0;; i++) { uint16_t ch = x86_rd16(C, a[0] + i * 2); if (ch == (uint16_t)a[1]) r = a[0] + i * 2; if (!ch) return r; } }
+/* set_terminate / set_unexpected: the old handler (none); ours never calls them */
+FN(m_set_terminate) { static uint32_t h; uint32_t o = h; (void)w; h = a[0]; return o; }
+FN(m_set_unexpected) { static uint32_t h; uint32_t o = h; (void)w; h = a[0]; return o; }
+/* _setmbcp / _getmbcp: the ANSI code page (1252) stays, single-byte */
+FN(m_setmbcp) { (void)w; (void)a; return 0; }
+FN(m_getmbcp) { (void)w; (void)a; return 0; }
+FN(m_strpbrk) { uint32_t i, j; for (i = 0;; i++) { uint8_t ch = x86_rd8(C, a[0] + i); if (!ch) return 0; for (j = 0;; j++) { uint8_t r = x86_rd8(C, a[1] + j); if (!r) break; if (r == ch) return a[0] + i; } } }
 FN(m_strcspn) { uint32_t i, j; for (i = 0;; i++) { uint8_t ch = x86_rd8(C, a[0] + i); if (!ch) return i; for (j = 0;; j++) { uint8_t r = x86_rd8(C, a[1] + j); if (!r) break; if (r == ch) return i; } } }
 FN(m_strdup) { uint32_t n = m_strlen(w, a) + 1, d = qw_alloc(w, n), i; for (i = 0; i < n; i++) x86_wr8(C, d + i, x86_rd8(C, a[0] + i)); return d; }
 FN(m_wcsdup) { uint32_t n = m_wcslen(w, a) + 1, d = qw_alloc(w, n * 2), i; for (i = 0; i < n; i++) x86_wr16(C, d + i * 2, x86_rd16(C, a[0] + i * 2)); return d; }
@@ -418,6 +471,87 @@ FN(m_isspace) { UNUSED; return a[0] < 256 && isspace((int)a[0]); }
 FN(m_isalpha) { UNUSED; return a[0] < 256 && isalpha((int)a[0]); }
 FN(m_atoi) { char b[64]; qw_rd_str(w, a[0], b, 64); return (uint32_t)atoi(b); }
 FN(m_wtoi) { wchar16 t[64]; char b[64]; qw_rd_wstr(w, a[0], t, 64); w2a(b, t, 64); return (uint32_t)atoi(b); }
+/* _fcvt (value, decimals, &dec, &sign) / _ecvt (value, digits, &dec, &sign): the digits alone in
+   a static buffer, the decimal point's position in dec (Out of the Park Baseball 3) */
+static uint32_t cvt_digits(qwin *w, uint32_t *a, int fixed)
+{
+    static uint32_t buf;
+    char t[400], d[400];
+    double v = dbl(a, 0);
+    int n = (int)a[2], k = 0, dec = 0, i = 0;
+    if (!buf) buf = qw_alloc(w, 400);
+    if (a[5]) WR32(a[5], v < 0 ? 1u : 0u);
+    if (v < 0) v = -v;
+    if (n < 0) n = 0;
+    if (n > 300) n = 300;
+    if (fixed) {
+        char *pt;
+        qf_format(t, sizeof(t), v, 'f', n, 0, 0);
+        pt = strchr(t, '.');
+        dec = pt ? (int)(pt - t) : (int)strlen(t);
+        for (i = 0; t[i]; i++) if (t[i] != '.') d[k++] = t[i];
+        d[k] = 0;
+        for (i = 0; d[i] == '0' && d[i + 1]; i++) dec--;       /* leading zeros move the point */
+        if (d[i] == '0' && !d[i + 1]) { i++; dec = 0; }        /* zero: no digits */
+        memmove(d, d + i, strlen(d + i) + 1);
+    } else {
+        char *e;
+        if (n < 1) n = 1;
+        qf_format(t, sizeof(t), v, 'e', n - 1, 0, 0);
+        e = strchr(t, 'e');
+        dec = e ? atoi(e + 1) + 1 : 1;
+        for (i = 0; t[i] && t + i != e; i++) if (t[i] != '.') d[k++] = t[i];
+        d[k] = 0;
+        if (v == 0) dec = 0;
+    }
+    if (a[3]) WR32(a[3], (uint32_t)dec);
+    for (i = 0; d[i] && i < 398; i++) x86_wr8(C, buf + (uint32_t)i, (uint8_t)d[i]);
+    x86_wr8(C, buf + (uint32_t)i, 0);
+    return buf;
+}
+/* MSVC RTTI (dynamic_cast, typeid).  The vtable's slot -1 is the complete object locator
+ * {signature, offset, cdOffset, TypeDescriptor *, ClassHierarchyDescriptor *}; the hierarchy
+ * lists base class descriptors {TypeDescriptor *, numContainedBases, mdisp, pdisp, vdisp,
+ * attributes}.  Types match by descriptor or by decorated name (each DLL has its own copy). */
+static uint32_t rt_complete(qwin *w, uint32_t p, uint32_t *col)
+{
+    uint32_t vft = RD32(p);
+    *col = RD32(vft - 4);
+    return p - RD32(*col + 4);
+}
+static int rt_same(qwin *w, uint32_t t1, uint32_t t2)
+{
+    uint32_t i;
+    if (t1 == t2) return 1;
+    if (!t1 || !t2) return 0;
+    for (i = 8; i < 512; i++) {
+        uint8_t c1 = x86_rd8(C, t1 + i), c2 = x86_rd8(C, t2 + i);
+        if (c1 != c2) return 0;
+        if (!c1) return 1;
+    }
+    return 0;
+}
+/* (object, vfdelta, source type, target type, is reference) */
+FN(m_RTDynamicCast) {
+    uint32_t col, obj, chd, n, arr, i, bcd, md, pd, vd;
+    if (!a[0]) return 0;
+    obj = rt_complete(w, a[0] - a[1], &col);
+    chd = RD32(col + 16);
+    n = RD32(chd + 8); arr = RD32(chd + 12);
+    for (i = 0; i < n && i < 1024; i++) {
+        bcd = RD32(arr + i * 4);
+        if (!rt_same(w, RD32(bcd), a[3])) continue;
+        md = RD32(bcd + 8); pd = RD32(bcd + 12); vd = RD32(bcd + 16);
+        if ((int32_t)pd >= 0) return obj + pd + RD32(RD32(obj + pd) + vd) + md;
+        return obj + md;
+    }
+    if (w->verbose) qw_log(w, "__RTDynamicCast: %08x is not a %.60s", a[0], "target");
+    return 0;
+}
+FN(m_RTCastToVoid) { uint32_t col; return a[0] ? rt_complete(w, a[0], &col) : 0; }
+FN(m_RTtypeid) { uint32_t col; if (!a[0]) return 0; (void)rt_complete(w, a[0], &col); return RD32(col + 12); }
+FN(m_fcvt) { return cvt_digits(w, a, 1); }
+FN(m_ecvt) { return cvt_digits(w, a, 0); }
 FN(m_atof) { char b[128]; qw_rd_str(w, a[0], b, 128); return retd(w, qf_strtod(b, NULL)); }
 FN(m_wcstod) {
     wchar16 t[128]; char b[128], *e; double d;
@@ -441,6 +575,35 @@ FN(m_vsnprintf) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 0, a[2], 0, a[3], 
 FN(m_vsnwprintf) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 1, a[2], 1, a[3], 1); }
 FN(m_vsprintf) { return (uint32_t)fmt_to(w, a[0], -1, 0, a[1], 0, a[2], 0); }
 FN(m_vswprintf) { return (uint32_t)fmt_to(w, a[0], -1, 1, a[1], 1, a[2], 0); }
+/* the secure forms of the Visual C++ 2005 runtime (msvcr80 imports served by msvcrt): a size
+   for the buffer, the same output; the _l forms ignore their locale */
+FN(m_sprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 0, a[2], 0, C->r[X86_ESP] + 16, 1); }
+FN(m_swprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 1, a[2], 1, C->r[X86_ESP] + 16, 1); }
+FN(m_vsprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 0, a[2], 0, a[3], 1); }
+FN(m_vswprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 1, a[2], 1, a[3], 1); }
+FN(m_vswprintf_c_l) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 1, a[2], 1, a[4], 1); }   /* (buf, n, fmt, locale, va) */
+FN(m_vsnprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)(a[2] < a[1] ? a[2] : a[1]), 0, a[3], 0, a[4], 1); }   /* (buf, size, count, fmt, va) */
+FN(m_vsnwprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)(a[2] < a[1] ? a[2] : a[1]), 1, a[3], 1, a[4], 1); }
+static uint32_t cpy_s(qwin *w, uint32_t d, uint32_t n, uint32_t s, uint32_t cnt, int wide, int cat)
+{
+    uint32_t i = 0, j = 0, cs = wide ? 2 : 1, ch;
+    if (!d || !n) return 22;                                        /* EINVAL */
+    if (cat) while (i < n && (wide ? x86_rd16(C, d + i * 2) : x86_rd8(C, d + i))) i++;
+    if (i >= n) return 22;
+    for (;; j++) {
+        ch = !s || j >= cnt ? 0 : wide ? x86_rd16(C, s + j * 2) : x86_rd8(C, s + j);
+        if (i + j >= n) { if (wide) x86_wr16(C, d, 0); else x86_wr8(C, d, 0); return 34; }   /* ERANGE */
+        if (wide) x86_wr16(C, d + (i + j) * cs, (uint16_t)ch); else x86_wr8(C, d + i + j, (uint8_t)ch);
+        if (!ch) return 0;
+    }
+}
+FN(m_strcpy_s) { return cpy_s(w, a[0], a[1], a[2], ~0u, 0, 0); }
+FN(m_wcscpy_s) { return cpy_s(w, a[0], a[1], a[2], ~0u, 1, 0); }
+FN(m_strcat_s) { return cpy_s(w, a[0], a[1], a[2], ~0u, 0, 1); }
+FN(m_wcscat_s) { return cpy_s(w, a[0], a[1], a[2], ~0u, 1, 1); }
+FN(m_strncpy_s) { return cpy_s(w, a[0], a[1], a[2], a[3], 0, 0); }
+FN(m_wcsncpy_s) { return cpy_s(w, a[0], a[1], a[2], a[3], 1, 0); }
+FN(m_memcpy_s) { uint32_t i, n = a[3] < a[1] ? a[3] : a[1]; for (i = 0; i < n; i++) x86_wr8(C, a[0] + i, x86_rd8(C, a[2] + i)); return a[3] > a[1] ? 34u : 0u; }
 static void file_out(qwin *w, uint32_t file, const wchar16 *s, int n)
 {
     FILE *o = qw_stream_host(w, file);
@@ -476,6 +639,7 @@ MATH1(m_sqrt, q_sqrt) MATH1(m_floor, floor) MATH1(m_ceil, ceil) MATH1(m_fabs, q_
 FN(m_pow) { return retd(w, pow(dbl(a, 0), dbl(a, 2))); }
 FN(m_fmod) { return retd(w, fmod(dbl(a, 0), dbl(a, 2))); }
 FN(m_ldexp) { return retd(w, ldexp(dbl(a, 0), (int)(int32_t)a[2])); }
+FN(m_frexp) { int e; double r = frexp(dbl(a, 0), &e); WR32(a[2], (uint32_t)e); return retd(w, r); }
 FN(m_atan2) { return retd(w, atan2(dbl(a, 0), dbl(a, 2))); }
 FN(m_modf) {
     double ip, fr = modf(dbl(a, 0), &ip); uint64_t u;
@@ -483,6 +647,22 @@ FN(m_modf) {
     return retd(w, fr);
 }
 FN(m_ftol) { double d = x86_fpu_pop(C); int64_t v = fabs(d) < 9.2e18 ? x86_d2i64(d) : INT64_MIN; C->r[X86_EDX] = (uint32_t)((uint64_t)v >> 32); return (uint32_t)v; }
+/* MSVC's _CI intrinsics take their arguments on the x87 stack (the last one in ST0) */
+FN(m_CIsin) { return retd(w, sin(x86_fpu_pop(C))); }
+FN(m_CIcos) { return retd(w, cos(x86_fpu_pop(C))); }
+FN(m_CItan) { return retd(w, tan(x86_fpu_pop(C))); }
+FN(m_CIasin) { return retd(w, asin(x86_fpu_pop(C))); }
+FN(m_CIacos) { return retd(w, acos(x86_fpu_pop(C))); }
+FN(m_CIatan) { return retd(w, atan(x86_fpu_pop(C))); }
+FN(m_CIexp) { return retd(w, exp(x86_fpu_pop(C))); }
+FN(m_CIlog) { return retd(w, log(x86_fpu_pop(C))); }
+FN(m_CIlog10) { return retd(w, log10(x86_fpu_pop(C))); }
+FN(m_CIsqrt) { return retd(w, sqrt(x86_fpu_pop(C))); }
+FN(m_CIsinh) { return retd(w, sinh(x86_fpu_pop(C))); }
+FN(m_CIcosh) { return retd(w, cosh(x86_fpu_pop(C))); }
+FN(m_CItanh) { return retd(w, tanh(x86_fpu_pop(C))); }
+FN(m_CIatan2) { double x = x86_fpu_pop(C), y = x86_fpu_pop(C); return retd(w, atan2(y, x)); }
+FN(m_CIfmod) { double y = x86_fpu_pop(C), x = x86_fpu_pop(C); return retd(w, fmod(x, y)); }
 FN(m_CIpow) { double y = x86_fpu_pop(C), x = x86_fpu_pop(C); return retd(w, pow(x, y)); }
 FN(m_bsearch) {
     uint32_t lo = 0, hi = a[2];
@@ -542,9 +722,14 @@ FN(m_longjmp) {
     qw_api_jump();
     return val;
 }
+FN(m_pctype_func) { return RD32(qw_data_import(w, 0, "_pctype")); (void)a; }
+FN(m_isctype) { uint32_t t = RD32(qw_data_import(w, 0, "_pctype")); int c = (int)a[0];
+    if (c < -1 || c > 255) return 0; return (uint32_t)(x86_rd8(C, t + 2 * c) | (x86_rd8(C, t + 2 * c + 1) << 8)) & a[1]; }
+/* SEH frame handler of MSVC code: no scope-table walk; let the exception go on to the next handler */
+FN(m_except_handler3) { UNUSED; return 1; }
+FN(m_XcptFilter) { UNUSED; return 0; }
 FN(m_islower) { UNUSED; return (uint32_t)islower((int)(a[0] & 0xFF)); }
 FN(m_isupper) { UNUSED; return (uint32_t)isupper((int)(a[0] & 0xFF)); }
-FN(m_get_osfhandle) { UNUSED; return a[0]; }
 FN(m_setmode) { UNUSED; return 0x8000u; }
 FN(m_p_commode) { return qw_data_import(w, 0, "_commode"); (void)a; }
 FN(m_p_acmdln) { (void)a; return qw_data_import(w, 0, "_acmdln"); }
@@ -646,13 +831,17 @@ static void systime(qwin *w, uint32_t p, int local)
 }
 FN(k_GetLocalTime) { systime(w, a[0], 1); return 0; }
 FN(k_GetSystemTime) { systime(w, a[0], 0); return 0; }
-FN(k_GetStartupInfo) { uint32_t i; for (i = 0; i < 68; i += 4) WR32(a[0] + i, 0); WR32(a[0], 68); return 0; }
+/* As Explorer starts a program: STARTF_USESHOWWINDOW with SW_SHOWNORMAL (GameHouse's trial
+   wrapper of Delicious 2 ends at once when it reads wShowWindow 0, SW_HIDE) */
+FN(k_GetStartupInfo) { uint32_t i; for (i = 0; i < 68; i += 4) WR32(a[0] + i, 0); WR32(a[0], 68); WR32(a[0] + 0x2C, 1); WR16(a[0] + 0x30, 1); return 0; }
 /* Programs linked before 1998 were written for Windows 95, and some refuse NT outright. */
 static int is_win95_program(qwin *w)
 {
     uint32_t t = RD32(w->image_base + RD32(w->image_base + 0x3C) + 8);
-    return t && t < 883612800u;
+    /* Borland's linker writes the same 19 June 1992 into every Delphi program: no date at all */
+    return t && t < 883612800u && t != 0x2A425E19u;
 }
+int qw_is_win95_program(qwin *w) { return is_win95_program(w); }
 FN(k_GetVersion) { UNUSED; return is_win95_program(w) ? 0xC3B60004u : 0x0A280105u; }    /* 4.0 build 950, or 5.1 build 2600 */
 FN(k_GetVersionEx) {
     static const char sp[] = "Service Pack 3";
@@ -670,6 +859,11 @@ static uint32_t modhandle_for(const char *name)
     int i;
     char low[64];
     size_t k;
+    const char *b = strrchr(name, '\\');
+    /* setup helpers that installers carry beside them (ADVPACK in an IExpress temp folder,
+       DSETUP on a CD) are served by the built-in ones, wherever the path points */
+    if (!b) b = strrchr(name, '/');
+    if (b && (!strncasecmp(b + 1, "advpack", 7) || !strncasecmp(b + 1, "dsetup", 6))) name = b + 1;
     for (k = 0; name[k] && k < 63; k++) low[k] = (char)tolower((unsigned char)name[k]);
     low[k] = 0;
     for (i = 0; known_dlls[i]; i++) {
@@ -716,12 +910,14 @@ FN(k_GetProcAddress) {
         return pe_export(w, m, n, 0);
     }
     if (a[0] < QW_MODBASE || idx >= QW_NKNOWN) return 0;
-    if (a[1] < 0x10000u) return 0;
-    qw_rd_str(w, a[1], n, 64);
+    if (a[1] < 0x10000u) snprintf(n, sizeof(n), "#%u", a[1]);   /* by ordinal: the tables name them "#n" */
+    else qw_rd_str(w, a[1], n, 64);
     e = qw_find_hle(known_dlls[idx], n);
     if (!e && qw_host_has(w, n)) return qw_thunk(w, known_dlls[idx], n);
     /* data exports too (msvcrt's __lc_codepage, _iob ...), as an import would get them */
     if (!e) { uint32_t d = qw_data_import(w, known_dlls[idx], n); if (d) return d; }
+    /* QRX_GPA_STUB: a thunk that reports the call, to list in one run all a program asks for */
+    if (!e && getenv("QRX_GPA_STUB")) { qw_log(w, "GetProcAddress(%s, %s): not implemented, stub", known_dlls[idx], n); return qw_thunk(w, known_dlls[idx], n); }
     if (!e) { if (w->verbose) qw_log(w, "GetProcAddress(%s, %s): not implemented", known_dlls[idx], n); return 0; }
     return qw_thunk(w, known_dlls[idx], n);
 }
@@ -754,21 +950,70 @@ FN(k_GetModuleFileNameA) {
 }
 FN(k_GetCommandLineW) { qw_data_import(w, 0, "_wcmdln"); return RD32(g_wcmdln); }
 FN(k_GetCommandLineA) { qw_data_import(w, 0, "_acmdln"); return RD32(g_acmdln); }
-FN(k_GetLocaleInfoW) {
-    const char *v = "";
-    int de = (w->lang & 0x3FF) == 7;
-    wchar16 t[64];
-    switch (a[1] & 0xFFFF) {
-    case 0x0E: v = de ? "," : "."; break;          /* LOCALE_SDECIMAL */
-    case 0x0F: v = de ? "." : ","; break;          /* LOCALE_STHOUSAND */
-    case 0x10: v = "3;0"; break;
-    case 0x0C: v = ";"; break;                      /* LOCALE_SLIST */
-    case 0x1001: v = de ? "Deutsch" : "English"; break;
-    case 0x0059: v = de ? "de" : "en"; break;
-    case 0x005A: v = de ? "DE" : "US"; break;
-    default: v = "0"; break;
+/* GetLocaleInfo values for the program's language (-l): German by default, else US English. */
+uint32_t qw_locale_for;     /* the LCID a caller asks about; 0 and the default LCIDs mean the program's language */
+const char *qw_locale_str(qwin *w, uint32_t type)
+{
+    static const char *dn_de[7] = { "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag" };
+    static const char *dn_en[7] = { "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday", "Sunday" };
+    static const char *mn_de[12] = { "Januar", "Februar", "M\xe4rz", "April", "Mai", "Juni", "Juli", "August", "September", "Oktober", "November", "Dezember" };
+    static const char *mn_en[12] = { "January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December" };
+    static char buf[16];
+    uint32_t lcid = qw_locale_for & 0xFFFFu;
+    uint16_t lang = (lcid == 0x407 || lcid == 0x409) ? (uint16_t)lcid : w->lang;   /* an explicit locale answers for itself: msvcrt's setlocale("English") enumerates the locales and compares their names */
+    int de = (lang & 0x3FF) == 7;
+    qw_locale_for = 0;
+    type &= 0xFFFFu;
+    if (type >= 0x2A && type <= 0x30) return de ? dn_de[type - 0x2A] : dn_en[type - 0x2A];
+    if (type >= 0x31 && type <= 0x37) { snprintf(buf, sizeof(buf), "%.*s", de ? 2 : 3, (de ? dn_de : dn_en)[type - 0x31]); return buf; }
+    if (type >= 0x38 && type <= 0x43) return de ? mn_de[type - 0x38] : mn_en[type - 0x38];
+    if (type >= 0x44 && type <= 0x4F) { snprintf(buf, sizeof(buf), "%.3s", (de ? mn_de : mn_en)[type - 0x44]); return buf; }
+    switch (type) {
+    case 0x01: case 0x09: snprintf(buf, sizeof(buf), "%04x", lang); return buf;   /* ILANGUAGE, IDEFAULTLANGUAGE */
+    case 0x02: return de ? "Deutsch (Deutschland)" : "English (United States)";
+    case 0x03: return de ? "DEU" : "ENU";           /* SABBREVLANGNAME */
+    case 0x04: return de ? "Deutsch" : "English";
+    case 0x05: case 0x0A: return de ? "49" : "1";   /* ICOUNTRY */
+    case 0x1002: return de ? "Germany" : "United States";    /* SENGCOUNTRY */
+    case 0x06: case 0x08: return de ? "Deutschland" : "United States";
+    case 0x07: return de ? "DEU" : "USA";
+    case 0x0B: return de ? "850" : "437";           /* IDEFAULTCODEPAGE */
+    case 0x1004: return "1252";                     /* IDEFAULTANSICODEPAGE */
+    case 0x0C: return ";";
+    case 0x0D: return de ? "0" : "1";               /* IMEASURE */
+    case 0x0E: case 0x16: return de ? "," : ".";    /* SDECIMAL */
+    case 0x0F: case 0x17: return de ? "." : ",";    /* STHOUSAND */
+    case 0x10: case 0x18: return "3;0";
+    case 0x11: case 0x19: return "2";
+    case 0x12: return "1";
+    case 0x13: return "0123456789";
+    case 0x14: return de ? "\x80" : "$";   /* the euro sign in code page 1252 */
+    case 0x15: return de ? "EUR" : "USD";
+    case 0x1B: return de ? "3" : "0";
+    case 0x1C: return de ? "8" : "0";
+    case 0x1D: return de ? "." : "/";
+    case 0x1E: return ":";
+    case 0x1F: return de ? "dd.MM.yyyy" : "M/d/yyyy";
+    case 0x20: return de ? "dddd, d. MMMM yyyy" : "dddd, MMMM dd, yyyy";
+    case 0x21: case 0x22: return de ? "1" : "0";    /* IDATE, ILDATE */
+    case 0x23: return de ? "1" : "0";               /* ITIME */
+    case 0x25: return de ? "1" : "0";               /* ITLZERO */
+    case 0x28: return de ? "" : "AM";
+    case 0x29: return de ? "" : "PM";
+    case 0x1001: return de ? "German" : "English";
+    case 0x1003: return de ? "HH:mm:ss" : "h:mm:ss tt";   /* STIMEFORMAT */
+    case 0x50: return "";
+    case 0x51: return "-";
+    case 0x59: return de ? "de" : "en";
+    case 0x5A: return de ? "DE" : "US";
+    default: return "0";
     }
-    a2w(t, v, 64);
+}
+FN(k_GetLocaleInfoW) {
+    wchar16 t[64];
+    if (a[1] & 0x20000000u) { if (a[3] < 2) return 0; qw_locale_for = a[0]; WR32(a[2], (uint32_t)strtoul(qw_locale_str(w, a[1]), NULL, 10)); return 2; }   /* LOCALE_RETURN_NUMBER */
+    qw_locale_for = a[0];
+    a2w(t, qw_locale_str(w, a[1]), 64);
     if (!a[3]) return (uint32_t)wlen16(t) + 1;
     return (uint32_t)qw_wr_wstr(w, a[2], t, (int)a[3]) + 1;
 }
@@ -789,8 +1034,24 @@ FN(k_HeapAlloc) { return qw_alloc(w, a[2]); }
 FN(k_HeapFree) { qw_free(w, a[2]); return 1; }
 FN(k_HeapReAlloc) { uint32_t b[2]; b[0] = a[2]; b[1] = a[3]; return m_realloc(w, b); }
 FN(k_HeapSize) { return qw_size(w, a[2]); }
+/* Allocations VirtualAlloc made from the heap, so that MEM_RELEASE gives them back: Gish's
+   setup runtime takes and releases 200 KB blocks thousands of times. */
+static struct va { uint32_t ret, raw; } *g_va;
+static int g_nva, g_cva;
+static uint32_t va_note(qwin *w, uint32_t raw, uint32_t align, uint32_t n)
+{
+    uint32_t ret, k;
+    uint8_t z[4096];
+    if (!raw) return 0;
+    ret = (raw + align - 1u) & ~(align - 1u);
+    memset(z, 0, sizeof(z));                     /* committed pages read as zero, also when the heap reuses a block */
+    for (k = 0; k < n; k += sizeof(z)) x86_write_mem(C, ret + k, z, n - k < sizeof(z) ? n - k : (uint32_t)sizeof(z));
+    if (g_nva == g_cva) { int nc = g_cva ? g_cva * 2 : 256; struct va *p = (struct va *)realloc(g_va, (size_t)nc * sizeof(*p)); if (!p) return ret; g_va = p; g_cva = nc; }
+    g_va[g_nva].ret = ret; g_va[g_nva].raw = raw; g_nva++;
+    return ret;
+}
 FN(k_VirtualAlloc) {
-    uint32_t n = (a[1] + 0xFFFu) & ~0xFFFu, r;
+    uint32_t n = (a[1] + 0xFFFu) & ~0xFFFu;
     /* Reserve first, commit page by page later: a commit inside memory the program already got
        is that memory. The heap of Microsoft's C runtime works this way. */
     if (a[0] && x86_is_mapped(C, a[0]) && (!n || x86_is_mapped(C, a[0] + n - 1u))) return a[0] & ~0xFFFu;
@@ -804,29 +1065,55 @@ FN(k_VirtualAlloc) {
     /* A reservation starts on a 64 KB boundary, as under Windows. Delphi's heap commits and
        decommits 16 KB units counted from the address: from 10002000 it left 8 KB of old data
        committed and later read it as a block header (the Inno Setup of islepro). */
-    if (!a[0] && (a[2] & 0x2000u)) {
-        r = qw_alloc(w, n + 0x10000);
-        return r ? (r + 0xFFFFu) & ~0xFFFFu : 0;
-    }
-    r = qw_alloc(w, n + 0x1000);
-    return (r + 0xFFFu) & ~0xFFFu;
+    if (!a[0] && (a[2] & 0x2000u)) return va_note(w, qw_alloc(w, n + 0x10000), 0x10000u, n);
+    return va_note(w, qw_alloc(w, n + 0x1000), 0x1000u, n);
 }
 /* Decommitted pages come back zero when they are committed again, and Delphi's heap counts on it.
-   Nothing is unmapped: a later commit there is what VirtualAlloc above answers. */
+   Nothing is unmapped: a later commit there is what VirtualAlloc above answers. MEM_RELEASE of a
+   whole allocation gives its memory back to the heap. */
 FN(k_VirtualFree) {
+    if ((a[2] & 0x4000u) && qw_in_file_view(a[0])) { w->last_error = 87; return 0; }   /* not for file views */
     if (a[2] & 0x4000u) {               /* MEM_DECOMMIT */
         uint32_t i, from = a[0] & ~0xFFFu, n = (a[1] + (a[0] & 0xFFFu) + 0xFFFu) & ~0xFFFu;
         if (x86_is_mapped(C, from) && n && x86_is_mapped(C, from + n - 1u)) for (i = 0; i < n; i += 4u) WR32(from + i, 0);
     }
-    UNUSED;
+    if ((a[2] & 0x8000u) && a[0]) {     /* MEM_RELEASE */
+        int i;
+        for (i = g_nva - 1; i >= 0; i--) if (g_va[i].ret == a[0]) { qw_free(w, g_va[i].raw); g_va[i] = g_va[--g_nva]; break; }
+    }
     return 1;
 }
 FN(k_VirtualProtect) { if (a[3]) WR32(a[3], 0x04); UNUSED; return 1; }
+/* MEMORY_BASIC_INFORMATION {BaseAddress, AllocationBase, AllocationProtect, RegionSize, State,
+ * Protect, Type}.  The program's image is one allocation (code walkers such as Inno Setup's
+ * loader step through it while AllocationBase stays the same); other mapped pages are
+ * committed read/write, unmapped ones free.  The region runs over pages of the same kind. */
 FN(k_VirtualQuery) {
-    uint32_t p = a[0] & ~0xFFFu, i;
+    uint32_t p = a[0] & ~0xFFFu, i, q, end, img = 0, m;
+    if (!a[1] || a[2] < 28) { w->last_error = 24; return 0; }
+    if (p >= QW_THUNK_BASE && p < QW_THUNK_BASE + 0x01000000u) {      /* API entry points: execute/read */
+        WR32(a[1], p); WR32(a[1] + 4, QW_THUNK_BASE); WR32(a[1] + 8, 0x20); WR32(a[1] + 12, QW_THUNK_BASE + 0x01000000u - p);
+        WR32(a[1] + 16, 0x1000); WR32(a[1] + 20, 0x20); WR32(a[1] + 24, 0x1000000u);
+        return 28;
+    }
+    if (w->image_size && p - w->image_base < w->image_size) { img = 1; end = w->image_base + w->image_size; }
+    else end = p + 0x01000000u;
+    m = x86_is_mapped(C, p);
+    for (q = p + 0x1000u; q < end && q > p && x86_is_mapped(C, q) == m; q += 0x1000u) {
+        if (!img && w->image_size && q == w->image_base) break;
+        if (q >= QW_THUNK_BASE && q < QW_THUNK_BASE + 0x01000000u) break;
+    }
     for (i = 0; i < 28; i += 4) WR32(a[1] + i, 0);
-    WR32(a[1], p); WR32(a[1] + 4, w->image_base); WR32(a[1] + 8, 0x04); WR32(a[1] + 12, 0x1000);
-    WR32(a[1] + 16, x86_is_mapped(C, p) ? 0x1000u : 0x10000u); WR32(a[1] + 20, 0x04); WR32(a[1] + 24, 0x1000000u);
+    WR32(a[1], p); WR32(a[1] + 12, q - p);
+    if (m || img) {
+        uint32_t base = p;
+        /* AllocationBase: where the mapped block starts (CRTs find their stack limit from it) */
+        if (!img) while (base >= 0x1000u && p - base < 0x04000000u && x86_is_mapped(C, base - 0x1000u)
+                         && !(w->image_size && base - 0x1000u - w->image_base < w->image_size)
+                         && !(base - 0x1000u >= QW_THUNK_BASE && base - 0x1000u < QW_THUNK_BASE + 0x01000000u)) base -= 0x1000u;
+        WR32(a[1] + 4, img ? w->image_base : base); WR32(a[1] + 8, img ? 0x80 : 0x04);
+        WR32(a[1] + 16, 0x1000u); WR32(a[1] + 20, 0x04); WR32(a[1] + 24, img ? 0x1000000u : 0x20000u);
+    } else WR32(a[1] + 16, 0x10000u), WR32(a[1] + 20, 0x01);                  /* MEM_FREE, PAGE_NOACCESS */
     return 28;
 }
 FN(k_lstrlenW) { return a[0] ? m_wcslen(w, a) : 0; }
@@ -909,13 +1196,50 @@ static void seh_resume(qwin *w, uint32_t ctx)
     c->eip = RD32(ctx + 0xB8);
 }
 
+/* QRX_FAULT_DUMP=file: the 4 KiB around the faulting code and the CONTEXT's registers (edi esi ebx
+   edx ecx eax ebp eip), for following unpackers: file.N for the first 16 exceptions, file for the
+   unhandled one */
+static void fault_dump(qwin *w, uint32_t rec, int n)
+{
+    x86cpu *c = &w->cpu;
+    const char *fn = getenv("QRX_FAULT_DUMP");
+    char name[512];
+    FILE *f;
+    uint32_t at = RD32(rec + 12) & ~0x7FFu, i, ctx = rec + SEH_CTX;
+    if (!fn || n > 16) return;
+    if (n > 0) snprintf(name, sizeof(name), "%s.%d", fn, n); else snprintf(name, sizeof(name), "%s", fn);
+    f = fopen(name, "wb");
+    if (!f) return;
+    fwrite(&at, 4, 1, f);
+    for (i = 0; i < 0x1000u; i++) fputc(x86_is_mapped(c, at + i) ? x86_rd8(c, at + i) : 0, f);
+    for (i = 0; i < 8; i++) { uint32_t v = RD32(ctx + 0x9C + i * 4); fwrite(&v, 4, 1, f); }
+    fclose(f);
+    {   /* QRX_FAULT_MEM=addr,len: that guest memory too, as file.mem (unpacked code, the stack) */
+        const char *e = getenv("QRX_FAULT_MEM");
+        if (e && n == 0) {
+            char *q;
+            uint32_t a0 = (uint32_t)strtoul(e, &q, 16), len = *q == ',' ? (uint32_t)strtoul(q + 1, NULL, 16) : 0x1000u;
+            snprintf(name, sizeof(name), "%s.mem", fn);
+            if ((f = fopen(name, "wb")) != NULL) {
+                for (i = 0; i < len; i++) fputc(x86_is_mapped(c, a0 + i) ? x86_rd8(c, a0 + i) : 0, f);
+                fclose(f);
+            }
+        }
+    }
+}
 static void seh_unhandled(qwin *w, uint32_t rec)
 {
     x86cpu *c = &w->cpu;
     uint32_t ptrs = rec + SEH_PTRS;
+    static int in_filter;                 /* a fault inside the filter itself: no second call (host stack) */
     c->r[X86_ESP] = rec - 0x20u;
-    if (w->unhandled_filter && qw_call(w, w->unhandled_filter, 1, ptrs, 0, 0, 0) == SEH_NONE) { seh_resume(w, rec + SEH_CTX); return; }
+    if (w->unhandled_filter && !in_filter) {
+        uint32_t r;
+        in_filter = 1; r = qw_call(w, w->unhandled_filter, 1, ptrs, 0, 0, 0); in_filter = 0;
+        if (r == SEH_NONE && !w->exiting) { seh_resume(w, rec + SEH_CTX); return; }
+    }
     qw_log(w, "unhandled exception %08x at %08x", RD32(rec), RD32(rec + 12));
+    fault_dump(w, rec, 0);
     w->exit_code = RD32(rec);
     w->exiting = 1;
 }
@@ -930,6 +1254,7 @@ static void seh_dispatch(qwin *w, uint32_t rec, uint32_t frame)
     WR32(guard, RD32(teb)); WR32(guard + 4, qw_thunk(w, "kernel32", "QrxSehGuard")); WR32(teb, guard);
     WR32(sp, qw_thunk(w, "kernel32", "QrxSehReturn"));
     WR32(sp + 4, rec); WR32(sp + 8, frame); WR32(sp + 12, rec + SEH_CTX); WR32(sp + 16, 0);
+    WR32(rec + SEH_BLOCK, frame);       /* for the return: a handler may pop its arguments (stdcall) */
     c->r[X86_ESP] = sp;
     c->eip = RD32(frame + 4);
 }
@@ -960,6 +1285,10 @@ FWD(m_ismbcspace, "msvcrt", "isspace")
 FWD(m_terminate, "msvcrt", "abort")
 FWD(m_beginthreadex, "kernel32", "CreateThread")     /* same arguments, same stdcall start routine */
 FWD(m_endthreadex, "kernel32", "ExitThread")
+/* _beginthread(start, stack, arg): a thread whose cdecl start routine takes arg (the stack it
+   leaves is the thread's own end) */
+FN(m_beginthread) { uint32_t b[6]; b[0] = 0; b[1] = a[1]; b[2] = a[0]; b[3] = a[2]; b[4] = 0; b[5] = 0; return call_hle(w, "kernel32", "CreateThread", b); }
+FN(m_endthread) { uint32_t b[1]; b[0] = 0; return call_hle(w, "kernel32", "ExitThread", b); }
 FN(m_mbsinc) { (void)w; return a[0] + 1; }
 FN(m_mbsdec) { (void)w; return a[1] > a[0] ? a[1] - 1 : 0; }
 FN(m_mbclen) { UNUSED; return 1; }
@@ -1078,6 +1407,32 @@ FN(m_strftime) {                                   /* (buf, max, format, tm) in 
     for (i = 0; i <= n; i++) x86_wr8(C, a[0] + (uint32_t)i, (uint8_t)out[i]);
     return (uint32_t)n;
 }
+/* 64-bit time_t forms (Visual C++ 2005 and later, as mingw's msvcrt-os). QRX is UTC, so
+ * _localtime64 == _gmtime64. The value is returned in EDX:EAX for the 32-bit ABI, and the x64
+ * bridge zero-extends the 32-bit return into RAX (the time fits in 32 bits until 2038). */
+FN(m_gmtime64) {                                   /* (const __time64_t *) -> static struct tm */
+    if (!a[0]) return 0;
+    if (!g_tm) g_tm = qw_data(w, 36);
+    tm_write(w, g_tm, (int64_t)((uint64_t)RD32(a[0]) | ((uint64_t)RD32(a[0] + 4) << 32)));
+    return g_tm;
+}
+FN(m_time64) {                                     /* (__time64_t *) -> __time64_t by value */
+    uint64_t t = (uint64_t)time(NULL);
+    if (a[0]) { WR32(a[0], (uint32_t)t); WR32(a[0] + 4, (uint32_t)(t >> 32)); }
+    C->r[X86_EDX] = (uint32_t)(t >> 32);
+    return (uint32_t)t;
+}
+FN(m_mktime64) {                                   /* normalises the struct, UTC, 64-bit result */
+    int64_t y = 1900 + (int32_t)RD32(a[0] + 20), mon = (int32_t)RD32(a[0] + 16), t;
+    y += mon >= 0 ? mon / 12 : (mon - 11) / 12;
+    mon = ((mon % 12) + 12) % 12;
+    t = days_from_civil(y, (unsigned)mon + 1, 1) + (int32_t)RD32(a[0] + 12) - 1;
+    t = t * 86400 + (int64_t)(int32_t)RD32(a[0] + 8) * 3600 + (int64_t)(int32_t)RD32(a[0] + 4) * 60 + (int32_t)RD32(a[0]);
+    if (t < 0) { C->r[X86_EDX] = 0xFFFFFFFFu; return 0xFFFFFFFFu; }
+    tm_write(w, a[0], t);
+    C->r[X86_EDX] = (uint32_t)((uint64_t)t >> 32);
+    return (uint32_t)t;
+}
 
 /* _EH_prolog of the Visual C++ runtime (eax = the function's EH handler): builds the frame that
  * MSVC's code would, so it cannot return like a function. As the runtime's own code:
@@ -1141,25 +1496,44 @@ int qw_seh_cpu_fault(qwin *w)
 {
     x86cpu *c = &w->cpu;
     uint32_t teb = qw_thread_current_teb(), head, sp, rec, ctx, code, i;
-    if (!teb || (c->fault != X86_FAULT_PAGE && c->fault != X86_FAULT_DE)) return 0;
+    uint32_t eip = c->fault_eip, info0 = 0, info1 = 0, ninfo = 0;
+    if (!teb) return 0;
+    switch (c->fault) {
+    case X86_FAULT_PAGE: code = 0xC0000005u; ninfo = 2; info0 = strstr(c->fault_msg, "write") ? 1u : 0u; info1 = c->fault_addr; break;
+    case X86_FAULT_DE: code = 0xC0000094u; break;                      /* INT_DIVIDE_BY_ZERO */
+    case X86_FAULT_INT3: code = 0x80000003u; ninfo = 1; break;          /* BREAKPOINT: eip on the CC */
+    case X86_FAULT_UD: if (strcmp(c->fault_msg, "UD2")) return 0; code = 0xC000001Du; break;   /* ILLEGAL_INSTRUCTION */
+    case X86_FAULT_GP:
+        if (strstr(c->fault_msg, "HLT")) { code = 0xC0000096u; break; }  /* PRIVILEGED_INSTRUCTION */
+        if (!strstr(c->fault_msg, "software interrupt")) return 0;
+        /* INT n from user mode: INT 3 (CD 03) is a breakpoint whose eip the kernel puts one byte
+           back, on the 03 (packers test exactly that); any other vector is an access violation */
+        if (x86_is_mapped(c, eip + 1) && x86_rd8(c, eip + 1) == 3) { code = 0x80000003u; eip++; ninfo = 1; }
+        else { code = 0xC0000005u; ninfo = 2; info0 = 0; info1 = 0xFFFFFFFFu; }
+        break;
+    default: return 0;
+    }
     head = RD32(teb);
-    if (!head || head == SEH_NONE) return 0;
-    code = c->fault == X86_FAULT_PAGE ? 0xC0000005u : 0xC0000094u;   /* ACCESS_VIOLATION, INT_DIVIDE_BY_ZERO */
+    /* no frame on the chain: Windows still asks the UnhandledExceptionFilter (protectors set one
+       and raise on purpose; without a debugger the filter runs and resumes the program) */
+    if ((!head || head == SEH_NONE) && !w->unhandled_filter) return 0;
     sp = c->r[X86_ESP];
     rec = (sp - SEH_RESERVE) & ~3u; ctx = rec + SEH_CTX;
     if (!x86_is_mapped(c, rec) || !x86_is_mapped(c, rec + SEH_BLOCK)) return 0;
     c->fault = X86_OK; c->stop = 0;
     for (i = 0; i < SEH_BLOCK; i += 4) WR32(rec + i, 0);
-    WR32(rec, code); WR32(rec + 12, c->fault_eip);
-    if (code == 0xC0000005u) { WR32(rec + 16, 2); WR32(rec + 20, strstr(c->fault_msg, "write") ? 1u : 0u); WR32(rec + 24, c->fault_addr); }
+    WR32(rec, code); WR32(rec + 12, eip);
+    WR32(rec + 16, ninfo); WR32(rec + 20, info0); WR32(rec + 24, info1);
     WR32(ctx, 0x10007u);
     for (i = 0; i < sizeof(seh_regs) / sizeof(seh_regs[0]); i++) WR32(ctx + seh_regs[i].off, c->r[seh_regs[i].reg]);
     WR32(ctx + 0xC4, sp);
-    WR32(ctx + 0xB8, c->fault_eip);
+    WR32(ctx + 0xB8, eip);
     WR32(ctx + 0xC0, c->eflags);
     WR32(rec + SEH_PTRS, rec); WR32(rec + SEH_PTRS + 4, ctx);
     if (w->verbose) qw_log(w, "exception %08x at %08x (address %08x) goes to the program's handlers; esp %08x [esp] %08x %08x", code, c->fault_eip, c->fault_addr,
                            sp, x86_is_mapped(c, sp) ? RD32(sp) : 0, x86_is_mapped(c, sp + 4) ? RD32(sp + 4) : 0);
+    { static int nd; fault_dump(w, rec, ++nd); }
+    if (!head || head == SEH_NONE) { seh_unhandled(w, rec); return !w->exiting; }
     seh_dispatch(w, rec, head);
     return !w->exiting;
 }
@@ -1167,8 +1541,14 @@ int qw_seh_cpu_fault(qwin *w)
 /* A handler returned: [esp] is still its first argument. */
 FN(k_SehReturn) {
     x86cpu *c = &w->cpu;
-    uint32_t rec = RD32(c->r[X86_ESP]), frame = RD32(c->r[X86_ESP] + 4);
+    uint32_t rec = RD32(c->r[X86_ESP]), frame = RD32(c->r[X86_ESP] + 4), g = RD32(qw_thread_current_teb());
     UNUSED;
+    /* our guard frame is still the head of the chain: the record lies right above it, whatever the
+       handler left on the stack (one declared stdcall pops its four arguments) */
+    if (g && g != SEH_NONE && x86_is_mapped(c, g + 4) && RD32(g + 4) == qw_thunk(w, "kernel32", "QrxSehGuard") && g + 8u != rec) {
+        if (w->verbose) qw_log(w, "exception handler returned with esp %08x, record %08x", c->r[X86_ESP], g + 8u);
+        rec = g + 8u; frame = RD32(rec + SEH_BLOCK);
+    }
     WR32(qw_thread_current_teb(), RD32(rec - 8u));
     if (c->r[X86_EAX] == 0) {            /* ExceptionContinueExecution */
         if (RD32(rec + 4) & 1u) seh_unhandled(w, rec);
@@ -1201,6 +1581,140 @@ FN(k_RtlUnwind) {
     c->eip = a[1] ? a[1] : ret;
     qw_api_jump();
     return a[3];
+}
+/* ---- C++ exceptions as MSVC builds them (Wine's cppexcept.c is the reference): _CxxThrowException
+ * raises 0xE06D7363 with the object and its ThrowInfo; __CxxFrameHandler (EAX: the function's
+ * FuncInfo) finds the try block around the frame's try level, a catch whose type matches, copies
+ * the object into the catch's variable, unwinds the frames and the states in between, runs the
+ * catch block and goes on where it says. 3DMark2000's CPU plug-ins throw when the CPU lacks
+ * their instructions, and catch it themselves. */
+#define CXX_EXC 0xE06D7363u
+static uint32_t g_cxx_obj, g_cxx_ti;          /* the exception a catch block is handling (rethrow) */
+FN(m_CxxThrowException) {                   /* (object, ThrowInfo) */
+    uint32_t args[4], p = (C->r[X86_ESP] - SEH_RESERVE - 0x40u) & ~3u;
+    uint32_t obj = a[0], ti = a[1];
+    if (!obj && !ti) { obj = g_cxx_obj; ti = g_cxx_ti; }          /* throw; */
+    WR32(p, 0x19930520u); WR32(p + 4, obj); WR32(p + 8, ti);
+    args[0] = CXX_EXC; args[1] = 1; args[2] = 3; args[3] = p;
+    return k_RaiseException(w, args);
+}
+/* a guest function run with EBP at the frame's (a funclet of the function the frame belongs to) */
+static uint32_t cxx_call_ebp(qwin *w, uint32_t fn, uint32_t ebp)
+{
+    x86cpu *c = &w->cpu;
+    uint32_t keep[4], r;
+    keep[0] = c->r[X86_EBX]; keep[1] = c->r[X86_ESI]; keep[2] = c->r[X86_EDI]; keep[3] = c->r[X86_EBP];
+    c->r[X86_EBP] = ebp;
+    r = qw_call(w, fn, 0, 0, 0, 0, 0);
+    c->r[X86_EBX] = keep[0]; c->r[X86_ESI] = keep[1]; c->r[X86_EDI] = keep[2]; c->r[X86_EBP] = keep[3];
+    return r;
+}
+static uint32_t cxx_this(qwin *w, uint32_t offs, uint32_t obj)    /* this_ptr_offsets {this, vbase_descr, vbase_offset} */
+{
+    int32_t thisoff = (int32_t)RD32(offs), vbd = (int32_t)RD32(offs + 4), vbo = (int32_t)RD32(offs + 8);
+    if (!obj) return 0;
+    if (vbd >= 0) {
+        uint32_t vbt = RD32(obj + (uint32_t)vbd);
+        obj += (uint32_t)(int32_t)RD32(vbt + (uint32_t)vbo) + (uint32_t)vbd;
+    }
+    return obj + (uint32_t)thisoff;
+}
+/* the states from the frame's try level down to last: their unwind funclets */
+static void cxx_local_unwind(qwin *w, uint32_t frame, uint32_t fi, int32_t last)
+{
+    int32_t lvl = (int32_t)RD32(frame + 8);
+    uint32_t n = RD32(fi + 4), tab = RD32(fi + 8);
+    int guard = 0;
+    while (lvl != last && guard++ < 4096) {
+        uint32_t h;
+        if (lvl < 0 || (uint32_t)lvl >= n) break;
+        h = RD32(tab + (uint32_t)lvl * 8u + 4u);
+        lvl = (int32_t)RD32(tab + (uint32_t)lvl * 8u);
+        WR32(frame + 8, (uint32_t)lvl);
+        if (h) cxx_call_ebp(w, h, frame + 12u);
+        if (w->cpu.fault || w->exiting) return;
+    }
+    WR32(frame + 8, (uint32_t)last);
+}
+FN(m_CxxFrameHandler) {                     /* (record, frame, context, dispatcher), EAX: FuncInfo */
+    x86cpu *c = &w->cpu;
+    uint32_t rec = a[0], frame = a[1], fi = c->r[X86_EAX], magic = RD32(fi), code = RD32(rec), flags = RD32(rec + 4);
+    uint32_t ntry, tries, obj, ti, table, ntypes, i, j, k, teb;
+    int32_t lvl;
+    if ((magic & ~3u) != 0x19930520u) return 1;
+    if (flags & 6u) {                                            /* unwinding: this frame's states go */
+        if (RD32(fi + 4)) cxx_local_unwind(w, frame, fi, -1);
+        return 1;
+    }
+    if (code != CXX_EXC || RD32(rec + 16) < 3 || (RD32(rec + 20) & ~3u) != 0x19930520u) return 1;
+    obj = RD32(rec + 24); ti = RD32(rec + 28);
+    if (!ti) return 1;
+    table = RD32(ti + 12); ntypes = table ? RD32(table) : 0;
+    ntry = RD32(fi + 12); tries = RD32(fi + 16); lvl = (int32_t)RD32(frame + 8);
+    for (i = 0; i < ntry; i++) {
+        uint32_t tb = tries + i * 20u, ncatch = RD32(tb + 12), catches = RD32(tb + 16);
+        if ((int32_t)RD32(tb) > lvl || (int32_t)RD32(tb + 4) < lvl) continue;
+        for (j = 0; j < ncatch; j++) {
+            uint32_t cb = catches + j * 16u, cflags = RD32(cb), ctype = RD32(cb + 4), coff = RD32(cb + 8), handler = RD32(cb + 12);
+            uint32_t match = 0, ebp = frame + 12u, cont, f;
+            int any = !ctype || !x86_rd8(C, ctype + 8);
+            char want[128], have[128];
+            if (any) match = ntypes ? RD32(table + 4) : 0;
+            else {
+                qw_rd_str(w, ctype + 8, want, sizeof(want));
+                for (k = 0; k < ntypes && !match; k++) {
+                    uint32_t cti = RD32(table + 4 + k * 4u), tinfo = cti ? RD32(cti + 4) : 0;
+                    if (!tinfo) continue;
+                    if (tinfo == ctype) { match = cti; break; }
+                    qw_rd_str(w, tinfo + 8, have, sizeof(have));
+                    if (!strcmp(want, have)) match = cti;
+                }
+                if (!match) continue;
+            }
+            if (w->verbose) qw_log(w, "C++ exception caught in frame %08x, try level %d, catch %s", frame, lvl, any ? "(...)" : want);
+            /* the catch's variable */
+            if (!any && coff && match) {
+                uint32_t dest = ebp + coff, tflags = RD32(match), size = RD32(match + 20), ctor = RD32(match + 24);
+                if (cflags & 8u) WR32(dest, cxx_this(w, match + 8, obj));
+                else if (tflags & 1u) {
+                    for (k = 0; k < size; k++) x86_wr8(C, dest + k, x86_rd8(C, obj + k));
+                    if (size == 4) WR32(dest, cxx_this(w, match + 8, RD32(dest)));
+                } else if (ctor) {
+                    c->r[X86_ECX] = dest;
+                    qw_call(w, ctor, (tflags & 4u) ? 2 : 1, cxx_this(w, match + 8, obj), 1, 0, 0);
+                } else {
+                    uint32_t src = cxx_this(w, match + 8, obj);
+                    for (k = 0; k < size; k++) x86_wr8(C, dest + k, x86_rd8(C, src + k));
+                }
+            }
+            /* the frames above this one go, with their states */
+            teb = qw_thread_current_teb();
+            WR32(rec + 4, flags | 2u);
+            for (f = RD32(teb); f && f != SEH_NONE && f != frame; f = RD32(teb)) {
+                uint32_t h = RD32(f + 4);
+                if (h != qw_thunk(w, "kernel32", "QrxSehGuard")) qw_call(w, h, 4, rec, f, rec + SEH_CTX, 0);
+                if (c->fault || w->exiting) return 1;
+                WR32(teb, RD32(f));
+            }
+            WR32(rec + 4, flags);
+            cxx_local_unwind(w, frame, fi, (int32_t)RD32(tb));
+            WR32(frame + 8, RD32(tb + 4) + 1u);
+            g_cxx_obj = obj; g_cxx_ti = ti;
+            cont = cxx_call_ebp(w, handler, ebp);
+            g_cxx_obj = g_cxx_ti = 0;
+            if (c->fault || w->exiting) return 1;
+            if (RD32(ti + 4) && obj) { c->r[X86_ECX] = obj; qw_call(w, RD32(ti + 4), 0, 0, 0, 0, 0); }   /* the thrown object's destructor */
+            /* on after the try block, on the function's own stack */
+            WR32(teb, frame);
+            c->r[X86_ESP] = RD32(frame - 4u);
+            c->r[X86_EBP] = ebp;
+            c->r[X86_EAX] = cont;
+            c->eip = cont;
+            qw_api_jump();
+            return cont;
+        }
+    }
+    return 1;
 }
 FN(k_FreeLibrary) { qmod *m = pe_find_module(w, a[0]); if (m) pe_free_dll(w, m); return 1; }
 FN(k_IsBadReadPtr) { UNUSED; return !x86_is_mapped(C, a[0]); }
@@ -1371,7 +1885,7 @@ const qhle qw_kernel32[] = {
     K("GetProcAddress", k_GetProcAddress, 2),
     K("GetModuleFileNameW", k_GetModuleFileNameW, 3), K("GetModuleFileNameA", k_GetModuleFileNameA, 3),
     K("GetCommandLineW", k_GetCommandLineW, 0), K("GetCommandLineA", k_GetCommandLineA, 0),
-    K("GetLocaleInfoW", k_GetLocaleInfoW, 4), K("GetUserDefaultLCID", k_GetUserDefaultLCID, 0), K("GetUserDefaultLangID", k_GetUserDefaultLCID, 0),
+    K("GetLocaleInfoW", k_GetLocaleInfoW, 4), K("GetUserDefaultLCID", k_GetUserDefaultLCID, 0), K("GetUserDefaultLangID", k_GetUserDefaultLCID, 0), K("GetUserDefaultUILanguage", k_GetUserDefaultLCID, 0), K("GetSystemDefaultUILanguage", k_GetUserDefaultLCID, 0),
     K("GetACP", k_GetACP, 0),
     K("GetProfileIntW", k_GetProfileIntW, 3), K("GetProfileStringW", k_GetProfileStringW, 5), K("WriteProfileStringW", k_one, 3),
     K("GlobalAlloc", k_GlobalAlloc, 2), K("GlobalFree", k_GlobalFree, 1), K("GlobalLock", k_GlobalLock, 1), K("GlobalUnlock", k_GlobalUnlock, 1), K("GlobalSize", k_GlobalSize, 1),
@@ -1391,7 +1905,7 @@ const qhle qw_kernel32[] = {
     K("PulseEvent", k_PulseEvent, 1), K("WaitForSingleObject", k_WaitForSingleObject, 2), K("WaitForMultipleObjects", k_WaitForMultipleObjects, 4),
     K("GetStdHandle", k_GetStdHandle, 1), K("WriteFile", k_WriteFile, 5), K("CloseHandle", k_CloseHandle, 1),
     K("OutputDebugStringA", k_OutputDebugStringA, 1), K("OutputDebugStringW", k_OutputDebugStringW, 1), K("IsDebuggerPresent", k_IsDebuggerPresent, 0),
-    K("GetSystemInfo", k_GetSystemInfo, 1), K("RaiseException", k_RaiseException, 4), K("RtlUnwind", k_RtlUnwind, 4), K("QrxSehReturn", k_SehReturn, 0), { "kernel32", "QrxSehGuard", -1, k_SehGuard }, K("IsBadReadPtr", k_IsBadReadPtr, 2),
+    K("GetSystemInfo", k_GetSystemInfo, 1), K("RaiseException", k_RaiseException, 4), K("RtlUnwind", k_RtlUnwind, 4), K("QrxSehReturn", k_SehReturn, 0), { "kernel32", "QrxSehGuard", -1, k_SehGuard }, K("IsBadReadPtr", k_IsBadReadPtr, 2), K("IsBadHugeReadPtr", k_IsBadReadPtr, 2), K("IsBadHugeWritePtr", k_IsBadReadPtr, 2),
     K("QrxLauncherPlay", k_QrxLauncherPlay, 1),
     K("FindResourceW", k_FindResourceW, 3), K("LoadResource", k_LoadResource, 2), K("LockResource", k_LockResource, 1), K("SizeofResource", k_SizeofResource, 2),
     K("InterlockedIncrement", k_InterlockedIncrement, 1), K("InterlockedDecrement", k_InterlockedDecrement, 1),
@@ -1453,7 +1967,7 @@ static uint32_t s_ShellAboutW(qwin *w, uint32_t *a)
 }
 const qhle qw_misc[] = {
     MS("__wgetmainargs", m___wgetmainargs), MS("__getmainargs", m___getmainargs),
-    MS("__set_app_type", m_nop), MS("__setusermatherr", m_nop), MS("__lconv_init", m_nop), MS("_fpreset", m_nop),
+    MS("__set_app_type", m_nop), MS("__setusermatherr", m_nop), MS("__lconv_init", m_nop), MS("_fpreset", m_nop), MS("_clearfp", m_zero_fp), MS("_statusfp", m_zero_fp),
     MS("_EH_prolog", m_EH_prolog), 
     MS("_mbschr", m_mbschr), MS("_mbsrchr", m_mbsrchr), MS("_mbsstr", m_mbsstr), MS("_mbscmp", m_mbscmp), MS("_mbsicmp", m_mbsicmp),
     MS("_mbsnbcmp", m_mbsnbcmp), MS("_mbsnbicmp", m_mbsnbicmp), MS("_mbscspn", m_mbscspn), MS("_mbsspn", m_mbsspn), MS("_mbspbrk", m_mbspbrk),
@@ -1463,31 +1977,39 @@ const qhle qw_misc[] = {
     MS("?terminate@@YAXXZ", m_terminate), MS("__doserrno", m_doserrno), MS("__p___argc", m_p_argc), MS("__p___argv", m_p_argv),
     MS("__p__mbctype", m_p_mbctype), MS("_splitpath", m_splitpath), MS("_fullpath", m_fullpath),
     MS("gmtime", m_gmtime), MS("localtime", m_gmtime), MS("mktime", m_mktime), MS("strftime", m_strftime),
-    MS("_beginthreadex", m_beginthreadex), MS("_endthreadex", m_endthreadex),
+    MS("_gmtime32", m_gmtime), MS("_localtime32", m_gmtime), MS("_mktime32", m_mktime), MS("_time32", m_time),
+    MS("_gmtime64", m_gmtime64), MS("_localtime64", m_gmtime64), MS("_mktime64", m_mktime64), MS("_time64", m_time64),
+    MS("_beginthreadex", m_beginthreadex), MS("_beginthread", m_beginthread), MS("_endthread", m_endthread), MS("_endthreadex", m_endthreadex),
     MS("_initterm", m_initterm), MS("_initterm_e", m_initterm_e), MS("_onexit", m_onexit), MS("__dllonexit", m_dllonexit), MS("atexit", m_atexit),
     MS("exit", m_exit), MS("_exit", m__exit), MS("_cexit", m_nop), MS("_c_exit", m_nop), MS("abort", m_abort), MS("_amsg_exit", m_amsg_exit),
     MS("_lock", m_nop), MS("_unlock", m_nop), MS("signal", m_signal), MS("_controlfp", m_controlfp), MS("_control87", m_controlfp),
+    MS("??2@YAPAXI@Z", m_malloc), MS("??_U@YAPAXI@Z", m_malloc), MS("??3@YAXPAX@Z", m_free), MS("??_V@YAXPAX@Z", m_free),   /* operator new, new[], delete, delete[] */
+    MS("__CxxFrameHandler", m_CxxFrameHandler), MS("_CxxThrowException", m_CxxThrowException),
     MS("malloc", m_malloc), MS("calloc", m_calloc), MS("free", m_free), MS("realloc", m_realloc), MS("_msize", m_msize),
     MS("memcpy", m_memcpy), MS("memmove", m_memmove), MS("memset", m_memset), MS("memcmp", m_memcmp),
     MS("strlen", m_strlen), MS("wcslen", m_wcslen), MS("strcmp", m_strcmp), MS("strncmp", m_strncmp), MS("wcscmp", m_wcscmp),
-    MS("_wcsicmp", m_wcsicmp), MS("wcsncmp", m_wcsncmp), MS("strcpy", m_strcpy), MS("wcscpy", m_wcscpy), MS("strncpy", m_strncpy), MS("wcsncpy", m_wcsncpy),
+    MS("_wcsicmp", m_wcsicmp), MS("wcsncmp", m_wcsncmp), MS("strcpy", m_strcpy), MS("wcscpy", m_wcscpy), MS("wcstombs", m_wcstombs), MS("mbstowcs", m_mbstowcs), MS("strncpy", m_strncpy), MS("wcsncpy", m_wcsncpy),
     MS("strcat", m_strcat), MS("wcscat", m_wcscat), MS("strchr", m_strchr), MS("strrchr", m_strrchr), MS("wcschr", m_wcschr), MS("wcsrchr", m_wcsrchr),
-    MS("strcspn", m_strcspn), MS("_strdup", m_strdup), MS("_wcsdup", m_wcsdup), MS("_strupr", m_strupr), MS("_strlwr", m_strlwr),
+    MS("strcspn", m_strcspn), MS("strpbrk", m_strpbrk), MS("_setmbcp", m_setmbcp), MS("_getmbcp", m_getmbcp), MS("?set_terminate@@YAP6AXXZP6AXXZ@Z", m_set_terminate), MS("?set_unexpected@@YAP6AXXZP6AXXZ@Z", m_set_unexpected), MS("set_terminate", m_set_terminate), MS("_strdup", m_strdup), MS("_wcsdup", m_wcsdup), MS("_strupr", m_strupr), MS("_strlwr", m_strlwr),
     MS("toupper", m_toupper), MS("tolower", m_tolower), MS("towupper", m_towupper), MS("towlower", m_towlower),
     MS("isdigit", m_isdigit), MS("isspace", m_isspace), MS("isalpha", m_isalpha), MS("iswdigit", m_isdigit), MS("iswspace", m_isspace),
-    MS("atoi", m_atoi), MS("_wtoi", m_wtoi), MS("atof", m_atof), MS("wcstod", m_wcstod),
+    MS("atoi", m_atoi), MS("_wtoi", m_wtoi), MS("atof", m_atof), MS("_fcvt", m_fcvt), MS("__RTDynamicCast", m_RTDynamicCast), MS("__RTCastToVoid", m_RTCastToVoid), MS("__RTtypeid", m_RTtypeid), MS("_ecvt", m_ecvt), MS("wcstod", m_wcstod),
     MS("rand", m_rand), MS("srand", m_srand), MS("time", m_time), MS("clock", m_clock),
     MS("sprintf", m_sprintf), MS("swprintf", m_swprintf), MS("_snprintf", m_snprintf), MS("_snwprintf", m_snwprintf),
     MS("_vsnprintf", m_vsnprintf), MS("_vsnwprintf", m_vsnwprintf), MS("vsprintf", m_vsprintf), MS("vswprintf", m_vswprintf),
+    MS("sprintf_s", m_sprintf_s), MS("swprintf_s", m_swprintf_s), MS("vsprintf_s", m_vsprintf_s), MS("vswprintf_s", m_vswprintf_s),
+    MS("_vswprintf_c_l", m_vswprintf_c_l), MS("_vsnprintf_s", m_vsnprintf_s), MS("_vsnwprintf_s", m_vsnwprintf_s),
+    MS("strcpy_s", m_strcpy_s), MS("wcscpy_s", m_wcscpy_s), MS("strcat_s", m_strcat_s), MS("wcscat_s", m_wcscat_s),
+    MS("strncpy_s", m_strncpy_s), MS("wcsncpy_s", m_wcsncpy_s), MS("memcpy_s", m_memcpy_s),
     MS("vfprintf", m_vfprintf), MS("fprintf", m_fprintf), MS("printf", m_printf), MS("fwrite", m_fwrite), MS("fputc", m_fputc),
     MS("fflush", m_fflush), MS("puts", m_puts), MS("swscanf", m_swscanf), MS("sscanf", m_sscanf),
     MS("_finite", m_finite), MS("_isnan", m_isnan),
-    MS("ldexp", m_ldexp), MS("sin", m_sin), MS("cos", m_cos), MS("tan", m_tan), MS("asin", m_asin), MS("acos", m_acos), MS("atan", m_atan), MS("atan2", m_atan2),
+    MS("ldexp", m_ldexp), MS("frexp", m_frexp), MS("sin", m_sin), MS("cos", m_cos), MS("tan", m_tan), MS("asin", m_asin), MS("acos", m_acos), MS("atan", m_atan), MS("atan2", m_atan2),
     MS("sinh", m_sinh), MS("cosh", m_cosh), MS("tanh", m_tanh), MS("exp", m_exp), MS("log", m_log), MS("log10", m_log10),
     MS("sqrt", m_sqrt), MS("floor", m_floor), MS("ceil", m_ceil), MS("fabs", m_fabs), MS("pow", m_pow), MS("fmod", m_fmod), MS("modf", m_modf),
-    MS("_ftol", m_ftol), MS("_CIpow", m_CIpow),
+    MS("_ftol", m_ftol), MS("_CIpow", m_CIpow), MS("_CIsin", m_CIsin), MS("_CIcos", m_CIcos), MS("_CItan", m_CItan), MS("_CIasin", m_CIasin), MS("_CIacos", m_CIacos), MS("_CIatan", m_CIatan), MS("_CIexp", m_CIexp), MS("_CIlog", m_CIlog), MS("_CIlog10", m_CIlog10), MS("_CIsqrt", m_CIsqrt), MS("_CIsinh", m_CIsinh), MS("_CIcosh", m_CIcosh), MS("_CItanh", m_CItanh), MS("_CIatan2", m_CIatan2), MS("_CIfmod", m_CIfmod),
     MS("bsearch", m_bsearch), MS("qsort", m_qsort), MS("_errno", m_errno),
-    MS("__p__fmode", m_p_fmode), MS("__p__acmdln", m_p_acmdln), MS("__p__wcmdln", m_p_wcmdln), MS("_ismbblead", m_ismbblead), MS("__p__commode", m_p_commode), MS("__p__iob", m_iob_func), MS("__p___initenv", m_p_initenv), MS("__p___mb_cur_max", m_p_mb_cur_max), MS("___lc_codepage_func", m_lc_codepage_func), MS("_setjmp3", m_setjmp), MS("_setjmp", m_setjmp), MS("setjmp", m_setjmp), MS("longjmp", m_longjmp), MS("islower", m_islower), MS("isupper", m_isupper), MS("_get_osfhandle", m_get_osfhandle), MS("_setmode", m_setmode), MS("__iob_func", m_iob_func),
+    MS("__p__fmode", m_p_fmode), MS("__p__acmdln", m_p_acmdln), MS("__p__wcmdln", m_p_wcmdln), MS("_ismbblead", m_ismbblead), MS("__p__commode", m_p_commode), MS("__p__iob", m_iob_func), MS("__p___initenv", m_p_initenv), MS("__p___mb_cur_max", m_p_mb_cur_max), MS("___lc_codepage_func", m_lc_codepage_func), MS("_setjmp3", m_setjmp), MS("_setjmp", m_setjmp), MS("setjmp", m_setjmp), MS("longjmp", m_longjmp), MS("islower", m_islower), MS("__pctype_func", m_pctype_func), MS("_isctype", m_isctype), MS("_except_handler3", m_except_handler3), MS("_XcptFilter", m_XcptFilter), MS("isupper", m_isupper), MS("_setmode", m_setmode), MS("__iob_func", m_iob_func),
     AD("RegOpenKeyExW", a_RegOpenKeyExW, 5), AD("RegCreateKeyExW", a_RegCreateKeyExW, 9), AD("RegCloseKey", a_RegCloseKey, 1),
     AD("RegQueryValueExW", a_RegQueryValueExW, 6), AD("RegSetValueExW", a_RegSetValueExW, 6),
     { "comctl32", "CreateStatusWindowW", 4, c_CreateStatusWindowW }, { "comctl32", "CreateStatusWindowA", 4, c_CreateStatusWindowA },

@@ -60,7 +60,7 @@ mkdir -p "$T/C" "$T/Libs" "$T/S" "$T/X86" "$T/Apps" "$T/Home" "$T/T"
 echo m68k64 > "$T/AROS.boot"
 cp "$A"/C/* "$T/C/"
 for l in crt stdlib m locale iffparse uuid gadtools workbench diskfont asl z1 coolimages \
-         muimaster rexxsyslib commodities datatypes icon; do
+         muimaster rexxsyslib commodities datatypes icon png codesets; do
     [ -f "$A/Libs/$l.library" ] && cp "$A/Libs/$l.library" "$T/Libs/"
 done
 # Zune's classes outside muimaster.library (Balance, Virtgroup, Scrollgroup, Title, NList.mcc...):
@@ -69,6 +69,37 @@ if [ -d "$A/Classes/Zune" ]; then
     mkdir -p "$T/Classes/Zune"
     cp "$A"/Classes/Zune/* "$T/Classes/Zune/"
 fi
+# TheBar.mcc and its companions (aros-qrx/build-linux.sh fetches and builds them): LumiSnap
+for c in TheBar.mcc TheBarVirt.mcc TheButton.mcc TheBar.mcp; do
+    [ -f "$A/Classes/Zune/$c" ] || echo "Classes/Zune/$c missing in $A: MUI toolbars of TheBar (LumiSnap) will not open"
+done
+# colorwheel.gadget and gradientslider.gadget (LIBS:Gadgets/...): Coloradjust.mui calls
+# colorwheel.gadget's ConvertRGBToHSB without checking it opened, so without them every
+# colour picker (Poppen, Papio's Pixelios and Graphos) crashes. They are not in the default
+# AROS build: make workbench-gadgets-colorwheel-quick workbench-gadgets-gradientslider-quick
+if [ -d "$A/Classes/Gadgets" ]; then
+    mkdir -p "$T/Classes/Gadgets"
+    cp "$A"/Classes/Gadgets/* "$T/Classes/Gadgets/"
+else
+    echo "Classes/Gadgets missing in $A: build the colorwheel and gradientslider gadgets"
+fi
+# One look for all windows: the PNG datatypes (picture, png and the DEVS:DataTypes descriptors,
+# registered by AddDataTypes in the Startup-Sequence) for C:Decoration, and the window themes QRX,
+# WIN and MAC (themes/make-themes.py, same border sizes as bare Intuition, the AMI look); QRXDesktop
+# switches them with its look (aros-qrx/aros-5b5fd4c-qrx-intuition-decor-switch.patch)
+if [ -f "$A/Classes/DataTypes/png.datatype" ] && [ -f "$A/C/Decoration" ]; then
+    mkdir -p "$T/Classes/DataTypes" "$T/Devs/DataTypes"
+    cp "$A"/Classes/DataTypes/* "$T/Classes/DataTypes/"
+    cp -R "$A/Devs/DataTypes/." "$T/Devs/DataTypes/"
+    python3 "$REPO/tools/armithlon/themes/make-themes.py" "$T/Themes"
+else
+    echo "no PNG datatype or C:Decoration in $A: windows keep the built-in look"
+fi
+# Dtpic.mui (the PNG toolbars of Amplitude, Resonance...) needs picture.datatype, png.datatype,
+# the PNG descriptor and AddDataTypes in the Startup-Sequence
+for f in Classes/DataTypes/picture.datatype Classes/DataTypes/png.datatype Devs/DataTypes/PNG C/AddDataTypes; do
+    [ -e "$A/$f" ] || echo "$f missing in $A: MUI programs show no PNG pictures"
+done
 # AmiSSL for AmigaOS 4 programs (QRXOS4): QRX_AMISSL, if set, is an unpacked AmiSSL drawer
 # (Libs, Certs from the AmiSSL archive); the libraries go to LIBS:, the certificates to AmiSSL:Certs
 if [ -n "${QRX_AMISSL:-}" ] && [ -d "$QRX_AMISSL/Certs" ]; then
@@ -86,7 +117,43 @@ if [ -n "${QRX_AMISSL68:-}" ] && [ -f "$QRX_AMISSL68/amisslmaster.library" ]; th
     cp "$QRX_AMISSL68"/AmiSSL/*.library "$T/Libs68k/AmiSSL/"
     [ -d "$QRX_AMISSL68/Certs" ] && cp -R "$QRX_AMISSL68/Certs/." "$T/AmiSSL/Certs/"
 fi
+# other 68k libraries for QRXOS3 programs (codesets.library...): QRX_LIBS68, if set, is the drawer
+# fetch-libs68.sh fills from Aminet; Libs68k/ goes to SYS:Libs68k, Charsets/ to LIBS:Charsets
+if [ -n "${QRX_LIBS68:-}" ] && [ -d "$QRX_LIBS68/Libs68k" ]; then
+    mkdir -p "$T/Libs68k" "$T/Libs/Charsets"
+    cp -R "$QRX_LIBS68/Libs68k/." "$T/Libs68k/"
+    [ -d "$QRX_LIBS68/Charsets" ] && cp -R "$QRX_LIBS68/Charsets/." "$T/Libs/Charsets/"
+    if [ -d "$QRX_LIBS68/Certs" ]; then
+        mkdir -p "$T/AmiSSL/Certs"
+        cp -R "$QRX_LIBS68/Certs/." "$T/AmiSSL/Certs/"
+    fi
+fi
 [ "$QW" != - ] && cp "$QW" "$T/C/qrx-win32"
+# TrueType fonts for ttengine.library (QRXMorphOS: Diapos finds them as SYS:Fonts/_ttf/#?.ttf):
+# the DejaVu fonts (free licence, copied with it) from QRX_TTF_DIR, default the build host's
+QRX_TTF_DIR=${QRX_TTF_DIR:-/usr/share/fonts/truetype/dejavu}
+if ls "$QRX_TTF_DIR"/DejaVu*.ttf >/dev/null 2>&1; then
+    mkdir -p "$T/Fonts/_ttf"
+    cp "$QRX_TTF_DIR"/DejaVu*.ttf "$T/Fonts/_ttf/"
+    for d in /usr/share/doc/fonts-dejavu-core "$QRX_TTF_DIR"; do
+        [ -f "$d/copyright" ] && { cp "$d/copyright" "$T/Fonts/_ttf/DejaVu-LICENSE"; break; }
+        [ -f "$d/LICENSE" ] && { cp "$d/LICENSE" "$T/Fonts/_ttf/DejaVu-LICENSE"; break; }
+    done
+fi
+# FONTS:TrueType (QRXOS4 maps FONTS:_TrueType and FONTS:_ttf there; Odyssey needs a serif face):
+# AROS' own Open Sans and Bitstream Vera from its source tree (QRX_AROS_SRC), plus the DejaVu files
+QRX_AROS_SRC=${QRX_AROS_SRC:-/opt/qrx-os-one/src/aros-5b5fd4c}
+for f in opensans bitstream; do
+    d="$QRX_AROS_SRC/workbench/fonts/truetype/$f"
+    [ -d "$d" ] || continue
+    mkdir -p "$T/Fonts/TrueType"
+    cp "$d"/*.ttf "$T/Fonts/TrueType/"
+    for l in LICENSE.txt COPYRIGHT; do [ -f "$d/$l" ] && cp "$d/$l" "$T/Fonts/TrueType/$f-$l"; done
+done
+if [ -d "$T/Fonts/_ttf" ]; then
+    mkdir -p "$T/Fonts/TrueType"
+    cp "$T/Fonts/_ttf/"* "$T/Fonts/TrueType/"
+fi
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh
 if [ -f "$A/L/qrxpipe-handler" ]; then
     mkdir -p "$T/L" "$T/Devs/DOSDrivers"
@@ -101,6 +168,23 @@ for m in Devs/fdsk.device L/afs-handler L/sfs-handler L/pfs3-handler; do
 done
 # the clipboard: clipboard.device keeps its units as files in CLIPS: (Startup-Sequence)
 [ -f "$A/Devs/clipboard.device" ] && cp "$A/Devs/clipboard.device" "$T/Devs/"
+# Exchange (make workbench-tools-commodities-catalogs-quick workbench-tools-commodities-quick):
+# lists the commodities, the native ones and those of AROS x86/ARM programs under QRXAROS86
+if [ -f "$A/Tools/Commodities/Exchange" ]; then
+    mkdir -p "$T/Tools/Commodities"
+    cp "$A/Tools/Commodities/Exchange" "$T/Tools/Commodities/"
+fi
+# The AROS preferences editors QRX Settings opens (its sidebar: Displays, Keyboard, Mouse, Date &
+# Time, Language & Region, Fonts, Printers, Windows), and the country files for Locale; THEME: is
+# assigned in the Startup-Sequence, the editors' Zune classes come with Classes/Zune
+mkdir -p "$T/Prefs"
+for p in Time Locale Font ScreenMode Input Pointer Printer IControl; do
+    [ -f "$A/Prefs/$p" ] && cp "$A/Prefs/$p" "$T/Prefs/"
+done
+if [ -d "$A/Locale/Countries" ]; then
+    mkdir -p "$T/Locale"
+    cp -R "$A/Locale/Countries" "$T/Locale/"
+fi
 # AHI (aros-qrx/README.md "AHI"): ahi.device with qrxhost.audio, the driver for the board's sound
 # ring, its mode file, and ahi.prefs that makes its mode the default of unit 0 and of the low-level
 # API (the Startup-Sequence copies it to ENV:Sys). AHI's PCI drivers stay out: the board has no PCI.
@@ -170,6 +254,14 @@ If NOT EXISTS ENV:
     Assign >NIL: ENV: SYS:T/Env
   EndIf
 EndIf
+; ENVARC: the saved settings, copied to ENV: at boot as on AmigaOS
+If NOT EXISTS ENVARC:
+  If NOT EXISTS SYS:Prefs/Env-Archive
+    MakeDir >NIL: SYS:Prefs SYS:Prefs/Env-Archive
+  EndIf
+  Assign >NIL: ENVARC: SYS:Prefs/Env-Archive
+  Copy >NIL: ENVARC: ENV: ALL QUIET
+EndIf
 ; CLIPS: for clipboard.device and Clip (the clipboard units 0-255 are files there)
 If NOT EXISTS CLIPS:
   If EXISTS RAM:
@@ -193,6 +285,12 @@ If EXISTS SYS:Prefs/Env-Archive/Sys/ahi.prefs
 EndIf
 ; QRXMount's units from the last boot are gone
 Delete >NIL: ENV:QRXImage ALL QUIET
+; drive C: of installed Windows programs (qrx-win32 --lnk and installers; the start menu's "Windows Software")
+If EXISTS SYS:Home
+  If NOT EXISTS SYS:Home/Windows
+    MakeDir >NIL: SYS:Home/Windows
+  EndIf
+EndIf
 If EXISTS SYS:Classes
   Assign >NIL: LIBS: SYS:Classes ADD
 EndIf
@@ -222,6 +320,9 @@ Echo "MorphOS programs: QRXMorphOS PROGRAM [arguments]"
 If EXISTS C:QRXOS3
   Echo "AmigaOS 3.x 68k programs: QRXOS3 PROGRAM [arguments]"
 EndIf
+If EXISTS C:QRXAROS86
+  Echo "AROS i386/x86_64/AArch64 programs: QRXAROS86 PROGRAM [arguments]"
+EndIf
 If EXISTS C:QRXMount
   Echo "ADF/HDF images: QRXMount FILE [NAME n] [READONLY] [EJECT] [LIST]"
 EndIf
@@ -229,8 +330,15 @@ Echo "OpenGL: EC64GLDemo   Power off: Shutdown"
 EOF
 if [ $GUI = 1 ]; then cat >> "$T/S/Startup-Sequence" <<'EOF'
 Assign >NIL: QRX: SYS:
+; Zune programs (the Prefs editors) look for their theme in THEME:
+If EXISTS SYS:Themes/QRX
+  Assign >NIL: THEME: SYS:Themes/QRX
+EndIf
 If EXISTS C:EC64Input
   Run >NIL: C:EC64Input
+EndIf
+If EXISTS C:AddDataTypes
+  C:AddDataTypes REFRESH QUIET
 EndIf
 If EXISTS C:OpenWB
   C:OpenWB

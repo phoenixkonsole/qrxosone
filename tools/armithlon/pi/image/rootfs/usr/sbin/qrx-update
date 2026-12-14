@@ -25,8 +25,17 @@
 #   qrx-update good                 (/qrx/session) the started trial works: make it current
 #   qrx-update rollback             the previous version at the next start
 #   qrx-update keygen-help          how to make the signing key
+#   qrx-update catalog              fetch and verify the App Store's catalog (new apps, app updates)
+#   qrx-update catalog-path         the catalog the App Store uses: the newest valid one
 # Trust: the manifest must carry an Ed25519 signature by /etc/qrx/update.pub (qrx-verify); the
 # manifest pins the archive by SHA-256 and size. --local trusts the file (it came over SSH as root).
+#
+# The App Store's catalog: the image brings one (/qrx/appstore/catalog.tsv). Newer ones come from
+# the catalog channel (catalog_url=..., default the GitHub release "qrx-appstore": catalog.tsv and
+# catalog.sig, signed with the same key as the system, tools/armithlon/appstore/sign-catalog.sh).
+# The first line "# qrx-appstore-catalog 1 serial=YYYYMMDDHHMM" numbers them: only a higher serial
+# than the one in use is taken (an old catalog replayed is refused), and it is checked again each
+# time it is used, so a damaged copy falls back to the image's.
 export PATH=/usr/sbin:/usr/bin
 D=/data/system
 ST=$D/state
@@ -40,6 +49,21 @@ mkdir -p $D/slots /data/user
 url_base() {
     u=$(sed -n 's/^[[:space:]]*update_url[[:space:]]*=[[:space:]]*//p' /boot/qrx-update.conf $CONF 2>/dev/null | head -1 | tr -d '\r')
     echo "${u:-https://github.com/phoenixkonsole/qrxosone/releases/download/qrx-system-stable}"
+}
+IMGCAT=/qrx/appstore/catalog.tsv
+CATD=$D/appstore
+cat_base() {
+    u=$(sed -n 's/^[[:space:]]*catalog_url[[:space:]]*=[[:space:]]*//p' /boot/qrx-update.conf $CONF 2>/dev/null | head -1 | tr -d '\r')
+    echo "${u:-https://github.com/phoenixkonsole/qrxosone/releases/download/qrx-appstore}"
+}
+# the serial of a catalog (12 digits, so they compare as text), empty when it has none
+serial_of() { head -1 "$1" 2>/dev/null | sed -n 's/^# qrx-appstore-catalog 1 serial=\([0-9]\{12\}\)[[:space:]]*$/\1/p'; }
+newer() { [ "$1" != "$2" ] && [ "$(printf '%s\n%s\n' "$1" "$2" | sort | tail -1)" = "$1" ]; }   # $1 > $2
+# the downloaded catalog, when it is intact (signature) and newer than the image's
+cat_active() {
+    c=$CATD/catalog.tsv
+    if [ -s $c ] && [ -s $CATD/catalog.sig ] && [ -s $PUB ] && qrx-verify $PUB $c $CATD/catalog.sig >/dev/null 2>&1 &&
+       newer "$(serial_of $c)" "$(serial_of $IMGCAT)"; then echo $c; else echo $IMGCAT; fi
 }
 get() { sed -n "s/^$1=//p" "${2:-$ST}" 2>/dev/null | tail -1; }
 put() {   # key value: change one key of the state, atomically
@@ -160,9 +184,31 @@ rollback)
     put current "$p"; put previous "$c"; put trial ""; put tries ""
     log "rolled back by hand: $p (was $c)"
     echo "back to $p at the next start" ;;
+catalog)
+    mkdir -p $WORK $CATD; b=$(cat_base)
+    case "$b" in https://*) ;; *) [ -n "$QRX_UPDATE_MIRROR" ] || { echo "bad url"; exit 1; } ;; esac
+    [ -n "$QRX_UPDATE_MIRROR" ] && b=$QRX_UPDATE_MIRROR
+    touch $CATD/.checked
+    rm -f $WORK/catalog.tsv $WORK/catalog.sig
+    wget -q -T 30 -O $WORK/catalog.tsv "$b/catalog.tsv" && wget -q -T 30 -O $WORK/catalog.sig "$b/catalog.sig" ||
+        { echo "no catalog ($b)"; exit 1; }
+    [ -s $PUB ] || { echo "no update key in the image ($PUB)"; exit 1; }
+    qrx-verify $PUB $WORK/catalog.tsv $WORK/catalog.sig >/dev/null 2>&1 || { log "app catalog signature wrong: ignored"; echo "signature wrong"; exit 1; }
+    n=$(serial_of $WORK/catalog.tsv); [ -n "$n" ] || { echo "unknown catalog"; exit 1; }
+    h=$(serial_of "$(cat_active)")
+    newer "$n" "${h:-000000000000}" || { echo "catalog up to date (${h:-none})"; exit 0; }
+    # every app line: an id, a SHA-256 and an https address (the store checks them again)
+    awk -F'\t' '!/^#/ && NF { if ($1 !~ /^[a-z0-9][a-z0-9._-]*$/ || $8 !~ /^[0-9a-f]+$/ || length($8) != 64 || $9 !~ /^https:\/\//) bad = 1 } END { exit bad }' $WORK/catalog.tsv ||
+        { log "app catalog $n malformed: ignored"; echo "catalog malformed"; exit 1; }
+    # the signature first: until both are in place the check fails and the image's catalog counts
+    cp $WORK/catalog.sig $CATD/catalog.sig.new && cp $WORK/catalog.tsv $CATD/catalog.tsv.new &&
+        mv $CATD/catalog.sig.new $CATD/catalog.sig && mv $CATD/catalog.tsv.new $CATD/catalog.tsv && sync
+    log "app catalog $n (was ${h:-none})"
+    echo "catalog $n" ;;
+catalog-path) cat_active ;;
 keygen-help)
     echo "on the Mac (OpenSSL 3): openssl genpkey -algorithm ed25519 -out qrx-update.key"
     echo "                        openssl pkey -in qrx-update.key -pubout -out qrx-update.pub"
     echo "qrx-update.pub goes to /etc/qrx/update.pub; releases: tools/armithlon/pi/update/make-update.sh" ;;
-*) echo "usage: qrx-update status|check|install [--local FILE]|progress|begin|good|rollback" >&2; exit 2 ;;
+*) echo "usage: qrx-update status|check|install [--local FILE]|progress|begin|good|rollback|catalog|catalog-path" >&2; exit 2 ;;
 esac

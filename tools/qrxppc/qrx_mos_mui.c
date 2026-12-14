@@ -27,6 +27,8 @@
 
 #include <stdlib.h>
 #include <string.h>
+#include <stdio.h>
+#include <time.h>
 
 #define RD32(a) qrx_mos_rd32(m, (a))
 #define WR32(a, v) qrx_mos_wr32(m, (a), (v))
@@ -54,14 +56,62 @@ enum { MT_UINT = 0, MT_SINT, MT_STR, MT_OBJ, MT_STRARR, MT_HOOK, MT_PTR, MT_MIXE
 #define LT_M_Rename 0x8002000Cu
 #define LT_M_Open 0x8002001Eu
 #define LT_M_Close 0x8002001Fu
+/* NListtree.mcc (AmiScord's channel tree): its nodes have the 32-bit layout of Listtree's
+ * (MinNode, tn_Name 8, tn_Flags 12, tn_User 14), so they get the same mirrors */
+/* NList.mcc (mui/NList_mcc.h): the classic hooks take List's arguments (MUIA_List_*), and
+ * InsertSingle/Insert/GetEntry List's messages (Insert with flags after Pos) */
+#define NL_A_CompareHook 0x9d510050u
+#define NL_A_ConstructHook 0x9d510051u
+#define NL_A_DestructHook 0x9d510052u
+#define NL_A_DisplayHook 0x9d510053u
+#define NL_A_Format 0x9d510058u
+#define NL_M_GetEntry 0x9d510074u
+#define NL_M_Insert 0x9d510075u
+#define NL_M_InsertSingle 0x9d510076u
+#define NLT_A_Active 0xfec81201u
+#define NLT_A_ActiveList 0xfec81202u
+#define NLT_A_CloseHook 0xfec81203u
+#define NLT_A_ConstructHook 0xfec81204u
+#define NLT_A_DestructHook 0xfec81205u
+#define NLT_A_DisplayHook 0xfec81206u
+#define NLT_A_Format 0xfec8120bu
+#define NLT_A_OpenHook 0xfec8120cu
+#define NLT_A_CompareHook 0xfec8120eu
+#define NLT_A_FindNameHook 0xfec81212u
+#define NLT_A_MultiTestHook 0xfec81214u
+#define NLT_A_CopyToClipHook 0xfec81217u
+#define NLT_A_DropTarget 0xfec81219u
+#define NLT_A_FindUserDataHook 0xfec8121bu
+#define NLT_M_Open 0xfec81101u
+#define NLT_M_Close 0xfec81102u
+#define NLT_M_Insert 0xfec81103u
+#define NLT_M_Remove 0xfec81104u
+#define NLT_M_Exchange 0xfec81105u
+#define NLT_M_Move 0xfec81106u
+#define NLT_M_Rename 0xfec81107u
+#define NLT_M_FindName 0xfec81108u
+#define NLT_M_GetEntry 0xfec81109u
+#define NLT_M_GetNr 0xfec8110au
+#define NLT_M_Sort 0xfec8110bu
+#define NLT_M_Redraw 0xfec8110du
+#define NLT_M_NextSelected 0xfec81110u
+#define NLT_M_Select 0xfec81112u
+#define NLT_M_Active 0xfec81115u
+#define NLT_M_PrevSelected 0xfec81118u
+#define NLT_M_FindUserData 0xfec8111au
+#define NLT_M_Clear 0xfec8111bu
 
 static int __attribute__((unused)) attr_kind(uint32_t id)
 {
     int lo = 0, hi = (int)(sizeof(qrx_mos_mui_attrs) / sizeof(qrx_mos_mui_attrs[0])) - 1;
     switch (id) {
     case LT_A_ConstructHook: case LT_A_DestructHook: case LT_A_DisplayHook: case LT_A_SortHook:
+    case NLT_A_CloseHook: case NLT_A_ConstructHook: case NLT_A_DestructHook: case NLT_A_DisplayHook:
+    case NLT_A_OpenHook: case NLT_A_CompareHook: case NLT_A_FindNameHook: case NLT_A_MultiTestHook:
+    case NLT_A_CopyToClipHook: case NLT_A_FindUserDataHook:
+    case NL_A_CompareHook: case NL_A_ConstructHook: case NL_A_DestructHook: case NL_A_DisplayHook:
         return MT_HOOK;
-    case LT_A_Format:
+    case LT_A_Format: case NLT_A_Format: case NL_A_Format:
         return MT_STR;
     }
     while (lo <= hi) {
@@ -80,6 +130,7 @@ static int __attribute__((unused)) attr_kind(uint32_t id)
 
 #include <proto/exec.h>
 #include <proto/intuition.h>
+#include <proto/graphics.h>
 #include <proto/muimaster.h>
 #include <proto/utility.h>
 #include <libraries/mui.h>
@@ -190,6 +241,8 @@ typedef struct {
     proc_t proc[MAX_PROC];
     struct { void *host; uint32_t guest, name; } ltn[4096];   /* Listtree nodes and their mirrors */
     int nltn;
+    struct MUI_CustomClass *ltcls;   /* Listtree.mcc for the program (lt_class) */
+    struct MUI_CustomClass *pianocls; /* Piano.mcc (piano_class) */
     uint32_t proc_stub;         /* EmulLibEntry of the process tasks: into qrx_mos_mui_process_entry */
 } mui_t;
 
@@ -290,7 +343,9 @@ static gcls_t *cls_of_super_proxy(qrx_mos_t *m, uint32_t gcl)
 static uint32_t proxy(qrx_mos_t *m, Object *h)
 {
     mui_t *s = state(m);
-    uint32_t i, free_i = MAX_MOBJ, b, size = 32, gcl;
+    /* MinNode and class (12), then MUI_NotifyData and MUI_AreaData (68), which
+     * sync_area mirrors for every object the guest calls (_app(obj), _mleft(obj)...) */
+    uint32_t i, free_i = MAX_MOBJ, b, size = 12 + 68, gcl;
     gcls_t *c;
     if (!s || !h)
         return 0;
@@ -306,13 +361,17 @@ static uint32_t proxy(qrx_mos_t *m, Object *h)
     if ((c = cls_of_host(m, OCLASS(h))) != NULL) {
         /* an object of a custom class: room for the notify and area data
          * the guest reads (_mleft(obj)...) and for its instance data */
-        size = 12 + c->inst_offset + c->inst_size;
+        if (12 + c->inst_offset + c->inst_size > size)
+            size = 12 + c->inst_offset + c->inst_size;
         gcl = c->guest_cls;
     }
     b = qrx_mos_alloc(m, size, MEMF_CLEAR);   /* MinNode, class, then the object */
     if (!b)
         return 0;
     WR32(b + 8, gcl);
+    if (s->gi)   /* mnd_GlobalInfo: one per application, so _app(obj) works before the
+                  * object was called after its MUIM_ConnectParent (added at run time) */
+        WR32(b + 12, s->gi);
     s->obj[free_i].guest = b + 12;
     s->obj[free_i].host = h;
     return b + 12;
@@ -333,6 +392,24 @@ static void forget(qrx_mos_t *m, Object *h)
     }
 }
 
+/* the guest's struct MUI_GlobalInfo (mgi_ApplicationObject at +4), made with the first
+ * application and set as mnd_GlobalInfo in every object mirror that has none yet */
+static void gi_fill(qrx_mos_t *m, Object *app)
+{
+    mui_t *s = (mui_t *)m->mui;
+    uint32_t i;
+    if (!s)
+        return;
+    if (!s->gi) {
+        if (!(s->gi = qrx_mos_alloc(m, 32, MEMF_CLEAR)))
+            return;
+        WR32(s->gi + 4, proxy(m, app));
+    }
+    for (i = 0; i < MAX_MOBJ; i++)
+        if (s->obj[i].host && !RD32(s->obj[i].guest))
+            WR32(s->obj[i].guest, s->gi);
+}
+
 /* an application object: the guest signal bit its Wait() gets for the Zune signals */
 static mapp_t *register_app(qrx_mos_t *m, Object *o)
 {
@@ -342,6 +419,7 @@ static mapp_t *register_app(qrx_mos_t *m, Object *o)
         if (!s->app[i].app) {
             s->app[i].app = o;
             s->app[i].guest_bit = 0;
+            gi_fill(m, o);
             for (k = 31; k >= 16; k--) {
                 if (!(m->sig_alloc & (1u << k))) {
                     m->sig_alloc |= 1u << k;
@@ -371,6 +449,127 @@ static mapp_t *app_of(qrx_mos_t *m, Object *h)
 
 /* a host value the guest can use: a pointer into guest memory as its guest address, an object
  * as its proxy, anything else (an entry the program inserted as a guest pointer) as it is */
+/* "\33A[address]" in a string for Zune's text engine (MUI 4): a struct MUI_AlphaData (width,
+ * height, two LONGs, then ARGB LONGs; the same layout in the guest).  RapaGUI (Vault) writes
+ * "\33A[address,length]" with the picture file itself (PNG) in its list entries.  The guest's
+ * address means nothing to Zune: the bridge gives Zune a copy of the string with a host address,
+ * of the guest's struct or of the picture decoded (cached; Zune's text keeps the pointer). */
+/* QRXOS4's decoders (qrx_os4_png.c, qrx_os4_jpeg.c); QRXMorphOS alone has none */
+__attribute__((weak)) uint8_t *qrx_os4_png_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h)
+{
+    (void)d; (void)n; (void)w; (void)h;
+    return NULL;
+}
+__attribute__((weak)) uint8_t *qrx_os4_jpeg_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h)
+{
+    (void)d; (void)n; (void)w; (void)h;
+    return NULL;
+}
+#define AD_MAX 512
+static struct { uint32_t addr, len, sum; struct MUI_AlphaData *ad; } ad_cache[AD_MAX];
+static unsigned ad_next;
+#define AS_MAX 512
+static char *as_ring[AS_MAX];
+static unsigned as_next;
+
+static struct MUI_AlphaData *ad_decode(qrx_mos_t *m, uint32_t addr, uint32_t len)
+{
+    const uint8_t *d = m->mem + addr;
+    uint32_t sum = 2166136261u, w = 0, h = 0, i;
+    uint8_t *pix = NULL;
+    struct MUI_AlphaData *ad;
+    for (i = 0; i < len; i++)
+        sum = (sum ^ d[i]) * 16777619u;
+    for (i = 0; i < AD_MAX; i++)
+        if (ad_cache[i].ad && ad_cache[i].addr == addr && ad_cache[i].len == len && ad_cache[i].sum == sum)
+            return ad_cache[i].ad;
+    if (len > 8 && d[0] == 0x89 && d[1] == 'P')
+        pix = qrx_os4_png_decode(d, len, &w, &h);
+    else if (len > 3 && d[0] == 0xFF && d[1] == 0xD8)
+        pix = qrx_os4_jpeg_decode(d, len, &w, &h);
+    if (!pix || !w || !h || w > 4096 || h > 4096) {
+        free(pix);
+        return NULL;
+    }
+    ad = (struct MUI_AlphaData *)AllocVec(sizeof(*ad) + (IPTR)w * h * 4, MEMF_ANY | MEMF_CLEAR);
+    if (ad) {
+        ad->width = (LONG)w;
+        ad->height = (LONG)h;
+        memcpy(ad->data, pix, (size_t)w * h * 4);   /* A,R,G,B bytes: big-endian ARGB LONGs */
+        /* the oldest entry is not freed: Zune's text may still point at it */
+        ad_cache[ad_next].addr = addr;
+        ad_cache[ad_next].len = len;
+        ad_cache[ad_next].sum = sum;
+        ad_cache[ad_next].ad = ad;
+        ad_next = (ad_next + 1) % AD_MAX;
+    }
+    free(pix);
+    return ad;
+}
+
+/* a guest string with "\33A[" -> a host copy for Zune, or NULL when there is none */
+static char *alpha_escapes(qrx_mos_t *m, uint32_t g)
+{
+    char in[1024], *out, *o;
+    const char *p;
+    size_t n;
+    if (!g || !qrx_mos_valid(m, g, 1))
+        return NULL;
+    qrx_mos_str(m, g, in, sizeof(in));
+    if (!strstr(in, "\33A["))
+        return NULL;
+    n = strlen(in);
+    if (!(out = (char *)malloc(n + 64)))
+        return NULL;
+    for (p = in, o = out; *p; ) {
+        if (p[0] == '\33' && p[1] == 'A' && p[2] == '[') {
+            char *e;
+            unsigned long a = strtoul(p + 3, &e, 16), len = 0;
+            IPTR host = 0;
+            if (*e == ',')
+                len = strtoul(e + 1, &e, 10);
+            if (*e == ']' && (size_t)(o - out) + 24 < n + 64) {
+                if (a && len && a + len <= m->mem_size)
+                    host = (IPTR)ad_decode(m, (uint32_t)a, (uint32_t)len);
+                if (!host && a && qrx_mos_valid(m, (uint32_t)a, 16)) {
+                    uint32_t w = RD32((uint32_t)a), h = RD32((uint32_t)a + 4);
+                    if (w && h && w <= 4096 && h <= 4096 && qrx_mos_valid(m, (uint32_t)a, 16 + w * h * 4))
+                        host = (IPTR)G((uint32_t)a);    /* a MUI_AlphaData in guest memory */
+                }
+                if (qrx_mos_env_on("QRX_MOS_MUILOG"))   /* debugging: what the picture is */
+                    qrx_mos_log(m, "MUI: \\33A[%lx,%lu]: %08x %08x %08x %08x -> %p", a, len,
+                                qrx_mos_valid(m, (uint32_t)a, 16) ? RD32((uint32_t)a) : 0,
+                                qrx_mos_valid(m, (uint32_t)a, 16) ? RD32((uint32_t)a + 4) : 0,
+                                qrx_mos_valid(m, (uint32_t)a, 16) ? RD32((uint32_t)a + 8) : 0,
+                                qrx_mos_valid(m, (uint32_t)a, 16) ? RD32((uint32_t)a + 12) : 0, (void *)host);
+                o += sprintf(o, "\33A[%lx]", (unsigned long)host);
+                p = e + 1;
+                continue;
+            }
+        }
+        *o++ = *p++;
+    }
+    *o = 0;
+    free(as_ring[as_next]);   /* Zune parses a display string while it shows the entry */
+    as_ring[as_next] = out;
+    as_next = (as_next + 1) % AS_MAX;
+    return out;
+}
+
+/* a string the program wrote for Zune's list: its host address, with "\33A[]" translated; an
+ * object of the program's (a column with ISOBJECT in its format) goes to Zune as the host object */
+static STRPTR list_str_to_host(qrx_mos_t *m, uint32_t v)
+{
+    char *t;
+    Object *o;
+    if (!v)
+        return NULL;
+    if ((o = host_obj(m, v)) != NULL)
+        return (STRPTR)o;
+    t = alpha_escapes(m, v);
+    return t ? (STRPTR)t : (STRPTR)G(v);
+}
+
 static uint32_t hook_arg(qrx_mos_t *m, IPTR v)
 {
     uint8_t *p = (uint8_t *)v;
@@ -399,6 +598,8 @@ static uint32_t lt_to_guest(qrx_mos_t *m, IPTR v)
     uint32_t g;
     if (!v || v >= (IPTR)-0x1000)
         return (uint32_t)v;
+    if ((uint8_t *)h >= m->mem && (uint8_t *)h < m->mem + m->mem_size)
+        return hook_arg(m, v);                 /* not one of Zune's nodes: the program's own data */
     if (!s)
         return 0;
     for (i = 0; i < s->nltn; i++)
@@ -477,50 +678,245 @@ static IPTR lt_to_host(qrx_mos_t *m, uint32_t g)
 
 static int lt_returns_node(uint32_t id)
 {
-    return id == LT_M_FindName || id == LT_M_GetEntry || id == LT_M_Insert || id == LT_M_Rename;
+    return id == LT_M_FindName || id == LT_M_GetEntry || id == LT_M_Insert || id == LT_M_Rename ||
+           id == NLT_M_FindName || id == NLT_M_GetEntry || id == NLT_M_Insert || id == NLT_M_Rename ||
+           id == NLT_M_FindUserData;
+}
+
+uint32_t qrx_mos_pool_new(qrx_mos_t *m, uint32_t flags, uint32_t puddle);
+
+/* a host value that is a tree node the guest has a mirror of */
+static int lt_known(qrx_mos_t *m, IPTR v)
+{
+    mui_t *s = (mui_t *)m->mui;
+    int i;
+    for (i = 0; s && v && i < s->nltn; i++)
+        if ((IPTR)s->ltn[i].host == v)
+            return 1;
+    return 0;
+}
+
+/* the guest's copy of a host string array (a display hook's columns), n entries from index -1 */
+static uint32_t nlt_arr_in(qrx_mos_t *m, STRPTR *ha, uint32_t *before, int n)
+{
+    uint32_t ga = qrx_mos_alloc(m, (uint32_t)(n + 1) * 4u, MEMF_CLEAR);
+    int i;
+    if (!ga || !ha)
+        return ga;
+    for (i = -1; i < n; i++) {
+        before[i + 1] = hook_arg(m, (IPTR)ha[i]);
+        WR32(ga + 4u * (uint32_t)(i + 1), before[i + 1]);
+    }
+    return ga;
+}
+
+static void nlt_arr_out(qrx_mos_t *m, STRPTR *ha, uint32_t ga, const uint32_t *before, int n)
+{
+    int i;
+    if (!ga)
+        return;
+    for (i = -1; ha && i < n; i++) {
+        uint32_t v = RD32(ga + 4u * (uint32_t)(i + 1));
+        if (v != before[i + 1])
+            ha[i] = (STRPTR)(v ? (IPTR)G(v) : 0);
+    }
+    qrx_mos_dealloc(m, ga);
+}
+
+/* NListtree's hooks: (hook A0, object A2, A1 a message { HookID, arguments... }) */
+static IPTR nlt_hook(struct ghook *gh, IPTR a2, IPTR a1)
+{
+    enum { N = 32 };
+    qrx_mos_t *m = gh->m;
+    IPTR *a = (IPTR *)a1, hr;
+    uint32_t gm = qrx_mos_alloc(m, 8 * 4, MEMF_CLEAR), r, before[N + 1], before2[N + 1], ga = 0, gp = 0;
+    int k;
+    if (!gm || !a)
+        return 0;
+    WR32(gm, (uint32_t)a[0]);
+    switch (gh->attr) {
+    case NLT_A_ConstructHook:
+    case NLT_A_DestructHook:        /* Name, UserData, MemPool, Flags */
+        if (!gh->pool)
+            gh->pool = qrx_mos_pool_new(m, 0x10000u /* MEMF_CLEAR */, 4096);
+        WR32(gm + 4, hook_arg(m, a[1]));
+        WR32(gm + 8, hook_arg(m, a[2]));
+        WR32(gm + 12, gh->pool);
+        WR32(gm + 16, (uint32_t)a[4]);
+        break;
+    case NLT_A_DisplayHook:         /* TreeNode, EntryPos, Array, Preparse */
+        WR32(gm + 4, lt_to_guest(m, a[1]));
+        WR32(gm + 8, (uint32_t)a[2]);
+        ga = nlt_arr_in(m, (STRPTR *)a[3], before, N);
+        gp = nlt_arr_in(m, (STRPTR *)a[4], before2, N);
+        WR32(gm + 12, ga ? ga + 4u : 0);
+        WR32(gm + 16, gp ? gp + 4u : 0);
+        break;
+    case NLT_A_CompareHook:         /* TreeNode1, TreeNode2, SortType */
+        WR32(gm + 4, lt_to_guest(m, a[1]));
+        WR32(gm + 8, lt_to_guest(m, a[2]));
+        WR32(gm + 12, (uint32_t)a[3]);
+        break;
+    case NLT_A_OpenHook:
+    case NLT_A_CloseHook:           /* TreeNode */
+    case NLT_A_MultiTestHook:       /* TreeNode, SelType, SelFlags, CurrType */
+    case NLT_A_CopyToClipHook:      /* TreeNode, Pos, Unit */
+        WR32(gm + 4, lt_to_guest(m, a[1]));
+        for (k = 2; k < 5; k++)
+            WR32(gm + 4u * (uint32_t)k, (uint32_t)a[k]);
+        break;
+    default:                        /* FindName: Name, NodeName, UserData, Flags;
+                                     * FindUserData: User, UserData, NodeName, Flags */
+        for (k = 1; k < 4; k++)
+            WR32(gm + 4u * (uint32_t)k, hook_arg(m, a[k]));
+        WR32(gm + 16, (uint32_t)a[4]);
+        break;
+    }
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: NListtree hook 0x%08x (attr %08x, entry %08x) id %08x", gh->guest, gh->attr,
+                    RD32(gh->guest + 8), (uint32_t)a[0]);
+    r = qrx_mos_call_hook(m, gh->guest, proxy(m, (Object *)a2), gm);
+    if (gh->attr == NLT_A_DisplayHook) {
+        nlt_arr_out(m, (STRPTR *)a[3], ga, before, N);
+        nlt_arr_out(m, (STRPTR *)a[4], gp, before2, N);
+    }
+    qrx_mos_dealloc(m, gm);
+    switch (gh->attr) {
+    case NLT_A_ConstructHook:       /* the new user data: as Insert passes guest pointers */
+    case NLT_A_CopyToClipHook:
+        hr = (r >= 0x1000u && r < m->mem_size) ? (IPTR)G(r) : (IPTR)(SIPTR)(int32_t)r;
+        break;
+    default:
+        hr = (IPTR)(SIPTR)(int32_t)r;
+        break;
+    }
+    return hr;
 }
 
 uint32_t qrx_mos_pool_new(qrx_mos_t *m, uint32_t flags, uint32_t puddle);
 
 /* Hooks given as attributes, called by Zune with its own arguments (hook A0, object A2,
  * message A1), as MUI documents them per attribute */
+static uint32_t guest_object_list(qrx_mos_t *m, struct List *l);
+
 static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
 {
     qrx_mos_t *m = gh->m;
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: attribute hook %08x (attr %08x) a2 %p a1 %p", gh->guest, gh->attr,
+                    (void *)a2, (void *)a1);
+    if (!gh->guest) {          /* Listtree's own hooks (lt_class) while the program has set none */
+        switch (gh->attr) {
+        case LT_A_ConstructHook:
+            return a1;
+        case LT_A_DisplayHook:
+            if (a2 && a1)
+                ((STRPTR *)a2)[0] = ((struct lt_node *)a1)->name;
+            return 0;
+        default:
+            return 0;
+        }
+    }
     switch (gh->attr) {
-    case QRX_MUIA_List_DisplayHook: {
+    case QRX_MUIA_List_DisplayHook:
+    case NL_A_DisplayHook: {
         /* (array A2, entry A1): the hook fills array[column] (and array[-1], the preparse) with
          * strings; a guest array of 32-bit pointers, copied in and back where it changed */
         enum { N = 32 };
         STRPTR *ha = (STRPTR *)a2;
-        uint32_t ga = qrx_mos_alloc(m, (N + 1) * 4u, MEMF_CLEAR), before[N + 1];
+        uint32_t ga = qrx_mos_alloc(m, (N + 1) * 4u, MEMF_CLEAR), before[N + 1], ecopy = 0, elen = 0;
         IPTR r;
         int i;
         if (!ga || !ha)
             return 0;
-        for (i = -1; i < N; i++) {
+        /* array[-1]: the entry's position, which Zune's List writes as a ULONG
+         * (*(ULONG *)(array - 1)): on the big-endian 64-bit host the slot's upper half */
+        before[0] = gh->attr == NL_A_DisplayHook ? (uint32_t)(IPTR)ha[-1]   /* NList: an IPTR */
+                                                 : *(ULONG *)(ha - 1);
+        WR32(ga, before[0]);
+        for (i = 0; i < N; i++) {
             before[i + 1] = hook_arg(m, (IPTR)ha[i]);
             WR32(ga + 4u * (uint32_t)(i + 1), before[i + 1]);
         }
-        r = qrx_mos_call_hook(m, gh->guest, ga + 4u, hook_arg(m, a1));
-        for (i = -1; i < N; i++) {
+        {
+            /* an entry Zune made itself (MUIV_List_ConstructHook_String: a host copy of the
+             * string, Resonance's MIDI list): the hook gets a guest copy, and pointers into
+             * that copy (FilePart of it) come back as pointers into the host entry */
+            uint8_t *he = (uint8_t *)a1;
+            if (he && (he < m->mem || he >= m->mem + m->mem_size)) {
+                size_t len = strnlen((const char *)he, 4096);
+                ecopy = qrx_mos_alloc(m, (uint32_t)len + 1u, MEMF_CLEAR);
+                if (ecopy) {
+                    memcpy(m->mem + ecopy, he, len);
+                    elen = (uint32_t)len;
+                }
+            }
+        }
+        r = qrx_mos_call_hook(m, gh->guest, ga + 4u, ecopy ? ecopy : hook_arg(m, a1));
+        if (qrx_mos_env_on("QRX_MOS_MUILOG")) {   /* debugging: what the hook wrote */
+            char t0[24] = "", t1[24] = "";
+            if (RD32(ga + 4) && qrx_mos_valid(m, RD32(ga + 4), 1))
+                qrx_mos_str(m, RD32(ga + 4), t0, sizeof(t0));
+            if (RD32(ga + 8) && qrx_mos_valid(m, RD32(ga + 8), 1))
+                qrx_mos_str(m, RD32(ga + 8), t1, sizeof(t1));
+            qrx_mos_log(m, "MUI: display hook (position %ld, host array %p) -> %08x \"%s\" %08x \"%s\"",
+                        (long)(int32_t)before[0], (void *)ha, RD32(ga + 4), t0, RD32(ga + 8), t1);
+        }
+        for (i = 0; i < N; i++) {
             uint32_t v = RD32(ga + 4u * (uint32_t)(i + 1));
             if (v != before[i + 1])                    /* (only what the hook wrote: the
                                                          * host array has as many columns) */
-                ha[i] = (STRPTR)(v ? (IPTR)G(v) : 0);
+                ha[i] = ecopy && v >= ecopy && v <= ecopy + elen ? (STRPTR)a1 + (v - ecopy)
+                                                                 : list_str_to_host(m, v);
         }
+        if (ecopy)
+            qrx_mos_dealloc(m, ecopy);
         qrx_mos_dealloc(m, ga);
         return r;
     }
+    case QRX_MUIA_Group_LayoutHook: {
+        /* (group A2, struct MUI_LayoutMsg A1): MUILM_MINMAX fills lm_MinMax, MUILM_LAYOUT places
+         * the children (MUI_Layout) in lm_Layout's size. The guest's message has the 32-bit
+         * layout: lm_Type 0, lm_Children 4 (a MinList of proxies, as MUIA_Group_ChildList),
+         * lm_MinMax 8 (six WORDs), lm_Layout 20 (Width, Height, two private LONGs) */
+        struct MUI_LayoutMsg *lm = (struct MUI_LayoutMsg *)a1;
+        uint32_t g = lm ? qrx_mos_alloc(m, 40, MEMF_CLEAR) : 0, r;
+        if (!g)
+            return (IPTR)MUILM_UNKNOWN;
+        WR32(g, (uint32_t)lm->lm_Type);
+        WR32(g + 4, guest_object_list(m, (struct List *)lm->lm_Children));
+        WR16(g + 8, (uint16_t)lm->lm_MinMax.MinWidth);
+        WR16(g + 10, (uint16_t)lm->lm_MinMax.MinHeight);
+        WR16(g + 12, (uint16_t)lm->lm_MinMax.MaxWidth);
+        WR16(g + 14, (uint16_t)lm->lm_MinMax.MaxHeight);
+        WR16(g + 16, (uint16_t)lm->lm_MinMax.DefWidth);
+        WR16(g + 18, (uint16_t)lm->lm_MinMax.DefHeight);
+        WR32(g + 20, (uint32_t)lm->lm_Layout.Width);
+        WR32(g + 24, (uint32_t)lm->lm_Layout.Height);
+        r = qrx_mos_call_hook(m, gh->guest, proxy(m, (Object *)a2), g);
+        lm->lm_MinMax.MinWidth = (WORD)qrx_mos_rd16(m, g + 8);
+        lm->lm_MinMax.MinHeight = (WORD)qrx_mos_rd16(m, g + 10);
+        lm->lm_MinMax.MaxWidth = (WORD)qrx_mos_rd16(m, g + 12);
+        lm->lm_MinMax.MaxHeight = (WORD)qrx_mos_rd16(m, g + 14);
+        lm->lm_MinMax.DefWidth = (WORD)qrx_mos_rd16(m, g + 16);
+        lm->lm_MinMax.DefHeight = (WORD)qrx_mos_rd16(m, g + 18);
+        lm->lm_Layout.Width = (LONG)RD32(g + 20);
+        lm->lm_Layout.Height = (LONG)RD32(g + 24);
+        qrx_mos_dealloc(m, g);
+        return (IPTR)(SIPTR)(int32_t)r;
+    }
     case QRX_MUIA_List_ConstructHook:
-    case QRX_MUIA_List_DestructHook: {
+    case QRX_MUIA_List_DestructHook:
+    case NL_A_ConstructHook:
+    case NL_A_DestructHook: {
         /* (pool A2, entry A1): the program's pool must be a guest one; the new entry goes to
          * Zune as a host pointer, as the bridge passes inserted entries */
         uint32_t r;
         if (!gh->pool)
             gh->pool = qrx_mos_pool_new(m, 0x10000u /* MEMF_CLEAR */, 4096);
         r = qrx_mos_call_hook(m, gh->guest, gh->pool, hook_arg(m, a1));
-        return gh->attr == QRX_MUIA_List_ConstructHook && r ? (IPTR)G(r) : (IPTR)r;
+        return (gh->attr == QRX_MUIA_List_ConstructHook || gh->attr == NL_A_ConstructHook) && r ? (IPTR)G(r)
+                                                                                                 : (IPTR)r;
     }
     case LT_A_DisplayHook: {
         /* (array A2, MUIS node A1): as List's display hook, with the node's mirror */
@@ -545,7 +941,7 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
         return r;
     }
     case LT_A_SortHook:
-        /* (node 1 A2, node 2 A1) -> LONG */
+        /* (node 1 A2, node 2 A1) -> LONG (lt_to_guest leaves a program's own pointers as they are) */
         return (IPTR)(SIPTR)(int32_t)qrx_mos_call_hook(m, gh->guest, lt_to_guest(m, a2), lt_to_guest(m, a1));
     case LT_A_ConstructHook:
     case LT_A_DestructHook: {
@@ -553,9 +949,18 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
         if (!gh->pool)
             gh->pool = qrx_mos_pool_new(m, 0x10000u /* MEMF_CLEAR */, 4096);
         r = qrx_mos_call_hook(m, gh->guest, gh->pool, hook_arg(m, a1));
+        if (qrx_mos_env_on("QRX_MOS_LTDEBUG"))
+            qrx_mos_log(m, "Listtree %s hook %08x(pool %08x, %08x) -> %08x",
+                        gh->attr == LT_A_ConstructHook ? "construct" : "destruct", gh->guest, gh->pool,
+                        hook_arg(m, a1), r);
         return gh->attr == LT_A_ConstructHook && r ? (IPTR)G(r) : (IPTR)r;
     }
+    case NLT_A_CloseHook: case NLT_A_ConstructHook: case NLT_A_DestructHook: case NLT_A_DisplayHook:
+    case NLT_A_OpenHook: case NLT_A_CompareHook: case NLT_A_FindNameHook: case NLT_A_MultiTestHook:
+    case NLT_A_CopyToClipHook: case NLT_A_FindUserDataHook:
+        return nlt_hook(gh, a2, a1);
     case QRX_MUIA_List_CompareHook:
+    case NL_A_CompareHook:
         /* (entry 2 A2, entry 1 A1) -> LONG */
         return (IPTR)(SIPTR)(int32_t)qrx_mos_call_hook(m, gh->guest, hook_arg(m, a2), hook_arg(m, a1));
     default:
@@ -588,11 +993,16 @@ AROS_UFH3(IPTR, ghook_entry,
                     p = s->obj[k].guest;
                     break;
                 }
+            if (!p && lt_known(m, a[i]))
+                p = lt_to_guest(m, a[i]);
             WR32(gmsg + (uint32_t)i * 4u, p ? p : (uint32_t)a[i]);
         }
     } else if (!gh->callhook) {
         return attr_hook(gh, (IPTR)obj, (IPTR)msg);
     }
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: CallHook hook 0x%08x obj 0x%08x args %08x %08x", gh->guest, proxy(m, obj),
+                    gmsg ? RD32(gmsg) : 0, gmsg ? RD32(gmsg + 4) : 0);
     r = qrx_mos_call_hook(m, gh->guest, proxy(m, obj), gmsg);
     if (gmsg)
         qrx_mos_dealloc(m, gmsg);
@@ -614,6 +1024,8 @@ static struct Hook *host_hook(qrx_mos_t *m, uint32_t g, int callhook, uint32_t a
     gh->guest = g;
     gh->callhook = callhook;
     gh->attr = attr;
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: guest hook %08x for attribute %08x -> %p", g, attr, (void *)&gh->hook);
     return &gh->hook;
 }
 
@@ -661,7 +1073,7 @@ static IPTR num(uint32_t v)
 static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
 {
     Object *o;
-    if (attr == LT_A_Active)
+    if (attr == LT_A_Active || attr == NLT_A_Active)
         return lt_to_host(m, v);
     /* Process.mui's source class: the guest's custom class -> its Zune class */
     if (attr == QRX_MUIA_Process_SourceClass) {
@@ -707,6 +1119,132 @@ static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
 }
 
 /* guest tag list -> host tag list (calloc'ed, the caller frees it) */
+/* the guest path in a file name (or in an image spec "5:name") as a host path, kept for the
+ * object's lifetime; the value as it was when it is no file of the program */
+static IPTR host_file_arg(qrx_mos_t *m, uint32_t g, IPTR v)
+{
+    char name[512], host[1024], *k;
+    int spec;
+    qrx_mos_str(m, g, name, sizeof(name));
+    spec = name[0] == '5' && name[1] == ':';
+    if (!strchr(name + (spec ? 2 : 0), ':') && !strchr(name, '/'))
+        return v;
+    if (!qrx_mos_dos_host_path(m, name + (spec ? 2 : 0), host + (spec ? 2 : 0), sizeof(host) - 2))
+        return v;
+    if (spec)
+        host[0] = '5', host[1] = ':';
+    if (!strcmp(host + (spec ? 2 : 0), name + (spec ? 2 : 0)))
+        return v;
+    k = (char *)keep(m, strlen(host) + 1);
+    if (!k)
+        return v;
+    strcpy(k, host);
+    return (IPTR)k;
+}
+
+/* ------------------------------------------------ TheBar.mcc's structures (TBTAGBASE 0xF76B022C) */
+
+#define TB_A(n) (0xF76B022Cu + (n))
+
+/* struct MUIS_TheBar_Brush: in the guest APTR data, 7 UWORDs, ULONG *colors (at 18 on 68k,
+ * 20 on PPC), 4+4 ULONGs; the bytes it points to are big-endian on both sides and stay where they are */
+static IPTR tb_brush(qrx_mos_t *m, uint32_t g)
+{
+    uint8_t *h;
+    uint32_t i, c;
+    if (!g || !qrx_mos_valid(m, g, 48))
+        return 0;
+    h = (uint8_t *)keep(m, sizeof(IPTR) * 2 + 16 + 8 * 4);
+    if (!h)
+        return 0;
+    /* host: data 0, UWORDs 8..21, colors 24, numColors 32, trColor 36, compressedSize 40,
+     * flags 44, reserved 48..63 */
+    *(IPTR *)h = RD32(g) ? (IPTR)G(RD32(g)) : 0;
+    for (i = 0; i < 7; i++)
+        *(UWORD *)(h + 8 + i * 2) = (UWORD)RD16(g + 4 + i * 2);
+    c = m->cpu68 ? 18u : 20u;         /* 68k aligns the pointer to 2 bytes, PPC to 4 */
+    *(IPTR *)(h + 24) = RD32(g + c) ? (IPTR)G(RD32(g + c)) : 0;
+    for (i = 0; i < 8; i++)
+        *(ULONG *)(h + 32 + i * 4) = RD32(g + c + 4 + i * 4);
+    return (IPTR)h;
+}
+
+/* struct MUIS_TheBar_Brush **: NULL-terminated */
+static IPTR tb_brushes(qrx_mos_t *m, uint32_t g)
+{
+    uint32_t n = 0, i;
+    IPTR *a;
+    if (!g)
+        return 0;
+    while (n < 256 && RD32(g + n * 4))
+        n++;
+    a = (IPTR *)keep(m, (n + 1) * sizeof(IPTR));
+    for (i = 0; a && i < n; i++)
+        a[i] = tb_brush(m, RD32(g + i * 4));
+    return (IPTR)a;
+}
+
+/* struct MUIS_TheBar_Button[]: img, ID, text, help, flags, exclude, _class, obj (32 bytes in
+ * the guest), up to img MUIV_TheBar_End */
+static IPTR tb_buttons(qrx_mos_t *m, uint32_t g)
+{
+    struct hb { ULONG img, id; IPTR text, help; ULONG flags, exclude; IPTR cls, obj; } *a;
+    uint32_t n = 0, i;
+    if (!g)
+        return 0;
+    while (n < 512 && RD32(g + n * 32) != 0xFFFFFFFFu)
+        n++;
+    a = (struct hb *)keep(m, (n + 1) * sizeof(*a));
+    if (!a)
+        return 0;
+    for (i = 0; i < n; i++) {
+        uint32_t b = g + i * 32, c = RD32(b + 24);
+        gcls_t *gc = c ? cls_of_guest(m, c) : NULL;
+        a[i].img = RD32(b);
+        a[i].id = RD32(b + 4);
+        a[i].text = RD32(b + 8) ? (IPTR)G(RD32(b + 8)) : 0;
+        a[i].help = RD32(b + 12) ? (IPTR)G(RD32(b + 12)) : 0;
+        a[i].flags = RD32(b + 16);
+        a[i].exclude = RD32(b + 20);
+        a[i].cls = gc ? (IPTR)gc->host->mcc_Class : 0;
+        a[i].obj = 0;
+    }
+    a[n].img = 0xFFFFFFFFu;
+    return (IPTR)a;
+}
+
+/* a TheBar attribute with a structure or a file name: 1 and *out, else 0 */
+static int tb_value(qrx_mos_t *m, uint32_t tag, uint32_t d, IPTR *out)
+{
+    uint32_t i, n = 0;
+    switch (tag) {
+    case TB_A(11):                              /* Buttons */
+        *out = tb_buttons(m, d);
+        return 1;
+    case TB_A(12): case TB_A(39): case TB_A(40): /* Images, SelImages, DisImages */
+        *out = tb_brushes(m, d);
+        return 1;
+    case TB_A(22): case TB_A(45): case TB_A(46): /* StripBrush, SelStripBrush, DisStripBrush */
+        *out = tb_brush(m, d);
+        return 1;
+    case TB_A(13): case TB_A(41): case TB_A(42): { /* Pics, SelPics, DisPics: names, NULL-ended */
+        IPTR *a;
+        if (!d) { *out = 0; return 1; }
+        while (n < 256 && RD32(d + n * 4))
+            n++;
+        a = (IPTR *)keep(m, (n + 1) * sizeof(IPTR));
+        for (i = 0; a && i < n; i++)
+            a[i] = host_file_arg(m, RD32(d + i * 4), (IPTR)G(RD32(d + i * 4)));
+        *out = (IPTR)a;
+        return 1;
+    }
+    case TB_A(14): case TB_A(21): case TB_A(43): case TB_A(44): /* PicsDrawer, Strips */
+        *out = d ? host_file_arg(m, d, (IPTR)G(d)) : 0;
+        return 1;
+    }
+    return 0;
+}
+
 static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
 {
     struct TagItem *t;
@@ -728,10 +1266,22 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
             cap *= 2;
         }
         t[n].ti_Tag = tag;
-        t[n].ti_Data = value_to_host(m, tag, d);
+        if (tag == 0x804218beu && d == 0xFFFFFFFFu)   /* MUIA_Menuitem_Title NM_BARLABEL */
+            t[n].ti_Data = (IPTR)NM_BARLABEL;
+        else if (!tb_value(m, tag, d, &t[n].ti_Data))
+            t[n].ti_Data = value_to_host(m, tag, d);
         if (tag == QRX_MUIA_Window_PublicScreen &&
             !qrx_mos_pubscreen_name((const char *)t[n].ti_Data))
             t[n].ti_Tag = TAG_IGNORE;   /* "Workbench": the default public screen */
+        /* the program's own memory pool (MorphOS CreatePool, OS4 AllocSysObject) is no AROS pool:
+         * Zune's Dataspace called AllocPooled on it (Odyssey: "Memory header not located").
+         * Without the tag the Dataspace makes a pool of its own. */
+        if (tag == QRX_MUIA_Dataspace_Pool)
+            t[n].ti_Tag = TAG_IGNORE;
+        /* a picture file of the program (Dtpic.mui "PROGDIR:Icons/play.png", an image spec
+         * "5:PROGDIR:..."): Zune opens it as QRXMorphOS, so the path goes as the host has it */
+        if ((tag == 0x80423d72u || tag == 0x804233d5u) && d && qrx_mos_valid(m, d, 1))
+            t[n].ti_Data = host_file_arg(m, d, t[n].ti_Data);
         n++;
     }
     if (t) {
@@ -740,6 +1290,8 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
     }
     return t;
 }
+
+static void sync_area(qrx_mos_t *m, Object *h, uint32_t g);
 
 /* A host list of objects (MUIA_Group_ChildList, MUIA_Family_List,
  * MUIA_Application_WindowList) as a guest MinList of their proxies, linked
@@ -773,6 +1325,9 @@ static uint32_t guest_object_list(qrx_mos_t *m, struct List *l)
         uint32_t g = proxy(m, o);
         if (!g)
             continue;
+        /* the children's MinMax and box as Zune has them now: a layout hook (MUILM_MINMAX runs
+         * after the children's AskMinMax) reads _minwidth(child), _maxheight(child)... */
+        sync_area(m, o, g);
         WR32(prev, g - 12);                 /* prev->mln_Succ */
         WR32(g - 12 + 4, prev);             /* node->mln_Pred */
         prev = g - 12;
@@ -789,6 +1344,8 @@ static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
     uint8_t *p = (uint8_t *)v;
     if (attr == LT_A_Active)
         return lt_to_guest(m, lt_active(m, v));
+    if (attr == NLT_A_Active || attr == NLT_A_ActiveList || attr == NLT_A_DropTarget)
+        return lt_to_guest(m, v);
     /* Zune's intuition objects: the guest gets its mirror (a program reads Window->LeftEdge) */
     if (attr == QRX_MUIA_Window_Window)
         return v ? qrx_mos_gui_window(m, (void *)v) : 0;
@@ -836,6 +1393,7 @@ static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
 
 static struct MUI_EventHandlerNode *host_ehn(qrx_mos_t *m, uint32_t g, int create);
 static uint32_t proxy_if_known(qrx_mos_t *m, Object *h);
+static void log_new_tags(qrx_mos_t *m, const char *how, const char *cls, Object *o, struct TagItem *t);
 static void sync_area(qrx_mos_t *m, Object *h, uint32_t g);
 
 /* the message to the object, or with super set to super's dispatcher
@@ -999,12 +1557,341 @@ static int lt_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super
         a[2] = lt_ptr(m, RD32(msg + 8));
         a[3] = RD32(msg + 12);
         break;
+    case NLT_M_Insert:      /* Name, User, ListNode, PrevNode, Flags */
+        a[1] = lt_ptr(m, RD32(msg + 4));
+        a[2] = lt_ptr(m, RD32(msg + 8));
+        a[3] = lt_to_host(m, RD32(msg + 12));
+        a[4] = lt_to_host(m, RD32(msg + 16));
+        a[5] = RD32(msg + 20);
+        break;
+    case NLT_M_Open: case NLT_M_Close: case NLT_M_Remove:   /* ListNode, TreeNode, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = lt_to_host(m, RD32(msg + 8));
+        a[3] = RD32(msg + 12);
+        break;
+    case NLT_M_Exchange: case NLT_M_Move:   /* ListNode1, TreeNode1, ListNode2, TreeNode2, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = lt_to_host(m, RD32(msg + 8));
+        a[3] = lt_to_host(m, RD32(msg + 12));
+        a[4] = lt_to_host(m, RD32(msg + 16));
+        a[5] = RD32(msg + 20);
+        break;
+    case NLT_M_Rename:      /* TreeNode, NewName, Flags */
+    case NLT_M_FindName:    /* ListNode, Name, Flags */
+    case NLT_M_FindUserData:  /* ListNode, User, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = lt_ptr(m, RD32(msg + 8));
+        a[3] = RD32(msg + 12);
+        break;
+    case NLT_M_GetEntry:    /* Node, Position, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = (IPTR)(SIPTR)(int32_t)RD32(msg + 8);
+        a[3] = RD32(msg + 12);
+        break;
+    case NLT_M_GetNr: case NLT_M_Sort: case NLT_M_Redraw: case NLT_M_Clear:   /* Node, Flags */
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = RD32(msg + 8);
+        break;
+    case NLT_M_Active:      /* Pos, ActiveNode */
+        a[1] = (IPTR)(SIPTR)(int32_t)RD32(msg + 4);
+        a[2] = lt_to_host(m, RD32(msg + 8));
+        break;
+    case NLT_M_Select: {    /* TreeNode, SelType, SelFlags, LONG *State */
+        LONG st = 0;
+        uint32_t gs = RD32(msg + 16);
+        a[1] = lt_to_host(m, RD32(msg + 4));
+        a[2] = (IPTR)(SIPTR)(int32_t)RD32(msg + 8);
+        a[3] = RD32(msg + 12);
+        a[4] = gs ? (IPTR)&st : 0;
+        hr = send(o, super, (Msg)a);
+        if (gs)
+            WR32(gs, (uint32_t)st);
+        *r = (uint32_t)hr;
+        return 1;
+    }
+    case NLT_M_NextSelected: case NLT_M_PrevSelected: {   /* struct MUI_NListtree_TreeNode **TreeNode */
+        uint32_t gp = RD32(msg + 4);
+        IPTR node = gp ? lt_to_host(m, RD32(gp)) : 0;
+        a[1] = (IPTR)&node;
+        hr = send(o, super, (Msg)a);
+        if (gp)
+            WR32(gp, lt_to_guest(m, node));
+        *r = (uint32_t)hr;
+        return 1;
+    }
     default:
         return 0;
     }
     hr = send(o, super, (Msg)a);
     *r = lt_returns_node(id) ? lt_to_guest(m, hr) : (uint32_t)hr;
+    if (qrx_mos_env_on("QRX_MOS_LTDEBUG"))
+    {
+        int node = lt_returns_node(id) && *r && *r < 0xFFFFF000u;
+        qrx_mos_log(m, "Listtree %08x(%08x %08x %08x %08x %08x)%s -> %08x%s%s (tn_User %08x)", id, RD32(msg + 4),
+                    RD32(msg + 8), RD32(msg + 12), RD32(msg + 16), RD32(msg + 20), super ? " (super)" : "", *r,
+                    node ? " name " : "", node && RD32(*r + 8) ? (const char *)m->mem + RD32(*r + 8) : "",
+                    node ? RD32(*r + 14) : 0u);
+    }
     return 1;
+}
+
+/* a method message the guest gives to MUIM_Notify or MUIM_Application_PushMethod
+ * (n longs at mp: MethodID, then its arguments) as host values, for Zune to send later */
+static void method_to_host(qrx_mos_t *m, uint32_t mp, uint32_t n, IPTR *out)
+{
+    uint32_t i, method = RD32(mp);
+    if (n > 16)
+        n = 16;
+    for (i = 0; i < n; i++) {
+        uint32_t v = RD32(mp + i * 4);
+        IPTR h;
+        if (i == 0)
+            h = v;
+        else if (method == QRX_MUIM_CallHook && i == 1)
+            h = (IPTR)host_hook(m, v, 1, 0);
+        else if ((method == QRX_MUIM_Set || method == QRX_MUIM_NoNotifySet) && i == 2)
+            h = (v == MUIV_TriggerValue || v == MUIV_NotTriggerValue)
+                    ? (IPTR)v : value_to_host(m, RD32(mp + 4), v);
+        else if (v == MUIV_TriggerValue || v == MUIV_NotTriggerValue)
+            h = v;
+        else if (host_obj(m, v))
+            h = (IPTR)host_obj(m, v);
+        else if (method == QRX_MUIM_CallHook)
+            h = v;        /* back to the guest hook as they are (ghook_entry) */
+        else if (looks_like_string(m, v))
+            h = (IPTR)G(v);
+        else
+            h = num(v);
+        out[i] = h;
+    }
+}
+
+static int is_area(Object *h);
+
+/* QRX_MOS_MUITREE=n: n seconds after the first MUIM_Application_NewInput, the objects of every window
+ * with their class, box and MinMax (layout debugging) */
+static void tree_dump(qrx_mos_t *m, Object *o, int depth)
+{
+    struct IClass *cl;
+    const char *name = "?";
+    struct List *l = NULL;
+    Object *c;
+    APTR st;
+    for (cl = OCLASS(o); cl; cl = cl->cl_Super)
+        if (cl->cl_ID) {
+            name = (const char *)cl->cl_ID;
+            break;
+        }
+    if (is_area(o)) {
+        struct MUI_AreaData *ad = muiAreaData(o);
+        qrx_mos_log(m, "MUI tree: %*s%s %p box %d,%d %dx%d min %dx%d max %dx%d flags %08lx input %d", depth * 2, "", name,
+                    (void *)o, ad->mad_Box.Left, ad->mad_Box.Top, ad->mad_Box.Width, ad->mad_Box.Height,
+                    ad->mad_MinMax.MinWidth, ad->mad_MinMax.MinHeight, ad->mad_MinMax.MaxWidth,
+                    ad->mad_MinMax.MaxHeight, (unsigned long)ad->mad_Flags, (int)ad->mad_InputMode);
+    } else {
+        qrx_mos_log(m, "MUI tree: %*s%s %p", depth * 2, "", name, (void *)o);
+    }
+    if (depth > 30 || !GetAttr(MUIA_Group_ChildList, o, (IPTR *)&l) || !l)
+        return;
+    st = l->lh_Head;
+    while ((c = NextObject(&st)) != NULL)
+        tree_dump(m, c, depth + 1);
+}
+
+static void tree_dump_app(qrx_mos_t *m, Object *app)
+{
+    static time_t first;
+    static int done;
+    const char *e = getenv("QRX_MOS_MUITREE");
+    struct List *l = NULL;
+    Object *w, *root;
+    APTR st;
+    if (!e || done || !strcmp(e, "exit"))
+        return;
+    if (!first)
+        first = time(NULL);
+    if (time(NULL) - first < atoi(e))
+        return;
+    done = 1;
+    if (!GetAttr(MUIA_Application_WindowList, app, (IPTR *)&l) || !l)
+        return;
+    st = l->lh_Head;
+    while ((w = NextObject(&st)) != NULL) {
+        root = NULL;
+        GetAttr(MUIA_Window_RootObject, w, (IPTR *)&root);
+        qrx_mos_log(m, "MUI tree: window %p", (void *)w);
+        if (root)
+            tree_dump(m, root, 1);
+    }
+}
+
+/* Zune's Scrollgroup.mui built as an external class has no OM_GET in its dispatcher (an AROS
+ * bug: OM_GET is missing from scrollgroup.conf's method list; aros-5b5fd4c-qrx-zune-scrollgroup.patch
+ * fixes it), so MUIA_Scrollgroup_Contents, _VertBar and _HorizBar read as 0.  Scrollgroup's
+ * OM_NEW makes one group with the contents, the vertical bar, the horizontal bar and the button,
+ * in that order: the bridge answers from there when Zune does not. */
+#define SG_CONTENTS 0x80421261u
+#define SG_VERTBAR 0x8042cdc0u
+#define SG_HORIZBAR 0x8042b63du
+static int sg_get(Object *o, uint32_t attr, IPTR *v)
+{
+    struct IClass *k;
+    struct List *l = NULL;
+    Object *grp, *c;
+    APTR st;
+    int want = attr == SG_CONTENTS ? 0 : attr == SG_VERTBAR ? 1 : attr == SG_HORIZBAR ? 2 : -1, n;
+    if (want < 0 || !o)
+        return 0;
+    for (k = OCLASS(o); k; k = k->cl_Super)
+        if (k->cl_ID && !strcmp((const char *)k->cl_ID, "Scrollgroup.mui"))
+            break;
+    if (!k || !GetAttr(MUIA_Group_ChildList, o, (IPTR *)&l) || !l)
+        return 0;
+    st = l->lh_Head;
+    if (!(grp = NextObject(&st)) || !GetAttr(MUIA_Group_ChildList, grp, (IPTR *)&l) || !l)
+        return 0;
+    st = l->lh_Head;
+    for (n = 0; (c = NextObject(&st)) != NULL; n++)
+        if (n == want) {
+            *v = (IPTR)c;
+            return 1;
+        }
+    return 0;
+}
+
+/* MUIM_List_Display (entry, array, entry_pos, preparses): the arrays hold string pointers, one a
+ * column; array[-1] is the entry's position (an integer, never copied back).  The guest sees
+ * arrays of 32-bit pointers, Zune arrays of host pointers; each side gets its own and what the
+ * other side wrote is copied back.  Zune's preparses have room for the columns and 10 more, its
+ * strings array for the columns only: Zune's own strings (format preparses) are copied from the
+ * first LD_SAFE preparses, strings outside guest memory in the strings array are not followed. */
+#define LD_N 32
+#define LD_SAFE 10
+static uint32_t tmp_alloc(qrx_mos_t *m, uint32_t size);
+
+static uint32_t ld_str_to_guest(qrx_mos_t *m, IPTR v, int col)
+{
+    const char *p = (const char *)v;
+    uint32_t g, n;
+    if (col < 0)
+        return (uint32_t)v;
+    if (!v || col >= LD_SAFE || ((const uint8_t *)p >= m->mem && (const uint8_t *)p < m->mem + m->mem_size))
+        return hook_arg(m, v);
+    n = (uint32_t)strlen(p) + 1;          /* a string of Zune's own: copied for the call */
+    if (!(g = tmp_alloc(m, n)))
+        return 0;
+    memcpy(m->mem + g, p, n);
+    return g;
+}
+
+/* guest array (pointing at column 0, 4 bytes before it the preparse) -> host array */
+static void ld_in(qrx_mos_t *m, uint32_t ga, IPTR *h)
+{
+    int i;
+    for (i = -1; i < LD_N; i++) {
+        uint32_t v = ga && qrx_mos_valid(m, ga + 4u * (uint32_t)i, 4) ? RD32(ga + 4u * (uint32_t)i) : 0;
+        h[i + 1] = i < 0 ? (IPTR)v : v ? (IPTR)G(v) : 0;
+    }
+}
+
+static IPTR ld_do(qrx_mos_t *m, Object *o, struct IClass *super, uint32_t msg)
+{
+    IPTR ha[LD_N + 1], hp[LD_N + 1], ha0[LD_N + 1], hp0[LD_N + 1], a[5], r;
+    uint32_t ge = RD32(msg + 4), ga = RD32(msg + 8), gp = RD32(msg + 16);
+    int i;
+    ld_in(m, ga, ha);
+    ld_in(m, gp, hp);
+    memcpy(ha0, ha, sizeof(ha));
+    memcpy(hp0, hp, sizeof(hp));
+    a[0] = QRX_MUIM_List_Display;
+    a[1] = ge >= 0x1000u ? (IPTR)G(ge) : ge;   /* entries go to Zune as host pointers */
+    a[2] = ga ? (IPTR)&ha[1] : 0;
+    a[3] = (IPTR)(SIPTR)(int32_t)RD32(msg + 12);
+    a[4] = gp ? (IPTR)&hp[1] : 0;
+    r = send(o, super, (Msg)a);
+    for (i = 0; i < LD_N; i++) {   /* only what Zune wrote: strings in guest memory or its own */
+        if (ga && ha[i + 1] != ha0[i + 1] && qrx_mos_valid(m, ga + 4u * (uint32_t)i, 4))
+            WR32(ga + 4u * (uint32_t)i, ld_str_to_guest(m, ha[i + 1], i));
+        if (gp && hp[i + 1] != hp0[i + 1] && qrx_mos_valid(m, gp + 4u * (uint32_t)i, 4))
+            WR32(gp + 4u * (uint32_t)i, ld_str_to_guest(m, hp[i + 1], i));
+    }
+    return r;
+}
+
+/* Zune's message -> the guest's: guest copies of both arrays (with the preparse slot before
+ * column 0), and the values they started with, to see what the program wrote */
+static uint32_t ld_arr_to_guest(qrx_mos_t *m, IPTR *h, int with_pos)
+{
+    uint32_t g = tmp_alloc(m, 2u * (LD_N + 1) * 4u);
+    int i;
+    if (!g || !h)
+        return 0;
+    for (i = -1; i < LD_N; i++) {
+        /* Zune's strings array has room for the columns only (data->strings is 10 into its
+         * memory): past them the values are not Zune's, so they are never followed */
+        uint32_t v = i < 0 ? (with_pos ? (uint32_t)h[-1] : 0) : ld_str_to_guest(m, h[i], with_pos ? LD_SAFE : i);
+        WR32(g + 4u * (uint32_t)(i + 1), v);
+        WR32(g + 4u * (LD_N + 1) + 4u * (uint32_t)(i + 1), v);
+    }
+    return g + 4u;
+}
+
+static void ld_arr_back(qrx_mos_t *m, uint32_t g, IPTR *h)
+{
+    int i;
+    if (!g || !h)
+        return;
+    for (i = 0; i < LD_N; i++) {
+        uint32_t v = RD32(g + 4u * (uint32_t)i), v0 = RD32(g + 4u * (LD_N + 1) + 4u * (uint32_t)i);
+        if (v != v0)
+            h[i] = (IPTR)list_str_to_host(m, v);
+    }
+}
+
+/* after Zune worked on its own arrays: the guest's copies (and the values they are compared
+ * with) follow, so only what the program writes afterwards goes back */
+static void ld_arr_sync(qrx_mos_t *m, uint32_t g, IPTR *h, int strings)
+{
+    int i;
+    if (!g || !h)
+        return;
+    for (i = 0; i < LD_N; i++) {
+        uint32_t v0 = RD32(g + 4u * (LD_N + 1) + 4u * (uint32_t)i), v;
+        if (h[i] == (v0 ? (IPTR)G(v0) : 0))
+            continue;
+        v = ld_str_to_guest(m, h[i], strings ? LD_SAFE : i);
+        WR32(g + 4u * (uint32_t)i, v);
+        WR32(g + 4u * (LD_N + 1) + 4u * (uint32_t)i, v);
+    }
+}
+
+/* MUIM_Dataspace_Find's result for the program: the data (Zune keeps its length in the ULONG
+ * before it) copied into guest memory.  The copies stay (a program may keep the pointer while the
+ * dataspace lives); one of the same address and length is reused. */
+#define DS_COPIES 64
+static uint32_t ds_copy(qrx_mos_t *m, const uint8_t *data)
+{
+    static struct { const uint8_t *h; uint32_t len, g; } c[DS_COPIES];
+    static unsigned next;
+    uint32_t len = ((const ULONG *)data)[-1], g;
+    unsigned i;
+    if (!len || len > (16u << 20))
+        return 0;
+    for (i = 0; i < DS_COPIES; i++)
+        if (c[i].h == data && c[i].len == len && c[i].g)
+            break;
+    if (i < DS_COPIES) {
+        g = c[i].g;
+    } else {
+        if (!(g = qrx_mos_alloc(m, len, 0)))
+            return 0;
+        i = next++ % DS_COPIES;
+        c[i].h = data;
+        c[i].len = len;
+        c[i].g = g;
+    }
+    memcpy(G(g), data, len);
+    return g;
 }
 
 static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *super)
@@ -1036,12 +1923,16 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         a[1] = attr;
         a[2] = (IPTR)&v;
         r = send(o, super, (Msg)a);
+        if (!r)
+            r = sg_get(o, attr, &v);
         if (store && r)
             WR32(store, value_to_guest(m, attr, v));
         return r;
     }
     case OM_DISPOSE:
         return send(o, super, (Msg)a);
+    case QRX_MUIM_List_Display:
+        return ld_do(m, o, super, msg);
     case QRX_MUIM_Window_AddEventHandler:
     case QRX_MUIM_Window_RemEventHandler:
         a[1] = (IPTR)host_ehn(m, RD32(msg + 4), id == QRX_MUIM_Window_AddEventHandler);
@@ -1060,34 +1951,57 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
     case QRX_MUIM_Notify: {
         /* TrigAttr, TrigVal, DestObj, FollowParams, then the method */
         uint32_t attr = RD32(msg + 4), val = RD32(msg + 8), dest = RD32(msg + 12);
-        uint32_t n = RD32(msg + 16), method;
+        uint32_t n = RD32(msg + 16);
         a[1] = attr;
         a[2] = (val == MUIV_EveryTime) ? (IPTR)MUIV_EveryTime : value_to_host(m, attr, val);
         a[3] = (dest >= 0x1000u) ? (IPTR)host_obj(m, dest) : (IPTR)(SIPTR)(int32_t)dest;
         a[4] = n;
         if (n > 16)
             n = 16;
-        method = RD32(msg + 20);
-        for (i = 0; i < n; i++) {
-            uint32_t v = RD32(msg + 20 + i * 4);
-            IPTR h;
-            if (i == 0)
-                h = v;
-            else if (method == QRX_MUIM_CallHook && i == 1)
-                h = (IPTR)host_hook(m, v, 1, 0);
-            else if ((method == QRX_MUIM_Set || method == QRX_MUIM_NoNotifySet) && i == 2)
-                h = (v == MUIV_TriggerValue || v == MUIV_NotTriggerValue)
-                        ? (IPTR)v : value_to_host(m, RD32(msg + 24), v);
-            else if (v == MUIV_TriggerValue || v == MUIV_NotTriggerValue)
-                h = v;
-            else if (host_obj(m, v))
-                h = (IPTR)host_obj(m, v);
-            else if (looks_like_string(m, v))
-                h = (IPTR)G(v);
-            else
-                h = num(v);
-            a[5 + i] = h;
-        }
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+            qrx_mos_log(m, "MUI: Notify attr %08x val %08x dest %08x n %u: %08x %08x %08x %08x", attr, val,
+                        dest, n, RD32(msg + 20), RD32(msg + 24), RD32(msg + 28), RD32(msg + 32));
+        method_to_host(m, msg + 20, n, a + 5);
+        break;
+    }
+    case 0xF76B0239u: {        /* MUIM_TheBar_Notify(ID, TrigAttr, TrigVal, DestObj, FollowParams, ...) */
+        /* TheBar does a MUIM_Notify on the button: done here, so the destination and the
+         * method are translated like any other notification (LumiSnap's toolbar did nothing) */
+        uint32_t attr = RD32(msg + 8), val = RD32(msg + 12), dest = RD32(msg + 16), n = RD32(msg + 20);
+        Object *b = (Object *)DoMethod(o, 0xF76B0231u, (IPTR)RD32(msg + 4));   /* GetObject */
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+            qrx_mos_log(m, "MUI: TheBar_Notify button %u -> %p, dest %08x n %u: %08x %08x %08x", RD32(msg + 4),
+                        (void *)b, dest, n, RD32(msg + 24), RD32(msg + 28), RD32(msg + 32));
+        if (!b)
+            return 0;
+        if (n > 16)
+            n = 16;
+        a[0] = QRX_MUIM_Notify;
+        a[1] = attr;
+        a[2] = (val == MUIV_EveryTime) ? (IPTR)MUIV_EveryTime : value_to_host(m, attr, val);
+        a[3] = (dest >= 0x1000u) ? (IPTR)host_obj(m, dest) : (IPTR)(SIPTR)(int32_t)dest;
+        a[4] = n;
+        method_to_host(m, msg + 24, n, a + 5);
+        return DoMethodA(b, (Msg)a);
+    }
+    case 0xF76B023Au: {        /* MUIM_TheBar_KillNotify(ID, TrigAttr, DestObj) */
+        uint32_t dest = RD32(msg + 12);
+        Object *b = (Object *)DoMethod(o, 0xF76B0231u, (IPTR)RD32(msg + 4));
+        if (!b)
+            return 0;
+        if (!dest)
+            return DoMethod(b, 0x8042d240u, (IPTR)RD32(msg + 8));               /* KillNotify */
+        return DoMethod(b, 0x8042b145u, (IPTR)RD32(msg + 8), (IPTR)host_obj(m, dest)); /* KillNotifyObj */
+    }
+    case QRX_MUIM_Application_PushMethod: {
+        /* DestObj, Count (low 4 bits; MUIV_PushMethod_Delay and flags above), then the
+         * method: Zune keeps a copy and sends it later, so it must be all host values */
+        uint32_t dest = RD32(msg + 4), cnt = RD32(msg + 8), n = cnt & 0xFu;
+        a[1] = (IPTR)host_obj(m, dest);
+        if (!a[1])
+            return 0;
+        a[2] = cnt;
+        method_to_host(m, msg + 12, n, a + 3);
         break;
     }
     case QRX_MUIM_CallHook:
@@ -1099,8 +2013,10 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         return ihn_add(m, o, RD32(msg + 4));
     case 0x8042e7afu:          /* MUIM_Application_RemInputHandler(ihnode) */
         return ihn_rem(m, RD32(msg + 4));
+    case 0x8042d0f5u:          /* MUIM_Application_Input(&sigs): NewInput's older form, sigs only out */
     case QRX_MUIM_Application_NewInput: {
-        uint32_t sp = RD32(msg + 4), in = sp ? RD32(sp) : 0, hsig;
+        uint32_t sp = RD32(msg + 4), hsig;
+        uint32_t in = sp && id == QRX_MUIM_Application_NewInput ? RD32(sp) : 0;
         mapp_t *ap = app_of(m, o);
         ULONG hs = 0;
         IPTR r;
@@ -1112,7 +2028,17 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
             ap->received = 0;
         }
         a[1] = (IPTR)&hs;
+        if (qrx_mos_env_on("QRX_MOS_MUISIGLOG") && hs) {
+            qrx_mos_log(m, "MUI: NewInput with host signals %08lx", (unsigned long)hs);
+            qrx_mos_gui_peek_foreign(m);
+        }
         r = send(o, super, (Msg)a);
+        tree_dump_app(m, o);
+        if (r && qrx_mos_env_on("QRX_MOS_MUILOG"))
+            qrx_mos_log(m, "MUI: NewInput returns 0x%08lx", (unsigned long)r);
+        if (qrx_mos_env_on("QRX_MOS_MUISIGLOG"))
+            qrx_mos_log(m, "MUI: NewInput -> wait for %08lx (task %08lx)", (unsigned long)hs,
+                        (unsigned long)FindTask(NULL)->tc_SigRecvd);
         ihn_run(m, o, in);
         hsig = ihn_sigs(m, o, &timers);
         if (ap) {
@@ -1131,10 +2057,23 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         }
         break;
     case QRX_MUIM_List_InsertSingle:   /* Entry, Pos */
+    case NL_M_InsertSingle:
         a[1] = (IPTR)G(RD32(msg + 4));
         a[2] = (IPTR)(SIPTR)(int32_t)RD32(msg + 8);
+        if (qrx_mos_env_on("QRX_MOS_MUILOG")) {
+            char t[40] = "";
+            IPTR r, n = 0;
+            if (RD32(msg + 4) && qrx_mos_valid(m, RD32(msg + 4), 1))
+                qrx_mos_str(m, RD32(msg + 4), t, sizeof(t));
+            r = send(o, super, (Msg)a);
+            GetAttr(MUIA_List_Entries, o, &n);
+            qrx_mos_log(m, "MUI: InsertSingle \"%s\" at %ld -> %ld, %ld entries", t, (long)(SIPTR)a[2],
+                        (long)r, (long)n);
+            return r;
+        }
         break;
-    case QRX_MUIM_List_Insert: {       /* Entries, Count, Pos */
+    case QRX_MUIM_List_Insert:         /* Entries, Count, Pos */
+    case NL_M_Insert: {                /* (NList: and Flags) */
         uint32_t ents = RD32(msg + 4);
         int32_t cnt = (int32_t)RD32(msg + 8);
         uint32_t k, n = cnt < 0 ? 0 : (uint32_t)cnt;
@@ -1148,9 +2087,12 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         a[1] = (IPTR)arr;
         a[2] = (IPTR)(SIPTR)cnt;
         a[3] = (IPTR)(SIPTR)(int32_t)RD32(msg + 12);
+        if (id == NL_M_Insert)
+            a[4] = RD32(msg + 16);
         break;
     }
-    case QRX_MUIM_List_GetEntry: {     /* Pos, APTR *Entry */
+    case QRX_MUIM_List_GetEntry:       /* Pos, APTR *Entry */
+    case NL_M_GetEntry: {
         IPTR e = 0, r;
         uint32_t store = RD32(msg + 8);
         a[1] = (IPTR)(SIPTR)(int32_t)RD32(msg + 4);
@@ -1183,6 +2125,24 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
     case QRX_MUIM_Show:
     case QRX_MUIM_Hide:
         a[1] = RD32(msg + 4);   /* Draw: flags */
+        break;
+    case QRX_MUIM_Dataspace_Add: {   /* data, len, id: Zune copies the program's data */
+        uint32_t d = RD32(msg + 4), len = RD32(msg + 8);
+        if (!len || !qrx_mos_valid(m, d, len))
+            return 0;
+        a[1] = (IPTR)G(d);
+        a[2] = len;
+        a[3] = RD32(msg + 12);
+        break;
+    }
+    case QRX_MUIM_Dataspace_Find: {  /* id: the data in Zune's memory, the program gets a copy */
+        IPTR r;
+        a[1] = RD32(msg + 4);
+        r = send(o, super, (Msg)a);
+        return r ? (IPTR)ds_copy(m, (const uint8_t *)r) : 0;
+    }
+    case QRX_MUIM_Dataspace_Remove:  /* id */
+        a[1] = RD32(msg + 4);
         break;
     default:
         /* Unknown methods: up to 8 arguments, objects and text translated.
@@ -1245,6 +2205,11 @@ static int proc_alive(qrx_mos_t *m, proc_t *p)
             return 1;
     p->task = 0;
     return 0;
+}
+
+static int proc_ended(qrx_mos_t *m, void *arg)
+{
+    return !proc_alive(m, (proc_t *)arg);
 }
 
 static uint32_t proc_launch(qrx_mos_t *m, proc_t *p)
@@ -1356,11 +2321,10 @@ static int proc_method(qrx_mos_t *m, proc_t *p, uint32_t gmsg, uint32_t *r)
             m->block_until = now + 20u;
             return 1;
         }
-        /* inside a nested call (a sub class's DoSuperMethod comes through CallHookPkt) nothing
-         * else can run until it returns, so there is no waiting here: kill is set and the task
-         * signalled, it ends as soon as the caller goes on (DisposeObject still waits) */
+        /* inside a nested call (a sub class's DoSuperMethod comes through CallHookPkt): the
+         * other tasks run here until the process has ended (qrx_mos_nested_until) */
         p->killing = 0;
-        *r = 1;
+        *r = qrx_mos_nested_until(m, proc_ended, p, p->kill_until) || !proc_alive(m, p);
         return 1;
     }
     case OM_GET:
@@ -1473,13 +2437,20 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
             uint32_t g = RD32(msg + 4);
             struct MUI_MinMax *mm = ((struct MUIP_AskMinMax *)p->hmsg)->MinMaxInfo;
             r = DoSuperMethodA(hcl, o, p->hmsg);
+            if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+                qrx_mos_log(m, "MUI: AskMinMax super of 0x%08x: min %dx%d max %dx%d def %dx%d", obj,
+                            mm->MinWidth, mm->MinHeight, mm->MaxWidth, mm->MaxHeight, mm->DefWidth, mm->DefHeight);
             WR16(g, mm->MinWidth); WR16(g + 2, mm->MinHeight);
             WR16(g + 4, mm->MaxWidth); WR16(g + 6, mm->MaxHeight);
             WR16(g + 8, mm->DefWidth); WR16(g + 10, mm->DefHeight);
         } else {
             r = DoSuperMethodA(hcl, o, p->hmsg);
             if (id == QRX_MUIM_Draw)   /* Area turns MADF_DRAWALL into MADF_DRAWOBJECT */
-                WR32(msg + 4, ((struct MUIP_Draw *)p->hmsg)->flags);
+                WR32(msg + 4, (uint32_t)((IPTR *)p->hmsg)[1]);
+            if (id == QRX_MUIM_List_Display) {   /* what Zune's List wrote, for the program too */
+                ld_arr_sync(m, RD32(msg + 8), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->array, 1);
+                ld_arr_sync(m, RD32(msg + 16), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->preparses, 0);
+            }
         }
     } else if (id == OM_NEW) {
         /* DoSuperNew: the dispatcher's own opSet (its tags, TAG_MORE to the original ones) instead
@@ -1499,6 +2470,8 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
         if (p)
             p->super_called = 1;
         r = DoSuperMethodA(hcl, o, (Msg)&ops);
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))   /* debugging: the tags a program class makes its object with */
+            log_new_tags(m, "DoSuperNew", (const char *)hcl->cl_ID, (Object *)r, t);
         free(t);
     } else {
         uint32_t lr;
@@ -1524,6 +2497,9 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
     Object *o;
     gcls_t *c;
     static int log = -1;
+    uint32_t rr;
+    if (qrx_mos_reggae_dispatch(m, obj, msg, &rr))
+        return rr;
     if (!libs(m))
         return 0;
     if (log < 0)
@@ -1547,10 +2523,39 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
         if (lt_method(m, o, msg, NULL, &r))
             return r;
     }
-    return ret_to_guest(m, do_method(m, o, msg, NULL));
+    {
+        /* MUIM_FindUData and MUIM_FindObject answer with an object: one the program has not
+         * seen yet (a menu item made by MUIO_MenustripNM...) gets its proxy here */
+        uint32_t id = RD32(msg);
+        IPTR r = do_method(m, o, msg, NULL);
+        if (id == QRX_MUIM_Group_ExitChange && getenv("QRX_MOS_MUITREE") &&
+            !strcmp(getenv("QRX_MOS_MUITREE"), "exit"))
+            tree_dump(m, o, 0);   /* the group the program just changed */
+        if (r && (id == 0x8042c196u || id == 0x8042038fu))
+            return proxy(m, (Object *)r);
+        return ret_to_guest(m, r);
+    }
 }
 
 /* ---------------------------------------------------- custom classes */
+
+/* debugging (QRX_MOS_MUILOG): the host tags an object was made with, by the host pointer the
+ * QRX_MOS_MUITREE dump prints */
+static void log_new_tags(qrx_mos_t *m, const char *how, const char *cls, Object *o, struct TagItem *t)
+{
+    int k;
+    qrx_mos_log(m, "MUI: %s %s -> %p", how, cls ? cls : "?", (void *)o);
+    for (k = 0; t && k < 64; k++) {
+        if (t[k].ti_Tag == TAG_DONE)
+            break;
+        if (t[k].ti_Tag == TAG_MORE) {
+            t = (struct TagItem *)t[k].ti_Data;
+            k = -1;
+            continue;
+        }
+        qrx_mos_log(m, "MUI:   tag %08lx = %08lx", (unsigned long)t[k].ti_Tag, (unsigned long)t[k].ti_Data);
+    }
+}
 
 static uint32_t proxy_if_known(qrx_mos_t *m, Object *h)
 {
@@ -1594,6 +2599,10 @@ static struct MUI_EventHandlerNode *host_ehn(qrx_mos_t *m, uint32_t g, int creat
     c = cls_of_guest(m, RD32(g + 16));
     h->ehn_Class = c ? c->host->mcc_Class : NULL;
     h->ehn_Events = RD32(g + 20);
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: event handler 0x%08x: priority %d flags %04x object 0x%08x class %p events %08lx",
+                    g, h->ehn_Priority, h->ehn_Flags, RD32(g + 12), (void *)h->ehn_Class,
+                    (unsigned long)h->ehn_Events);
     return h;
 }
 
@@ -1751,10 +2760,24 @@ static uint32_t imsg_to_guest(qrx_mos_t *m, struct IntuiMessage *im)
 }
 
 /* a message Zune sends to a custom class, for the guest dispatcher */
+/* A message's method. Zune builds its messages as IPTR arrays (DoMethod) and reads and writes
+ * their ULONG fields as the low half of each IPTR slot, which on this big-endian 64-bit host is
+ * the slot's second ULONG: msg->MethodID, and a STACKED ULONG field read through the struct, give
+ * 0 (Cardex's list class never saw its display method; Diapos' canvas got MUIM_Draw with flags 0
+ * after Area had set MADF_DRAWOBJECT). Fields are read as (uint32_t)((IPTR *)msg)[i]. */
+static uint32_t msg_id(Msg msg)
+{
+    /* the low half first: a struct message built field by field (Group's AskMinMax to its
+     * children) leaves stack garbage in the high half (Stratos' view got method 0x000000ff
+     * instead of MUIM_AskMinMax, so Zune gave it 0x0 pixels) */
+    uint32_t id = (uint32_t)((IPTR *)msg)[0];
+    return id ? id : (uint32_t)msg->MethodID;
+}
+
 static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
 {
     IPTR *a = (IPTR *)msg;
-    uint32_t id = (uint32_t)msg->MethodID, g, i;
+    uint32_t id = msg_id(msg), g, i;
     g = tmp_alloc(m, 16 * 4);
     if (!g)
         return 0;
@@ -1791,16 +2814,26 @@ static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
         break;
     }
     case QRX_MUIM_Draw:
-        WR32(g + 4, ((struct MUIP_Draw *)msg)->flags);
+        WR32(g + 4, (uint32_t)a[1]);   /* (Zune's fields are IPTR slots: see msg_id) */
         break;
     case QRX_MUIM_HandleEvent:
     case QRX_MUIM_HandleInput:
         WR32(g + 4, imsg_to_guest(m, ((struct MUIP_HandleEvent *)msg)->imsg));
-        WR32(g + 8, (uint32_t)((struct MUIP_HandleEvent *)msg)->muikey);
+        WR32(g + 8, (uint32_t)a[2]);
         break;
     case QRX_MUIM_Cleanup:
     case QRX_MUIM_Show:
     case QRX_MUIM_Hide:
+        break;
+    case QRX_MUIM_Import:         /* dataspace: Zune's own object, a proxy the program can call */
+    case QRX_MUIM_Export:
+        WR32(g + 4, a[1] ? proxy(m, (Object *)a[1]) : 0);
+        break;
+    case QRX_MUIM_List_Display:   /* entry, array, entry_pos, preparses */
+        WR32(g + 4, a[1] ? hook_arg(m, a[1]) : 0);
+        WR32(g + 8, ld_arr_to_guest(m, (IPTR *)a[2], 1));
+        WR32(g + 12, (uint32_t)a[3]);
+        WR32(g + 16, ld_arr_to_guest(m, (IPTR *)a[4], 0));
         break;
     case LT_M_GetEntry:       /* Node, Position, Flags */
     case LT_M_GetNr:          /* TreeNode, Flags */
@@ -1849,7 +2882,7 @@ AROS_UFH3(IPTR, mcc_dispatch,
     qrx_mos_t *m = cur_m;
     mui_t *s = m ? (mui_t *)m->mui : NULL;
     gcls_t *c = m ? cls_of_host(m, cl) : NULL;
-    uint32_t id = (uint32_t)msg->MethodID, gobj, gmsg, r;
+    uint32_t id = msg_id(msg), gobj, gmsg, r;
     int tmp_mark, super_called;
     IPTR hr;
 
@@ -1865,10 +2898,15 @@ AROS_UFH3(IPTR, mcc_dispatch,
         sync_area(m, obj, gobj);
     }
     gmsg = msg_to_guest(m, msg);
+    if (gmsg && qrx_mos_env_on("QRX_MOS_MUILOG"))  /* debugging: every method Zune sends to the program */
+        qrx_mos_log(m, "MUI: to the program's class: %08x(%08x %08x %08x)", RD32(gmsg), RD32(gmsg + 4),
+                    RD32(gmsg + 8), RD32(gmsg + 12));
     s->pend[s->npend - 1].gmsg = gmsg;
     s->pend[s->npend - 1].hmsg = msg;
     s->pend[s->npend - 1].super_called = 0;
     r = gmsg ? qrx_mos_call_hook(m, c->guest_cls, gobj, gmsg) : 0;
+    if ((id == QRX_MUIM_HandleEvent || id == QRX_MUIM_HandleInput) && qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: HandleEvent of 0x%08x -> %u", gobj, r);
     super_called = s->pend[s->npend - 1].super_called;
     hr = num(r);
     switch (id) {
@@ -1887,11 +2925,19 @@ AROS_UFH3(IPTR, mcc_dispatch,
             mm->MinWidth = (WORD)RD16(gm); mm->MinHeight = (WORD)RD16(gm + 2);
             mm->MaxWidth = (WORD)RD16(gm + 4); mm->MaxHeight = (WORD)RD16(gm + 6);
             mm->DefWidth = (WORD)RD16(gm + 8); mm->DefHeight = (WORD)RD16(gm + 10);
+            if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+                qrx_mos_log(m, "MUI: AskMinMax of 0x%08x (guest class): min %dx%d max %dx%d def %dx%d",
+                            gobj, mm->MinWidth, mm->MinHeight, mm->MaxWidth, mm->MaxHeight,
+                            mm->DefWidth, mm->DefHeight);
         }
         break;
     }
     case OM_DISPOSE:
         forget(m, obj);   /* the object is gone, and its proxy with it */
+        break;
+    case QRX_MUIM_List_Display:   /* what the program wrote into its copies of the arrays */
+        ld_arr_back(m, RD32(gmsg + 8), (IPTR *)((struct MUIP_List_Display *)msg)->array);
+        ld_arr_back(m, RD32(gmsg + 16), (IPTR *)((struct MUIP_List_Display *)msg)->preparses);
         break;
     default: {
         Object *o;
@@ -1911,6 +2957,19 @@ AROS_UFH3(IPTR, mcc_dispatch,
     return hr;
 
     AROS_USERFUNC_EXIT
+}
+
+static struct MUI_CustomClass *lt_class(qrx_mos_t *m);
+static struct MUI_CustomClass *piano_class(qrx_mos_t *m);
+
+/* third-party classes Zune lacks: Textinput (it knows MUIA_String_* too) is a String gadget,
+ * its scrolling multi-line form (Easy2Install) and Scintilla (EasyFiles' text view) a TextEditor */
+static void mcc_alias(char *cls, size_t size)
+{
+    if (strcmp(cls, "Textinput.mcc") == 0)
+        snprintf(cls, size, "%s", MUIC_String);
+    else if (strcmp(cls, "Textinputscroll.mcc") == 0 || strcmp(cls, "Scintilla.mcc") == 0)
+        snprintf(cls, size, "%s", "TextEditor.mcc");
 }
 
 /* MUI_CreateCustomClass(base A0, supername A1, supermcc A2, datasize D0, dispatcher A3) */
@@ -1940,6 +2999,7 @@ static uint32_t mm_createcustomclass(qrx_mos_t *m)
     }
     if (QRX_A(1))
         qrx_mos_str(m, QRX_A(1), name, sizeof(name));
+    mcc_alias(name, sizeof(name));
     mcc = qrx_mos_alloc(m, 64, MEMF_CLEAR);
     cls = qrx_mos_alloc(m, 64, MEMF_CLEAR);
     if (!sup)
@@ -1949,8 +3009,13 @@ static uint32_t mm_createcustomclass(qrx_mos_t *m)
     c->process = sup ? sup->process : strcmp(name, MUIC_Process) == 0;
     if (c->process && !sup)     /* Zune's Process would run the guest's code on its own task */
         snprintf(name, sizeof(name), "%s", MUIC_Semaphore);
-    c->host = MUI_CreateCustomClass(NULL, sup ? NULL : (ClassID)name, sup ? sup->host : NULL, 0,
-                                    (APTR)mcc_dispatch);
+    if (!sup && strcmp(name, "Listtree.mcc") == 0 && lt_class(m))   /* with the bridge's hooks */
+        c->host = MUI_CreateCustomClass(NULL, NULL, lt_class(m), 0, (APTR)mcc_dispatch);
+    else if (!sup && strcmp(name, "Piano.mcc") == 0 && piano_class(m))
+        c->host = MUI_CreateCustomClass(NULL, NULL, piano_class(m), 0, (APTR)mcc_dispatch);
+    else
+        c->host = MUI_CreateCustomClass(NULL, sup ? NULL : (ClassID)name, sup ? sup->host : NULL, 0,
+                                        (APTR)mcc_dispatch);
     if (!c->host) {
         qrx_mos_log(m, "MUI_CreateCustomClass(\"%s\") failed on the Zune side", name);
         qrx_mos_dealloc(m, mcc);
@@ -1959,6 +3024,9 @@ static uint32_t mm_createcustomclass(qrx_mos_t *m)
             qrx_mos_dealloc(m, sp);
         return 0;
     }
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: custom class %d on \"%s\"%s, %u bytes, -> %p", (int)(c - s->cls), name,
+                    sup ? " (the program's class)" : "", QRX_D(0), (void *)c->host);
     c->guest_mcc = mcc;
     c->guest_cls = cls;
     c->super_proxy = sp;
@@ -2031,6 +3099,15 @@ static uint32_t mm_rejectidcmp(qrx_mos_t *m)
     return 0;
 }
 
+/* MUI_Layout(obj A0, left D0, top D1, width D2, height D3, flags D4): a layout hook places a child */
+static uint32_t mm_layout(qrx_mos_t *m)
+{
+    Object *o = host_obj(m, QRX_A(0));
+    if (!o || !libs(m))
+        return 0;
+    return (uint32_t)MUI_Layout(o, (LONG)QRX_D(0), (LONG)QRX_D(1), (LONG)QRX_D(2), (LONG)QRX_D(3), QRX_D(4));
+}
+
 static uint32_t mm_obtainpen(qrx_mos_t *m)
 {
     struct MUI_RenderInfo *mri = host_mri(m, QRX_A(0));
@@ -2078,6 +3155,31 @@ static uint32_t mm_removeclipping(qrx_mos_t *m)
             s->clip[k].guest = 0;
             s->clip[k].host = NULL;
         }
+    return 0;
+}
+
+/* MUI_AddClipRegion (-180): MUI owns the region from here on.  The handle is the region
+ * that was installed before (often NULL) or -1 on failure; MUI_RemoveClipRegion (-186) only
+ * tells -1 apart, so the guest gets 0, 1 or -1. */
+static uint32_t mm_addclipregion(qrx_mos_t *m)
+{
+    struct MUI_RenderInfo *mri = host_mri(m, QRX_A(0));
+    struct Region *r = QRX_A(1) ? qrx_mos_take_region(m, QRX_A(1)) : NULL;
+    APTR h;
+    if (!mri || !libs(m)) {
+        if (r)
+            DisposeRegion(r);
+        return 0xffffffffu;
+    }
+    h = MUI_AddClipRegion(mri, r);
+    return h == (APTR)-1 ? 0xffffffffu : h ? 1 : 0;
+}
+
+static uint32_t mm_removeclipregion(qrx_mos_t *m)
+{
+    struct MUI_RenderInfo *mri = host_mri(m, QRX_A(0));
+    if (mri && libs(m) && QRX_A(1) != 0xffffffffu)
+        MUI_RemoveClipRegion(mri, NULL);
     return 0;
 }
 
@@ -2129,6 +3231,28 @@ int qrx_mos_mui_active(qrx_mos_t *m)
     return qrx_mos_mui_sigmask(m) != 0;
 }
 
+/* Without blocking: Zune's signals that came (and a MUI timer handler that is due) wake the
+ * program. The scheduler's idle loop calls this: while other tasks wait with a time-out
+ * (AmiScord's gateway and REST workers) it never gets to the windows' wait. */
+int qrx_mos_mui_poll(qrx_mos_t *m)
+{
+    uint32_t mask = qrx_mos_mui_sigmask(m), got;
+    int64_t ms;
+    if (!mask)
+        return 0;
+    got = (uint32_t)SetSignal(0, mask) & mask;     /* (takes them, as the windows' wait does) */
+    if (got) {
+        qrx_mos_mui_got(m, got);
+        return 1;
+    }
+    ms = qrx_mos_mui_timer_ms(m);
+    if (ms == 0) {
+        qrx_mos_mui_timer_wake(m);
+        return 1;
+    }
+    return 0;
+}
+
 void qrx_mos_mui_cleanup(qrx_mos_t *m)
 {
     mui_t *s = (mui_t *)m->mui;
@@ -2141,6 +3265,8 @@ void qrx_mos_mui_cleanup(qrx_mos_t *m)
     for (i = MAX_GCLS; i-- > 0;)                 /* sub classes before their super classes */
         if (s->cls[i].host)
             MUI_DeleteCustomClass(s->cls[i].host);
+    if (s->ltcls)
+        MUI_DeleteCustomClass(s->ltcls);
     if (cur_m == m)
         cur_m = NULL;
     for (i = 0; i < s->nkeep; i++)
@@ -2164,6 +3290,337 @@ static uint32_t new_object(qrx_mos_t *m, Object *o, int is_app)
     return g;
 }
 
+/* Listtree.mcc for the program: a sub class of Zune's that always gives it construct, destruct
+ * and display hooks of the bridge. They call the program's hooks, which it may also set later
+ * with OM_SET (RapaGUI does; Listtree.mcc's hooks are [IS.]): AROS's Listtree takes them in
+ * OM_NEW only. Without a hook of the program they do what Zune does without one. */
+#define LT_NHOOK 3
+static const uint32_t lt_hook_attr[LT_NHOOK] = { LT_A_ConstructHook, LT_A_DestructHook, LT_A_DisplayHook };
+struct lt_data { struct ghook *h[LT_NHOOK]; };
+
+static uint32_t lt_guest_hook(IPTR v)
+{
+    struct Hook *h = (struct Hook *)v;
+    if (v < 0x1000u || v >= (IPTR)-0x1000 || h->h_Entry != (HOOKFUNC)ghook_entry)
+        return 0;
+    return ((struct ghook *)h)->guest;
+}
+
+static int lt_hook_index(Tag t)
+{
+    int k;
+    for (k = 0; k < LT_NHOOK; k++)
+        if (t == lt_hook_attr[k])
+            return k;
+    return -1;
+}
+
+AROS_UFH3(IPTR, lt_cls_dispatch,
+          AROS_UFHA(struct IClass *, cl, A0),
+          AROS_UFHA(Object *, obj, A2),
+          AROS_UFHA(Msg, msg, A1))
+{
+    AROS_USERFUNC_INIT
+
+    qrx_mos_t *m = (qrx_mos_t *)cl->cl_UserData;
+    struct TagItem *tags, *tag;
+    int k;
+    if (msg->MethodID == OM_NEW) {
+        struct opSet ops = *(struct opSet *)msg;
+        struct ghook *h[LT_NHOOK];
+        struct TagItem *nt;
+        size_t n = 0;
+        for (tags = ops.ops_AttrList; (tag = NextTagItem(&tags));)
+            n++;
+        nt = (struct TagItem *)calloc(n + LT_NHOOK + 1, sizeof(*nt));
+        if (!nt)
+            return 0;
+        for (k = 0; k < LT_NHOOK; k++) {
+            h[k] = (struct ghook *)keep(m, sizeof(struct ghook));
+            if (!h[k]) {
+                free(nt);
+                return 0;
+            }
+            h[k]->hook.h_Entry = (HOOKFUNC)ghook_entry;
+            h[k]->m = m;
+            h[k]->attr = lt_hook_attr[k];
+        }
+        n = 0;
+        for (tags = ops.ops_AttrList; (tag = NextTagItem(&tags));) {
+            if ((k = lt_hook_index(tag->ti_Tag)) >= 0)
+                h[k]->guest = lt_guest_hook(tag->ti_Data);
+            else
+                nt[n++] = *tag;
+        }
+        for (k = 0; k < LT_NHOOK; k++) {
+            nt[n].ti_Tag = lt_hook_attr[k];
+            nt[n++].ti_Data = (IPTR)&h[k]->hook;
+        }
+        nt[n].ti_Tag = TAG_DONE;
+        ops.ops_AttrList = nt;
+        obj = (Object *)DoSuperMethodA(cl, obj, (Msg)&ops);
+        free(nt);
+        if (obj) {
+            struct lt_data *d = (struct lt_data *)INST_DATA(cl, obj);
+            for (k = 0; k < LT_NHOOK; k++)
+                d->h[k] = h[k];
+        }
+        return (IPTR)obj;
+    }
+    if (msg->MethodID == OM_SET) {
+        struct lt_data *d = (struct lt_data *)INST_DATA(cl, obj);
+        for (tags = ((struct opSet *)msg)->ops_AttrList; (tag = NextTagItem(&tags));)
+            if ((k = lt_hook_index(tag->ti_Tag)) >= 0) {
+                if (d->h[k])
+                    d->h[k]->guest = lt_guest_hook(tag->ti_Data);
+                if (m && qrx_mos_env_on("QRX_MOS_LTDEBUG"))
+                    qrx_mos_log(m, "Listtree: OM_SET of hook %08x = guest %08x", (uint32_t)tag->ti_Tag,
+                                lt_guest_hook(tag->ti_Data));
+                tag->ti_Tag = TAG_IGNORE;
+            }
+    }
+    return DoSuperMethodA(cl, obj, msg);
+
+    AROS_USERFUNC_EXIT
+}
+
+/* the class (made the first time), NULL without Zune's Listtree.mcc */
+static struct MUI_CustomClass *lt_class(qrx_mos_t *m)
+{
+    mui_t *s = state(m);
+    if (!s)
+        return NULL;
+    if (!s->ltcls) {
+        s->ltcls = MUI_CreateCustomClass(NULL, (ClassID)"Listtree.mcc", NULL, sizeof(struct lt_data),
+                                         (APTR)lt_cls_dispatch);
+        if (s->ltcls)
+            s->ltcls->mcc_Class->cl_UserData = (IPTR)m;
+        else
+            qrx_mos_log(m, "Listtree.mcc: no such class on the Zune side");
+    }
+    return s->ltcls;
+}
+
+/* Piano.mcc (Tcheko's on-screen keyboard, which MorphOS has and Zune lacks): Octaves
+ * (0xfed90003) octaves from octave FirstOctave (0xfed90004), C of octave n being MIDI note
+ * 12 * (n + 1). Method 0xfed90001 (note, state) lights or clears a key; 0xfed90002 clears all.
+ * A click or drag sends 0xfed90001 (note, 1) and (note, 0) to the object itself, so a
+ * subclass (Resonance) hears the keys it plays. */
+#define PIANO_KEY 0xfed90001u
+#define PIANO_CLEAR 0xfed90002u
+#define PIANO_OCTAVES 0xfed90003u
+#define PIANO_FIRST 0xfed90004u
+struct piano_data {
+    int octaves, first, held;
+    UBYTE lit[128];
+    struct MUI_EventHandlerNode ehn;
+};
+
+static const int piano_white[7] = { 0, 2, 4, 5, 7, 9, 11 };
+
+/* the note under (x, y) inside the object, or -1 */
+static int piano_note(Object *obj, struct piano_data *d, int x, int y)
+{
+    int nw = d->octaves * 7, w = _mwidth(obj), h = _mheight(obj), wk, ww, o, i;
+    if (x < 0 || y < 0 || x >= w || y >= h || nw <= 0)
+        return -1;
+    if (y < h * 6 / 10) {                                  /* a black key first */
+        for (wk = 0; wk < nw; wk++) {
+            int k = wk % 7, bx;
+            if (k == 2 || k == 6)
+                continue;
+            bx = (wk + 1) * w / nw - w / nw / 3;
+            if (x >= bx && x < bx + 2 * (w / nw) / 3)
+                return 12 * (d->first + 1 + wk / 7) + piano_white[k] + 1;
+        }
+    }
+    ww = x * nw / w;
+    o = ww / 7;
+    i = ww % 7;
+    return 12 * (d->first + 1 + o) + piano_white[i];
+}
+
+static void piano_send(Object *obj, int note, int state)
+{
+    if (note >= 0 && note < 128)
+        DoMethod(obj, PIANO_KEY, (IPTR)note, (IPTR)state);
+}
+
+AROS_UFH3(IPTR, piano_dispatch,
+          AROS_UFHA(struct IClass *, cl, A0),
+          AROS_UFHA(Object *, obj, A2),
+          AROS_UFHA(Msg, msg, A1))
+{
+    AROS_USERFUNC_INIT
+
+    struct piano_data *d;
+    struct TagItem *tags, *tag;
+    qrx_mos_t *pm = (qrx_mos_t *)cl->cl_UserData;
+    if (pm && qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(pm, "Piano: method %08x on %p", msg_id(msg), (void *)obj);
+    switch (msg_id(msg)) {
+    case OM_NEW:
+        obj = (Object *)DoSuperMethodA(cl, obj, msg);
+        if (obj) {
+            d = (struct piano_data *)INST_DATA(cl, obj);
+            memset(d, 0, sizeof(*d));
+            d->octaves = 5;
+            d->first = 3;
+            d->held = -1;
+            for (tags = ((struct opSet *)msg)->ops_AttrList; (tag = NextTagItem(&tags));) {
+                if (tag->ti_Tag == PIANO_OCTAVES && tag->ti_Data >= 1 && tag->ti_Data <= 10)
+                    d->octaves = (int)tag->ti_Data;
+                else if (tag->ti_Tag == PIANO_FIRST && tag->ti_Data <= 9)
+                    d->first = (int)tag->ti_Data;
+            }
+        }
+        return (IPTR)obj;
+    case OM_SET:
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        for (tags = ((struct opSet *)msg)->ops_AttrList; (tag = NextTagItem(&tags));) {
+            if (tag->ti_Tag == PIANO_OCTAVES && tag->ti_Data >= 1 && tag->ti_Data <= 10)
+                d->octaves = (int)tag->ti_Data;
+            else if (tag->ti_Tag == PIANO_FIRST && tag->ti_Data <= 9)
+                d->first = (int)tag->ti_Data;
+            else
+                continue;
+            MUI_Redraw(obj, MADF_DRAWOBJECT);
+        }
+        break;
+    case PIANO_KEY: {
+        IPTR *a = (IPTR *)msg;
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        if (a[1] < 128 && d->lit[a[1]] != (a[2] ? 1 : 0)) {
+            d->lit[a[1]] = a[2] ? 1 : 0;
+            MUI_Redraw(obj, MADF_DRAWUPDATE);
+        }
+        return 0;
+    }
+    case PIANO_CLEAR:
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        memset(d->lit, 0, sizeof(d->lit));
+        MUI_Redraw(obj, MADF_DRAWUPDATE);
+        return 0;
+    case MUIM_AskMinMax: {
+        struct MUI_MinMax *mm = ((struct MUIP_AskMinMax *)msg)->MinMaxInfo;
+        DoSuperMethodA(cl, obj, msg);
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        mm->MinWidth += d->octaves * 7 * 8;
+        mm->DefWidth += d->octaves * 7 * 16;
+        mm->MaxWidth = MUI_MAXMAX;
+        mm->MinHeight += 40;
+        mm->DefHeight += 72;
+        mm->MaxHeight += 120;
+        return 0;
+    }
+    case MUIM_Setup:
+        if (!DoSuperMethodA(cl, obj, msg))
+            return FALSE;
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        d->ehn.ehn_Events = IDCMP_MOUSEBUTTONS | IDCMP_MOUSEMOVE;
+        d->ehn.ehn_Object = obj;
+        d->ehn.ehn_Class = cl;
+        d->ehn.ehn_Priority = 0;
+        d->ehn.ehn_Flags = 0;
+        DoMethod(_win(obj), MUIM_Window_AddEventHandler, (IPTR)&d->ehn);
+        return TRUE;
+    case MUIM_Cleanup:
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        DoMethod(_win(obj), MUIM_Window_RemEventHandler, (IPTR)&d->ehn);
+        break;
+    case MUIM_HandleEvent: {
+        struct IntuiMessage *im = ((struct MUIP_HandleEvent *)msg)->imsg;
+        int x, y, n;
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        if (!im)
+            return 0;
+        x = im->MouseX - _mleft(obj);
+        y = im->MouseY - _mtop(obj);
+        if (im->Class == IDCMP_MOUSEBUTTONS && im->Code == SELECTDOWN) {
+            if ((n = piano_note(obj, d, x, y)) >= 0) {
+                /* the program plays a key only while PeekQualifier() shows the left button */
+                ((qrx_mos_t *)cl->cl_UserData)->mouse_qual |= IEQUALIFIER_LEFTBUTTON;
+                d->held = n;
+                piano_send(obj, n, 1);
+                return MUI_EventHandlerRC_Eat;
+            }
+        } else if (im->Class == IDCMP_MOUSEBUTTONS && im->Code == SELECTUP && d->held >= 0) {
+            n = d->held;
+            d->held = -1;
+            ((qrx_mos_t *)cl->cl_UserData)->mouse_qual &= (uint16_t)~IEQUALIFIER_LEFTBUTTON;
+            piano_send(obj, n, 0);
+            return MUI_EventHandlerRC_Eat;
+        } else if (im->Class == IDCMP_MOUSEMOVE && d->held >= 0) {
+            n = piano_note(obj, d, x, y);
+            if (n != d->held) {
+                piano_send(obj, d->held, 0);
+                d->held = n;
+                if (n >= 0)
+                    piano_send(obj, n, 1);
+            }
+        }
+        return 0;
+    }
+    case MUIM_Draw: {
+        struct RastPort *rp;
+        int nw, w, h, l, t, wk;
+        LONG white, black, lit, line;
+        DoSuperMethodA(cl, obj, msg);
+        if (!((uint32_t)((IPTR *)msg)[1] & (MADF_DRAWOBJECT | MADF_DRAWUPDATE)))
+            return 0;
+        d = (struct piano_data *)INST_DATA(cl, obj);
+        rp = _rp(obj);
+        nw = d->octaves * 7;
+        w = _mwidth(obj);
+        h = _mheight(obj);
+        l = _mleft(obj);
+        t = _mtop(obj);
+        if (nw <= 0 || w < nw || h < 4)
+            return 0;
+        white = _pens(obj)[MPEN_SHINE];
+        black = _pens(obj)[MPEN_TEXT];
+        lit = _pens(obj)[MPEN_FILL];
+        line = _pens(obj)[MPEN_SHADOW];
+        for (wk = 0; wk < nw; wk++) {                       /* the white keys */
+            int x0 = l + wk * w / nw, x1 = l + (wk + 1) * w / nw - 1;
+            int note = 12 * (d->first + 1 + wk / 7) + piano_white[wk % 7];
+            SetAPen(rp, note < 128 && d->lit[note] ? lit : white);
+            RectFill(rp, x0, t, x1 - 1, t + h - 1);
+            SetAPen(rp, line);
+            RectFill(rp, x1, t, x1, t + h - 1);
+        }
+        SetAPen(rp, line);
+        RectFill(rp, l, t + h - 1, l + w - 1, t + h - 1);
+        for (wk = 0; wk < nw; wk++) {                       /* the black keys over them */
+            int k = wk % 7, bx, note;
+            if (k == 2 || k == 6 || wk == nw - 1)
+                continue;
+            bx = l + (wk + 1) * w / nw - w / nw / 3;
+            note = 12 * (d->first + 1 + wk / 7) + piano_white[k] + 1;
+            SetAPen(rp, note < 128 && d->lit[note] ? lit : black);
+            RectFill(rp, bx, t, bx + 2 * (w / nw) / 3 - 1, t + h * 6 / 10);
+        }
+        return 0;
+    }
+    }
+    return DoSuperMethodA(cl, obj, msg);
+
+    AROS_USERFUNC_EXIT
+}
+
+static struct MUI_CustomClass *piano_class(qrx_mos_t *m)
+{
+    mui_t *s = state(m);
+    if (!s)
+        return NULL;
+    if (!s->pianocls)
+        s->pianocls = MUI_CreateCustomClass(NULL, (ClassID)MUIC_Area, NULL, sizeof(struct piano_data),
+                                            (APTR)piano_dispatch);
+    if (s->pianocls)
+        s->pianocls->mcc_Class->cl_UserData = (IPTR)m;
+    return s->pianocls;
+}
+
 /* MUI_NewObject(MUIC_Process, ...): a Semaphore object with a process record */
 static uint32_t proc_object(qrx_mos_t *m, uint32_t tags)
 {
@@ -2184,8 +3641,17 @@ static uint32_t mm_newobject(qrx_mos_t *m)
     qrx_mos_str(m, QRX_A(0), cls, sizeof(cls));
     if (strcmp(cls, MUIC_Process) == 0)
         return proc_object(m, QRX_A(1));
+    mcc_alias(cls, sizeof(cls));
     t = tags_to_host(m, QRX_A(1));
-    o = (Object *)MUI_NewObjectA((ClassID)cls, t);
+    if (m->trace && t) {
+        int k;
+        for (k = 0; k < 64 && t[k].ti_Tag != TAG_DONE; k++)
+            qrx_mos_log(m, "  %s tag %08lx = %08lx", cls, (unsigned long)t[k].ti_Tag, (unsigned long)t[k].ti_Data);
+    }
+    if (strcmp(cls, "Listtree.mcc") == 0 && lt_class(m))
+        o = (Object *)NewObjectA(lt_class(m)->mcc_Class, NULL, t);
+    else
+        o = (Object *)MUI_NewObjectA((ClassID)cls, t);
     free(t);
     if (!o && m->trace)
         qrx_mos_log(m, "MUI_NewObjectA(\"%s\") failed", cls);
@@ -2205,6 +3671,11 @@ static int proc_dispose_wait(qrx_mos_t *m, Object *o)
         m->block_arg = 0;
         m->block_until = qrx_mos_now_ms() + 20u;
         return 1;
+    }
+    if (proc_alive(m, p)) {             /* in a nested call: the other tasks run until it ends */
+        WR32(p->kill, 1);
+        qrx_mos_signal(m, p->task, 1u << 12);
+        qrx_mos_nested_until(m, proc_ended, p, 0);
     }
     proc_drop(m, p);
     return 0;
@@ -2253,6 +3724,46 @@ static uint32_t mm_request(qrx_mos_t *m)
     b.cap = sizeof(text);
     qrx_mos_rawfmt(m, QRX_A(2), QRX_A(3), sb_putc, &b);
     text[b.n] = 0;
+    if (m->time_over) {
+        /* an unattended run (--seconds): a system requester whose wait ends with the time; the
+         * buttons count the same way (1.. from the left, 0 the rightmost). MUI's '_' (key) and
+         * '*' (default) marks go. */
+        char gads[256], title[128], fmt[2048];
+        struct EasyStruct es;
+        struct Window *rw;
+        LONG r = 0;
+        const char *g = (const char *)G(QRX_A(1));
+        size_t k = 0;
+        for (; g && *g && k + 1 < sizeof(gads); g++)
+            if (*g != '_' && *g != '*')
+                gads[k++] = *g;
+        gads[k] = 0;
+        for (k = 0, g = text; *g && k + 2 < sizeof(fmt); g++) {   /* the text as its own format */
+            if (*g == '%')
+                fmt[k++] = '%';
+            fmt[k++] = *g;
+        }
+        fmt[k] = 0;
+        snprintf(title, sizeof(title), "%s", QRX_A(0) ? (const char *)G(QRX_A(0)) : "Request");
+        memset(&es, 0, sizeof(es));
+        es.es_StructSize = sizeof(es);
+        es.es_Title = (CONST_STRPTR)title;
+        es.es_TextFormat = (CONST_STRPTR)fmt;
+        es.es_GadgetFormat = (CONST_STRPTR)(gads[0] ? gads : "Ok");
+        qrx_mos_log(m, "MUI_RequestA: %s [%s]", text, gads);
+        rw = BuildEasyRequestArgs(NULL, &es, 0, NULL);
+        if (!rw || rw == (struct Window *)1)
+            return rw ? 1u : 0u;
+        while ((r = SysReqHandler(rw, NULL, FALSE)) == -2) {
+            if (m->time_over(m)) {
+                r = 0;
+                break;
+            }
+            WaitTOF();
+        }
+        FreeSysRequest(rw);
+        return (uint32_t)r;
+    }
     return (uint32_t)MUI_RequestA(host_obj(m, QRX_D(0)), host_obj(m, QRX_D(1)), 0,
                                   (CONST_STRPTR)G(QRX_A(0)), (CONST_STRPTR)G(QRX_A(1)),
                                   (CONST_STRPTR)text, NULL);
@@ -2294,7 +3805,9 @@ static uint32_t mm_makeobject(qrx_mos_t *m)
                               break;
     case MUIO_String:         a[0] = (IPTR)G((uint32_t)a[0]); break;
     case MUIO_PopButton:      a[0] = value_to_host(m, MUIA_Image_Spec, (uint32_t)a[0]); break;
-    case MUIO_Menuitem:       a[0] = (IPTR)G((uint32_t)a[0]); a[1] = (IPTR)G((uint32_t)a[1]); break;
+    case MUIO_Menuitem:       /* the label may be NM_BARLABEL (-1): a separator line */
+                              a[0] = (uint32_t)a[0] == 0xFFFFFFFFu ? (IPTR)NM_BARLABEL : (IPTR)G((uint32_t)a[0]);
+                              a[1] = (IPTR)G((uint32_t)a[1]); break;
     case MUIO_MenustripNM: {
         /* the guest's struct NewMenu (68k: nm_Type 0, nm_Label 2, nm_CommKey 6, nm_Flags 10,
          * nm_MutualExclude 12, nm_UserData 16; 20 bytes) as a host array. Zune keeps pointers
@@ -2328,24 +3841,61 @@ static uint32_t mm_makeobject(qrx_mos_t *m)
     return new_object(m, o, 0);
 }
 
+/* every mirror the guest holds after a window opened: the program reads _mri(obj),
+ * _mwidth(obj)... of its objects straight after set(win, MUIA_Window_Open, TRUE)
+ * (Graphos), before Zune called any of them through the program's classes */
+static void sync_all(qrx_mos_t *m)
+{
+    mui_t *s = (mui_t *)m->mui;
+    uint32_t i;
+    for (i = 0; s && i < MAX_MOBJ; i++)
+        if (s->obj[i].host && s->obj[i].guest)
+            sync_area(m, s->obj[i].host, s->obj[i].guest);
+}
+
 /* intuition's BOOPSI entry points for proxies */
 uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
 {
-    Object *o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
+    Object *o;
     struct TagItem *t;
     IPTR r;
+    if (qrx_mos_reggae_owns(QRX_A(0)))
+        return qrx_mos_reggae_setattrs(m, QRX_A(0), QRX_A(1));
+    o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
     if (!o)
         return 0;
     t = tags_to_host(m, QRX_A(1));
+    if (m->trace && t) {
+        int k;
+        for (k = 0; k < 64 && t[k].ti_Tag != TAG_DONE; k++)
+            qrx_mos_log(m, "  SetAttrs tag %08lx = %08lx", (unsigned long)t[k].ti_Tag,
+                        (unsigned long)t[k].ti_Data);
+    }
     r = t ? SetAttrsA(o, t) : 0;
+    if (t) {
+        /* a window Zune could not open (a class refused MUIM_Setup, no room on the screen):
+         * the program waits for its input forever, so say so */
+        IPTR open = 0;
+        int k;
+        for (k = 0; k < 64 && t[k].ti_Tag != TAG_DONE; k++)
+            if (t[k].ti_Tag == MUIA_Window_Open && t[k].ti_Data) {
+                if (GetAttr(MUIA_Window_Open, o, &open) && !open)
+                    qrx_mos_log(m, "MUI: window 0x%08x did not open", QRX_A(0));
+                else
+                    sync_all(m);
+            }
+    }
     free(t);
     return (uint32_t)r;
 }
 
 uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
 {
-    Object *o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
+    Object *o;
     IPTR v = 0, r;
+    if (qrx_mos_reggae_owns(QRX_A(0)))
+        return qrx_mos_reggae_getattr(m, QRX_D(0), QRX_A(0), QRX_A(1));
+    o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
     if (!o)
         return 0;
     if (QRX_D(0) == QRX_MUIA_Process_Task && proc_of(m, o)) {
@@ -2357,16 +3907,29 @@ uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
     if (m->trace)
         qrx_mos_log(m, "GetAttr(0x%08x) on host object %p", QRX_D(0), (void *)o);
     r = GetAttr(QRX_D(0), o, &v);
+    if (!r)
+        r = sg_get(o, QRX_D(0), &v);
     if (m->trace)
         qrx_mos_log(m, "  host value %p", (void *)v);
-    if (QRX_A(1))
-        WR32(QRX_A(1), value_to_guest(m, QRX_D(0), v));
+    if (QRX_A(1)) {
+        uint32_t gv = value_to_guest(m, QRX_D(0), v);
+        WR32(QRX_A(1), gv);
+        /* an object handed out (a window's string gadget...): the program may
+         * read _rp(obj) and _font(obj) from it straight away */
+        if (gv && v && gv != (uint32_t)v && host_obj(m, gv) == (Object *)v)
+            sync_area(m, (Object *)v, gv);
+    }
     return (uint32_t)r;
 }
 
 uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m)
 {
-    Object *o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
+    Object *o;
+    if (qrx_mos_reggae_owns(QRX_A(0))) {
+        qrx_mos_reggae_dispose(m, QRX_A(0));
+        return 0;
+    }
+    o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
     if (!o)
         return 0;
     if (proc_dispose_wait(m, o))
@@ -2381,6 +3944,12 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
     char cls[96];
     struct TagItem *t;
     Object *o;
+    uint32_t rg;
+    if (!QRX_A(0) && QRX_A(1)) {
+        qrx_mos_str(m, QRX_A(1), cls, sizeof(cls));
+        if (qrx_mos_reggae_new(m, cls, QRX_A(2), &rg))
+            return rg;
+    }
     if (!libs(m))
         return 0;
     if (QRX_A(0)) {
@@ -2391,14 +3960,20 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
         }
         t = tags_to_host(m, QRX_A(2));
         o = (Object *)NewObjectA(c->host->mcc_Class, NULL, t);
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+            log_new_tags(m, "NewObjectA", "private class", o, t);
         free(t);
         return proxy(m, o);
     }
     qrx_mos_str(m, QRX_A(1), cls, sizeof(cls));
+    mcc_alias(cls, sizeof(cls));
     if (strcmp(cls, MUIC_Process) == 0)
         return proc_object(m, QRX_A(2));
     t = tags_to_host(m, QRX_A(2));
-    o = (Object *)NewObjectA(NULL, (UBYTE *)cls, t);
+    if (strcmp(cls, "Listtree.mcc") == 0 && lt_class(m))
+        o = (Object *)NewObjectA(lt_class(m)->mcc_Class, NULL, t);
+    else
+        o = (Object *)NewObjectA(NULL, (UBYTE *)cls, t);
     free(t);
     return new_object(m, o, 0);
 }
@@ -2407,7 +3982,10 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
 
 uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint32_t msg)
 {
-    (void)cls; (void)obj; (void)msg;
+    uint32_t rr;
+    if (qrx_mos_reggae_dispatch(m, obj, msg, &rr))
+        return rr;
+    (void)cls;
     qrx_mos_log(m, "DoMethod: no BOOPSI on this host");
     return 0;
 }
@@ -2422,6 +4000,7 @@ uint32_t qrx_mos_mui_process_entry(qrx_mos_t *m)
 }
 void qrx_mos_mui_got(qrx_mos_t *m, uint32_t got) { (void)m; (void)got; }
 int qrx_mos_mui_active(qrx_mos_t *m) { (void)m; return 0; }
+int qrx_mos_mui_poll(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_mui_cleanup(qrx_mos_t *m) { (void)m; }
 
 static uint32_t mm_none(qrx_mos_t *m)
@@ -2446,10 +4025,40 @@ static uint32_t mm_none(qrx_mos_t *m)
 #define mm_removeclipping mm_none
 #define mm_beginrefresh mm_none
 #define mm_endrefresh mm_none
-uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m) { return mm_none(m); }
-uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m) { return mm_none(m); }
-uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m) { return mm_none(m); }
-uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m) { return mm_none(m); }
+#define mm_layout mm_none
+#define mm_addclipregion mm_none
+#define mm_removeclipregion mm_none
+uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
+{
+    if (qrx_mos_reggae_owns(QRX_A(0)))
+        return qrx_mos_reggae_setattrs(m, QRX_A(0), QRX_A(1));
+    return mm_none(m);
+}
+uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
+{
+    if (qrx_mos_reggae_owns(QRX_A(0)))
+        return qrx_mos_reggae_getattr(m, QRX_D(0), QRX_A(0), QRX_A(1));
+    return mm_none(m);
+}
+uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m)
+{
+    if (qrx_mos_reggae_owns(QRX_A(0))) {
+        qrx_mos_reggae_dispose(m, QRX_A(0));
+        return 0;
+    }
+    return mm_none(m);
+}
+uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
+{
+    char cls[96];
+    uint32_t rg;
+    if (!QRX_A(0) && QRX_A(1)) {
+        qrx_mos_str(m, QRX_A(1), cls, sizeof(cls));
+        if (qrx_mos_reggae_new(m, cls, QRX_A(2), &rg))
+            return rg;
+    }
+    return mm_none(m);
+}
 
 #endif
 
@@ -2465,10 +4074,13 @@ static const qrx_mos_func_t muimaster_funcs[] = {
     { -108, "MUI_CreateCustomClass", mm_createcustomclass, 0 },
     { -114, "MUI_DeleteCustomClass", mm_deletecustomclass, 0 },
     { -120, "MUI_MakeObjectA", mm_makeobject, 0 },
+    { -126, "MUI_Layout", mm_layout, 0 },
     { -156, "MUI_ObtainPen", mm_obtainpen, 0 },
     { -162, "MUI_ReleasePen", mm_releasepen, 0 },
     { -168, "MUI_AddClipping", mm_addclipping, 0 },
     { -174, "MUI_RemoveClipping", mm_removeclipping, 0 },
+    { -180, "MUI_AddClipRegion", mm_addclipregion, 0 },
+    { -186, "MUI_RemoveClipRegion", mm_removeclipregion, 0 },
     { -192, "MUI_BeginRefresh", mm_beginrefresh, 0 },
     { -198, "MUI_EndRefresh", mm_endrefresh, 0 },
 };

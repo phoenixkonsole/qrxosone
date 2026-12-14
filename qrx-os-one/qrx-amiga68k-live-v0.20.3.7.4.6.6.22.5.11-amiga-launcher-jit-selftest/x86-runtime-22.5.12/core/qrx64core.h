@@ -26,6 +26,7 @@ typedef struct x64mem {
     x86page **l1[X64_L1];       /* l1[a >> 36][(a >> 24) & 4095] -> 4096 pages */
     uint32_t serial;            /* bumped on every unmap/protect: other threads flush their TLBs */
     int refs;
+    uint64_t id;                /* a unique number: the block cache tells address spaces apart by it */
 } x64mem;
 typedef int (*x64_hook_fn)(x64cpu *c);               /* SYSCALL: return 0 to fault */
 typedef int (*x64_int_fn)(x64cpu *c, int vector);    /* INT n: return 0 to fault */
@@ -89,6 +90,7 @@ void     x64_share_mem(x64cpu *c, x64cpu *of);
 static inline void x64_sync_mem(x64cpu *c);
 int      x64_map(x64cpu *c, uint64_t addr, uint64_t size, int writable);   /* zero-filled */
 int      x64_is_mapped(x64cpu *c, uint64_t addr);
+int      x64_range_has_mapped(x64cpu *c, uint64_t a, uint64_t end);
 x86page *x64_page(x64cpu *c, uint64_t addr);            /* the page entry (NULL if unmapped): flags X86_PG_W */
 /* MADV_DONTNEED: the private (not shared/host) pages of [addr, addr+size) read back as zero */
 void     x64_zero_private(x64cpu *c, uint64_t addr, uint64_t size);

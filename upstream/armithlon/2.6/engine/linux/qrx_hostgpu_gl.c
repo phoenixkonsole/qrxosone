@@ -188,6 +188,21 @@ void qrx_hg_clear(bool color, bool depth, float r, float g, float b, float a, fl
     if (m) glClear(m);
     cur_valid = false;      /* the masks changed */
 }
+void qrx_hg_clear_rect(bool color, bool depth, float r, float g, float b, float a, float z, int x, int y, int w, int h)
+{
+    if (!tw || !current() || w <= 0 || h <= 0) return;
+    flush_batch();
+    glEnable(GL_SCISSOR_TEST);
+    glScissor(x, y, (GLsizei)w, (GLsizei)h);                /* the same flipped rows as glViewport */
+    {
+        GLbitfield m = 0;
+        if (color) { glClearColor(r, g, b, a); glColorMask(GL_TRUE, GL_TRUE, GL_TRUE, GL_TRUE); m |= GL_COLOR_BUFFER_BIT; }
+        if (depth) { glClearDepth(z); glDepthMask(GL_TRUE); m |= GL_DEPTH_BUFFER_BIT; }
+        if (m) glClear(m);
+    }
+    glDisable(GL_SCISSOR_TEST);
+    cur_valid = false;
+}
 static GLenum factor(uint8_t f)
 {
     static const GLenum t[] = {GL_ZERO, GL_ONE, GL_SRC_COLOR, GL_ONE_MINUS_SRC_COLOR, GL_SRC_ALPHA,

@@ -92,6 +92,11 @@ static uint64_t rd(ctx *x, uint64_t a, unsigned n)
         for (unsigned i = 0; i < n; i++) v = v << 8 | b[a - 0xDFF004u + i];
         return v;
     }
+    if (__builtin_expect(x->c->amiga_chips, 0) && n == 1 && (a == 0xBFED01u || a == 0xBFDD00u) && a < x->c->ram_size) {
+        /* a CIA's ICR: reading it clears it, as on the 8520 (a key's SP is seen once) */
+        uint8_t v = __atomic_exchange_n(x->c->ram + a, (uint8_t)0, __ATOMIC_ACQ_REL);
+        return v;
+    }
     uint8_t *p = mem_at(x, a, n);
     switch (n) {
     case 1: return __atomic_load_n(p, __ATOMIC_ACQUIRE);
@@ -2244,6 +2249,16 @@ static bool to_exception(ctx *x)
                     (unsigned long long)x->start_pc, x->op, x->pfx);
             for (uint64_t a = x->start_pc; a < x->start_pc + 16 && a + 2 <= c->ram_size; a += 2)
                 fprintf(stderr, " %02x%02x", c->ram[a], c->ram[a + 1]);
+            fputc('\n', stderr);
+            /* the registers and the top of the stack: a jump to a bad address shows its caller there */
+            for (unsigned i = 0; i < 16; i++)
+                fprintf(stderr, "  d%-2u %016llx  a%-2u %016llx\n", i, (unsigned long long)c->d[i], i, (unsigned long long)c->a[i]);
+            fprintf(stderr, "  stack");
+            for (uint64_t a = c->a[7], n = 0; n < 16 && a + 8 <= c->ram_size; a += 8, n++) {
+                uint64_t v = 0;
+                for (int j = 0; j < 8; j++) v = v << 8 | c->ram[a + j];
+                fprintf(stderr, " %016llx", (unsigned long long)v);
+            }
             fputc('\n', stderr);
         }
         break;

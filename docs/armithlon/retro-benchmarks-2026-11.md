@@ -211,15 +211,15 @@ virtuelle Uhr, Survey-Skript: ohne Eingabe starten, Launcher per `menu`/`click` 
 | Turok 3Dfx `turok3dfx` | Glide 2 | Datei fehlt | **Spielt** über Glide |
 | Turok 2 | Glide 3 | – | **Spielt**: Intro, Level, Gegner, HUD, dunkle Schatten; beendet sich sauber |
 | Need for Speed II SE | Glide 2 | Absturz bei `eip=0` | **Fährt**: Rennen mit Strecke, Himmel, Auto, HUD |
-| MDK | DirectDraw (eigene 3D-Engine) | – | Splash und Hauptmenü mit 3D-Hintergrund |
-| Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | wie zuvor: Attract-Modus bzw. Titel |
+| MDK | DirectDraw (eigene 3D-Engine) | – | **Spielt**: Level 7, laufen, drehen, schießen, etwa 30 Bilder/s mit `QRX_HL_REALTIME=1` (Stand 2026-12-08) |
+| Daytona USA, Virtua Fighter 2, Virtua Squad | DirectDraw | Titel/Attract | **Spielen** (Stand 2026-12-08): Daytona-Rennen mit Rolling Start, VF2-Kampf Runde 1, Virtua Squad Stage 1 |
 | Monster Truck Madness 2 | Direct3D/DirectDraw (MFC-MDI) | Absturz `005d6dc1` | **Demo-Modus mit Rennen**, Menü in richtigen Farben (Stand 2026-12-08) |
 | Monster Truck Madness, Hellbender | DISPDIB.DLL + VGA Mode X (MFC-MDI) | – | **Fahren bzw. fliegen**: MTM-Rennen mit Trucks, Strecke, Tacho; Hellbender-Cockpit mit Radar und Gelände |
 | Shadows of the Empire | Direct3D **v1 (Execute Buffers)** | Absturz | **Rendert über Execute Buffers**: 3D-Logo, Lauftext, Levelauswahl, Level „Battle of Hoth“ (Himmel, Schnee, AT-AT) |
-| Rogue Squadron | Direct3D 6 | schwarz | schwarz: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
-| Sega Rally | DirectDraw (Fenster) | weiß | weiß, beendet sich bei Enter |
+| Rogue Squadron | Direct3D 6 | schwarz | **Bis in die erste Mission spielbar**: Intro, Pilot anlegen, Levelauswahl, Ambush at Mos Eisley (Stand 2026-12-08, s. u.); früher: der Spiel-Thread dekodiert in Software (Intro), im Interpreter etwa 1 Bild/s; keine Verklemmung |
+| Sega Rally | DirectDraw (Fenster) | weiß | **Fährt**: Logos, Menüs, Rennen Forest mit laufender Uhr (Stand 2026-12-08, s. u.) |
 | Descent 3 Demo 2 | OpenGL, Glide 2.43 | Meldung | **Läuft über OpenGL und Glide** (ohne Launcher, s. u.): Logos, Pilot, Hauptmenü, neues Spiel, TelCom-Briefing |
-| Fury3, Gex | DirectDraw | – | Startdialog bzw. Launcher |
+| Fury3, Gex | DirectDraw | – | **Spielen** (Stand 2026-12-08): Fury3 über *Game › New Game* bis in den Flug; Gex im ersten Level (s. u.) |
 
 ### Behoben auf dem Weg
 
@@ -336,6 +336,108 @@ jetzt in eigenen 260-Byte-Puffern (`dd_enum_strs` in `win32/dx.c`). Der Starter 
 schreibt `VDEVICE`, `Driver=D3D`, Joystick und Soundkarte in die Registry und startet das Spiel.
 Das Menü bleibt trotzdem schwarz, auch ohne Sound (`SoundCard=FALSE`). Nur `Source Dir` fragt das
 Spiel noch ab und findet es nicht.
+
+Gelöst (2026-12-08): Das Menü wurde die ganze Zeit gezeichnet, nur nie angezeigt. Der Weg dorthin:
+Das Frontend ist ein Interpreter für C-artige Skripte, die im Klartext in `bundle.000` stehen
+(`rogueTitle2.slb` mit Cover-Animation, dann `rogueLogin.slb`). Ein Haltepunkt auf den Ansichtswechsel
+(0x4eb69a, mit dem neuen `QRX_BRK_STR=reg,offset` im Debug-Build, das Zeichenketten hinter Zeigern
+ausgibt) zeigte, dass beide Ansichten erreicht werden. Der Status der SMUSH-Animationen
+(`ANIM_GETVAL_stream_status`, Handler 0x4f3246) geht korrekt auf 0. Nach dem Intro ruft das
+Frontend kein `Flip` mehr auf: Es zeichnet mit Direct3D, sperrt dann den **Primärpuffer** und malt
+den Mauszeiger direkt hinein. Auf echter Hardware ist das sofort sichtbar. Hier landete es über
+`D3DL_LockRT`/`D3DL_UnlockRT` im Bild der Host-GPU, das nie präsentiert wurde (mit
+`QRX_RT_DUMP` sieht man das fertige Menü in den gesperrten Puffern). Jetzt präsentiert
+`IDirectDrawSurface::Unlock` des Primärpuffers bei aktivem Direct3D das Bild (`win32/dx.c`).
+Shadows of the Empire spielt danach unverändert.
+
+![Rogue Squadron, Pilotenauswahl](screenshots/rogue-menu-qrxwin32.png)
+
+Nachtrag 2026-12-08, Mission: Rogue Squadron ist jetzt bis in die erste Mission spielbar. Pilot
+anlegen (Enter, Name tippen, Enter), Levelauswahl „Ambush at Mos Eisley“ als 3D-Szene mit Hologramm,
+Lauftext „Chapter 1 – The Rebel Opposition“, dann fliegt der X-Wing über Tatooine. Zwei Fehler
+standen im Weg:
+
+- **Keine Eingaben im Menü.** Das Spiel fragt `IDirectInputDevice::GetDeviceInfo` mit
+  `dwSize = 560` ab, der DirectX-3-Form von `DIDEVICEINSTANCEA` (4 + 16 + 16 + 4 + 260 + 260 Byte).
+  Wir nahmen nur 580 und 324 an. Bei einem Fehler richtet Rogue Tastatur und Maus nie ein (kein
+  `Acquire`, kein `GetDeviceState`), das Menü sah also nie eine Taste. Jetzt gelten 580 und 560
+  (`win32/dx.c`).
+- **Schwarze 3D-Szenen.** Rogue legt keinen Z-Puffer an, setzt aber `ZENABLE` und löscht die Tiefe nie.
+  Unsere Geräte melden (wie PowerVR) `D3DPRASTERCAPS_ZBUFFERLESSHSR`: Verdeckung ohne Z-Puffer, mit
+  jedem Bild frisch. Tomb Raider II verlässt sich genauso darauf. Der Host testete bisher gegen einen
+  nie gelöschten Tiefenpuffer, in Rogue fiel so jedes Dreieck durch. Jetzt meldet `win32/dx.c`
+  über `D3DL_ZBuf`, ob das Programm eine Z-Fläche angelegt hat. Ohne Z-Fläche löscht
+  `full68k/qrx_hostapi_d3d.c` die Tiefe bei jedem `Present`. Ein erster Versuch, den Tiefentest
+  ohne Z-Fläche ganz abzuschalten, brach Tomb Raider II (Wände vor Lara) und wurde verworfen.
+  Shadows, 3DMark99/2000 und Final Reality legen Z-Flächen an und sind nicht betroffen.
+
+Beim Testen per Skript zu beachten: `wait` zählt Programmzeit, die hier etwa fünfmal schneller als
+Echtzeit läuft. Endet das Skript, bekommt das Fenster ein `WM_CLOSE` und das Spiel beendet sich
+geordnet.
+
+![Rogue Squadron, Levelauswahl](screenshots/rogue-levelselect-qrxwin32.png)
+
+![Rogue Squadron, Ambush at Mos Eisley](screenshots/rogue-mission-qrxwin32.png)
+
+Sega Rally, Stand 2026-12-08: Das „weiß“ war ein Fehler des Testwegs, nicht des Spiels. Im
+Fenstermodus zeigt `present()` (`win32/dx.c`) den Teil der desktopgroßen Primärfläche unter dem
+Fenster über `present_frame` des Backends. Das Headless-Backend hat keins, und dann kam gar nichts
+ins Fensterbild (AROS hat eins). Jetzt kopiert der allgemeine Weg diesen Ausschnitt ins Fenster.
+Mit Tasten (`keydown`/`keyup`, das Spiel fragt `GetAsyncKeyState`) geht es über Titel, Arcade,
+Practice, Fahrzeug und Strecke ins Rennen. Enter bestätigt; Num 0 ist Gas und in Menüs „zurück“.
+Mit der virtuellen 10-MIPS-CPU der Tests kommt das Rennen kaum vom Fleck (Sega Rally zeichnet in
+Software). Mit `QRX_HL_REALTIME=1` fährt es mit 5 Bildern/s in diesem Container (x86-64-Host,
+Interpreter): 116 MPH, Uhr und Restzeit laufen.
+
+![Sega Rally, Forest](screenshots/segarally-race-qrxwin32.png)
+
+MDK, Stand 2026-12-08: Ohne Codeänderung spielbar. Das Survey-Skript drückte nur Enter und
+Leertaste. Nach dreimal Enter steht Kurt im Level, Pfeiltasten bewegen ihn, Strg schießt. In
+Echtzeit (`QRX_HL_REALTIME=1`) laufen hier etwa 30 Bilder/s.
+
+![MDK, Level 7](screenshots/mdk-level-qrxwin32.png)
+
+Die übrigen Titel, Stand 2026-12-08: Mit Tasten über `keydown`/`keyup` und Echtzeit
+(`QRX_HL_REALTIME=1`) kommen alle ins Spiel, ohne Codeänderung. Das alte Survey-Skript drückte nur
+kurz Enter und Leertaste, mit der virtuellen 10-MIPS-CPU.
+
+- **Daytona USA:** Mode Select, Circuit Select, Mission Select, „Gentlemen start your engines“,
+  Rolling Start (Pfeil hoch ist hier Pause).
+- **Virtua Fighter 2:** Arcade Mode, Player Select, Kampf Runde 1.
+- **Virtua Squad:** Arcade, Stage Select, Stage 1 mit Zielvisier.
+- **Fury3:** *Game › New Game* (Menü-ID 32784), Pilot Registration, Briefing, Flug mit HUD und Laser.
+- **Gex:** Der Ordner `gextrial-inst` war nur das entpackte Archiv. Gex sucht seine Dateien in
+  Unterordnern (`SFX\GEX.SFX` usw.), die erst die INF-Installation anlegt (`DestinationDirs` in
+  `GEXTRIAL.INF`). Nach diesem Layout kopiert, gestartet wie vom Starter (`GEX.EXE` mit dessen
+  Kennwort-Argument), läuft der Friedhofslevel. Das Intro-Video fehlt: MCI kennt nur `cdaudio`
+  (siehe unten), Gex meldet „AVI ERROR: No MCI device“ und spielt nach OK weiter.
+  Bis zum Titelbild vergehen etwa 50 s.
+
+### CD-Audio über MCI (Stand 2026-12-08)
+
+Viele Spiele dieser Zeit spielen ihre Musik als Audio-Tracks von der CD (`mciSendCommand`/
+`mciSendString` mit dem Gerät `cdaudio`): Quake, Quake II, Tomb Raider II, Turok, Daytona,
+Virtua Fighter 2, Sega Rally, MTM, Hellbender. qrx-win32 bildet die CD jetzt aus Dateien nach:
+
+- `track02.wav`, `track03.wav` … (PCM-WAV, beliebige Rate, 8/16 Bit, mono/stereo) oder rohes
+  CD-Audio (`.raw`, `.bin`, `.cdr`, 44,1 kHz 16 Bit stereo). Groß-/Kleinschreibung egal.
+- Gesucht in `$QRX_CDAUDIO`, sonst in `cdaudio`, `music` oder `cd` neben dem Programm, sonst
+  im Programmordner selbst. Eine Tracknummer ohne Datei gilt als Datentrack (Track 1 immer).
+- Unterstützt: open/close (auch Alias), play from/to mit notify (`MM_MCINOTIFY`), stop, pause,
+  resume, seek, set time format (ms, MSF, TMSF), status (length, position, number of tracks,
+  mode, media present, ready, current track, type track), getdevcaps, info.
+- Abgespielt wird als 44,1-kHz-Stereo-Stimme im Host-Mixer, gefüttert vom Service-Thread.
+- Ohne Trackdateien bleibt alles wie bisher: Das Öffnen schlägt fehl, die Spiele laufen stumm.
+- Rippen von der eigenen CD z. B. mit `cdparanoia -B` oder ffmpeg; die Tracks gehören zur
+  eigenen Spielkopie und werden nicht mitgeliefert.
+- `QRX_MCI_LOG=1` protokolliert alle MCI-Aufrufe.
+
+Geprüft mit GLQuake: open, set time format, status, play Track 2 mit notify, pause, resume.
+Der gespeiste Datenstrom (22-kHz-Mono-Testton) kam als 440 Hz bei 44,1 kHz stereo an.
+
+![Daytona USA](screenshots/daytona-race-qrxwin32.png)
+
+![Gex](screenshots/gex-level-qrxwin32.png)
 
 Shadows of the Empire, Stand 2026-12-08: Das Level „Battle of Hoth“ läuft mit dem aktuellen Build
 vollständig auf der Host-GPU (Direct3D v1, Execute Buffers): Snowspeeder, AT-ATs, Himmel und
@@ -699,6 +801,258 @@ Der Unterschied liegt in der Streuung von Echtzeitläufen (einzelne Tests schwan
 Richtungen). Die 535 3DMarks weiter oben kamen mit PGO zustande.
 
 ![3DMark2001 SE nach eigenem Setup](screenshots/3dmark2001-qrxwin32-is6-score.png)
+
+## Zehn Windows-Spieledemos 1995–2000 über ihre eigenen Installer (Stand 2026-12-09)
+
+Zehn weitere Demos, jede über ihr eigenes Setup installiert (16-Bit-Installer über `win32/ne.c`,
+InstallShield, CAB-Selbstentpacker, ARJ). FIFA 96 und die Need-for-Speed-SE-Demo waren als
+Download nicht aufzutreiben; NFS II SE steht für die Reihe. Alles läuft im Interpreter
+(`qrx-win32-hg`, Linux-Host, Software-Host-GPU).
+
+| Demo (Jahr) | Installer | Spiel | Stand |
+|---|---|---|---|
+| Microsoft Soccer (1996) | läuft durch | startet, Menü | Menühintergrund schwarz (offen) |
+| Diablo (1996) | läuft durch | spielbar | Dialoge grau statt Bitmap (offen) |
+| NBA Jam Extreme (1996) | läuft durch | Spiel, ~28 fps | gut |
+| Final Fantasy VII (1998) | läuft durch | Absturz im Spielcode bei `0x43079c` | offen |
+| Blood II (1998) | läuft durch | Launcher und Level, ~2 fps | langsam, aber korrekt |
+| Age of Empires Trial (1997) | läuft durch | Kampagne „Bronze Age Art of War“, ~120 fps | Klicks auf die untere Knopfleiste kommen nicht an (Tab/Enter geht) |
+| Need for Speed II SE (1997) | 16-Bit-SFX über `ne.c` | Intro und Menü | „Race“ startet nicht (offen) |
+| Earthworm Jim SE (1996) | zwei DOS-ARJ-Selbstentpacker (`ewjdemo.exe`, `EWJFILES.EXE`) über qrx-win32 | über `WORMLOAD.EXE` → „Play“ spielbar (DisplayDib 320×200) | gut |
+| Road Rash (1996, deutsch) | Zip ohne Setup | Spritztour „Die Halbinsel“, ~28 fps | „MIDI Fehler“ ohne AWE32 (wie auf echter Hardware) |
+| MS International Football 2000 (1999) | CAB-SFX, EULA, Ordner, Desktop-Icon | D3D-Treiberdialog, Hauptmenü, 60 fps | Menüauswahl reagiert noch nicht |
+
+Korrekturen dafür:
+
+- **16-Bit-Selbstentpacker** (NFS II SE) über den NE-Lader; Pfade in verschiedener
+  Groß-/Kleinschreibung und Dateizeiten bei `FindFirstFile`.
+- **DOS-ARJ-Selbstentpacker** in `win32/ne.c` (`qw_dos_sfx`): ein DOS-Programm mit ARJ-Archiv
+  entpackt sich wie unter DOS in seinen Ordner (Methoden 0–3, CRC-32 je Datei), danach endet
+  qrx-win32 mit 0. Earthworm Jim: `ewjdemo.exe` liefert `EWJFILES.EXE` und `README.WRI`,
+  `EWJFILES.EXE` die 15 Spieldateien, byte-gleich mit `arj x`.
+- **`GetTempPathA`** liefert wie Windows 95 `C:\WINDOWS\TEMP\` (vorher `C:\`, die W-Variante
+  hatte es schon). Der Lader von Earthworm Jim kopiert das Spiel dorthin und startet es.
+- **Dateizuordnungen**: Age of Empires schließt das Datei-Handle vor `MapViewOfFile`; die Ansicht
+  liest jetzt über den Host-Pfad der Zuordnung. `VirtualFree(MEM_DECOMMIT)` auf eine Dateiansicht
+  nullte die DRS-Daten (Mauszeiger) und wird jetzt abgelehnt. `UnmapViewOfFile` gibt die Ansicht
+  frei, `CloseHandle` die Zuordnung.
+- **MSVFW32** (`ICInfo`, `MCIWndCreate`) als Stubs, `IDirectDrawSurface::GetClipper`.
+- **Nachrichten je Thread**: Fenster gehören dem Thread, der sie erzeugt hat; `GetMessage` eines
+  zweiten Threads nimmt dem Hauptthread keine Fensternachrichten mehr weg (Road Rash).
+  `PostThreadMessage` ist umgesetzt (vorher Stub, der Hauptthread wartete ewig auf den
+  Musik-Thread), `WM_QUIT` gilt je Thread.
+- **`GetWindowWord`/`SetWindowWord`** auf den Extra-Bytes (vorher immer 0: Road Rash wählte
+  Strecke 0, die in der Demo fehlt).
+- **RichEdit** (`RichEdit`, `RichEdit20A/W`) als Edit-Control mit `EM_STREAMIN`: RTF wird über
+  den Callback des Programms gelesen und als Text angezeigt (EULA des MSIF-Setups).
+- **`IDirectSound3DListener`** am primären Puffer (MSIF prüft das Ergebnis nicht).
+- **`IDirectDrawGammaControl`** mit eigener Vtable statt der Surface selbst; vorher landete
+  `SetGammaRamp` auf einer Surface-Methode mit anderer Argumentzahl und verschob den Stack.
+- **`IDirect3DDevice2/3/7::GetDirect3D`** liefert das erzeugende Direct3D-Objekt (vorher Stub
+  ohne Ausgabewert). **`GetRenderTarget`** zählt jetzt eine Referenz hoch; das `Release` des
+  Spiels gab sonst den Backbuffer frei, und sein Platz wurde mit einem anderen Objekt belegt.
+- Früher in dieser Reihe: gepuffertes `mmio`, `GetRegionData`, D3D-`QueryInterface`,
+  Registry-Pfade, `CoGetMalloc`, kooperatives Fenster bei DirectDraw.
+
+Hinweis zu den Bildern: Im Headless-Build zeigen die Fenster-Snapshots den DirectDraw-Speicher,
+nicht das Bild der Host-GPU. Bei MSIF sind sie deshalb weiß. Das GPU-Bild kommt mit
+`QRX_HG_CAPTURE`/`QRX_HG_CAPTURE_EVERY`; auf SDL/KMS sieht man es direkt.
+
+![Age of Empires Trial](screenshots/aoe-trial-qrxwin32.png)
+
+![Road Rash](screenshots/roadrash-qrxwin32.png)
+
+![Earthworm Jim SE](screenshots/ewj-se-qrxwin32.png)
+
+![MS International Football 2000, Hauptmenü](screenshots/msif2000-trial-qrxwin32.png)
+
+Lizenz: Die Demos selbst liegen nicht im Repository. Ihre Lizenzen erlauben die eigene Kopie,
+nicht die Weitergabe; für eine Distribution ist ein Ladeskript mit Quelle und SHA-256 vorgesehen.
+
+## Windows-Spieledemos 2001–2005 über ihre eigenen Setups (Stand 2026-12-09)
+
+Je fünf Demos pro Jahr, jede über ihr eigenes Setup installiert: InstallShield (16-Bit-IS3,
+IS5/6, ExeBuilder-SFX), Inno Setup, NSIS, WinRAR-SFX, Gentee und Wise. Alles läuft im
+Interpreter (`qrx-win32-hg`, Linux-Host, Software-Host-GPU), die Bilder unten kommen aus
+`QRX_HG_CAPTURE`.
+
+| Jahr | Demo | Installer | Spiel |
+|---|---|---|---|
+| 2001 | Red Faction | läuft durch | im Level |
+| 2001 | Project Eden | läuft durch | im Level |
+| 2001 | Out of the Park Baseball 3 | läuft durch | läuft |
+| 2001 | Kohan | läuft durch | schwarzes Bild (Render-Thread, offen) |
+| 2001 | Star Wars: Battle for Naboo | ExeBuilder-SFX + 16-Bit-IS3 | kopiert noch keine Dateien (offen) |
+| 2002 | Tony Hawk's Pro Skater 3 | läuft durch | spielbar (Foundry), Schatten noch hell |
+| 2002 | Hyperspace Delivery Boy | läuft durch | Hauptmenü |
+| 2002 | Moonbase Commander | läuft durch | Titelbild |
+| 2002 | Space Empires IV Gold | läuft durch | Menü, hängt danach (offen) |
+| 2002 | Dungeon Siege | – | Ersatz gesucht (Archiv nicht erreichbar) |
+| 2003 | Smugglers 3 | läuft durch | spielbar |
+| 2003 | ThinkTanks | läuft durch | Signaturprüfung schlägt fehl (offen, kein Umgehen) |
+| 2003 | Candy Crisis | läuft durch | Kopierschutz-Wrapper, wird nicht umgangen |
+| 2003 | Herr der Ringe: Die Rückkehr des Königs, Live for Speed | – | noch nicht getestet |
+| 2004 | Ford Racing 3 | WinRAR-SFX, Launcher, IS6 | spielbar (Rennen, Rundenzeit); Shader fehlen |
+| 2004 | Jets'n'Guns 2 | läuft durch | spielbar (Intro, Shop, Level) |
+| 2004 | Gish | Gentee | OpenGL-Menü, Spielerauswahl |
+| 2004 | Crimsonland | läuft durch | Reflexive-Kopierschutz lehnt ab, wird nicht umgangen |
+| 2004 | Street Hacker | Inno läuft durch | braucht .NET |
+| 2005 | Geneforge 3 | läuft durch | spielbar (Tutorial) |
+| 2005 | Lugaru | läuft durch | Menü, Benutzer, Karte; Absturz beim Laden des Tutorials (offen) |
+| 2005 | Weird Worlds | läuft durch | spielbar (Launcher, Space Dock, Galaxiekarte, Handel) |
+| 2005 | Coffee Tycoon | NSIS läuft durch | Packer (Stufe 5) bricht ab (offen) |
+| 2005 | Cosmic Bugs | Inno läuft durch (Reflexive-Hülle, Inno, Assistent bis „Fertig“) | Reflexive-Signatur passt nicht zur Datei, wird nicht umgangen |
+
+Korrekturen dafür (Auswahl):
+
+- **Installer**: ExeBuilder-SFX mit einer ZIP je Datei, INI-Werte in Anführungszeichen,
+  editierbare Comboboxen, Combobox-Klasse für Delphi-Superklassen (Inno 4), `SHFileOperation`,
+  `ShellExecuteEx`, `SHBrowseForFolder`. NSIS-Dialoge: `WM_INITDIALOG` gibt das FALSE der
+  Dialogprozedur weiter (sonst bekam „Zurück“ den Fokus), versteckte `DS_CONTROL`-Seiten
+  nehmen keinen Fokus, Return/Escape gehen an den äußeren Dialog, `WM_NEXTDLGCTL`,
+  `DM_SETDEFID`, Nachrichten an zerstörte Fenster werden verworfen. NT-Token mit
+  Administratorgruppe für Setups, die Adminrechte prüfen.
+- **OpenGL**: Display-Listen (`glGenLists` … `glCallLists`) werden an der Host-API-Tür
+  aufgezeichnet; GLU (`gluPerspective`, `gluOrtho2D`, `gluBuild2DMipmaps`). Lugaru zeigt
+  damit seine Schrift.
+- **Direct3D 9**: Vertex-Deklarationen als FVF, Shader-Objekte, State-Blocks, Render-Targets
+  (Ford Racing 3, THPS3 über D3D8/9).
+- **DirectInput/DirectSound 8**: DI8-Gerätetypen, Mausknöpfe in einer Warteschlange,
+  `DirectSoundCreate8`, Capture-Geräte melden „kein Gerät“ (FMOD).
+- **Laufzeit**: CryptoAPI (MD5/SHA-1/RSA-Verify, echt geprüft), statisches TLS,
+  `VirtualQuery` mit `AllocationBase`, MCI für WAV/MP3, Winsock ohne Netz, MSVC-RTTI,
+  msvcrt-`ctype`, `_except_handler3`, `__CxxFrameHandler`.
+- **Startumgebung wie Windows XP**: Der Einsprungpunkt kehrt in das Abbild von kernel32
+  zurück (Packer suchen kernel32 von dieser Adresse aus), `RTL_USER_PROCESS_PARAMETERS` am
+  PEB, CPU-Fehler werden zu SEH-Ausnahmen (Zugriffsfehler, Division, `INT3`, `UD2`,
+  privilegierte Befehle), `SLDT/STR/VERR/VERW/SGDT/SIDT/SMSW` liefern XP-Werte.
+  `QRX_FAULT_DUMP=datei` schreibt Register und Code an den ersten Ausnahmen.
+
+Kopierschutz und Lizenzprüfungen (ThinkTanks, Candy Crisis, Crimsonland, Cosmic Bugs) werden
+nicht umgangen. Wo sie scheitern, wird nur geprüft, ob ein Emulationsfehler die Ursache ist.
+Bei Cosmic Bugs (Reflexive Arcade) zeigt `QRX_CRYPT_DUMP`: Das Programm hasht genau die ersten
+970 752 Bytes von `ReflexiveArcade.dll` (die Datei ohne ihren 70-Byte-Signaturanhang), und das
+MD5 darüber stimmt. Die RSA-Signatur entschlüsselt sauber (PKCS#1), enthält aber einen anderen
+Digest. Die Datei passt also wirklich nicht zur Signatur; die Archivkopie ist vermutlich
+verändert.
+
+![Ford Racing 3](screenshots/fordracing3-race-qrxwin32.png)
+
+![Tony Hawk's Pro Skater 3](screenshots/thps3-foundry-qrxwin32.png)
+
+![Jets'n'Guns 2](screenshots/jetsnguns2-level-qrxwin32.png)
+
+![Geneforge 3](screenshots/geneforge3-ingame-qrxwin32.png)
+
+![Weird Worlds](screenshots/weirdworlds-ingame-qrxwin32.png)
+
+Lizenz: Die Demos liegen nicht im Repository; ihre Lizenzen erlauben die eigene Kopie, nicht
+die Weitergabe.
+
+## Windows-Spieledemos 2006 und Windows Installer aus ReactOS (Stand 2026-12-09)
+
+Jede Demo wurde mit ihrem eigenen Setup installiert, wie bei den Jahren davor.
+
+| Demo (2006) | Setup | Installation | Spiel |
+|---|---|---|---|
+| Barrow Hill | NSIS 2.14 | vollständig (Lizenz, Zielordner, 125 MB entpackt, Finish) | noch nicht gestartet |
+| Gunwing | Inno Setup (Kindprozess) | vollständig bis „Completing“ | noch nicht gestartet |
+| Kudos | Inno Setup | vollständig | startet, Direct3D 7 mit D3DX, Menü wird gezeichnet; Texte und Hintergrund fehlen noch |
+| Mad Tracks | NSIS | vollständig | läuft am Schutz vorbei bis in den D3D9-Start, bricht dann mit einer Ausnahme ab |
+| ÜberPong | Spoon Installer | Administratorprüfung bestanden, hängt bei Datei 24 von 25 | – |
+| MX vs ATV Unleashed | InstallShield 10.5 + MSI | Starter läuft mit ReactOS-`msi.dll` bis zum ersten Dialog | – |
+
+Was dafür in qrx-win32 dazukam:
+
+- **Windows Installer aus ReactOS.** Statt einer eigenen MSI-Engine lädt qrx-win32 `msiexec.exe`,
+  `msi.dll`, `cabinet.dll`, `sxs.dll` und `mspatcha.dll` aus ReactOS 0.4.15 (Wines MSI, LGPL) als
+  gewöhnliche PE-Dateien. Gesucht werden sie zuletzt in `QRX_REACTOS_DIR`, unter AROS in
+  `SYS:WINDOWS/ReactOS`. Das ISO liegt in `upstream/reactos/0.4.15`, die Dateien stehen in
+  `reactos/reactos.cab`. `msiexec /?` zeigt bereits seinen Hilfedialog.
+- **`wbridge.c`:** etwa 90 Unicode-Funktionen, die `msi.dll` braucht. Die meisten laufen über die
+  vorhandenen ANSI-Funktionen: Registry, INI-Dateien, Pfade, Laufwerke, Benutzer- und Rechnername.
+  Damit nutzen W- und A-Aufrufe jetzt dieselbe Registry (`QRXREG.TXT`). Vorher führten die
+  W-Funktionen in `kernel.c` eine zweite, nur im Speicher liegende Registry.
+  Dazu kommen `IsWow64Process`, `RtlGetVersion`, `RtlComputeCrc32`, `RtlImageNtHeader`,
+  `GlobalMemoryStatusEx`, `GetTickCount64`, die breiten msvcrt-Stringfunktionen und RPC-Stubs.
+  Benutzerdefinierte Aktionen meldet der RPC-Stub als „kein Server“.
+- **DirectDraw:** DXT1–DXT5 als FOURCC-Oberflächen. Das Programm sieht beim Lock die Blöcke, beim
+  Unlock dekodiert qrx-win32 sie nach ARGB. `EnumTextureFormats` meldet DXT1/3/5.
+  `IDirect3D7::QueryInterface` liefert das DirectDraw-Objekt, aus dem das Gerät kam, wie es D3DX 7
+  erwartet. `QRX_DXT_DUMP=Verzeichnis` schreibt die ersten dekodierten Texturen als PPM.
+- **Fenster:** Eine ANSI-Fensterprozedur bekommt in `WM_NCCREATE`/`WM_CREATE` eine CREATESTRUCTA.
+  Der InstallShield-Starter liest den Namen seiner GIF-Ressource aus dem Text eines Dialogelements.
+- **INI-Dateien:** `GetPrivateProfileSection` liefert `Schlüssel=Wert` ohne Leerzeichen um das `=`,
+  wie Windows. Kudos liest so seine 96 Spielkonstanten.
+- **Sonstiges:**
+  - SEH: Der Exception-Record wird beim Rücksprung eines Handlers aus dem eigenen Schutzrahmen
+    gelesen, nicht vom Stapel.
+  - `SHFOLDER.dll` ist ein Alias von shell32.
+  - WinINet meldet „offline“.
+  - `C:\Program Files` existiert immer, das braucht der Spoon Installer für seinen Administratortest.
+  - Neu sind außerdem `GetCharWidthI`, `FlashWindow` und das Protokoll „FindResource nicht gefunden“.
+
+Offen sind Kudos (Texte/Hintergrund, Maus), Mad Tracks (Ausnahme nach dem D3D9-Start), ÜberPong
+(letzte Datei) und MX vs ATV (Absturz im ersten Dialog, dann der eigentliche MSI-Lauf).
+
+## Windows-Spieledemos 2007/2008 und MSI-Pakete (Stand 2026-12-10)
+
+Kopiergeschützte Titel (Armadillo und ähnliche Wrapper) werden nicht umgangen und sind hier
+weggelassen.
+
+| Demo | Setup | Installation | Spiel |
+|---|---|---|---|
+| Sam & Max Season One (2007) | NSIS | vollständig | Büro und Figuren werden korrekt gezeichnet (D3D8, vs.1.1) |
+| Delicious 2 Deluxe (2007) | eigenes Setup | vollständig | braucht ein eingebettetes IE-WebBrowser-Control (offen) |
+| Dumbass Drivers! (2008) | Zip | – | spielbar, Fahren funktioniert |
+| Noitu Love 2 (2008) | Zip | – | spielbar, Level 1 startet |
+| World of Goo (2008) | NSIS | vollständig | Titelbild mit Maus-Hover; Einstieg in ein Level noch offen |
+| BC Kings (2008) | Bootstrapper + MSI | vollständig über ReactOS-`msiexec` (Welcome, Lizenz, Zielordner, Kopieren, Fertig) | Profil anlegen, Hauptmenü, Kampagnenkarte mit etwa 40 fps |
+
+Was dafür in qrx-win32 dazukam:
+
+- **MSI-Pakete laufen durch.** `ShellExecute` auf eine `.msi` startet `msiexec /i` aus ReactOS.
+  - `storage.c` liest OLE-Verbunddateien von der Platte (FAT, Mini-FAT, Verzeichnisbaum,
+    `EnumElements`, `Stat` mit Namen und CLSID).
+  - Alle msvcrt-Einträge in `wbridge.c` sind jetzt cdecl. Vorher räumten sie den Stapel des
+    Aufrufers ab, und der Vergleich in `bsearch` sprang in den falschen Rahmen zurück.
+  - `apphelp` ist HLE (keine Kompatibilitäts-Shims). Dazu kommen `RtlCreateHeap`, die
+    `Rtl…UnicodeString`-Familie, Bitmaps, `CompareStringW`, `GetCurrentObject`,
+    `ExtSelectClipRgn` und `EnumResourceLanguages`.
+  - Im Skript sind Mauskoordinaten relativ zum Dialogfenster. Der Lizenzdialog (riched20)
+    braucht etwa eine Minute.
+- **Fensterklassen:** `cbClsExtra`-Bytes werden gespeichert, `GetClassLong`/`SetClassLong` mit
+  positivem Index lesen und schreiben sie. BC Kings legt dort seinen Objektzeiger ab.
+- **Direct3D 8:** `PrimitiveMiscCaps`, `ShadeCaps`, Mipmap-Bit in `TextureCaps` und das Format
+  V8U8.
+
+Offen bei BC Kings: Im Profilmenü zeigen zwei Vordergrund-Texturen ihre grüne Schlüsselfarbe,
+und der Text der Dialoge ist sehr dunkel. Nach dem Start der ersten Mission lädt das Spiel die
+Intro-Zwischensequenz und bleibt dann auf dem Ladebild stehen.
+
+## Windows-Spieledemos 2009 (Stand 2026-12-10)
+
+| Demo (2009) | Setup | Installation | Spiel |
+|---|---|---|---|
+| Space Quest 5.5 (AGS) | Zip | – | läuft: Intro, Dialoge, kyrillische Schrift |
+| Time Gentlemen, Please! (AGS) | Inno Setup 5.2 | vollständig | Titel und Lade-Menü mit dem DirectDraw-Treiber von AGS; der D3D9-Treiber verlangt Pixel-Shader, die qrx-win32 noch nicht ausführt |
+| Machinarium (Flash-Projektor) | NSIS 2.45 | vollständig | Fenster öffnet sich, Inhalt bleibt schwarz (offen) |
+| Peggle World of Warcraft Edition | PopCap-Installer | vollständig | startet, Bild noch schwarz (offen) |
+| Emotigeddon | MSI | `msiexec` zeigt noch keinen Dialog (offen) | – |
+
+Fehler, die diese Demos aufgedeckt haben:
+
+- `BeginPaint` löscht das Erase-Flag jetzt vor `WM_ERASEBKGND`, wie Windows. Machinariums Handler
+  ruft dort selbst `BeginPaint`, das endete in einer Rekursion bis zum Stapelüberlauf.
+- `GetLocaleInfo` antwortet für eine ausdrücklich genannte LCID (0x407, 0x409) mit deren Namen.
+  `setlocale("English")` der msvcrt zählt die Locales auf und vergleicht die Namen. Vorher kam
+  für 0x409 „German“ zurück, und Peggle brach mit `std::runtime_error` ab. `LOCALE_SENGCOUNTRY`
+  liefert „Germany“ statt „Deutschland“.
+- Neu sind `IsWindowUnicode`, `SetLayeredWindowAttributes`, `UpdateLayeredWindow` und
+  `GetConsoleCP`.
+- Bekannt: Im PopCap-Installer reagiert „I Agree“ nicht auf einen Mausklick des Testskripts, nur
+  auf `clickid 1014`. Die Buttons sind im Dialog ohne `WS_VISIBLE` angelegt und werden später
+  eingeblendet.
 
 ## Nächste Schritte
 

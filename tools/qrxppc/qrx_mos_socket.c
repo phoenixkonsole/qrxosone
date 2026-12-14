@@ -57,15 +57,27 @@ struct Library *SocketBase;
 #define MAX_SOCK 1024
 #define POLL_MS 10u          /* how often a blocked call looks again */
 
+/* errno is per opener (each task opens its own bsdsocket.library base: AmiScord's network tasks
+ * each set their own errno variable, and one task's EINPROGRESS must not land in another's) */
 typedef struct {
+    uint32_t owner;                   /* the guest process the slot was set up for */
     uint32_t errno_ptr, errno_size;   /* SetErrnoPtr / SBTC_ERRNO*PTR */
     int32_t last_errno;
     uint32_t herrno;
+} sock_task_t;
+
+typedef struct {
+    sock_task_t task[QRX_MOS_MAX_TASKS];
     uint8_t guest_nbio[MAX_SOCK];     /* the guest set FIONBIO */
     uint8_t open[MAX_SOCK];
+    uint8_t shut[MAX_SOCK];           /* the directions shut down (1 receive, 2 send) */
     uint64_t deadline[QRX_MOS_MAX_TASKS];   /* WaitSelect / blocked calls */
     uint32_t hostent, ntoa;           /* static guest buffers */
     uint32_t breakmask;
+    /* the errno variable the program set first: a task that set none of its own shares it, as
+     * the tasks sharing a library base do (clib4's threads use the main task's ISocket; Odyssey's
+     * network thread lost EWOULDBLOCK and OpenSSL ended the TLS handshake) */
+    uint32_t errno_ptr, errno_size;
 } sock_t;
 
 static sock_t *st(qrx_mos_t *m)
@@ -82,12 +94,29 @@ static sock_t *st(qrx_mos_t *m)
     return s;
 }
 
+/* the calling task's errno state (a slot taken over by another process starts afresh) */
+static sock_task_t *tk(qrx_mos_t *m)
+{
+    sock_t *s = st(m);
+    sock_task_t *t;
+    uint32_t i = (uint32_t)m->cur < QRX_MOS_MAX_TASKS ? (uint32_t)m->cur : 0u;
+    if (!s)
+        return NULL;
+    t = &s->task[i];
+    if (t->owner != m->tasks[i].process) {
+        memset(t, 0, sizeof(*t));
+        t->owner = m->tasks[i].process;
+    }
+    return t;
+}
+
+static int lib_tried;
+
 static int lib_ok(qrx_mos_t *m)
 {
 #ifdef __AROS__
-    static int tried;
-    if (!tried) {
-        tried = 1;
+    if (!lib_tried) {
+        lib_tried = 1;
         SocketBase = OpenLibrary((CONST_STRPTR)"bsdsocket.library", 4);
         if (!SocketBase)
             qrx_mos_log(m, "bsdsocket.library is not there (start C:QRXHostSocket): no network");
@@ -134,19 +163,31 @@ static int32_t bsd_errno(int e)
 #endif
 }
 
-static void set_errno(qrx_mos_t *m, int32_t e)
+static void shared_errno(qrx_mos_t *m, const sock_task_t *t)
 {
     sock_t *s = st(m);
-    if (!s)
+    if (s && !s->errno_ptr && t->errno_ptr) {
+        s->errno_ptr = t->errno_ptr;
+        s->errno_size = t->errno_size;
+    }
+}
+
+static void set_errno(qrx_mos_t *m, int32_t e)
+{
+    sock_task_t *t = tk(m);
+    uint32_t ptr, size;
+    if (!t)
         return;
-    s->last_errno = e;
-    if (s->errno_ptr) {
-        if (s->errno_size == 1)
-            qrx_mos_wr8(m, s->errno_ptr, (uint8_t)e);
-        else if (s->errno_size == 2)
-            qrx_mos_wr16(m, s->errno_ptr, (uint16_t)e);
+    t->last_errno = e;
+    ptr = t->errno_ptr ? t->errno_ptr : st(m)->errno_ptr;
+    size = t->errno_ptr ? t->errno_size : st(m)->errno_size;
+    if (ptr) {
+        if (size == 1)
+            qrx_mos_wr8(m, ptr, (uint8_t)e);
+        else if (size == 2)
+            qrx_mos_wr16(m, ptr, (uint16_t)e);
         else
-            WR32(s->errno_ptr, (uint32_t)e);
+            WR32(ptr, (uint32_t)e);
     }
 }
 
@@ -322,6 +363,7 @@ static uint32_t s_socket(qrx_mos_t *m)
     }
     host_nbio(fd);
     s->open[fd] = 1;
+    s->shut[fd] = 0;
     s->guest_nbio[fd] = 0;
     return (uint32_t)fd;
 }
@@ -364,6 +406,7 @@ static uint32_t s_accept(qrx_mos_t *m)
     }
     host_nbio(fd);
     s->open[fd] = 1;
+    s->shut[fd] = 0;
     s->guest_nbio[fd] = 0;
     addr_to_guest(m, &h, hl, A(0), A(1));
     return (uint32_t)fd;
@@ -398,9 +441,14 @@ static uint32_t s_connect(qrx_mos_t *m)
     int fd = (int)D(0), e;
     if (!valid_fd(m, D(0)))
         return set_errno(m, 9), 0xFFFFFFFFu;
+    if (qrx_mos_env_on("QRX_MOS_NETDEBUG") && A(0))    /* where a program connects to */
+        qrx_mos_log(m, "connect(%d, %u.%u.%u.%u:%u)", fd, qrx_mos_rd8(m, A(0) + 4), qrx_mos_rd8(m, A(0) + 5),
+                    qrx_mos_rd8(m, A(0) + 6), qrx_mos_rd8(m, A(0) + 7), qrx_mos_rd16(m, A(0) + 2));
     if (connect(fd, (struct sockaddr *)&h, l) == 0)
         return 0;
     e = bsd_errno(host_errno());
+    if (qrx_mos_env_on("QRX_MOS_NETDEBUG"))
+        qrx_mos_log(m, "connect on %d: errno %d", fd, e);
     if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
         qrx_mos_log(m, "connect on %d: errno %d", fd, e);
     if (e == 56 && !s->guest_nbio[fd])      /* EISCONN: the connect run again found it done */
@@ -531,11 +579,21 @@ static uint32_t s_recvfrom(qrx_mos_t *m) { return do_recv(m, D(0), A(0), D(1), D
 /* recv(s D0, buf A0, len D1, flags D2) */
 static uint32_t s_recv(qrx_mos_t *m) { return do_recv(m, D(0), A(0), D(1), D(2), 0, 0); }
 
+/* shutdown(s D0, how D1): a direction shut down once is not shut down again */
 static uint32_t s_shutdown(qrx_mos_t *m)
 {
-    if (!valid_fd(m, D(0)))
+    sock_t *s = st(m);
+    uint32_t fd = D(0), how = D(1), dirs = how == 0 ? 1u : how == 1 ? 2u : 3u;
+    if (!valid_fd(m, fd))
         return set_errno(m, 9), 0xFFFFFFFFu;
-    return shutdown((int)D(0), (int)D(1)) < 0 ? fail(m) : 0;
+    if (how > 2)
+        return set_errno(m, 22), 0xFFFFFFFFu;
+    if ((s->shut[fd] & dirs) == dirs)
+        return 0;
+    if (shutdown((int)fd, (int)how) < 0)
+        return fail(m);
+    s->shut[fd] |= (uint8_t)dirs;
+    return 0;
 }
 
 /* BSD socket option numbers -> host */
@@ -721,6 +779,13 @@ static uint32_t s_waitselect(qrx_mos_t *m)
     uint64_t now = qrx_mos_now_ms();
     if (!s)
         return 0;
+#ifndef __AROS__
+    /* a bsdsocket stack numbers an opener's sockets from 0, the host from 3 on: a program that
+     * counts its own (bebbosshd's nfds 1) would leave its socket out; up to AmiTCP's FD_SETSIZE */
+    for (k = (int)nfds; k < 64; k++)
+        if (s->open[k])
+            nfds = (uint32_t)k + 1u;
+#endif
     k = set_in(m, A(0), nfds, &r); if (k > max) max = k;
     k = set_in(m, A(1), nfds, &w); if (k > max) max = k;
     k = set_in(m, A(2), nfds, &e); if (k > max) max = k;
@@ -830,18 +895,19 @@ static uint32_t s_getdtablesize(qrx_mos_t *m)
 
 static uint32_t s_errno(qrx_mos_t *m)
 {
-    sock_t *s = st(m);
-    return s ? (uint32_t)s->last_errno : 0;
+    sock_task_t *t = tk(m);
+    return t ? (uint32_t)t->last_errno : 0;
 }
 
 /* SetErrnoPtr(ptr A0, size D0) */
 static uint32_t s_seterrnoptr(qrx_mos_t *m)
 {
-    sock_t *s = st(m);
-    if (!s || (D(0) != 1 && D(0) != 2 && D(0) != 4))
+    sock_task_t *t = tk(m);
+    if (!t || (D(0) != 1 && D(0) != 2 && D(0) != 4))
         return 0xFFFFFFFFu;
-    s->errno_ptr = A(0);
-    s->errno_size = D(0);
+    t->errno_ptr = A(0);
+    t->errno_size = D(0);
+    shared_errno(m, t);
     return 0;
 }
 
@@ -851,8 +917,9 @@ static uint32_t static_buf(qrx_mos_t *m, uint32_t *slot, uint32_t size);
 static uint32_t s_socketbasetaglist(qrx_mos_t *m)
 {
     sock_t *s = st(m);
+    sock_task_t *t = tk(m);
     uint32_t list = A(0), guard = 0;
-    while (s && list && guard++ < 64) {
+    while (s && t && list && guard++ < 64) {
         uint32_t tag = RD32(list), d = RD32(list + 4);
         uint32_t code, setv, ref;
         if (tag == 0)
@@ -870,18 +937,19 @@ static uint32_t s_socketbasetaglist(qrx_mos_t *m)
             if (setv) s->breakmask = d; else WR32(ref ? d : list - 4, s->breakmask);
             break;
         case 6:   /* SBTC_ERRNO */
-            if (setv) s->last_errno = (int32_t)d; else WR32(ref ? d : list - 4, (uint32_t)s->last_errno);
+            if (setv) t->last_errno = (int32_t)d; else WR32(ref ? d : list - 4, (uint32_t)t->last_errno);
             break;
         case 7:   /* SBTC_HERRNO */
-            if (!setv) WR32(ref ? d : list - 4, s->herrno);
+            if (!setv) WR32(ref ? d : list - 4, t->herrno);
             break;
         case 8:   /* SBTC_DTABLESIZE */
             if (!setv) WR32(ref ? d : list - 4, MAX_SOCK);
             break;
         case 21: case 22: case 24:   /* SBTC_ERRNO{BYTE,WORD,LONG}PTR */
             if (setv) {
-                s->errno_ptr = d;
-                s->errno_size = code == 21 ? 1u : code == 22 ? 2u : 4u;
+                t->errno_ptr = d;
+                t->errno_size = code == 21 ? 1u : code == 22 ? 2u : 4u;
+                shared_errno(m, t);
             }
             break;
         case 25:  /* SBTC_HERRNOLONGPTR */
@@ -969,12 +1037,26 @@ static uint32_t s_gethostbyname(qrx_mos_t *m)
         return 0;
     qrx_mos_str(m, A(0), name, sizeof(name));
     he = gethostbyname(name);
-    if ((!he || he->h_addrtype != AF_INET) && (!strcmp(name, "qrxmorphos") || !strcmp(name, "localhost"))) {
+    if (qrx_mos_env_on("QRX_MOS_NETDEBUG"))       /* which hosts a program looks up */
+        qrx_mos_log(m, "gethostbyname(\"%s\") -> %s", name, he ? "found" : "not found");
+    const char *fallback = getenv("QRX_MOS_RESOLVE");
+    unsigned f0, f1, f2, f3;
+    int fb_ok = fallback && sscanf(fallback, "%u.%u.%u.%u", &f0, &f1, &f2, &f3) == 4 &&
+                f0 < 256 && f1 < 256 && f2 < 256 && f3 < 256;
+    if (((!he || he->h_addrtype != AF_INET) &&
+         (!strcmp(name, "qrxmorphos") || !strcmp(name, "localhost"))) || fb_ok) {
         /* the machine's own name (gethostname), which no name server knows: the loopback
-         * address, as /etc/hosts gives it (GLQuake's NET_Init looks itself up so) */
-        static char lo_addr[4] = { 127, 0, 0, 1 }, *lo_list[2] = { lo_addr, NULL }, *no_alias[1] = { NULL };
-        static char lo_name[16];
+         * address, as /etc/hosts gives it (GLQuake's NET_Init looks itself up so).
+         * QRX_MOS_RESOLVE=<address>: every other name is that address, also one a name server
+         * knows (a machine whose only way out is a forwarder there, e.g. to an HTTPS proxy:
+         * the real address would not be reachable from it) */
+        static char lo_addr[4], *lo_list[2] = { lo_addr, NULL }, *no_alias[1] = { NULL };
+        static char lo_name[256];
         static struct hostent lo;
+        uint32_t a = (!strcmp(name, "qrxmorphos") || !strcmp(name, "localhost")) ? 0x7f000001u
+                                                                                 : (f0 << 24 | f1 << 16 | f2 << 8 | f3);
+        lo_addr[0] = (char)(a >> 24); lo_addr[1] = (char)(a >> 16);
+        lo_addr[2] = (char)(a >> 8);  lo_addr[3] = (char)a;
         snprintf(lo_name, sizeof(lo_name), "%s", name);
         lo.h_name = lo_name;
         lo.h_aliases = no_alias;
@@ -984,7 +1066,8 @@ static uint32_t s_gethostbyname(qrx_mos_t *m)
         he = &lo;
     }
     if (!he || he->h_addrtype != AF_INET) {
-        s->herrno = 1;   /* HOST_NOT_FOUND */
+        if (tk(m))
+            tk(m)->herrno = 1;   /* HOST_NOT_FOUND */
         return 0;
     }
     if (!(g = static_buf(m, &s->hostent, 1024)))
@@ -1046,6 +1129,7 @@ static uint32_t s_dup2socket(qrx_mos_t *m)
     if (fd < 0 || fd >= MAX_SOCK)
         return fail(m);
     s->open[fd] = 1;
+    s->shut[fd] = 0;
     s->guest_nbio[fd] = s->guest_nbio[D(0)];
     return (uint32_t)fd;
 }
@@ -1099,6 +1183,7 @@ static uint32_t s_releasecopyofsocket(qrx_mos_t *m)
     if (fd < 0 || fd >= MAX_SOCK)
         return fail(m);
     s->open[fd] = 1;
+    s->shut[fd] = 0;
     s->guest_nbio[fd] = s->guest_nbio[D(0)];
     return do_release(m, fd, (int32_t)D(1));
 }
@@ -1112,6 +1197,7 @@ static uint32_t s_obtainsocket(qrx_mos_t *m)
             int fd = rel[i].fd;
             rel[i].fd = 0;
             s->open[fd] = 1;
+            s->shut[fd] = 0;
             return (uint32_t)fd;
         }
     return set_errno(m, 22), 0xFFFFFFFFu;            /* EINVAL: nothing released under it */
@@ -1669,3 +1755,34 @@ const qrx_mos_libdef_t qrx_mos_bsdsocket_lib = {
     "bsdsocket.library", 4, 2, 256, bsdsocket_funcs,
     sizeof(bsdsocket_funcs) / sizeof(bsdsocket_funcs[0])
 };
+
+/* the program has ended: its sockets close, as CloseLibrary(bsdsocket.library) closes an opener's
+ * sockets on AmigaOS (bebboget leaves its connection to that); on QRX OS One the stack's base too */
+void qrx_mos_socket_cleanup(qrx_mos_t *m)
+{
+    sock_t *s = st(m);
+    int fd, i;
+    if (!s)
+        return;
+#ifdef __AROS__
+    if (!SocketBase)
+        return;
+#endif
+    for (fd = 0; fd < MAX_SOCK; fd++)
+        if (s->open[fd]) {
+            s->open[fd] = 0;
+            host_close(fd);
+        }
+    for (i = 0; i < REL_MAX; i++)
+        if (rel[i].fd > 0) {
+            host_close(rel[i].fd);
+            rel[i].fd = 0;
+            rel[i].id = 0;
+        }
+#ifdef __AROS__
+    if (SocketBase)
+        CloseLibrary(SocketBase);
+    SocketBase = NULL;
+#endif
+    lib_tried = 0;
+}

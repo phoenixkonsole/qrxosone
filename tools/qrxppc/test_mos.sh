@@ -14,8 +14,8 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 
 $CC -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" \
-    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" "$HERE/qrx_mos_mui.c" "$HERE/qrx_mos_native.c" "$HERE/qrx_mos_stubs.c" "$HERE/qrx_mos_socket.c" "$HERE/qrx_mos_ahi.c" "$HERE/qrx_mos_math.c" "$HERE/qrx_mos_icon.c" "$HERE/qrx_mos_iffparse.c" "$HERE/qrx_mos_rexxbridge.c" "$HERE/qrx_mos_os3libs.c" "$HERE/qrx_os3_maggie.c" "$HERE/qrx_ppc_door.c" "$HERE/qrx_ppc_a64.c" \
-    "$HERE/qrx-mos.c" "$HERE/qrx_ppc.c" "$HERE/qrx_ppc_fpu.c" -lm -o "$W/QRXMorphOS"
+    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" "$HERE/qrx_mos_mui.c" "$HERE/qrx_mos_native.c" "$HERE/qrx_mos_stubs.c" "$HERE/qrx_mos_sdl.c" "$HERE/qrx_mos_socket.c" "$HERE/qrx_mos_ahi.c" "$HERE/qrx_mos_math.c" "$HERE/qrx_mos_icon.c" "$HERE/qrx_mos_iffparse.c" "$HERE/qrx_mos_rexxbridge.c" "$HERE/qrx_mos_os3libs.c" "$HERE/qrx_mos_ixemul.c" "$HERE/qrx_mos_xad.c" "$HERE/qrx_mos_datatypes.c" "$HERE/qrx_vorbis.c" "$HERE/qrx_mos_fluid.c" "$HERE/qrx_mos_reggae.c" "$HERE/qrx_mod.c" "$HERE/qrx_ttf.c" "$HERE/qrx_mos_ttengine.c" "$HERE/qrx_os3_maggie.c" "$HERE/qrx_ppc_door.c" "$HERE/qrx_ppc_a64.c" \
+    "$HERE/qrx-mos.c" "$HERE/qrx_ppc.c" "$HERE/qrx_ppc_fpu.c" -lz -lm -o "$W/QRXMorphOS"
 R="$W/QRXMorphOS"
 
 P="$HERE/mos-tests/bin"
@@ -49,8 +49,8 @@ fi
 # the guest heap: random allocations and frees, everything merges again
 if cc -O2 -w -I"$HERE" "$HERE/test_heap.c" "$HERE"/qrx_mos.c "$HERE"/qrx_mos_exec.c "$HERE"/qrx_mos_dos.c \
       "$HERE"/qrx_mos_libs.c "$HERE"/qrx_mos_gui.c "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c \
-      "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_iffparse.c "$HERE"/qrx_mos_rexxbridge.c "$HERE"/qrx_mos_os3libs.c "$HERE"/qrx_os3_maggie.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
-      "$HERE"/qrx_ppc_door.c "$HERE"/qrx_ppc_a64.c -lm -o "$W/test_heap" 2>/dev/null && "$W/test_heap" > "$W/heap.txt" 2>&1; then
+      "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_sdl.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_iffparse.c "$HERE"/qrx_mos_rexxbridge.c "$HERE"/qrx_mos_os3libs.c "$HERE"/qrx_mos_ixemul.c "$HERE"/qrx_mos_xad.c "$HERE"/qrx_mos_datatypes.c "$HERE"/qrx_vorbis.c "$HERE"/qrx_mos_fluid.c "$HERE"/qrx_mos_reggae.c "$HERE"/qrx_mod.c "$HERE"/qrx_ttf.c "$HERE"/qrx_mos_ttengine.c "$HERE"/qrx_os3_maggie.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
+      "$HERE"/qrx_ppc_door.c "$HERE"/qrx_ppc_a64.c -lz -lm -o "$W/test_heap" 2>/dev/null && "$W/test_heap" > "$W/heap.txt" 2>&1; then
     ok "heap ($(cat "$W/heap.txt"))"
 else
     bad "heap (see $W/heap.txt)"
@@ -110,8 +110,8 @@ cmp -s "$W/compute.txt" "$EXP" && ok "CPU differential (compute.c, PPC vs native
 
 out=$("$R" "$P/threads" 2>&1)
 case $out in
-*"counter 800 (expected 800), most holders at once 1, overlap yes"*"threads: 0 failure(s)"*)
-    ok "multitasking (CreateNewProc, semaphore, ports, Delay)" ;;
+*"counter 800 (expected 800), most holders at once 1, overlap yes"*"nested wait in a hook: signal and message arrived"*"semaphore in a hook: waited for its holder"*"threads: 0 failure(s)"*)
+    ok "multitasking (CreateNewProc, semaphore, ports, Delay, a Wait inside a hook)" ;;
 *) bad "threads: $out" ;;
 esac
 

@@ -86,6 +86,218 @@ Nanosaur 2 Demo braucht nur 277 (Carbon 102, CoreServices 66, libSystem 33, Open
 das erste Ziel mit Grafik, mit demselben Profil wie Halo (Carbon + OpenGL). iCab 3 für OS X ist CFM/PEF (Carbon im
 klassischen Format): dafür ist Executor mit CarbonLib der kürzere Weg.
 
+## Stand M2–M5 (Nanosaur 2)
+
+Nanosaur 2 Demo ist spielbar: Legal-Screen (GIF als Textur), Pangea-Logo in 3D, Menü, Wurmloch-Intro und Level 1
+mit HUD, Gelände, Wald und Sauriern; Steuerung über die HID-Tastatur ([Bilder](../benchmarks/qrxdarwin-2026-12-08/)).
+Mit llvmpipe (Software-GL, ohne GPU) etwa 25 Bilder/s. Neu:
+
+- `qd_gl.c` + `qd_gl_gen.h` (aus `gen_gl.py`): alle 759 Slots der CGL-Dispatch-Tabelle (Ordnung von 10.5) und die
+  gleichnamigen Importe. AGL liefert ein CGL-Kontextobjekt im PowerPC-Speicher (CGLMacro-Programme rufen die Slots
+  direkt). Pixeldaten laufen mit `GL_UNPACK_SWAP_BYTES`/`GL_PACK_SWAP_BYTES`; Client-Arrays werden je APPLE-VAO
+  aufgezeichnet und beim Zeichnen gewandelt; Buffer-Objekte liegen im PowerPC-Speicher (`glMapBuffer`); Fences,
+  VAR, Apple-Enums werden nachgebildet. Host: SDL2-Fenster mit GL-Compatibility-Kontext (Pi 4: Mesa V3D).
+- `qd_cf.c`: CoreFoundation (CFString inkl. CFSTR-Konstanten, CFNumber, CFBoolean, CFArray, CFDictionary, CFData,
+  CFUUID, CFBundle, CFURL, Preferences-Platzhalter).
+- `qd_toolbox.c`: Carbon Event Manager (Handler, Timer, Modal-Loops; Nib-Dialoge werden mit OK beantwortet),
+  klassische Ereignisse und `GetKeys`, Fenster/Controls/Menüs soweit Spiele sie brauchen, QuickDraw-GWorlds und
+  CopyBits, QuickTime-Grafikimporter (JPEG/PNG/GIF über stb_image, TIFF/LZW nativ) und `DecompressImage`,
+  Filme zeitgesteuert (stumm), CoreGraphics-Bildschirmmodi, IOKit ohne Geräte, Gestalt (10.5.8), Zeit.
+- `qd_iokit.c`: IOKit mit einer HID-Tastatur (Registry-Eintrag mit Elementen der Usage-Page 7,
+  IOHIDDeviceInterface/IOHIDQueueInterface als COM-Objekte im PowerPC-Speicher, Werte aus der Host-Tastatur).
+- `qd_sound.c`: Sound Manager auf SDL-Audio (44,1 kHz Stereo-Mixer; bufferCmd/soundCmd/freqCmd mit Schleifen,
+  volumeCmd/ampCmd/rateMultiplierCmd, Befehlswarteschlangen, callBackCmd, SndChannelStatus; 8/16 Bit, twos/sowt/raw,
+  IMA4). Ton von QuickTime-Filmen (Musik und Sprecher, AAC in .m4a) wird mit libavformat/libavcodec/libswresample
+  im Hintergrund dekodiert, wenn sie beim Bauen vorhanden sind (sonst stumm).
+- `qd_carbon.c`: FSSpec und klassischer File Manager, Alias-Records (ResolveAlias/FSResolveAlias), Resource Manager (Resource-Forks als `name:rsrc`,
+  AppleDouble `._name` oder `..namedfork/rsrc`), FindFolder; Pfade ohne Rücksicht auf Groß-/Kleinschreibung (HFS+).
+- Threads: kooperativ (je Thread eigener PowerPC-Zustand und Host-Stack per ucontext), Wechsel nach jeder
+  Zeitscheibe des JIT und bei blockierenden Aufrufen.
+- Unbeaufsichtigte Läufe: `QRX_DARWIN_SHOTS=dir` (Bilder alle `QRX_DARWIN_SHOT_EVERY` Frames),
+  `QRX_DARWIN_KEYS="5000:space,9000:return,12000:w*3000,15000:click@400;300,16000:move@10;10"` (Tasten, gehaltene
+  Tasten, Mausklicks), `QRX_DARWIN_FRAMES=n`, `SDL_VIDEODRIVER=offscreen`; Ablaufprotokolle mit `QRX_DARWIN_TRACE_FILES`,
+  `QRX_DARWIN_TRACE_HID`, `QRX_DARWIN_TRACE_KEYS`, `QRX_DARWIN_TRACE_UI`, `QRX_DARWIN_TRACE_GL`.
+
+Bauen auf dem Raspberry Pi 4 (Raspberry Pi OS / Debian, 64 Bit):
+
+    sudo apt install libsdl2-dev libavformat-dev libavcodec-dev libswresample-dev
+    tools/qrxdarwin/build.sh
+
+Kreuzübersetzt (Ubuntu, arm64-Multiarch mit `libsdl2-dev:arm64` usw.):
+
+    PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig CC=aarch64-linux-gnu-gcc \
+      SDL2_CFLAGS="$(PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig pkg-config --cflags sdl2)" \
+      SDL2_LIBS="$(PKG_CONFIG_LIBDIR=/usr/lib/aarch64-linux-gnu/pkgconfig pkg-config --libs sdl2)" \
+      tools/qrxdarwin/build.sh qrx-darwin-a64
+
+Unter qemu-aarch64 (A64-JIT aktiv) erreicht Nanosaur 2 damit ebenfalls das Hauptmenü; auf dem Pi zeichnet Mesa V3D.
+
+### Halo-Demo
+
+Die Halo-Demo (Carbon/CFM, OpenGL mit ARB-Vertex- und Fragmentprogrammen) ist spielbar: Hauptmenü mit Ring-Flug,
+Profil anlegen, Schwierigkeitsgrad, dann die Mission „The Silent Cartographer“ mit HUD, Bewegungsmelder, Marines und
+Allianz; Checkpoints werden gespeichert. Mit llvmpipe (Software-GL) etwa 7 Bilder/s. Menübestätigung wie beim Original
+mit der Enter-Taste des Ziffernblocks, Navigation mit den Pfeiltasten. Die Demo darf laut Lizenz nicht weitergegeben
+werden; sie liegt deshalb nicht im Repository, auch keine Bildschirmfotos. Dafür nötig waren:
+
+- `qd_call` stellt nach einem Rückruf den ganzen Prozessorzustand wieder her (vorher blieben r3/r4/f1 des Rückrufs in
+  unterbrochenem Code stehen und zerstörten Halos Ogg-Vorbis-Decoder).
+- Thread Manager kooperativ: Threads aus `NewThread` wechseln nur bei `YieldToThread`/`YieldToAnyThread`, nicht durch
+  Zeitscheiben (Halos kritische Abschnitte verlassen sich darauf; `QRX_DARWIN_PREEMPT_ALL=1` schaltet zurück).
+- ARB-Programme: `ALIAS name = result.…` wird für Mesa in `OUTPUT` umgeschrieben; `glProgramEnvParameter4fvARB`.
+- `GL_AUX0..3` als Framebuffer-Objekte in Fenstergröße (Halo rendert Effekttexturen dorthin und kopiert sie mit
+  `glCopyTexSubImage2D`); Render-Ziel-Texturen ohne Daten werden auf Ebene 0 begrenzt, weil Halo dort den
+  Mipmap-Filter stehen lässt (Apples Treiber tastet dann Ebene 0 ab, Mesa nennt die Textur unvollständig).
+- Fenster folgen nur Zeichenflächen ab 64 Pixeln (Halos 10×10-Testkontexte), Alpha-Kanal im Pixelformat,
+  `CGWarpMouseCursorPosition` (Mausblick über Deltas mit Zurücksetzen in die Mitte).
+- Ton: Halo streamt Musik und Effekte (Ogg Vorbis, selbst dekodiert) in 550-Frame-Puffern über den Sound Manager und
+  füllt den nächsten Puffer erst im Rückruf nach. Auf dem Mac läuft der Rückruf zur Interrupt-Zeit; hier reiht der
+  Mischer die Puffer selbst lückenlos aneinander, und die Warteschlange wird bis zu 400 ms im Voraus abgearbeitet
+  (`QRX_DARWIN_SOUND_LEAD=ms`), Rückrufe laufen bei jeder Zeitscheibe, nie innerhalb von `SndDoCommand`. Damit sind
+  Menümusik und Spielton lückenlos (geprüft über SDLs Disk-Audio-Treiber: keine Aussetzer, keine Sprünge an
+  Puffergrenzen).
+- Fehlersuche: `QRX_DARWIN_GL_DEBUG=1` (GL-Fehler, Texturen, Programme; `=p` gibt Programme aus),
+  `QRX_DARWIN_GL_FRAME=n` (Zustand und Bildinhalt nach jedem Zeichenaufruf des Frames n, mit
+  `QRX_DARWIN_GL_PIXEL=x,y` ein Pixel), `QRX_DARWIN_WATCH=adr` mit `QRX_DARWIN_JIT=0` (Schreibzugriffe beobachten).
+
+### Opera (in Arbeit)
+
+Opera für Mac ist ein kleiner Starter, der `Contents/Frameworks/Opera.framework` (Carbon, C++) per CFBundle lädt.
+Dafür kann der Lader jetzt:
+
+- Bilder verschieben (Slide): ein Bild, dessen Wunschadresse belegt ist (Opera.framework will Adresse 0 wie das
+  Programm), kommt in den nächsten freien 1-MB-Bereich unter dem Heap; die lokalen Relokationen (VANILLA und
+  `PPC_RELOC_PB_LA_PTR`, auch gestreut) werden angewendet.
+- Relokationsadressen zählen ab dem ersten Segment einschließlich `__PAGEZERO` (wie dyld); vorher landeten externe
+  Relokationen von Programmen um 0x1000 daneben (CFSTR-Konstanten ohne Klasse).
+- `dlopen`/`dlsym`/`dlerror`/`dlclose`, dyld-Bildliste (`_dyld_image_count`, `_dyld_get_image_header`,
+  `_dyld_get_image_vmaddr_slide`, `_dyld_get_image_name`), `NSLookupSymbolInImage`/`NSAddressOfSymbol`,
+  `__keymgr_global` im Aufbau von 10.4, Frameworks ohne Info.plist (Programmname = Ordnername).
+
+Dazu für den Programmstart:
+
+- `FSFindFolder` legt Benutzerordner (Downloads, Sites, Musik, Filme, Bilder ...) bei Bedarf an; FSRefs auf `dir/`
+  meinen `dir` (Opera sucht seine Ressourcen über den Elternordner von `Contents/MacOS/`).
+- Sprache und Gebietsschema: `AppleLanguages`/`AppleLocale` über `CFPreferencesCopyAppValue`, `CFLocaleCopyCurrent`,
+  `CFLocaleGetValue` (Schlüssel `locale:...`); Sprache aus `QRX_DARWIN_LANG`, sonst `LANG`, sonst Englisch.
+- QuickDraw-Regionen als Rechtecke (Hülle), `setjmp`/`longjmp`, `mkstemp`/`mkdtemp`, `readdir_r`, die
+  64-Bit-Hilfen aus libgcc (`__udivdi3`, `__cmpdi2`, `__floatdidf` ...), Textkodierung (`TECConvertText` über iconv),
+  Icon Services als Platzhalter (`GetIconRef` ...), Appearance-Schriften und -Farben, Schriftliste (`ATSFontIterator`).
+
+Dazu kamen für das Zeichnen und die Bedienung:
+
+- **Quartz 2D als Software-Renderer** (`qd_cg.c`): Bitmap-Kontexte und Kontexte über QuickDraw-Ports
+  (`QDBeginCGContext`), Pfade mit Kurven und Bögen, Füllen (Nonzero/Even-Odd) mit Kantenglättung, Striche, Clipping
+  als Maske, Farben, Farbräume, Muster, Verläufe (Shadings), Bilder (`CGImage`, Data Provider) mit Transformation.
+- **Text** (`qd_text.c`, FreeType): ATSUI-Layouts (Messen, Zeichnen, Umbruch), `CGFont`, `CGContextShowGlyphs*`,
+  `ShowText`, `SelectFont`; Glyphen werden als Abdeckung über den Renderer in der Füllfarbe gezeichnet.
+- **Appearance/HITheme** als freie, Aqua-ähnliche Nachbildung: Knöpfe (Push, Bevel, Popup, Combo, Pfeile,
+  Checkbox, Radio, Disclosure, Listenkopf), Kopfleisten, Placards, Rahmen von Textfeldern, Fokusringe, Gruppen,
+  Reiter und Reiterflächen, Scrollbalken, Schieber und Fortschrittsbalken (auch Treffertest und Daumenregion),
+  `GetThemeMetric` mit Aqua-Maßen; `HIThemeDraw*` in CG-Kontexte, `DrawTheme*` in den aktuellen Port.
+- **Fenster**: Klassen und Attribute, Strukturbreiten, Fensterregionen, Gruppen, Eigenschaften, Fokus, Aktivierung,
+  `MoveWindow`/`SizeWindow`/`SetWindowBounds` mit `kEventWindowBoundsChanged`, `LocalToGlobal`/`GlobalToLocal`,
+  Update-Ereignisse (`InvalWindowRect`/`InvalWindowRgn`, leere Regionen zählen nicht, ein Update je Fenster in der
+  Warteschlange), Shown/Activated/Deactivated. Ein 2D-Kompositor zeigt die Ports aller Fenster auf einem
+  Schreibtisch, solange das Programm keinen AGL-Kontext hat.
+- **Maus**: Carbon-Mausereignisse (Down/Up/Moved/Dragged) an das Fenster unter dem Zeiger, mit `kEventParamMouseLocation`,
+  `kEventParamWindowMouseLocation`, Klickzahl, Fensterteil; Tastenereignisse gehen an das Fokusfenster.
+  `QRX_DARWIN_KEYS` kennt dazu `click@x;y`, `move@x;y` und `type@text` (eine Taste je Zeichen, mit Umschalttaste).
+- `QDRegionToRects` schickt Init/Parse/Terminate (1/2/3) wie das Original (vorher kam nur „Init“ an, Opera bekam
+  dadurch eine leere Clip-Region und zeichnete nichts).
+- **Port-Ursprung**: Der CG-Kontext von `QDBeginCGContext` folgt dem Ursprung des Ports (`SetOrigin`) wie unter
+  Mac OS X: Benutzerkoordinaten haben ihren Nullpunkt bei lokal (0, Höhe), die Pixel beginnen beim Port-Rechteck.
+  Opera setzt so seine Unteransichten (Adressleiste, Seite) an ihren Platz; vorher landeten sie verschoben.
+- **Threads in der Ereignisschleife**: `RunApplicationEventLoop` und die modalen Schleifen geben im Leerlauf an die
+  anderen Threads ab (`qd_yield`) statt nur zu schlafen; Operas Hintergrund-Threads (Namensauflösung) liefen vorher nie.
+- **Netz** (`qd_net.c`): BSD-Sockets sind Host-Sockets (die Deskriptoren sind die des Hosts), auf dem Host immer
+  nicht blockierend; ein Aufruf, den das Programm blockierend will, wartet und lässt dabei die anderen Threads laufen.
+  Übersetzt werden `sockaddr` (mit `sin_len`), Socket-Optionen, `fd_set` (Big-Endian-Worte), `errno`-Werte,
+  `O_NONBLOCK`/`FIONBIO`/`FIONREAD`. Dazu `select`, `poll`, `gethostbyname`/`gethostbyname2` über den Resolver des
+  Hosts, `inet_ntoa`/`inet_aton`/`inet_pton`/`inet_ntop`. **CFSocket** (Erzeugen, auch aus einem Deskriptor,
+  `ConnectToAddress` ohne Warten, Lesen/Schreiben/Verbinden/Annehmen/Daten-Callbacks, Flags, Invalidate) und
+  **CFRunLoop-Quellen** (Version 0 mit `Signal`/`perform`, Socket-Quellen): Die Callbacks kommen aus der
+  Carbon-Ereignisschleife, wie unter Mac OS X aus dem Haupt-Run-Loop. Wie in CoreFoundation schaltet das Einhängen
+  einer Socket-Quelle die Callbacks wieder ein, mit denen der Socket erzeugt wurde (Opera schaltet „Lesen“ vorher ab).
+- Veränderliche `CFData` (`CFDataCreateMutable`, `AppendBytes`, `SetLength` ...), `CFURLGetString`; die ctype-Einstiege
+  von Mac OS X 10.4 (`___toupper`, `___tolower`, `___runetype`, `_CurrentRuneLocale`) neben den älteren.
+- `SIGTERM`/`SIGINT` beenden `qrx-darwin` (SDL fängt die Signale nicht mehr ab und macht daraus kein Quit-Ereignis,
+  das ein Spiel ignorieren könnte).
+- Pasteboard Manager (im Prozess), Launch Services als Platzhalter, `CFUUID`, `CFDateFormatter`, Bundle-Ressourcen
+  in flachen Bundles und `.lproj`-Ordnern, `FSFindFolder` für 'cusr', 'fram', 'pubb', 'utmp', 'ƒnet' (unbekannte
+  Typen liefern `fnfErr` statt einen Ordner mit dem Typcode anzulegen).
+
+Stand: Opera 10.00 Beta 1 startet, zeigt die Frage nach dem Standardbrowser mit Text, Aqua-Knöpfen und Checkbox,
+nimmt Mausklicks an („Nein“), zeigt danach „Willkommen bei Opera“ (Bild, Radioknöpfe, Liste, „Start“) und öffnet nach
+„Start“ das Browserfenster mit Reiterleiste, Adressleiste, Seitenbereich und Statusleiste. **Eine URL auf der
+Kommandozeile** (`qrx-darwin Opera.app http://...`) lädt Opera über das Netz und stellt die Seite dar
+(Überschriften, Fett, Umlaute, Listen, Tabellen, Hintergrundfarben; getestet mit einem lokalen HTTP-Server).
+Seit 2026-12-09 zeichnet Opera die ganze Oberfläche: Reiter mit Titel, Navigationsknöpfe, Adressfeld mit URL,
+Google-Suchfeld, Statusleiste mit Zoom. Ursache für die leeren Leisten war `GetWindowRegion`: es lieferte für jede
+Region das ganze Fenster. Opera zieht die Überlappung mit der Größenänderungsecke (`kWindowGrowRgn`) von der
+Leistenbreite ab (Breite 0, also kein Layout), und es malt nur, was in der Aktualisierungsregion
+(`kWindowUpdateRgn`) liegt (vorher ~550 Neuzeichnungen ohne Ende). Jetzt gibt es eigene Regionen für Titelleiste,
+Knöpfe, Größenecke, Inhalt und Struktur sowie eine echte Aktualisierungsregion (umschließendes Rechteck in
+globalen Koordinaten): `InvalWindowRect/Rgn` fügen hinzu, `ValidWindowRect/Rgn` ziehen ab, `BeginUpdate`/
+`EndUpdate` und das Aktualisierungsereignis leeren sie. Der Kompositor zeichnet über jedem Fenster mit Titelleiste
+eine graue Aqua-artige Leiste mit Schließen/Minimieren/Zoomen (vorher blieben dort alte Bildschirminhalte stehen).
+Tastatur (2026-12-09): `KLGetCurrentKeyboardLayout`, `KLGetKeyboardLayoutProperty` und `UCKeyTranslate` liefern
+eine US-Belegung mit Umschalt- und Feststelltaste; eine Taste, die ein Zeichen tippt, geht wie bei TSM zuerst als
+`kEventTextInputUnicodeForKeyEvent` hinaus (mit `kEventParamTextInputSendText`, `…SendKeyboardEvent`, `…SendSLRec`),
+erst danach als rohes Tastenereignis; Tastenereignisse tragen ihre Modifikatoren. Opera nimmt beides an und
+übersetzt die Taste. Damit Eingabefelder den Tastaturfokus bekommen, muss `GetWindowActivationScope` für
+Dokumentfenster und Dialoge `kWindowActivationScopeAll` (2) liefern; vorher kam `Independent` (1), und Opera
+behandelte das Fenster wie ein Hilfsfenster ohne Fokus. Jetzt funktionieren: URL ins Adressfeld tippen und mit
+Return laden, Links anklicken (Zurück-Knopf wird aktiv), Text in HTML-Formularfelder tippen (mit Umschalttaste),
+DOM-Mausereignisse (mousedown/up/click/move mit richtigen Koordinaten), JavaScript, Leistenknöpfe (Neu laden).
+`GetThemeBrushAsColor` kennt die Markierungsfarben −3/−4 (vorher Weiß). URLs auf der Kommandozeile
+(Argumente mit „://“) gibt `qrx-darwin` nicht mehr als argv weiter, sondern stellt sie als Apple Event `'GURL'`
+zu, wie der Finder bzw. Launch Services auf einem echten Mac. Vorher öffnete Opera zwei Browserfenster
+übereinander (Speed Dial und die URL, also eine zweite Titelleiste); jetzt kommt die Seite als Reiter in das eine
+Fenster. Dafür gibt es eine kleine Apple-Event-Schicht in `qd_toolbox.c`: `AEInstallEventHandler` (auch `'****'`),
+`AEProcessAppleEvent`, `AEGetParamPtr`/`AEGetParamDesc`/`AEGetDescData(Size)`, `AEGetAttributePtr`
+(`evcl`/`evid`), `AEDuplicateDesc`, `ConvertEventRefToEventRecord` und das Carbon-Ereignis `'eppc'` 1, das der
+Standard-Handler an den Apple-Event-Handler gibt. Opera ist anfangs noch nicht bereit und schickt das Ereignis
+mit `AESend` an sich selbst zurück; `AESend` stellt es nach 200 ms erneut zu (sofort gäbe eine Endlosschleife).
+`QRX_DARWIN_URL_ARGV=1` schaltet auf das alte Verhalten (URL in argv) zurück. Ein leerer Reiter „Blank page“ aus
+der Startsitzung bleibt neben der URL stehen. Dazu kamen TSM-Dokumente (`ActivateTSMDocument`,
+`TSMGetActiveDocument` ...). Sendet `SelectWindow` dem vorigen Fenster
+`kEventWindowDeactivated`, stürzt Opera in den meisten Läufen ab (Nullzeiger bei Framework-Adresse 0x204750), ebenso
+bei `<input autofocus>`; deshalb bleibt die Deaktivierung vorerst aus.
+Menüs (`qd_menu.c`): der Menu Manager behält Menüs mit Einträgen, Befehlskennungen, Tastenkürzeln, Untermenüs und
+Zustand (`CreateNewMenu`, `InsertMenuItemTextWithCFString`, `SetMenuItemData` mit `MenuItemDataRec` in
+mac68k-Ausrichtung, `AppendMenu` mit Metazeichen, `GetIndMenuItemWithCommandID` ...). Cmd-Tasten gehen zuerst an die
+Menüleiste und kommen als `kEventCommandProcess` mit `HICommand` (Menü und Index) beim Programm an. Der Kompositor
+zeichnet oben eine 22 Pixel hohe Menüleiste (Programmname fett, Titel, Ausklappmenüs mit ⌘-Kürzeln, Trennlinien,
+Untermenüs) und bedient sie mit der Maus (gedrückt ziehen oder klicken). Beim Öffnen gehen `kEventMenuBeginTracking`,
+`kEventMenuPopulate`, `kEventMenuOpening` und je Eintrag `kEventCommandUpdateStatus` an das Programm, so füllt Opera
+Lesezeichen- und Fenstermenü selbst. `QRX_DARWIN_TRACE_MENU` zeigt Menüaufbau und Befehle. In Testskripten halten
+`cmd+`, `shift+`, `opt+` und `ctrl+` die Zusatztasten (`35000:cmd+t`). Checkbox und Radioknopf haben jetzt Breite
+(Theme-Metriken 50–53). Der Reiter „Blank page“ kommt aus der gespeicherten Sitzung des Testprofils, nicht aus
+`qrx-darwin`. HTTPS: Opera baut die TLS-Verbindung mit seiner eigenen SSL-Implementierung auf und zeigt bei einem
+selbstsignierten Zertifikat den Warndialog. Offen: Opera übernimmt beim allerersten Start eine Fenstergröße von 0 aus der leeren Sitzung (Zustand
+„maximiert“) und bekommt dadurch ein 1000×40-Fenster; Checkbox- und Radio-Rechtecke kommen mit Breite 0;
+`CFPlugInCreate` (Druckdialog-Plugin), `pthread_cancel`; Namensauflösung blockiert den Prozess, solange der
+Host-Resolver wartet; HTTPS ist ungetestet.
+
+Fehlersuche: `QRX_DARWIN_TRACE_EVENTS` (Handler und Ereignisse), `QRX_DARWIN_DEBUG_2D` (Kompositor),
+`QRX_DARWIN_TRACE_UI` (Theme-Knöpfe, Port-Kontexte, Füll-/Clip-Rechtecke mit Farbe, Bilder),
+`QRX_DARWIN_TRACE_NET` (CFSocket-Erzeugung und -Bereitschaft), `QRX_DARWIN_DEBUG_2D` (auch Fensterliste mit
+Rechtecken), `QRX_DARWIN_2D_SKIP=n` (das n-te Fenster von vorn nicht zeichnen), `QRX_DARWIN_SHOT_LAST=<Datei>` (das jeweils neueste 2D-Bild alle 500 ms als PPM), `QRX_DARWIN_TRACE_MENU` (Menüs), `QRX_DARWIN_DUMP_IMAGES=<Ordner>` (jedes gezeichnete
+CGImage einmal als PAM-Datei, z. B. für Skin-Grafiken), `QRX_DARWIN_EXIT_STACK` (Rücksprungadressen bei `ExitToShell`),
+mit `QRX_DARWIN_JIT=0`: `QRX_DARWIN_BTRACE=n` (Ring der letzten Sprünge, Ausgabe bei Ende oder SIGUSR1),
+`QRX_DARWIN_BTRACE_AT=pc`, `QRX_DARWIN_REGS_AT=pc` (Register, Stapel und 12 Rücksprungadressen der Rahmenkette beim
+Erreichen von pc), `QRX_DARWIN_REGS_MEM=reg:offset:wörter[,..]` (dazu Speicher ab einem Register),
+`QRX_DARWIN_STACK_ON=Name` (Rücksprungkette bei jedem Aufruf dieser HLE-Funktion, Name ohne Unterstrich).
+
+Opera 10.63 (letzte PPC-Version, von afterdawn.com) lädt ebenfalls sein Framework (dazu: `dlopen` von
+Systembibliotheken, Symbolvarianten wie `sprintf$LDBL128` fallen auf die einfache Funktion zurück, `sigaction`).
+10.63 ist aber eine Cocoa-Anwendung (eigene Unterklassen von NSApplication-Delegate, NSWindow, NSView, dazu
+Growl und GStreamer) und springt für `objc_msgSend` direkt an die feste Adresse 0xfffeff00 (GCCs
+`-fobjc-direct-dispatch`). Es braucht also den Objective-C-1-Laufzeitkern und eine Foundation/AppKit-Teilmenge (M6).
+
+Nächste Schritte: Messung auf echter Pi-4-Hardware, Leistung im Spiel, Opera-Funktionen.
+
 ## Fahrplan
 
 1. **M1 (erledigt):** Lader, Binden, JIT, libSystem, erstes echtes Programm.
@@ -103,5 +315,4 @@ klassischen Format): dafür ist Executor mit CarbonLib der kürzere Weg.
 7. **M7 QRX OS One:** Start aus dem Gast (`QRXDarwin Programm.app`) über einen Board-Dienst, Fenster und Eingabe über
    QRXDesktop, Dateien über hostfs; Pi-4-Abbild.
 
-Offen: libstdc++ der Programme (C++-Laufzeit als PowerPC-Code aus GCC-Quellen oder nativ), Halo-Demo besorgen (nur
-legal frei verteilte Quelle).
+Offen: libstdc++ der Programme (C++-Laufzeit als PowerPC-Code aus GCC-Quellen oder nativ).

@@ -25,6 +25,8 @@ typedef struct {
 void qrx_hg_state_default(QRXHGState *s);
 bool qrx_hg_open(unsigned width, unsigned height);
 void qrx_hg_clear(bool color, bool depth, float r, float g, float b, float a, float z);
+/* the same within a rectangle of the target (x, y from its top left, as viewports are) */
+void qrx_hg_clear_rect(bool color, bool depth, float r, float g, float b, float a, float z, int x, int y, int w, int h);
 void qrx_hg_triangles(const QRXHGState *s, const QRXHGVertex *v, unsigned count);
 /* RGBA8 tightly packed. Replaces the whole texture; id 0 allocates a new one. */
 uint32_t qrx_hg_texture(uint32_t id, unsigned w, unsigned h, const void *rgba, bool linear, bool wrap_s, bool wrap_t);

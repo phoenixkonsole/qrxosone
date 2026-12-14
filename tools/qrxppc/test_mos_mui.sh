@@ -37,17 +37,25 @@ if [ -f "$A/Classes/Zune/Listtree.mcc" ]; then
     mkdir -p "$SYS/Classes/Zune"
     cp "$A"/Classes/Zune/*.mcc "$SYS/Classes/Zune/"
 fi
+# QRX_ZUNE_CLASSES: a directory of further Zune classes (Scrollgroup.mui, Virtgroup.mui, ...),
+# e.g. Classes/Zune of the desktop prebuilt; Zune opens them as LIBS:Zune/<name>
+if [ -n "${QRX_ZUNE_CLASSES:-}" ] && [ -d "$QRX_ZUNE_CLASSES" ]; then
+    mkdir -p "$SYS/Classes/Zune"
+    cp "$QRX_ZUNE_CLASSES"/* "$SYS/Classes/Zune/"
+fi
 cat > "$SYS/S/Startup-Sequence" <<EOS
 SetClock LOAD
 Assign >NIL: T: SYS:T
+Assign >NIL: LIBS: SYS:Classes ADD
 Run >NIL: C:EC64Input
 Wait 2
 QRXMorphOS SYS:MorphOS/mui
 QRXMorphOS SYS:MorphOS/proc
 QRXMorphOS SYS:MorphOS/lt
 EOS
-# the window opens at 100,100: its button at 192,135, its close gadget at 106,107
-printf '14 move 192 135\n14.3 click 0\n15 click 0\n16 move 106 107\n16.3 click 0\n' > "$W/events.txt"
+# the window opens at 100,100: its button at 192,135, the title "Nm" of its list (SORTABLE) at
+# 115,165 (clicked twice: ascending, the screenshot, then descending), its close gadget at 106,107
+printf '14 move 192 135\n14.3 click 0\n15 click 0\n15.2 move 115 165\n15.4 click 0\n15.8 click 0\n16 move 106 107\n16.3 click 0\n' > "$W/events.txt"
 mods=()
 for m in Libs/utility.library Libs/aros.library boot/native/Devs/battclock.resource boot/native/Devs/timer.device \
          boot/native/Libs/expansion.library Devs/bootloader.resource Libs/dos.library Devs/lddemon.resource \
@@ -81,7 +89,7 @@ fail=$((fail + pfail))
 if [ $lt -eq 1 ]; then
     lfail=0
     for p in "PASS node: tn_Name, tn_Flags, tn_User" "PASS GetEntry: a list's head" "PASS MUIA_Listtree_Active: set and got back" \
-             "PASS Remove" "PASS ... the methods went through its dispatcher" "lt: 0 failure(s)"; do
+             "PASS Remove" "PASS ... the methods went through its dispatcher" "PASS construct hook: tn_User is the hook's data" "PASS destruct hook set with SetAttrs, on DisposeObject" "lt: 0 failure(s)"; do
         grep -qF -- "$p" "$W/mui.log" || { echo "FAIL no '$p' (see $W/mui.log)" >&2; lfail=$((lfail + 1)); }
     done
     [ $lfail -eq 0 ] && echo "ok   Listtree.mcc: tree nodes mirrored for the program (methods, Active, a sub class)"

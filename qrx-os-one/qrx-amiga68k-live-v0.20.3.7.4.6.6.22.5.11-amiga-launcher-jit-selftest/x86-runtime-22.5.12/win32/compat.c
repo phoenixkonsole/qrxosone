@@ -11,6 +11,7 @@
 #include <strings.h>
 #include <sys/time.h>
 #include <sys/stat.h>
+#include <dirent.h>
 #ifdef __AROS__
 #include <proto/exec.h>
 #include <proto/dos.h>
@@ -53,6 +54,20 @@ static uint32_t call_api(qwin *w, const char *dll, const char *name, uint32_t *a
 }
 FN(c_ok0) { UNUSED; return 0; }
 FN(c_ok1) { UNUSED; return 1; }
+/* GetAdaptersInfo, GetAdaptersAddresses: ERROR_NO_DATA, no network adapters to list */
+FN(c_no_data) { UNUSED; return 232; }
+/* OleCreate: no embeddable objects (GameHouse's wrapper asks for a web browser): REGDB_E_CLASSNOTREG */
+FN(c_OleCreate) { UNUSED; if (a[6]) x86_wr32(C, a[6], 0); return 0x80040154u; }
+FN(c_bad_device) { UNUSED; return 2; }                         /* MMSYSERR_BADDEVICEID */
+/* CompareFileTime(a, b): -1, 0 or 1 */
+FN(c_CompareFileTime) {
+    uint64_t x = (uint64_t)RD32(a[0]) | (uint64_t)RD32(a[0] + 4) << 32, y = (uint64_t)RD32(a[1]) | (uint64_t)RD32(a[1] + 4) << 32;
+    return x < y ? 0xFFFFFFFFu : x > y;
+}
+/* Toolhelp: a snapshot that lists no other processes (programs look for a running copy) */
+FN(c_CreateToolhelp32Snapshot) { UNUSED; return 0x00C0FFEEu; }
+FN(c_Process32First) { UNUSED; w->last_error = 18; return 0; }   /* ERROR_NO_MORE_FILES */
+FN(c_GdiBatchLimit) { UNUSED; return 20; }                    /* GDI draws at once: the previous (default) limit */
 /* The NT security calls, as Windows 95 has them: they fail with ERROR_CALL_NOT_IMPLEMENTED, and
    setup programs take that as "no NT, no rights to check". */
 FN(c_nosec) { (void)a; w->last_error = 120; return 0; }
@@ -241,6 +256,8 @@ static int sig_try(qwin *w, uint32_t h, int take)
     if (take && !((s->type == S_EVENT || s->type == S_TIMER) && s->manual)) s->count--;
     return 1;
 }
+/* MsgWaitForMultipleObjects (extra.c): the same test as the other waits. */
+int qw_wait_try(qwin *w, uint32_t h, int take) { return sig_try(w, h, take); }
 /* qrx-win64: is h signalled for thread tid (taken when consume)? 1 yes, 0 no, -1 not an object of these */
 int qw_sync_poll(qwin *w, uint32_t h, uint32_t tid, int consume)
 {
@@ -308,11 +325,13 @@ FN(c_WaitForMultipleObjects) {
     for (i = 0; i < n; i++) h[i] = RD32(a[1] + i * 4);
     return wait_many(w, n, h, a[2] != 0, a[3]);
 }
+static int map_close(uint32_t h);
 FN(c_CloseHandle) {
     qsync *s = sync_of(a[0]);
     if (s) { if (--s->refs <= 0) s->type = S_FREE; return 1; }
     if (qw_thread_handle_index(a[0]) >= 0) return 1;
     if (qw_proc_close(a[0])) return 1;
+    if (map_close(a[0])) return 1;
     return qw_file_close(w, a[0]);
 }
 /* ------------------------------------------------------------------ child processes
@@ -483,7 +502,23 @@ static int find_exe(qwin *w, const char *name, char *host, size_t hmax, char *wi
     } else snprintf(dir, sizeof(dir), "C:\\");
     if ((k = try_exe(w, dir, name, host, hmax, win, wmax))) return k;
     if ((k = try_exe(w, "C:\\WINDOWS\\SYSTEM", name, host, hmax, win, wmax))) return k;
-    return try_exe(w, "C:\\WINDOWS", name, host, hmax, win, wmax);
+    if ((k = try_exe(w, "C:\\WINDOWS", name, host, hmax, win, wmax))) return k;
+    {   /* last, the ReactOS programs QRX runs as they are (msiexec.exe for .msi packages) */
+        const char *ros = getenv("QRX_REACTOS_DIR");
+        const char *b = strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name;
+        int ext = strchr(b, '.') != NULL;
+#ifdef __AROS__
+        if (!ros) ros = "SYS:WINDOWS/ReactOS";
+#endif
+        if (!ros || !*ros || strchr(name, '\\')) return 0;
+        snprintf(host, hmax, "%s/%s%s", ros, b, ext ? "" : ".exe");
+#ifdef __AROS__
+        if (ros[strlen(ros) - 1] == ':') snprintf(host, hmax, "%s%s%s", ros, b, ext ? "" : ".exe");
+#endif
+        if (exe_kind(host) != 1) return 0;
+        snprintf(win, wmax, "C:\\WINDOWS\\SYSTEM32\\%s%s", b, ext ? "" : ".exe");
+        return 1;
+    }
 }
 /* The program a command line names: an unquoted one may contain spaces, as on Windows. */
 static int find_cmd(qwin *w, const char *cmd, char *host, size_t hmax, char *win, size_t wmax)
@@ -591,21 +626,66 @@ FN(c_WinExec) {
     g_p[i].used = 0;                                               /* no handle: nobody can ask */
     return 33;
 }
-FN(c_ShellExecuteA) {                    /* (hwnd, verb, file, params, dir, show) */
+/* ShellExecute of a program: returns > 32 when started; *proc gets the child (or -1) */
+static uint32_t sh_exec(qwin *w, uint32_t pfile, uint32_t pparams, uint32_t pdir, int keep, int *proc)
+{
     char file[600], params[400], dir[600], cmd[1024], host[1200], win[600];
     int i, k;
-    rd_str(w, a[2], file, sizeof(file));
+    *proc = -1;
+    rd_str(w, pfile, file, sizeof(file));
     params[0] = dir[0] = 0;
-    if (a[3]) rd_str(w, a[3], params, sizeof(params));
-    if (a[4]) rd_str(w, a[4], dir, sizeof(dir));
+    if (pparams) rd_str(w, pparams, params, sizeof(params));
+    if (pdir) rd_str(w, pdir, dir, sizeof(dir));
+    {   /* a folder: Explorer would show it (setups open their Start menu group); taken as done */
+        struct stat st;
+        qw_fs_map(w, file, host, sizeof(host));
+        if (file[0] && !stat(host, &st) && S_ISDIR(st.st_mode)) { qw_log(w, "ShellExecute: folder %s (no Explorer window)", file); return 42; }
+    }
+    {   /* a Windows Installer package opens with msiexec /i, as its file type says */
+        size_t L = strlen(file);
+        if (L > 4 && !strcasecmp(file + L - 4, ".msi")) {
+            char full[600];
+            if (strchr(file, ':') || file[0] == '\\') snprintf(full, sizeof(full), "%s", file);
+            else {
+                char cur[600];
+                if (dir[0]) snprintf(cur, sizeof(cur), "%s", dir); else qw_fs_cwd_win(w, cur, sizeof(cur));
+                L = strlen(cur);
+                snprintf(full, sizeof(full), "%s%s%s", cur, L && cur[L - 1] == '\\' ? "" : "\\", file);
+            }
+            qw_fs_map(w, full, host, sizeof(host));
+            if (access(host, 0)) return 2;
+            snprintf(cmd, sizeof(cmd), "msiexec.exe /i \"%s\"%s%s", full, params[0] ? " " : "", params);
+            i = proc_create(w, NULL, cmd, dir[0] ? dir : NULL, 0, keep);
+            if (i < 0) return 2;
+            if (!keep) g_p[i].used = 0;
+            *proc = i;
+            return 33;
+        }
+    }
     k = find_exe(w, file, host, sizeof(host), win, sizeof(win));
     if (!k) return 2;                                              /* file not found */
     if (k != 1) return 31;                                         /* documents have no application here */
     snprintf(cmd, sizeof(cmd), "\"%s\"%s%s", win, params[0] ? " " : "", params);
-    i = proc_create(w, NULL, cmd, dir[0] ? dir : NULL, 0, 0);
+    i = proc_create(w, NULL, cmd, dir[0] ? dir : NULL, 0, keep);
     if (i < 0) return 2;
-    g_p[i].used = 0;
+    if (!keep) g_p[i].used = 0;                                    /* no handle: nobody can ask */
+    *proc = i;
     return 33;
+}
+FN(c_ShellExecuteA) {                    /* (hwnd, verb, file, params, dir, show) */
+    int i;
+    return sh_exec(w, a[2], a[3], a[4], 0, &i);
+}
+/* ShellExecuteExA(SHELLEXECUTEINFOA *): fMask +4, lpFile +16, lpParameters +20,
+ * lpDirectory +24, hInstApp +32, hProcess +56 (SEE_MASK_NOCLOSEPROCESS 0x40) */
+FN(c_ShellExecuteExA) {
+    uint32_t e = a[0], mask = RD32(e + 4), r;
+    int i;
+    r = sh_exec(w, RD32(e + 16), RD32(e + 20), RD32(e + 24), (mask & 0x40u) != 0, &i);
+    WR32(e + 32, r);
+    if (RD32(e) >= 60) WR32(e + 56, (mask & 0x40u) && i >= 0 ? QP_BASE + (uint32_t)i : 0);
+    if (r <= 32) { w->last_error = r == 2 ? 2u : 1155u; return 0; }
+    return 1;
 }
 FN(c_GetExitCodeProcess) {
     qproc *p = proc_of(a[0]);
@@ -658,7 +738,41 @@ FN(c_GetNumberFormatA) {
     return wr_str(w, a[4], a[5], res) + 1;
 }
 FN(c_Sleep) { qw_thread_sleep(w, a[0]); return 0; }
-FN(c_SleepEx) { qw_thread_sleep(w, a[0]); return 0; }
+/* Asynchronous procedure calls: queued for a thread, run when it waits alertably (SleepEx, the
+   Wait...Ex calls with bAlertable) */
+#define APC_MAX 64
+static struct { uint32_t thread, fn, arg; } g_apc[APC_MAX];
+static unsigned g_napc;
+FN(c_QueueUserAPC) {                     /* (fn, thread handle, data) */
+    uint32_t h = a[1] == 0xFFFFFFFEu ? qw_thread_current_handle(w) : a[1];
+    if (!a[0] || g_napc >= APC_MAX) return 0;
+    g_apc[g_napc].thread = h; g_apc[g_napc].fn = a[0]; g_apc[g_napc].arg = a[2]; g_napc++;
+    return 1;
+}
+static int run_apcs(qwin *w)
+{
+    uint32_t me = qw_thread_current_handle(w);
+    unsigned i;
+    int ran = 0;
+    for (i = 0; i < g_napc; ) {
+        if (g_apc[i].thread == me) {
+            uint32_t fn = g_apc[i].fn, arg = g_apc[i].arg;
+            g_apc[i] = g_apc[--g_napc];
+            qw_call(w, fn, 1, arg, 0, 0, 0);
+            ran = 1;
+            i = 0;
+        } else i++;
+    }
+    return ran;
+}
+FN(c_SleepEx) { if (a[1] && run_apcs(w)) return 0xC0; qw_thread_sleep(w, a[0]); return a[1] && run_apcs(w) ? 0xC0 : 0; }
+FN(c_WaitForSingleObjectEx) { if (a[2] && run_apcs(w)) return 0xC0; { uint32_t h = a[0]; return wait_many(w, 1, &h, 0, a[1]); } }
+FN(c_WaitForMultipleObjectsEx) {
+    uint32_t h[64], n = a[0] < 64 ? a[0] : 64, i;
+    if (a[4] && run_apcs(w)) return 0xC0;
+    for (i = 0; i < n; i++) h[i] = RD32(a[1] + i * 4);
+    return wait_many(w, n, h, a[2] != 0, a[3]);
+}
 FN(c_GetCurrentThreadId) { UNUSED; return qw_thread_current_id(); }
 /* CRITICAL_SECTION: +8 RecursionCount, +0xC OwningThread */
 FN(c_InitializeCriticalSection) { uint32_t i; for (i = 0; i < 24; i += 4) WR32(a[0] + i, 0); return 1; }
@@ -699,7 +813,27 @@ FN(c_DuplicateHandle) { qsync *s = sync_of(a[1]); if (s && !(a[6] & 1)) s->refs+
 #ifdef __AROS__
 #define REG_FILE "SYS:QRXREG.TXT"
 #else
-#define REG_FILE REG_FILE_OLD
+/* On a host the registry belongs to drive C: an installer run at the drive's top and the game
+   it installed, run from its own folder, must see the same one (Final Fantasy VII's AppPath). */
+static const char *reg_file(void)
+{
+    static char f[1100];
+    const char *c = getenv("QRX_WIN_DRIVE_C");
+    if (!c || !*c) return REG_FILE_OLD;
+    if (!f[0]) snprintf(f, sizeof(f), "%s/%s", c, REG_FILE_OLD);
+    return f;
+}
+#define REG_FILE reg_file()
+#endif
+#if !defined(__AROS__) && !defined(__m68k64__)
+#include <sys/stat.h>
+static int reg_same_file(const char *a, const char *b)
+{
+    struct stat x, y;
+    return !stat(a, &x) && !stat(b, &y) && x.st_dev == y.st_dev && x.st_ino == y.st_ino;
+}
+#else
+static int reg_same_file(const char *a, const char *b) { (void)a; (void)b; return 0; }
 #endif
 #define REG_KEYS 512
 typedef struct qval { char key[160], name[64]; uint32_t type, size; uint8_t *data; struct qval *next; } qval;
@@ -835,6 +969,37 @@ static void reg_load(void)
         for (i = 0; i < sizeof(cv) / sizeof(cv[0]); i++)
             if (!val_find(k, cv[i][0])) val_set(k, cv[i][0], 1, (const uint8_t *)cv[i][1], (uint32_t)strlen(cv[i][1]) + 1u);
     }
+    {   /* Explorer's Shell Folders: setups put their Start menu links where these point (the
+         * Diablo setup failed without them). The same folders as SHGetFolderPath. */
+        static const char *const sf[][2] = {
+            { "Desktop", "C:\\users\\qrx\\Desktop" }, { "Personal", "C:\\users\\qrx\\Documents" },
+            { "AppData", "C:\\users\\qrx\\AppData\\Roaming" }, { "Local AppData", "C:\\users\\qrx\\AppData\\Local" },
+            { "Start Menu", "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu" },
+            { "Programs", "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs" },
+            { "Startup", "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\Start Menu\\Programs\\Startup" },
+            { "Favorites", "C:\\users\\qrx\\Favorites" }, { "My Music", "C:\\users\\qrx\\Music" }, { "Fonts", "C:\\windows\\Fonts" },
+            { "SendTo", "C:\\users\\qrx\\AppData\\Roaming\\Microsoft\\Windows\\SendTo" }, { "Templates", "C:\\windows\\ShellNew" },
+        };
+        static const char *const cf[][2] = {
+            { "Common Desktop", "C:\\users\\Public\\Desktop" }, { "Common Documents", "C:\\users\\Public\\Documents" },
+            { "Common Start Menu", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu" },
+            { "Common Programs", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs" },
+            { "Common Startup", "C:\\ProgramData\\Microsoft\\Windows\\Start Menu\\Programs\\Startup" },
+            { "Common AppData", "C:\\ProgramData" },
+        };
+        static const char *const uk[] = { "hkcu\\software\\microsoft\\windows\\currentversion\\explorer\\shell folders",
+                                          "hkcu\\software\\microsoft\\windows\\currentversion\\explorer\\user shell folders" };
+        const char *ck = "hklm\\software\\microsoft\\windows\\currentversion\\explorer\\shell folders";
+        size_t i, k;
+        for (k = 0; k < 2; k++) {
+            key_known(uk[k]);
+            for (i = 0; i < sizeof(sf) / sizeof(sf[0]); i++)
+                if (!val_find(uk[k], sf[i][0])) val_set(uk[k], sf[i][0], 1, (const uint8_t *)sf[i][1], (uint32_t)strlen(sf[i][1]) + 1u);
+        }
+        key_known(ck);
+        for (i = 0; i < sizeof(cf) / sizeof(cf[0]); i++)
+            if (!val_find(ck, cf[i][0])) val_set(ck, cf[i][0], 1, (const uint8_t *)cf[i][1], (uint32_t)strlen(cf[i][1]) + 1u);
+    }
     {   /* The keys of Windows NT the system information of programs reads (3DMark2001: the CPU,
          * its clock and features; the Windows version). The system reports Windows XP SP3 and
          * a CPU of 200 MHz (as RDTSC counts). Only where the registry file has no value. */
@@ -858,7 +1023,7 @@ static void reg_load(void)
         if (!val_find(cpu, "~MHz")) val_set(cpu, "~MHz", 4, mhz, 4);
         if (!val_find(cpu, "FeatureSet")) val_set(cpu, "FeatureSet", 4, feat, 4);
     }
-    if (strcmp(REG_FILE, REG_FILE_OLD) && (old = fopen(REG_FILE_OLD, "r")) != NULL) {
+    if (strcmp(REG_FILE, REG_FILE_OLD) && !reg_same_file(REG_FILE, REG_FILE_OLD) && (old = fopen(REG_FILE_OLD, "r")) != NULL) {
         fclose(old);
         reg_read(REG_FILE_OLD);
         if (reg_write(REG_FILE)) remove(REG_FILE_OLD);
@@ -933,6 +1098,15 @@ FN(c_RegQueryValueExA) {
     reg_path(w, a[0], 0, p, sizeof(p));
     rd_str(w, a[1], n, sizeof(n));
     v = val_find(p, n);
+    if (!v && !strcmp(p, "hklm\\software\\microsoft\\windows\\currentversion")) {
+        /* Windows 95 keeps its version here (NT has no such values): programs of 1995-97, which
+           GetVersion tells Windows 95, read it too (the NBA Jam Extreme setup refused "NT") */
+        extern int qw_is_win95_program(qwin *w);
+        static const char *const w95[][2] = { { "Version", "Windows 95" }, { "VersionNumber", "4.00.950" }, { "SubVersionNumber", "" } };
+        size_t i;
+        for (i = 0; i < 3 && !v; i++)
+            if (!strcasecmp(n, w95[i][0]) && qw_is_win95_program(w)) { val_set(p, w95[i][0], 1, (const uint8_t *)w95[i][1], (uint32_t)strlen(w95[i][1]) + 1u); v = val_find(p, n); }
+    }
     if (!v) { if (w->verbose) qw_log(w, "RegQueryValueEx(%s, %s): not found", p, n); return 2; }
     if (w->verbose > 1) qw_log(w, "RegQueryValueEx(%s, %s): found", p, n);
     if (a[3]) WR32(a[3], v->type);
@@ -1198,6 +1372,15 @@ FN(c_GetPrivateProfileSectionA) {
             for (e = s + strlen(s); e > s && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' '); ) *--e = 0;
             if (*s == '[') { e = strchr(s, ']'); if (e) *e = 0; in = !strcasecmp(s + 1, sec); continue; }
             if (!in || !*s || *s == ';') continue;
+            /* Windows gives each entry back as key=value, the blanks around '=' dropped (Kudos'
+               config.txt has "GV_STARTINGCASH = 64.00") */
+            if ((e = strchr(s, '=')) != NULL) {
+                char *k = e, *v = e + 1;
+                while (k > s && (k[-1] == ' ' || k[-1] == '\t')) k--;
+                while (*v == ' ' || *v == '\t') v++;
+                *k++ = '=';
+                memmove(k, v, strlen(v) + 1);
+            }
             L = (uint32_t)strlen(s);
             if (k + L + 2 > cap) break;
             for (i = 0; i <= L; i++) WR8(a[1] + k + i, (uint8_t)s[i]);
@@ -1273,7 +1456,7 @@ static int ini_find(FILE *f, const char *sec, const char *key, char *out, size_t
     while (fgets(line, sizeof(line), f)) {
         char *s = line, *e;
         while (*s == ' ' || *s == '\t') s++;
-        for (e = s + strlen(s); e > s && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' '); ) *--e = 0;
+        for (e = s + strlen(s); e > s && (e[-1] == '\n' || e[-1] == '\r' || e[-1] == ' ' || e[-1] == '\t'); ) *--e = 0;
         if (*s == '[') {
             e = strchr(s, ']');
             if (e) *e = 0;
@@ -1288,6 +1471,11 @@ static int ini_find(FILE *f, const char *sec, const char *key, char *out, size_t
         if (!strcasecmp(s, key)) {
             e++;
             while (*e == ' ' || *e == '\t') e++;
+            {   /* Windows drops one pair of quotes around the value (Battle for Naboo's
+                   setup.ini: Splash1 = "Scrn_01.bmp") */
+                size_t L = strlen(e);
+                if (L >= 2 && (e[0] == '"' || e[0] == '\'') && e[L - 1] == e[0]) { e[L - 1] = 0; e++; }
+            }
             snprintf(out, max, "%s", e);
             return 1;
         }
@@ -1366,15 +1554,34 @@ FN(c_OpenFile) {
 }
 FN(c_GetSystemDirectoryA) { return wr_str(w, a[0], a[1], "C:\\WINDOWS\\SYSTEM"); }
 FN(c_GetWindowsDirectoryA) { return wr_str(w, a[0], a[1], "C:\\WINDOWS"); }
+/* As on Windows: with uUnique 0 the name is new and an empty file of that name is made (NSIS
+ * deletes it and makes its plug-ins folder there); a path may end in a backslash or not. */
 FN(c_GetTempFileNameA) {
     static unsigned n;
     char p[200], pre[8], out[260];
+    size_t L;
+    int tries;
     rd_str(w, a[0], p, sizeof(p));
     rd_str(w, a[1], pre, sizeof(pre));
-    n++;
-    snprintf(out, sizeof(out), "%s\\%.3s%04x.TMP", p[0] ? p : ".", pre, a[2] ? a[2] : n);
-    wr_str(w, a[3], 260, out);
-    return a[2] ? a[2] : n;
+    L = strlen(p);
+    if (L && (p[L - 1] == '\\' || p[L - 1] == '/')) p[--L] = 0;
+    if (a[2]) {
+        snprintf(out, sizeof(out), "%s\\%.3s%04X.TMP", L ? p : ".", pre, a[2] & 0xFFFFu);
+        wr_str(w, a[3], 260, out);
+        return a[2] & 0xFFFFu;
+    }
+    if (!n) n = (unsigned)(w->be->now(w) & 0xFFFFu);
+    for (tries = 0; tries < 0x10000; tries++) {
+        uint32_t h;
+        if (!(n = (n + 1) & 0xFFFFu)) n = 1;
+        snprintf(out, sizeof(out), "%s\\%.3s%04X.TMP", L ? p : ".", pre, n);
+        wr_str(w, a[3], 260, out);
+        h = lopen_mode(w, a[3], 0xC0000000u, 1);          /* CREATE_NEW */
+        if (h != 0xFFFFFFFFu) { qw_file_close(w, h); return n; }
+        if (w->last_error != 80 && w->last_error != 183) break;   /* exists: try the next */
+    }
+    w->last_error = 3;
+    return 0;
 }
 FN(c_CopyFileA) {
     char s[300], d[300], buf[4096];
@@ -1420,7 +1627,15 @@ FN(c_LocalSize) { uint32_t b[1]; b[0] = a[0]; return call_api(w, "kernel32", "Gl
 /* File mappings: read into memory. Writes do not reach the file. */
 #define MAXMAP 32
 #define MAP_BASE 0x7E500000u
-static struct { int used; uint32_t file, size; char name[64]; uint32_t view; } g_map[MAXMAP];
+static struct { int used; uint32_t file, size; char name[64]; uint32_t view; char host[1024]; } g_map[MAXMAP];
+/* Views stay valid after the mapping handle is closed; a file mapping's slot is free again. */
+static int map_close(uint32_t h)
+{
+    uint32_t i = h - MAP_BASE;
+    if (i >= MAXMAP) return 0;
+    if (g_map[i].used && g_map[i].file != 0xFFFFFFFFu) g_map[i].used = 0;
+    return 1;
+}
 FN(c_CreateFileMappingA) {
     int i;
     char name[64];
@@ -1436,6 +1651,9 @@ FN(c_CreateFileMappingA) {
         g_map[i].size = a[4];
         g_map[i].view = 0;
         snprintf(g_map[i].name, sizeof(g_map[i].name), "%s", name);
+        /* The mapping keeps the file open on its own: programs close the file handle before
+           MapViewOfFile (Age of Empires), so the view reads the file by its name. */
+        { const char *hp = a[0] != 0xFFFFFFFFu ? qw_file_host(a[0]) : NULL; snprintf(g_map[i].host, sizeof(g_map[i].host), "%s", hp ? hp : ""); }
         if (a[0] != 0xFFFFFFFFu && !a[4]) {
             uint32_t b[2];
             b[0] = a[0]; b[1] = 0;
@@ -1452,6 +1670,27 @@ FN(c_OpenFileMappingA) {
     for (i = 0; i < MAXMAP; i++) if (name[0] && g_map[i].used && !strcmp(g_map[i].name, name)) return MAP_BASE + (uint32_t)i;
     return 0;
 }
+/* Views of files, so that VirtualFree leaves them alone (Age of Empires decommits resources
+   inside its mapped DRS files; on Windows that fails and the data stays). */
+#define MAXVIEW 64
+static struct { uint32_t base, size; } g_view[MAXVIEW];
+static void view_add(uint32_t base, uint32_t size)
+{
+    int i;
+    for (i = 0; i < MAXVIEW; i++) if (!g_view[i].base) { g_view[i].base = base; g_view[i].size = size; return; }
+}
+int qw_in_file_view(uint32_t addr)
+{
+    int i;
+    for (i = 0; i < MAXVIEW; i++) if (g_view[i].base && addr - g_view[i].base < g_view[i].size) return 1;
+    return 0;
+}
+FN(c_UnmapViewOfFile) {
+    int i;
+    UNUSED;
+    for (i = 0; i < MAXVIEW; i++) if (g_view[i].base && a[0] - g_view[i].base < g_view[i].size) g_view[i].base = 0;
+    return 1;
+}
 FN(c_MapViewOfFile) {
     uint32_t i = a[0] - MAP_BASE, off = a[3], size = a[4], p, b[5];
     if (i >= MAXMAP || !g_map[i].used) return 0;
@@ -1463,10 +1702,29 @@ FN(c_MapViewOfFile) {
         g_map[i].view = p;                      /* qw_alloc has zeroed it */
         return p + off;
     }
+    if (g_map[i].host[0]) {
+        const char *hp = qw_file_host(g_map[i].file);
+        if (!hp || strcmp(hp, g_map[i].host)) {         /* the handle is closed (or reused) */
+            FILE *f = fopen(g_map[i].host, "rb");
+            uint8_t buf[16384];
+            uint32_t n = 0;
+            size_t got;
+            if (!f) return 0;
+            fseek(f, (long)off, SEEK_SET);
+            while (n < size && (got = fread(buf, 1, size - n < sizeof(buf) ? size - n : sizeof(buf), f)) > 0) {
+                x86_write_mem(C, p + n, buf, (uint32_t)got);
+                n += (uint32_t)got;
+            }
+            fclose(f);
+            view_add(p, size);
+            return p;
+        }
+    }
     b[0] = g_map[i].file; b[1] = off; b[2] = 0; b[3] = 0;
     call_api(w, "kernel32", "SetFilePointer", b);
     b[0] = g_map[i].file; b[1] = p; b[2] = size; b[3] = scratch_u32(w); b[4] = 0;
     call_api(w, "kernel32", "ReadFile", b);
+    view_add(p, size);
     return p;
 }
 
@@ -1521,12 +1779,395 @@ FN(c_CharToOemA) {
     for (;; i++) { uint8_t ch = (uint8_t)RD8(a[0] + i); WR8(a[1] + i, ch); if (!ch) break; }
     return 1;
 }
+/* SendMessageTimeout (hwnd, msg, wp, lp, flags, timeout, &result): a broadcast (Wise setups
+   announce WM_SETTINGCHANGE) reaches no other program; otherwise a plain SendMessage. */
+static uint32_t send_timeout(qwin *w, uint32_t *a, const char *send)
+{
+    uint32_t r = 0;
+    if (a[0] != 0xFFFFu && a[0]) r = call_api(w, "user32", send, a);
+    if (a[6]) WR32(a[6], r);
+    return 1;
+}
+FN(c_SendMessageTimeoutA) { return send_timeout(w, a, "SendMessageA"); }
+FN(c_SendMessageTimeoutW) { return send_timeout(w, a, "SendMessageW"); }
+/* CharToOemBuff/OemToCharBuff: the same copy for a counted buffer. */
+FN(c_CharToOemBuffA) { uint32_t i; for (i = 0; i < a[2]; i++) WR8(a[1] + i, RD8(a[0] + i)); (void)w; return 1; }
+/* Only MM_TEXT is kept, so window and viewport extents are 1:1 and the origins 0,0. */
+FN(c_GetExtEx1) { if (a[1]) { WR32(a[1], 1); WR32(a[1] + 4, 1); } (void)w; return 1; }
+/* DrawTextEx is DrawText; the DRAWTEXTPARAMS margins and tab length are left out. */
+FN(c_DrawTextExA) { uint32_t b[5]; b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; b[3] = a[3]; b[4] = a[4]; return call_api(w, "user32", "DrawTextA", b); }
+FN(c_DrawTextExW) { uint32_t b[5]; b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; b[3] = a[3]; b[4] = a[4]; return call_api(w, "user32", "DrawTextW", b); }
 FN(c_GetKeyNameTextA) { return wr_str(w, a[1], a[2], "KEY"); }
 FN(c_GetWindowThreadProcessId) { if (a[1]) WR32(a[1], 0x100); (void)w; return 0x104; }
 
+/* ================================================================ advpack: INF installs
+ * The INF engine of IExpress packages (wextract calls advpack!DoInfInstall) and of programs that
+ * install with LaunchINFSection/RunSetupCommand. The real ADVPACK.DLL of Windows 95 hands the
+ * work to the 16-bit SETUPX through W95INF32.DLL's flat thunks (ThunkConnect32), which this
+ * runtime has not got; so it is done here: CustomDestination, DestinationDirs with their LDIDs,
+ * CopyFiles, AddReg and DelReg. UpdateInis (Start menu links) and Run*Commands are logged. */
+#define INF_MAXSEC 256
+typedef struct { char name[64]; char **line; int n; } infsec;
+typedef struct { infsec s[INF_MAXSEC]; int n; char ldid[16][2][300]; int nldid; char src[300]; } inffile;
+
+static char *inf_trim(char *s)
+{
+    char *e;
+    while (*s == ' ' || *s == '\t') s++;
+    e = s + strlen(s);
+    while (e > s && (e[-1] == ' ' || e[-1] == '\t' || e[-1] == '\r' || e[-1] == '\n')) *--e = 0;
+    return s;
+}
+static infsec *inf_sec(inffile *f, const char *name)
+{
+    int i;
+    for (i = 0; i < f->n; i++) if (!strcasecmp(f->s[i].name, name)) return &f->s[i];
+    return NULL;
+}
+static int inf_load(inffile *f, const char *host)
+{
+    FILE *fp = fopen(host, "rb");
+    char l[1024];
+    infsec *cur = NULL;
+    if (!fp) return 0;
+    while (fgets(l, sizeof(l), fp)) {
+        char *s = l, *p;
+        int q = 0;
+        for (p = s; *p; p++) { if (*p == '"') q = !q; else if (*p == ';' && !q) { *p = 0; break; } }
+        s = inf_trim(s);
+        if (!*s) continue;
+        if (*s == '[') {
+            char *e = strchr(s, ']');
+            if (!e) continue;
+            *e = 0;
+            cur = inf_sec(f, inf_trim(s + 1));
+            if (!cur && f->n < INF_MAXSEC) { cur = &f->s[f->n++]; snprintf(cur->name, sizeof(cur->name), "%s", inf_trim(s + 1)); }
+            continue;
+        }
+        if (!cur) continue;
+        cur->line = (char **)realloc(cur->line, sizeof(char *) * (size_t)(cur->n + 1));
+        cur->line[cur->n++] = strdup(s);
+    }
+    fclose(fp);
+    return 1;
+}
+static void inf_free(inffile *f)
+{
+    int i, k;
+    for (i = 0; i < f->n; i++) { for (k = 0; k < f->s[i].n; k++) free(f->s[i].line[k]); free(f->s[i].line); }
+}
+/* key = value: the key part (empty when the line has no '=') */
+static const char *inf_val(const char *line, char *key, size_t kn)
+{
+    const char *eq = strchr(line, '=');
+    if (!eq || (strchr(line, '"') && strchr(line, '"') < eq)) { if (kn) key[0] = 0; return line; }
+    snprintf(key, kn, "%.*s", (int)(eq - line), line);
+    { char *k = inf_trim(key); memmove(key, k, strlen(k) + 1); }
+    eq++;
+    while (*eq == ' ' || *eq == '\t') eq++;
+    return eq;
+}
+static const char *inf_ldid(qwin *w, inffile *f, long id, char *buf, size_t n)
+{
+    int i;
+    char num[16];
+    snprintf(num, sizeof(num), "%ld", id);
+    for (i = 0; i < f->nldid; i++) if (!strcmp(f->ldid[i][0], num)) return f->ldid[i][1];
+    switch (id) {
+    case 1: return f->src;
+    case 10: snprintf(buf, n, "C:\\WINDOWS"); return buf;
+    case 11: snprintf(buf, n, "C:\\WINDOWS\\SYSTEM"); return buf;
+    case 17: snprintf(buf, n, "C:\\WINDOWS\\INF"); return buf;
+    case 18: snprintf(buf, n, "C:\\WINDOWS\\HELP"); return buf;
+    case 20: snprintf(buf, n, "C:\\WINDOWS\\FONTS"); return buf;
+    case 24: case 30: snprintf(buf, n, "C:"); return buf;
+    case 25: snprintf(buf, n, "C:\\WINDOWS"); return buf;
+    default: break;
+    }
+    (void)w;
+    snprintf(buf, n, "C:\\WINDOWS");
+    return buf;
+}
+/* %strings% and %ldid% in place */
+static void inf_subst(qwin *w, inffile *f, const char *in, char *out, size_t n)
+{
+    size_t o = 0;
+    while (*in && o + 1 < n) {
+        const char *e;
+        if (*in == '%' && (e = strchr(in + 1, '%')) != NULL) {
+            char name[128], buf[300];
+            const char *v = NULL;
+            infsec *st = inf_sec(f, "Strings");
+            int i;
+            snprintf(name, sizeof(name), "%.*s", (int)(e - in - 1), in + 1);
+            if (!name[0]) v = "%";
+            else if (isdigit((unsigned char)name[0])) v = inf_ldid(w, f, strtol(name, NULL, 10), buf, sizeof(buf));
+            else for (i = 0; st && i < st->n; i++) {
+                char k[128];
+                const char *val = inf_val(st->line[i], k, sizeof(k));
+                if (!strcasecmp(k, name)) { snprintf(buf, sizeof(buf), "%s", val); v = buf; break; }
+            }
+            if (v) {
+                char tmp[300];
+                size_t L;
+                snprintf(tmp, sizeof(tmp), "%s", v);
+                L = strlen(tmp);
+                if (L >= 2 && tmp[0] == '"' && tmp[L - 1] == '"') { tmp[L - 1] = 0; memmove(tmp, tmp + 1, L - 1); }
+                for (i = 0; tmp[i] && o + 1 < n; i++) out[o++] = tmp[i];
+                in = e + 1;
+                continue;
+            }
+        }
+        out[o++] = *in++;
+    }
+    out[o] = 0;
+}
+/* comma fields, quotes removed; returns the count */
+static int inf_fields(qwin *w, inffile *f, const char *line, char fld[][300], int max)
+{
+    char s[1024];
+    int n = 0, q = 0;
+    size_t o = 0;
+    const char *p;
+    inf_subst(w, f, line, s, sizeof(s));
+    for (p = s;; p++) {
+        if (*p == '"') { q = !q; continue; }
+        if ((*p == ',' && !q) || !*p) {
+            if (n < max) { fld[n][o < 300 ? o : 299] = 0; { char *t = inf_trim(fld[n]); memmove(fld[n], t, strlen(t) + 1); } n++; }
+            o = 0;
+            if (!*p) break;
+            continue;
+        }
+        if (n < max && o < 299) fld[n][o++] = *p;
+    }
+    return n;
+}
+static const char *inf_key(infsec *s, const char *key, char *k, size_t kn)
+{
+    int i;
+    for (i = 0; s && i < s->n; i++) { const char *v = inf_val(s->line[i], k, kn); if (!strcasecmp(k, key)) return v; }
+    return NULL;
+}
+static void inf_mkdirs(qwin *w, const char *win)
+{
+    char part[600], host[1200];
+    size_t i;
+    for (i = 0; win[i] && i < sizeof(part) - 1; i++) {
+        part[i] = win[i];
+        if ((win[i] == '\\' || win[i] == '/') && i > 2) { part[i] = 0; qw_fs_map(w, part, host, sizeof(host)); mkdir(host, 0777); part[i] = '\\'; }
+    }
+    part[i] = 0;
+    qw_fs_map(w, part, host, sizeof(host));
+    mkdir(host, 0777);
+}
+/* the folder a CopyFiles section goes to */
+static void inf_destdir(qwin *w, inffile *f, const char *sec, char *out, size_t n)
+{
+    char k[128], fld[2][300], buf[300];
+    const char *v = inf_key(inf_sec(f, "DestinationDirs"), sec, k, sizeof(k));
+    if (!v) v = inf_key(inf_sec(f, "DestinationDirs"), "DefaultDestDir", k, sizeof(k));
+    if (!v) { snprintf(out, n, "C:\\WINDOWS"); return; }
+    memset(fld, 0, sizeof(fld));
+    if (inf_fields(w, f, v, fld, 2) >= 2 && fld[1][0]) snprintf(out, n, "%s\\%s", inf_ldid(w, f, strtol(fld[0], NULL, 10), buf, sizeof(buf)), fld[1]);
+    else snprintf(out, n, "%s", inf_ldid(w, f, strtol(fld[0], NULL, 10), buf, sizeof(buf)));
+}
+static int inf_copy(qwin *w, inffile *f, const char *srcname, const char *dstwin)
+{
+    char sh[1200], dh[1200], dirh[1200], want[260];
+    DIR *d;
+    struct dirent *e;
+    FILE *in, *out;
+    int ok = 0;
+    snprintf(want, sizeof(want), "%s", srcname);
+    qw_fs_map(w, f->src, dirh, sizeof(dirh));
+    sh[0] = 0;
+    if ((d = opendir(dirh)) != NULL) {
+        while ((e = readdir(d)) != NULL) if (!strcasecmp(e->d_name, want)) { snprintf(sh, sizeof(sh), "%s/%s", dirh, e->d_name); break; }
+        closedir(d);
+    }
+    if (!sh[0]) { qw_log(w, "advpack: %s not in the source folder", want); return 0; }
+    qw_fs_map(w, dstwin, dh, sizeof(dh));
+    if ((in = fopen(sh, "rb")) != NULL) {
+        if ((out = fopen(dh, "wb")) != NULL) {
+            char buf[65536];
+            size_t k;
+            while ((k = fread(buf, 1, sizeof(buf), in)) > 0) fwrite(buf, 1, k, out);
+            fclose(out);
+            ok = 1;
+        }
+        fclose(in);
+    }
+    if (!ok) qw_log(w, "advpack: cannot copy %s to %s", want, dstwin);
+    return ok;
+}
+static void inf_copyfiles(qwin *w, inffile *f, const char *list)
+{
+    char fld[32][300];
+    int n = inf_fields(w, f, list, fld, 32), i, k, copied = 0;
+    for (i = 0; i < n; i++) {
+        char dir[600], dst[900], lf[4][300];
+        infsec *s;
+        if (!fld[i][0]) continue;
+        if (fld[i][0] == '@') {                  /* one file to DefaultDestDir */
+            inf_destdir(w, f, "DefaultDestDir", dir, sizeof(dir));
+            inf_mkdirs(w, dir);
+            snprintf(dst, sizeof(dst), "%s\\%s", dir, fld[i] + 1);
+            copied += inf_copy(w, f, fld[i] + 1, dst);
+            continue;
+        }
+        s = inf_sec(f, fld[i]);
+        if (!s) { qw_log(w, "advpack: no section [%s]", fld[i]); continue; }
+        inf_destdir(w, f, fld[i], dir, sizeof(dir));
+        inf_mkdirs(w, dir);
+        for (k = 0; k < s->n; k++) {
+            int m;
+            memset(lf, 0, sizeof(lf));
+            m = inf_fields(w, f, s->line[k], lf, 4);
+            if (m < 1 || !lf[0][0]) continue;
+            snprintf(dst, sizeof(dst), "%s\\%s", dir, lf[0]);
+            copied += inf_copy(w, f, m >= 2 && lf[1][0] ? lf[1] : lf[0], dst);
+        }
+    }
+    qw_log(w, "advpack: CopyFiles=%s: %d files", list, copied);
+}
+static void inf_reg_key(const char *root, const char *sub, char *out, size_t n)
+{
+    const char *r = !strcasecmp(root, "HKLM") ? "hklm" : !strcasecmp(root, "HKCU") ? "hkcu" : !strcasecmp(root, "HKCR") ? "hkcr" : !strcasecmp(root, "HKU") ? "hku" : NULL;
+    if (!r) { out[0] = 0; return; }
+    if (sub[0]) snprintf(out, n, "%s\\%s", r, sub); else snprintf(out, n, "%s", r);
+    key_lower(out);
+}
+static void inf_addreg(qwin *w, inffile *f, const char *list, int del)
+{
+    char secs[16][300];
+    int ns = inf_fields(w, f, list, secs, 16), i, k, done = 0;
+    reg_load();
+    for (i = 0; i < ns; i++) {
+        infsec *s = inf_sec(f, secs[i]);
+        for (k = 0; s && k < s->n; k++) {
+            char fld[24][300], key[400];
+            int m, j;
+            uint32_t fl;
+            memset(fld, 0, sizeof(fld));
+            m = inf_fields(w, f, s->line[k], fld, 24);
+            if (m < 2) continue;
+            inf_reg_key(fld[0], fld[1], key, sizeof(key));
+            if (!key[0]) continue;
+            key_known(key);
+            if (m < 3) continue;
+            if (del) { qval *v = val_find(key, fld[2]); if (v) { v->type = 0; v->size = 0; } done++; continue; }
+            fl = m >= 4 ? (uint32_t)strtoul(fld[3], NULL, 0) : 0;
+            if ((fl & 2u) && val_find(key, fld[2])) continue;               /* NOCLOBBER */
+            if (fl & 1u) {                                                   /* binary, 0x10001 = DWORD */
+                uint8_t b[32];
+                int nb = 0;
+                for (j = 4; j < m && nb < 32; j++) b[nb++] = (uint8_t)strtoul(fld[j], NULL, 16);
+                val_set(key, fld[2], (fl & 0x10000u) ? 4u : 3u, b, (uint32_t)nb);
+            } else {
+                const char *v = m >= 5 ? fld[4] : "";
+                val_set(key, fld[2], (fl & 0x20000u) ? 2u : 1u, (const uint8_t *)v, (uint32_t)strlen(v) + 1);
+            }
+            done++;
+        }
+    }
+    reg_save();
+    qw_log(w, "advpack: %s=%s: %d values", del ? "DelReg" : "AddReg", list, done);
+}
+/* CustomDestination: the folder from the registry if a value names it, else the default. No
+   prompt: the default is taken as a user would by pressing Enter. */
+static void inf_customdest(qwin *w, inffile *f, const char *list)
+{
+    char secs[8][300];
+    int ns = inf_fields(w, f, list, secs, 8), i, k;
+    for (i = 0; i < ns; i++) {
+        infsec *s = inf_sec(f, secs[i]);
+        for (k = 0; s && k < s->n && f->nldid < 16; k++) {
+            char key[64], fld[3][300], path[300] = "";
+            const char *v = inf_val(s->line[k], key, sizeof(key));
+            infsec *ps;
+            int j;
+            if (!key[0]) continue;
+            memset(fld, 0, sizeof(fld));
+            inf_fields(w, f, v, fld, 3);
+            ps = inf_sec(f, fld[0]);
+            for (j = 0; ps && j < ps->n && !path[0]; j++) {
+                char pf[6][300], rk[400], val[300];
+                int m;
+                memset(pf, 0, sizeof(pf));
+                m = inf_fields(w, f, ps->line[j], pf, 6);
+                if (m >= 3) { inf_reg_key(pf[0], pf[1], rk, sizeof(rk)); if (rk[0] && qw_reg_get_str(rk, pf[2], val, sizeof(val)) && val[0]) snprintf(path, sizeof(path), "%s", val); }
+                if (!path[0] && j == ps->n - 1 && m >= 5) snprintf(path, sizeof(path), "%s", pf[4]);
+            }
+            if (!path[0]) continue;
+            snprintf(f->ldid[f->nldid][0], 300, "%s", key);
+            snprintf(f->ldid[f->nldid][1], 300, "%s", path);
+            f->nldid++;
+            qw_log(w, "advpack: LDID %s is %s", key, path);
+        }
+    }
+}
+static uint32_t inf_install(qwin *w, const char *infwin, const char *srcwin, const char *section)
+{
+    static inffile f;
+    char host[1200], k[64], win[600];
+    infsec *s;
+    const char *v;
+    int i;
+    inf_free(&f);
+    memset(&f, 0, sizeof(f));
+    if (srcwin && srcwin[0]) snprintf(f.src, sizeof(f.src), "%s", srcwin);
+    else { const char *b = strrchr(infwin, '\\'); snprintf(f.src, sizeof(f.src), "%.*s", b ? (int)(b - infwin) : 0, infwin); }
+    { size_t L = strlen(f.src); while (L > 3 && (f.src[L - 1] == '\\' || f.src[L - 1] == '/')) f.src[--L] = 0; }
+    if (!strchr(infwin, '\\') && !strchr(infwin, ':')) snprintf(win, sizeof(win), "%s\\%s", f.src, infwin);
+    else snprintf(win, sizeof(win), "%s", infwin);
+    qw_fs_map(w, win, host, sizeof(host));
+    if (!inf_load(&f, host)) { qw_log(w, "advpack: cannot read %s", win); return 0x80070002u; }
+    if (!section || !section[0]) section = "DefaultInstall";
+    s = inf_sec(&f, section);
+    qw_log(w, "advpack: install [%s] of %s from %s", section, win, f.src);
+    if (!s) return 0x80070002u;
+    if ((v = inf_key(s, "CustomDestination", k, sizeof(k))) != NULL) inf_customdest(w, &f, v);
+    for (i = 0; i < s->n; i++) {
+        v = inf_val(s->line[i], k, sizeof(k));
+        if (!strcasecmp(k, "CopyFiles")) inf_copyfiles(w, &f, v);
+        else if (!strcasecmp(k, "AddReg")) inf_addreg(w, &f, v, 0);
+        else if (!strcasecmp(k, "DelReg")) inf_addreg(w, &f, v, 1);
+        else if (strcasecmp(k, "CustomDestination")) qw_log(w, "advpack: %s=%s left out", k, v);
+    }
+    return 0;
+}
+/* DoInfInstall(ADVPACKARGS *): hWnd, title, inf, source dir, section, OS version, flags */
+FN(c_DoInfInstall) {
+    char inf[600], src[600], sec[128];
+    uint32_t p = a[0];
+    if (!p) return 0x80070057u;
+    rd_str(w, RD32(p + 8), inf, sizeof(inf));
+    rd_str(w, RD32(p + 12), src, sizeof(src));
+    if (RD32(p + 16)) rd_str(w, RD32(p + 16), sec, sizeof(sec)); else sec[0] = 0;
+    return inf_install(w, inf, src, sec);
+}
+/* RunSetupCommand(hwnd, cmd, section, dir, title, phexe, flags, reserved): INFs only */
+FN(c_RunSetupCommandA) {
+    char cmd[600], dir[600], sec[128];
+    size_t L;
+    rd_str(w, a[1], cmd, sizeof(cmd));
+    if (a[3]) rd_str(w, a[3], dir, sizeof(dir)); else dir[0] = 0;
+    if (a[2]) rd_str(w, a[2], sec, sizeof(sec)); else sec[0] = 0;
+    L = strlen(cmd);
+    if (L < 4 || strcasecmp(cmd + L - 4, ".inf")) { qw_log(w, "advpack: RunSetupCommand %s not supported", cmd); return 0x80004001u; }
+    return inf_install(w, cmd, dir, sec);
+}
+/* LaunchINFSection(hwnd, hinst, "file.inf,section,flags", show) */
+FN(c_LaunchINFSectionA) {
+    char cmd[700], *sec, *fl;
+    rd_str(w, a[2], cmd, sizeof(cmd));
+    sec = strchr(cmd, ',');
+    if (sec) { *sec++ = 0; fl = strchr(sec, ','); if (fl) *fl = 0; }
+    return inf_install(w, inf_trim(cmd), "", sec ? inf_trim(sec) : "") ? 1u : 0u;
+}
+
 /* ================================================================ multimedia */
 FN(c_timeGetDevCaps) { WR32(a[0], 1); WR32(a[0] + 4, 1000000); return 0; }
-FN(c_mciError) { UNUSED; return 275u; /* MCIERR_FILE_NOT_FOUND: no CD audio device here */ }
 FN(c_mciGetErrorStringA) { wr_str(w, a[1], a[2], "No MCI device"); return 1; }
 
 /* mmio on file handles, with RIFF chunk navigation */
@@ -1534,7 +2175,6 @@ FN(c_mmioOpenA) {
     uint32_t h = lopen_mode(w, a[0], (a[2] & 3u) == 0 ? 0x80000000u : 0xC0000000u, (a[2] & 0x1000u) ? 2u : 3u);
     return h == 0xFFFFFFFFu ? 0 : h;
 }
-FN(c_mmioClose) { qw_file_close(w, a[0]); return 0; }
 FN(c_mmioRead) { return c_lread(w, a); }
 FN(c_mmioWrite) { return c_lwrite(w, a); }
 FN(c_mmioSeek) { return c_llseek(w, a); }
@@ -1555,8 +2195,7 @@ FN(c_mmioDescend) {
         WR32(ck + 16, 0);
         if (id == 0x46464952u || id == 0x5453494Cu) {       /* RIFF, LIST */
             if (mm_read(w, h, ck + 8, 4) != 4) return 0x103;
-            ty = RD32(ck + 8);
-            WR32(ck + 12, pos + 12);
+            ty = RD32(ck + 8);              /* dwDataOffset stays at the form type */
         }
         if (!(fl & 0x70u)) return 0;
         if ((fl & 0x10u) && id == want_id) return 0;
@@ -1566,9 +2205,52 @@ FN(c_mmioDescend) {
     }
 }
 FN(c_mmioAscend) {
-    uint32_t off = RD32(a[1] + 12), size = RD32(a[1] + 4), id = RD32(a[1]);
-    uint32_t base = (id == 0x46464952u || id == 0x5453494Cu) ? off - 4u : off;
-    mm_seek(w, a[0], base + ((size + 1u) & ~1u));
+    uint32_t off = RD32(a[1] + 12), size = RD32(a[1] + 4);
+    mm_seek(w, a[0], off + ((size + 1u) & ~1u));
+    return 0;
+}
+
+/* Buffered mmio: mmioGetInfo hands out an I/O buffer the program walks with
+   pchNext/pchEndRead, mmioAdvance refills it, mmioSetInfo syncs the file position.
+   MMIOINFO: cchBuffer +20, pchBuffer +24, pchNext +28, pchEndRead +32, pchEndWrite +36,
+   lBufOffset +40, lDiskOffset +44, hmmio +68. */
+#define MM_BUF 16384u
+static struct { uint32_t h, buf; } g_mmbuf[16];
+static uint32_t mm_buffer(qwin *w, uint32_t h, int make) {
+    int i, f = -1;
+    for (i = 0; i < 16; i++) { if (g_mmbuf[i].h == h && g_mmbuf[i].buf) return g_mmbuf[i].buf; if (!g_mmbuf[i].buf && f < 0) f = i; }
+    if (!make || f < 0) return 0;
+    g_mmbuf[f].h = h; g_mmbuf[f].buf = qw_alloc(w, MM_BUF);
+    return g_mmbuf[f].buf;
+}
+FN(c_mmioClose) {
+    int i;
+    for (i = 0; i < 16; i++) if (g_mmbuf[i].h == a[0] && g_mmbuf[i].buf) { qw_free(w, g_mmbuf[i].buf); g_mmbuf[i].h = 0; g_mmbuf[i].buf = 0; }
+    qw_file_close(w, a[0]);
+    return 0;
+}
+FN(c_mmioGetInfo) {
+    uint32_t h = a[0], p = a[1], buf = mm_buffer(w, h, 1), pos = mm_tell(w, h), i;
+    if (!p || !buf) return 11;  /* MMSYSERR_INVALPARAM */
+    for (i = 0; i < 72; i += 4) WR32(p + i, 0);
+    WR32(p + 20, MM_BUF); WR32(p + 24, buf); WR32(p + 28, buf); WR32(p + 32, buf); WR32(p + 36, buf + MM_BUF);
+    WR32(p + 40, pos); WR32(p + 44, pos); WR32(p + 68, h);
+    return 0;
+}
+FN(c_mmioAdvance) {
+    uint32_t h = a[0], p = a[1], buf, pos, n;
+    if (!p) return 0;
+    buf = RD32(p + 24);
+    pos = RD32(p + 40) + (RD32(p + 28) - buf);
+    mm_seek(w, h, pos);
+    n = mm_read(w, h, buf, RD32(p + 20));
+    if (n == 0xFFFFFFFFu) n = 0;
+    WR32(p + 40, pos); WR32(p + 28, buf); WR32(p + 32, buf + n); WR32(p + 44, pos + n);
+    return 0;
+}
+FN(c_mmioSetInfo) {
+    uint32_t p = a[1];
+    if (p && RD32(p + 24)) mm_seek(w, a[0], RD32(p + 40) + (RD32(p + 28) - RD32(p + 24)));
     return 0;
 }
 
@@ -1756,6 +2438,469 @@ FN(c_waveOutGetDevCapsA) {
 }
 FN(c_waveOutGetID) { WR32(a[1], 0); (void)w; return 0; }
 
+/* ================================================================ MCI cdaudio: the CD is a folder of track files
+ * The audio CD a game asks for is a folder next to it: track02.wav, track03.wav ... (PCM WAV of any
+ * rate, 8 or 16 bit, mono or stereo) or raw CD audio (44.1 kHz 16 bit stereo .raw/.bin/.cdr). The
+ * folder is $QRX_CDAUDIO, else cdaudio, music or cd beside the program, else the program's own
+ * folder. A track number without a file is a data track; with no files at all there is no CD,
+ * as before. Playback streams 44.1 kHz stereo into a host mixer voice from the service thread. */
+#define CD_DEV 1u
+#define CD_RING (1u << 18)
+#define CD_VOICE 126u
+#define CD_MAXT 99
+#define CD_FB 2352u                          /* bytes of one CD frame: 588 stereo samples */
+typedef struct { char path[1024]; uint32_t start, frames, off, bytes, rate, ch, bits; int audio; } cdtrack;
+static struct {
+    int scanned, ntr, open, playing, paused, pending;
+    uint32_t fmt, ring, hwnd, pos, to, from0, lastpos, endfill;
+    uint64_t written, played, endbytes, clock0;
+    cdtrack t[CD_MAXT + 1];
+    FILE *f; int ftr;
+    char alias[64];
+} g_cd;
+
+static int cd_wav(cdtrack *t)
+{
+    FILE *f = fopen(t->path, "rb");
+    uint8_t h[12], c[8], fm[16];
+    long p = 12;
+    int ok = 0;
+    if (!f) return 0;
+    fseek(f, 0, SEEK_END);
+    t->bytes = (uint32_t)ftell(f);
+    t->off = 0; t->rate = 44100; t->ch = 2; t->bits = 16;
+    fseek(f, 0, SEEK_SET);
+    if (fread(h, 1, 12, f) == 12 && !memcmp(h, "RIFF", 4) && !memcmp(h + 8, "WAVE", 4)) {
+        int fmt_ok = 0;
+        while (fseek(f, p, SEEK_SET) == 0 && fread(c, 1, 8, f) == 8) {
+            uint32_t n = c[4] | c[5] << 8 | c[6] << 16 | (uint32_t)c[7] << 24;
+            if (!memcmp(c, "fmt ", 4) && n >= 16 && fread(fm, 1, 16, f) == 16) {
+                uint32_t tag = fm[0] | fm[1] << 8;
+                t->ch = fm[2] | fm[3] << 8;
+                t->rate = fm[4] | fm[5] << 8 | fm[6] << 16 | (uint32_t)fm[7] << 24;
+                t->bits = fm[14] | fm[15] << 8;
+                fmt_ok = (tag == 1 || tag == 0xFFFE) && (t->bits == 8 || t->bits == 16) && (t->ch == 1 || t->ch == 2) && t->rate >= 4000 && t->rate <= 96000;
+            } else if (!memcmp(c, "data", 4)) {
+                t->off = (uint32_t)p + 8;
+                if (n > t->bytes - t->off) n = t->bytes - t->off;
+                t->bytes = n;
+                ok = fmt_ok;
+                break;
+            }
+            p += 8 + ((n + 1u) & ~1u);
+        }
+    } else ok = 1;                           /* raw CD audio */
+    fclose(f);
+    if (!ok) return 0;
+    t->frames = (uint32_t)((uint64_t)(t->bytes / (t->ch * t->bits / 8u)) * 75u / t->rate);
+    return t->frames > 0;
+}
+static int cd_scan_dir(const char *dir)
+{
+    DIR *d = opendir(dir);
+    struct dirent *e;
+    int n = 0;
+    if (!d) return 0;
+    while ((e = readdir(d))) {
+        char lo[256], ext[8] = "";
+        int k, num = 0;
+        cdtrack *t;
+        for (k = 0; e->d_name[k] && k < 255; k++) lo[k] = (char)tolower((unsigned char)e->d_name[k]);
+        lo[k] = 0;
+        if (sscanf(lo, "track%d.%7s", &num, ext) != 2 || num < 1 || num > CD_MAXT) continue;
+        if (strcmp(ext, "wav") && strcmp(ext, "raw") && strcmp(ext, "bin") && strcmp(ext, "cdr")) continue;
+        t = &g_cd.t[num];
+        if (t->audio) continue;
+        snprintf(t->path, sizeof(t->path), "%s/%s", dir, e->d_name);
+        if (!cd_wav(t)) continue;
+        t->audio = 1;
+        if (num > g_cd.ntr) g_cd.ntr = num;
+        n++;
+    }
+    closedir(d);
+    return n;
+}
+static void cd_scan(qwin *w)
+{
+    char base[1024], dir[1100];
+    const char *env = getenv("QRX_CDAUDIO"), *sub[4] = { "cdaudio", "music", "cd", "" };
+    char *sl;
+    uint32_t at = 150;
+    int i;
+    if (g_cd.scanned) return;
+    g_cd.scanned = 1;
+    g_cd.ntr = 0;
+    snprintf(base, sizeof(base), "%s", w->exe_path);
+    sl = strrchr(base, '/');
+    if (sl) *sl = 0; else strcpy(base, ".");
+    if (env && *env) cd_scan_dir(env);
+    for (i = 0; i < 4 && !g_cd.ntr; i++) {
+        snprintf(dir, sizeof(dir), "%s%s%s", base, *sub[i] ? "/" : "", sub[i]);
+        cd_scan_dir(dir);
+    }
+    for (i = 1; i <= g_cd.ntr; i++) {        /* the disc: data where no file is, 2 s gaps */
+        cdtrack *t = &g_cd.t[i];
+        if (!t->audio) t->frames = i == 1 ? 60u * 75u : 75u;
+        t->start = at;
+        at += t->frames + 150u;
+    }
+    if (g_cd.ntr) fprintf(stderr, "qrx-win32: CD audio: %d tracks from track files\n", g_cd.ntr);
+}
+static uint32_t cd_end(void) { cdtrack *t = &g_cd.t[g_cd.ntr]; return t->start + t->frames; }
+static int cd_track_of(uint32_t abs) { int i; for (i = g_cd.ntr; i > 1; i--) if (abs >= g_cd.t[i].start) return i; return 1; }
+/* Time formats: 0 milliseconds, 2 MSF, 10 TMSF */
+static uint32_t cd_to_abs(uint32_t v, uint32_t fmt)
+{
+    if (fmt == 0) return v * 75u / 1000u;
+    if (fmt == 2) return (v & 0xFF) * 4500u + ((v >> 8) & 0xFF) * 75u + ((v >> 16) & 0xFF);
+    {
+        uint32_t tr = v & 0xFF;
+        if (tr < 1) tr = 1;
+        if ((int)tr > g_cd.ntr) return cd_end();
+        return g_cd.t[tr].start + ((v >> 8) & 0xFF) * 4500u + ((v >> 16) & 0xFF) * 75u + (v >> 24);
+    }
+}
+static uint32_t cd_msf(uint32_t fr) { return fr / 4500u | (fr / 75u % 60u) << 8 | (fr % 75u) << 16; }
+static uint32_t cd_from_abs(uint32_t abs, uint32_t fmt)
+{
+    int tr;
+    if (fmt == 0) return (uint32_t)((uint64_t)abs * 1000u / 75u);
+    if (fmt == 2) return cd_msf(abs);
+    tr = cd_track_of(abs);
+    return (uint32_t)tr | cd_msf(abs - g_cd.t[tr].start) << 8;
+}
+static uint32_t cd_len(uint32_t fr, uint32_t fmt) { return fmt == 0 ? (uint32_t)((uint64_t)fr * 1000u / 75u) : cd_msf(fr); }
+static void cd_notify(qwin *w, uint32_t code) { if (g_cd.pending && g_cd.hwnd) win_post(w, g_cd.hwnd, 0x3B9, code, CD_DEV); g_cd.pending = 0; }
+static uint32_t cd_now(qwin *w)
+{
+    if (!g_cd.playing) return g_cd.pos;
+    {
+        uint64_t p = g_cd.played / CD_FB + g_cd.from0;
+        return p > g_cd.to ? g_cd.to : (uint32_t)p;
+    }
+}
+static void cd_halt(qwin *w, uint32_t code)
+{
+    if (g_cd.playing) {
+        uint32_t p = cd_now(w);
+        qw_ds_voice(w, DSV_STOP, CD_VOICE, 0, 0, 0, 0, 0, 0, 0, NULL, NULL);
+        g_cd.playing = 0;
+        g_cd.pos = p;
+    }
+    if (g_cd.f) { fclose(g_cd.f); g_cd.f = NULL; }
+    cd_notify(w, code);
+}
+/* One CD frame of 44.1 kHz stereo at the feed position, silence in gaps and data tracks. */
+static void cd_frame(int16_t *out)
+{
+    int tr = cd_track_of(g_cd.pos), j;
+    cdtrack *t = &g_cd.t[tr];
+    uint32_t rel;
+    memset(out, 0, CD_FB);
+    if (!t->audio || g_cd.pos < t->start || g_cd.pos >= t->start + t->frames) return;
+    if (g_cd.ftr != tr || !g_cd.f) {
+        if (g_cd.f) fclose(g_cd.f);
+        g_cd.f = fopen(t->path, "rb");
+        g_cd.ftr = tr;
+        if (!g_cd.f) return;
+    }
+    rel = g_cd.pos - t->start;
+    {
+        uint32_t ba = t->ch * t->bits / 8u, nsrc = (uint32_t)(t->bytes / ba);
+        uint64_t s0 = (uint64_t)rel * 588u, i0 = s0 * t->rate / 44100u, i1 = (s0 + 588u) * t->rate / 44100u + 1u;
+        uint8_t buf[8192];
+        uint32_t n;
+        if (i1 > nsrc) i1 = nsrc;
+        if (i0 >= i1) return;
+        if ((i1 - i0) * ba > sizeof(buf)) i1 = i0 + sizeof(buf) / ba;
+        fseek(g_cd.f, (long)(t->off + i0 * ba), SEEK_SET);
+        n = (uint32_t)fread(buf, 1, (size_t)((i1 - i0) * ba), g_cd.f) / ba;
+        if (!n) return;
+        for (j = 0; j < 588; j++) {
+            uint64_t si = (s0 + (uint32_t)j) * t->rate / 44100u - i0;
+            const uint8_t *s;
+            int l, r;
+            if (si >= n) si = n - 1;
+            s = buf + si * ba;
+            if (t->bits == 16) { l = (int16_t)(s[0] | s[1] << 8); r = t->ch == 2 ? (int16_t)(s[2] | s[3] << 8) : l; }
+            else { l = (s[0] - 128) << 8; r = t->ch == 2 ? (s[1] - 128) << 8 : l; }
+            out[2 * j] = (int16_t)l; out[2 * j + 1] = (int16_t)r;
+        }
+    }
+}
+static void cd_tick(qwin *w)
+{
+    uint32_t vp = 0;
+    int on = 0;
+    if (!g_cd.playing) return;
+    if (qw_ds_voice(w, DSV_POS, CD_VOICE, 0, 0, 0, 0, 0, 0, 0, &vp, &on)) {
+        g_cd.played += (uint64_t)((vp - g_cd.lastpos) & (CD_RING - 1u));
+        g_cd.lastpos = vp;
+    } else {
+        g_cd.played = (w->be->now(w) - g_cd.clock0) * 44100u * 4u / 1000u;
+    }
+    if (g_cd.played >= g_cd.endbytes) {
+        g_cd.played = g_cd.endbytes;
+        g_cd.pos = g_cd.to;
+        cd_halt(w, 1);                       /* MCI_NOTIFY_SUCCESSFUL */
+        return;
+    }
+    /* Keep the ring a little behind full; past the end it fills with silence. */
+    while (g_cd.written + CD_FB < g_cd.played + CD_RING - 4096u) {
+        int16_t fr[CD_FB / 2];
+        uint32_t wp = (uint32_t)(g_cd.written & (CD_RING - 1u)), n, k;
+        if (g_cd.pos < g_cd.to) { cd_frame((int16_t *)fr); g_cd.pos++; }
+        else memset(fr, 0, CD_FB);
+        for (n = 0; n < CD_FB; n += k) {
+            k = CD_FB - n;
+            if (k > CD_RING - wp) k = CD_RING - wp;
+            x86_write_mem(C, g_cd.ring + wp, (uint8_t *)fr + n, k);
+            wp = (wp + k) & (CD_RING - 1u);
+        }
+        g_cd.written += CD_FB;
+    }
+}
+static uint32_t cd_play(qwin *w, uint32_t from, uint32_t to, uint32_t hwnd, int notify)
+{
+    if (!g_cd.ntr) return 275;
+    if (from >= cd_end() || to > cd_end() || from >= to) return 282;   /* MCIERR_OUTOFRANGE */
+    cd_halt(w, 2);                           /* MCI_NOTIFY_SUPERSEDED */
+    if (!g_cd.ring) g_cd.ring = qw_alloc(w, CD_RING + 16);
+    if (!g_cd.ring) return 7;
+    g_cd.pos = g_cd.from0 = from; g_cd.to = to;
+    g_cd.written = g_cd.played = 0; g_cd.lastpos = 0;
+    g_cd.endbytes = (uint64_t)(to - from) * CD_FB;
+    g_cd.hwnd = hwnd; g_cd.pending = notify;
+    g_cd.playing = 1; g_cd.paused = 0;
+    g_cd.clock0 = w->be->now(w);
+    service_up(w);
+    {
+        uint32_t k;
+        for (k = 0; k < CD_RING; k += 4096) { uint8_t z[4096]; memset(z, 0, sizeof(z)); x86_write_mem(C, g_cd.ring + k, z, sizeof(z)); }
+    }
+    cd_tick(w);
+    qw_ds_voice(w, DSV_SET, CD_VOICE, g_cd.ring, CD_RING, 44100, 2, 16, 1, 1, NULL, NULL);
+    qw_ds_voice(w, DSV_START, CD_VOICE, g_cd.ring, CD_RING, 44100, 2, 16, 1, 0, NULL, NULL);
+    return 0;
+}
+static uint32_t cd_open(qwin *w)
+{
+    cd_scan(w);
+    if (!g_cd.ntr) return 275;               /* no track files: no CD, as before */
+    g_cd.open++;
+    if (g_cd.open == 1) { g_cd.fmt = 0; g_cd.pos = g_cd.t[1].start; }
+    return 0;
+}
+static void cd_close(qwin *w) { if (g_cd.open && !--g_cd.open) { cd_halt(w, 4); g_cd.alias[0] = 0; } }
+static int cd_is_cd(qwin *w, const char *s)
+{
+    cd_scan(w);
+    return !strcasecmp(s, "cdaudio") || (g_cd.alias[0] && !strcasecmp(s, g_cd.alias));
+}
+static uint32_t cd_mode(void) { return g_cd.playing ? 526u : g_cd.paused ? 529u : 525u; }
+
+/* MCI_STATUS items; *s gets the string form for mciSendString. */
+static uint32_t cd_status(qwin *w, uint32_t item, int trk, int start, uint32_t *ret, char *s, int sn)
+{
+    uint32_t v;
+    int sfmt = 0;                            /* 0 number, 1 position, 2 length, 3 mode, 4 bool, 5 fmt, 6 type */
+    switch (item) {
+    case 1:                                  /* LENGTH */
+        if (trk) { if (trk < 1 || trk > g_cd.ntr) return 282; v = cd_len(g_cd.t[trk].frames, g_cd.fmt); }
+        else v = cd_len(cd_end() - 150u, g_cd.fmt);
+        sfmt = 2; break;
+    case 2:                                  /* POSITION */
+        if (trk) { if (trk < 1 || trk > g_cd.ntr) return 282; v = cd_from_abs(g_cd.t[trk].start, g_cd.fmt); }
+        else if (start) v = cd_from_abs(g_cd.t[1].start, g_cd.fmt);
+        else v = cd_from_abs(cd_now(w), g_cd.fmt);
+        sfmt = 1; break;
+    case 3: v = (uint32_t)g_cd.ntr; break;   /* NUMBER_OF_TRACKS */
+    case 4: v = cd_mode(); sfmt = 3; break;  /* MODE */
+    case 5: case 7: v = 1; sfmt = 4; break;  /* MEDIA_PRESENT, READY */
+    case 6: v = g_cd.fmt; sfmt = 5; break;   /* TIME_FORMAT */
+    case 8: v = (uint32_t)cd_track_of(cd_now(w)); break;   /* CURRENT_TRACK */
+    case 0x4001:                             /* MCI_CDA_STATUS_TYPE_TRACK */
+        if (trk < 1 || trk > g_cd.ntr) return 282;
+        v = g_cd.t[trk].audio ? 1088u : 1089u; sfmt = 6; break;
+    default: return 274;                     /* MCIERR_UNSUPPORTED_FUNCTION */
+    }
+    if (ret) *ret = v;
+    if (s) {
+        switch (sfmt) {
+        case 1: case 2:
+            if (g_cd.fmt == 0) snprintf(s, (size_t)sn, "%u", v);
+            else if (g_cd.fmt == 10 && sfmt == 1) snprintf(s, (size_t)sn, "%02u:%02u:%02u:%02u", v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF, v >> 24);
+            else snprintf(s, (size_t)sn, "%02u:%02u:%02u", v & 0xFF, (v >> 8) & 0xFF, (v >> 16) & 0xFF);
+            break;
+        case 3: snprintf(s, (size_t)sn, "%s", v == 526 ? "playing" : v == 529 ? "paused" : "stopped"); break;
+        case 4: snprintf(s, (size_t)sn, "true"); break;
+        case 5: snprintf(s, (size_t)sn, "%s", v == 10 ? "tmsf" : v == 2 ? "msf" : "milliseconds"); break;
+        case 6: snprintf(s, (size_t)sn, "%s", v == 1088 ? "audio" : "other"); break;
+        default: snprintf(s, (size_t)sn, "%u", v); break;
+        }
+    }
+    return 0;
+}
+
+uint32_t qw_mcif_command(qwin *w, uint32_t dev, uint32_t msg, uint32_t fl, uint32_t p, int *handled);
+uint32_t qw_mcif_string(qwin *w, char **tok, char **otok, int nt, char *out, int outn, uint32_t hwnd, int notify, int *handled);
+uint32_t qw_mcif_devid(const char *name);
+void qw_mcif_tick(qwin *w);
+/* mciSendCommandA(dev, msg, flags, parms) */
+FN(c_mciSendCommandA) {
+    uint32_t dev = a[0], msg = a[1], fl = a[2], p = a[3], r;
+    if (getenv("QRX_MCI_LOG")) fprintf(stderr, "qrx-win32: mciSendCommand dev %u msg %#x flags %#x\n", dev, msg, fl);
+    { int h; uint32_t rr = qw_mcif_command(w, dev, msg, fl, p, &h); if (h) return rr; }
+    if (msg == 0x803) {                      /* MCI_OPEN */
+        uint32_t ty = p ? RD32(p + 8) : 0;
+        char s[64] = "";
+        if (!(fl & 0x2000u)) return 275;     /* only MCI_OPEN_TYPE: no files to open here */
+        if (fl & 0x1000u) { if ((ty & 0xFFFF) != 516) return 275; }   /* MCI_DEVTYPE_CD_AUDIO */
+        else { rd_str(w, ty, s, sizeof(s)); if (strcasecmp(s, "cdaudio")) return 275; }
+        if ((r = cd_open(w)) != 0) return r;
+        WR32(p + 4, CD_DEV);
+        if ((fl & 0x400u) && RD32(p + 16)) rd_str(w, RD32(p + 16), g_cd.alias, sizeof(g_cd.alias));   /* MCI_OPEN_ALIAS */
+        if (fl & 1u) win_post(w, RD32(p), 0x3B9, 1, CD_DEV);
+        return 0;
+    }
+    if (dev == 0xFFFFu && msg == 0x804) { while (g_cd.open) cd_close(w); return 0; }
+    if (dev != CD_DEV || !g_cd.open) return 257;   /* MCIERR_INVALID_DEVICE_ID */
+    r = 0;
+    switch (msg) {
+    case 0x804: cd_close(w); break;          /* CLOSE */
+    case 0x806: {                            /* PLAY */
+        uint32_t from = (fl & 4u) ? cd_to_abs(RD32(p + 4), g_cd.fmt) : cd_now(w);
+        uint32_t to = (fl & 8u) ? cd_to_abs(RD32(p + 8), g_cd.fmt) : cd_end();
+        if (to > cd_end()) to = cd_end();
+        r = cd_play(w, from, to, p ? RD32(p) : 0, (fl & 1u) != 0);
+        return r;
+    }
+    case 0x807:                              /* SEEK */
+        cd_halt(w, 4);
+        g_cd.paused = 0;
+        g_cd.pos = (fl & 0x200u) ? cd_end() : (fl & 8u) ? cd_to_abs(RD32(p + 4), g_cd.fmt) : g_cd.t[1].start;
+        break;
+    case 0x808: cd_halt(w, 4); g_cd.paused = 0; break;   /* STOP */
+    case 0x809: if (g_cd.playing) { cd_halt(w, 4); g_cd.paused = 1; } break;   /* PAUSE */
+    case 0x855:                              /* RESUME */
+        if (g_cd.paused) { g_cd.paused = 0; return cd_play(w, g_cd.pos, g_cd.to, p ? RD32(p) : 0, (fl & 1u) != 0); }
+        break;
+    case 0x80D:                              /* SET */
+        if (fl & 0x400u) {
+            uint32_t f = RD32(p + 4);
+            if (f != 0 && f != 2 && f != 10) return 274;
+            g_cd.fmt = f;
+        }
+        break;
+    case 0x814: {                            /* STATUS */
+        uint32_t v = 0;
+        if (!(fl & 0x100u)) return 274;
+        r = cd_status(w, RD32(p + 8), (fl & 0x10u) ? (int)RD32(p + 12) : 0, (fl & 0x200u) != 0, &v, NULL, 0);
+        if (!r) WR32(p + 4, v);
+        break;
+    }
+    case 0x80B: {                            /* GETDEVCAPS: plays audio, ejects, records nothing */
+        uint32_t it = RD32(p + 8);
+        WR32(p + 4, it == 4 ? 516u : (it == 1 || it == 3 || it == 5 || it == 6 || it == 9) ? 0u : 1u);
+        break;
+    }
+    case 0x80A: if (p && RD32(p + 4)) wr_str(w, RD32(p + 4), RD32(p + 8), "QRX CD Audio"); break;   /* INFO */
+    default: break;
+    }
+    if (!r && (fl & 1u) && msg != 0x806 && p) win_post(w, RD32(p), 0x3B9, 1, CD_DEV);
+    return r;
+}
+
+/* mciSendStringA(command, ret, retlen, hwndCallback): the cdaudio subset games use. */
+static uint32_t cd_str_val(const char *s, uint32_t fmt)
+{
+    unsigned v[4] = { 0, 0, 0, 0 };
+    int n = sscanf(s, "%u:%u:%u:%u", &v[0], &v[1], &v[2], &v[3]);
+    if (fmt == 0) return v[0];
+    if (fmt == 2) return v[0] | v[1] << 8 | v[2] << 16;
+    (void)n;
+    return v[0] | v[1] << 8 | v[2] << 16 | v[3] << 24;
+}
+FN(c_mciSendStringA) {
+    char cmd[512], ocmd[512], *tok[32], *otok[32], out[128] = "";
+    int nt = 0, i, notify = 0;
+    uint32_t r = 0;
+    rd_str(w, a[0], cmd, sizeof(cmd));
+    if (getenv("QRX_MCI_LOG")) fprintf(stderr, "qrx-win32: mciSendString \"%s\"\n", cmd);
+    memcpy(ocmd, cmd, sizeof(cmd));
+    for (i = 0; cmd[i]; i++) cmd[i] = (char)tolower((unsigned char)cmd[i]);
+    {
+        char *s = strtok(cmd, " \t\r\n");
+        while (s && nt < 32) { otok[nt] = ocmd + (s - cmd); tok[nt++] = s; s = strtok(NULL, " \t\r\n"); }
+        for (i = 0; i < nt; i++) otok[i][strlen(tok[i])] = 0;
+    }
+    if (nt < 2) return 261;                  /* MCIERR_UNRECOGNIZED_COMMAND */
+    for (i = 2; i < nt; i++) if (!strcmp(tok[i], "notify")) notify = 1;
+    {
+        int h;
+        r = qw_mcif_string(w, tok, otok, nt, out, sizeof(out), a[3], notify, &h);
+        if (h) { if (!r && a[1] && a[2]) wr_str(w, a[1], a[2], out); return r; }
+    }
+    if (!strcmp(tok[0], "open")) {
+        int cd = !strcmp(tok[1], "cdaudio");
+        for (i = 2; i + 1 < nt; i++) if (!strcmp(tok[i], "type") && !strcmp(tok[i + 1], "cdaudio")) cd = 1;
+        if (!cd) return 275;
+        if ((r = cd_open(w)) != 0) return r;
+        for (i = 2; i + 1 < nt; i++) if (!strcmp(tok[i], "alias")) snprintf(g_cd.alias, sizeof(g_cd.alias), "%s", tok[i + 1]);
+        snprintf(out, sizeof(out), "%u", CD_DEV);
+    } else if (!strcmp(tok[1], "all") && !strcmp(tok[0], "close")) {
+        while (g_cd.open) cd_close(w);
+    } else {
+        if (!cd_is_cd(w, tok[1])) return 263;    /* MCIERR_INVALID_DEVICE_NAME */
+        if (!g_cd.open) return 263;
+        if (!strcmp(tok[0], "close")) cd_close(w);
+        else if (!strcmp(tok[0], "play")) {
+            uint32_t from = cd_now(w), to = cd_end();
+            for (i = 2; i + 1 < nt; i++) {
+                if (!strcmp(tok[i], "from")) from = cd_to_abs(cd_str_val(tok[i + 1], g_cd.fmt), g_cd.fmt);
+                if (!strcmp(tok[i], "to")) to = cd_to_abs(cd_str_val(tok[i + 1], g_cd.fmt), g_cd.fmt);
+            }
+            if (to > cd_end()) to = cd_end();
+            return cd_play(w, from, to, a[3], notify);
+        } else if (!strcmp(tok[0], "stop")) { cd_halt(w, 4); g_cd.paused = 0; }
+        else if (!strcmp(tok[0], "pause")) { if (g_cd.playing) { cd_halt(w, 4); g_cd.paused = 1; } }
+        else if (!strcmp(tok[0], "resume")) { if (g_cd.paused) { g_cd.paused = 0; return cd_play(w, g_cd.pos, g_cd.to, a[3], notify); } }
+        else if (!strcmp(tok[0], "seek")) {
+            cd_halt(w, 4); g_cd.paused = 0;
+            g_cd.pos = g_cd.t[1].start;
+            for (i = 2; i + 1 < nt; i++) if (!strcmp(tok[i], "to"))
+                g_cd.pos = !strcmp(tok[i + 1], "start") ? g_cd.t[1].start : !strcmp(tok[i + 1], "end") ? cd_end() : cd_to_abs(cd_str_val(tok[i + 1], g_cd.fmt), g_cd.fmt);
+        } else if (!strcmp(tok[0], "set")) {
+            for (i = 2; i + 2 < nt; i++) if (!strcmp(tok[i], "time") && !strcmp(tok[i + 1], "format")) {
+                const char *f = tok[i + 2];
+                g_cd.fmt = !strcmp(f, "tmsf") ? 10u : !strcmp(f, "msf") ? 2u : 0u;
+            }
+        } else if (!strcmp(tok[0], "status")) {
+            int trk = 0;
+            uint32_t item = 0;
+            const char *it = nt > 2 ? tok[2] : "";
+            for (i = 2; i + 1 < nt; i++) if (!strcmp(tok[i], "track")) trk = atoi(tok[i + 1]);
+            if (!strcmp(it, "length")) item = 1;
+            else if (!strcmp(it, "position")) item = 2;
+            else if (!strcmp(it, "number")) item = 3;
+            else if (!strcmp(it, "mode")) item = 4;
+            else if (!strcmp(it, "media")) item = 5;
+            else if (!strcmp(it, "time")) item = 6;
+            else if (!strcmp(it, "ready")) item = 7;
+            else if (!strcmp(it, "current")) item = 8;
+            else if (!strcmp(it, "type")) item = 0x4001;
+            else if (!strcmp(it, "start")) { item = 2; }
+            else return 274;
+            if ((r = cd_status(w, item, trk, !strcmp(it, "start"), NULL, out, sizeof(out))) != 0) return r;
+        } else if (!strcmp(tok[0], "info")) snprintf(out, sizeof(out), "QRX CD Audio");
+        else if (strcmp(tok[0], "sysinfo") && strcmp(tok[0], "capability")) return 261;
+    }
+    if (a[1] && a[2]) wr_str(w, a[1], a[2], out);
+    if (notify && a[3]) win_post(w, a[3], 0x3B9, 1, CD_DEV);
+    return 0;
+}
+FN(c_mciGetDeviceIDA) { char s[64]; rd_str(w, a[0], s, sizeof(s)); return g_cd.open && cd_is_cd(w, s) ? CD_DEV : qw_mcif_devid(s); }
+
 /* Timers run on the service thread, which has a guest stack for their callbacks. */
 #define MAXTIMER 16
 static struct { int used, periodic; uint32_t delay, cb, user, flags; uint64_t next; } g_tm[MAXTIMER];
@@ -1796,6 +2941,8 @@ static void service_main(qwin *w)
         }
         wo_tick(w, 0);
         wo_tick(w, 1);
+        cd_tick(w);
+        qw_mcif_tick(w);
         qw_midi_tick(w);
         qw_thread_block(w, 2);
     }
@@ -2035,6 +3182,17 @@ FN(tl_GetLibAttr) {                                            /* TLIBATTR: guid
     for (i = 0; i < 32; i += 4) WR32(m + i, 0);
     WR32(m + 20, 1);                                            /* SYS_WIN32 */
     WR32(a[1], m);
+    return 0;
+}
+/* GetDocumentation(index, *name, *doc, *helpcontext, *helpfile): a library without names; ATL's
+   registration asks for the library's name and writes what it gets */
+FN(tl_GetDocumentation) {
+    static const uint16_t nm[] = { 'L', 'i', 'b', 'r', 'a', 'r', 'y', 0 };
+    uint32_t s = 0, i;
+    if (a[2]) { s = qw_alloc(w, 4 + sizeof(nm)); WR32(s, 14); for (i = 0; i < 8; i++) x86_wr16(C, s + 4 + i * 2, nm[i]); WR32(a[2], s + 4); }
+    if (a[3]) WR32(a[3], 0);
+    if (a[4]) WR32(a[4], 0);
+    if (a[5]) WR32(a[5], 0);
     return 0;
 }
 FN(tl_ReleaseTLibAttr) { if (a[1]) qw_free(w, a[1]); return 0; }
@@ -2569,10 +3727,12 @@ FN(c_GetFileVersionInfoA) {
 }
 /* Walks the blocks: wLength, wValueLength, wType, the key in UTF-16, the value, the children,
    each on a 4-byte boundary. "\" is the fixed part; text values come back as ANSI. */
-FN(c_VerQueryValueA) {
+static uint32_t ver_query(qwin *w, uint32_t *a, int wide)
+{
     char q[200], *part, *next;
     uint32_t blk = a[0], total = x86_rd16(C, a[0]), val, vlen;
-    rd_str(w, a[1], q, sizeof(q));
+    if (wide) { uint32_t i; for (i = 0; i + 1 < sizeof(q) && x86_rd16(C, a[1] + 2 * i); i++) q[i] = (char)x86_rd16(C, a[1] + 2 * i); q[i] = 0; }
+    else rd_str(w, a[1], q, sizeof(q));
     if (a[2]) WR32(a[2], 0);
     if (a[3]) WR32(a[3], 0);
     for (part = q; *part; part = next) {
@@ -2604,7 +3764,7 @@ FN(c_VerQueryValueA) {
         if (RD32(val) != 0xFEEF04BDu) val = a[0] + VER_FIXED;   /* our own block has no key */
         if (RD32(val) != 0xFEEF04BDu) return 0;
         vlen = 0x34u;
-    } else if (x86_rd16(C, blk + 4) == 1) {                /* text: an ANSI copy in the second half */
+    } else if (x86_rd16(C, blk + 4) == 1 && !wide) {      /* text: an ANSI copy in the second half */
         uint32_t to = a[0] + total + (val - a[0]), i;
         for (i = 0; i < vlen; i++) x86_wr8(C, to + i, (uint8_t)x86_rd16(C, val + i * 2));
         val = to;
@@ -2613,6 +3773,8 @@ FN(c_VerQueryValueA) {
     if (a[3]) WR32(a[3], vlen);
     return 1;
 }
+FN(c_VerQueryValueA) { return ver_query(w, a, 0); }
+FN(c_VerQueryValueW) { return ver_query(w, a, 1); }   /* text values stay UTF-16 */
 /* Some engines look for ddraw.dll in the system directory before loading it. */
 #define FIND_FAKE 0x7E700001u
 static int is_system_dll_path(const char *p)
@@ -2630,8 +3792,10 @@ FN(c_FindFirstFileA) {
     if (is_system_dll_path(p)) {
         uint32_t k;
         const char *b = strrchr(p, '\\') + 1;
+        const uint64_t ft = (893980800ull + 11644473600ull) * 10000000ull;   /* 1 May 1998: setups compare dates, localtime fails on 1601 */
         for (k = 0; k < 320; k += 4) WR32(a[1] + k, 0);
         WR32(a[1], 0x20);
+        for (k = 4; k < 28; k += 8) { WR32(a[1] + k, (uint32_t)ft); WR32(a[1] + k + 4, (uint32_t)(ft >> 32)); }
         WR32(a[1] + 32, 100000);
         wr_str(w, a[1] + 44, 260, b);
         return FIND_FAKE;
@@ -2908,6 +4072,18 @@ FN(c_LZCopy) {
 /* VerInstallFile (flags, source name, dest name, source dir, dest dir, current dir, temp file,
    temp length): the source copied to the destination, unpacked if it is LZ-compressed (SZDD).
    3DMark2001's setup installs its engine (IKERNEL.EX_) so. 0 is success. */
+/* VerFindFileA (flags, file, windir, appdir, curdir, &curlen, destdir, &destlen): a shared file
+   (VFFF_ISSHAREDFILE) goes to the system folder, any other one to the program's folder; no
+   older copy is looked for (Out of the Park Baseball 3's Wise setup) */
+FN(c_VerFindFileA) {
+    char dest[300];
+    uint32_t n;
+    if (a[0] & 1u) snprintf(dest, sizeof(dest), "C:\\WINDOWS\\SYSTEM\\");
+    else rd_str(w, a[3], dest, sizeof(dest));
+    if (a[5]) { n = RD32(a[5]); if (a[4] && n) WR8(a[4], 0); WR32(a[5], 1); }
+    if (a[7]) { n = RD32(a[7]); if (a[6] && n) wr_str(w, a[6], n, dest); WR32(a[7], (uint32_t)strlen(dest) + 1); }
+    return 0;
+}
 FN(c_VerInstallFileA) {
     char sn[260], dn[260], sd[300], dd[300], src[600], dst[600], hs[1200], hd[1200];
     FILE *f;
@@ -2994,6 +4170,8 @@ FN(c_CoRegisterClassObject) {                                  /* (clsid, factor
     }
     return 0;
 }
+/* ACM 4.0 (Windows 98/2000/XP) */
+FN(c_acmGetVersion) { (void)w; (void)a; return 0x04000000u; }
 FN(c_acmMetrics) { if (a[2]) WR32(a[2], a[1] == 50 ? 50u : 0u); return 0; }
 static uint32_t g_prio_class = 0x20, g_thread_prio;
 FN(c_SetPriorityClass) { (void)w; g_prio_class = a[1]; return 1; }
@@ -3010,7 +4188,228 @@ FN(c_SetThreadPriority) { (void)w; if (a[0] == 0xFFFFFFFFu) return 0; g_thread_p
 FN(c_GetThreadPriority) { UNUSED; return g_thread_prio; }
 /* A movable block that is no longer locked: 0, and no error. */
 FN(c_GlobalUnlock) { UNUSED; w->last_error = 0; return 0; }
-FN(c_acmNoDriver) { UNUSED; return 0x200u + 11u; /* ACMERR: not possible */ }
+/* ================================================================ ACM: built-in codecs
+ * MSACM32 with the codecs of a Windows 95 box that games lean on: MS ADPCM (2) and IMA ADPCM
+ * (0x11) decode to PCM, and PCM converts to any PCM (8/16 bit, mono/stereo, any rate). Encoding
+ * to ADPCM is not offered: acmFormatSuggest/acmStreamOpen say ACMERR_NOTPOSSIBLE for it. */
+#define ACM_MAXS 16
+#define ACM_HBASE 0x7E900000u
+typedef struct { uint16_t tag, ch, bits, ba; uint32_t rate; uint16_t spb, ncoef; int16_t coef[64]; } acmfmt;
+typedef struct { int used; acmfmt s, d; uint32_t cb, inst, flags; uint64_t pos; } acmstr;
+static acmstr g_acm[ACM_MAXS];
+static void acm_rdfmt(qwin *w, uint32_t p, acmfmt *f)
+{
+    uint16_t cb, i;
+    memset(f, 0, sizeof(*f));
+    f->tag = RD16(p); f->ch = RD16(p + 2); f->rate = RD32(p + 4); f->ba = RD16(p + 12); f->bits = RD16(p + 14);
+    cb = f->tag == 1 ? 0 : RD16(p + 16);
+    if (cb >= 2) f->spb = RD16(p + 18);
+    if (f->tag == 2 && cb >= 4) {
+        f->ncoef = RD16(p + 20);
+        if (f->ncoef > 32) f->ncoef = 32;
+        for (i = 0; i < f->ncoef * 2 && 4u + 2u * i + 2u <= cb; i++) f->coef[i] = (int16_t)RD16(p + 22 + 2 * i);
+    }
+    if (f->tag == 0x11 && !f->spb && f->ch) f->spb = (uint16_t)((f->ba - 4 * f->ch) * 8 / (4 * f->ch) + 1);
+    if (f->tag == 2 && !f->spb && f->ch) f->spb = (uint16_t)((f->ba - 7 * f->ch) * 2 / f->ch + 2);
+}
+static int acm_ok_src(const acmfmt *f)
+{
+    if (!f->ch || f->ch > 2 || !f->rate) return 0;
+    if (f->tag == 1) return f->bits == 8 || f->bits == 16;
+    if (f->tag == 2 || f->tag == 0x11) return f->ba > 7u * f->ch && f->spb > 1;
+    return 0;
+}
+static int acm_pcm(const acmfmt *f) { return f->tag == 1 && (f->bits == 8 || f->bits == 16) && f->ch && f->ch <= 2 && f->rate; }
+static void acm_wrpcm(qwin *w, uint32_t p, uint32_t max, uint16_t ch, uint32_t rate, uint16_t bits)
+{
+    WR16(p, 1); WR16(p + 2, ch); WR32(p + 4, rate); WR32(p + 8, rate * ch * (bits / 8u));
+    WR16(p + 12, (uint16_t)(ch * (bits / 8u))); WR16(p + 14, bits);
+    if (max >= 18) WR16(p + 16, 0);
+}
+/* acmFormatSuggest(had, pwfxSrc, pwfxDst, cbwfxDst, fdwSuggest) */
+FN(c_acmFormatSuggest) {
+    acmfmt s;
+    uint32_t fl = a[4];
+    uint16_t ch, bits, tag;
+    uint32_t rate;
+    acm_rdfmt(w, a[1], &s);
+    if (!acm_ok_src(&s) || a[3] < 16) return 0x200u;
+    tag = (fl & 0x10000u) ? RD16(a[2]) : 1;
+    if (tag != 1) return 0x200u;
+    ch = (fl & 0x20000u) ? RD16(a[2] + 2) : s.ch;
+    rate = (fl & 0x40000u) ? RD32(a[2] + 4) : s.rate;
+    bits = (fl & 0x80000u) ? RD16(a[2] + 14) : (s.tag == 1 ? s.bits : 16);
+    if (!ch || ch > 2 || !rate || (bits != 8 && bits != 16)) return 0x200u;
+    acm_wrpcm(w, a[2], a[3], ch, rate, bits);
+    return 0;
+}
+/* acmStreamOpen(phas, had, pwfxSrc, pwfxDst, pwfltr, dwCallback, dwInstance, fdwOpen) */
+FN(c_acmStreamOpen) {
+    acmfmt s, d;
+    int i;
+    acm_rdfmt(w, a[2], &s);
+    acm_rdfmt(w, a[3], &d);
+    if (!acm_ok_src(&s) || !acm_pcm(&d)) return 0x200u;
+    if (a[7] & 1u) return 0;                                         /* ACM_STREAMOPENF_QUERY */
+    for (i = 0; i < ACM_MAXS; i++) if (!g_acm[i].used) break;
+    if (i == ACM_MAXS) return 4;                                     /* MMSYSERR_ALLOCATED */
+    memset(&g_acm[i], 0, sizeof(g_acm[i]));
+    g_acm[i].used = 1; g_acm[i].s = s; g_acm[i].d = d;
+    g_acm[i].cb = a[5]; g_acm[i].inst = a[6]; g_acm[i].flags = a[7];
+    if (a[0]) WR32(a[0], ACM_HBASE + (uint32_t)i);
+    return 0;
+}
+static acmstr *acm_of(uint32_t h) { uint32_t i = h - ACM_HBASE; return i < ACM_MAXS && g_acm[i].used ? &g_acm[i] : NULL; }
+FN(c_acmStreamClose) { acmstr *s = acm_of(a[0]); UNUSED; if (!s) return 5; s->used = 0; return 0; }
+FN(c_acmStreamReset) { acmstr *s = acm_of(a[0]); UNUSED; if (!s) return 5; s->pos = 0; return 0; }
+/* frames per block and bytes per frame of the source */
+static uint32_t acm_src_frames(const acmfmt *f, uint32_t bytes)
+{
+    if (f->tag == 1) return bytes / (f->ch * (f->bits / 8u));
+    return bytes / f->ba * f->spb;
+}
+static uint32_t acm_dst_frames(const acmstr *s, uint32_t sf) { return (uint32_t)(((uint64_t)sf * s->d.rate + s->s.rate - 1) / s->s.rate); }
+/* acmStreamSize(has, cbInput, pdwOutputBytes, fdwSize): 0 = from source, 1 = from destination */
+FN(c_acmStreamSize) {
+    acmstr *s = acm_of(a[0]);
+    uint32_t r, dfb;
+    if (!s) return 5;
+    dfb = s->d.ch * (s->d.bits / 8u);
+    if (!(a[3] & 1u)) {
+        r = acm_dst_frames(s, acm_src_frames(&s->s, a[1])) * dfb;
+    } else {
+        uint32_t sf = (uint32_t)((uint64_t)(a[1] / dfb) * s->s.rate / s->d.rate);
+        if (s->s.tag == 1) r = sf * s->s.ch * (s->s.bits / 8u);
+        else r = (sf + s->s.spb - 1) / s->s.spb * s->s.ba;
+    }
+    if (!r) return 0x200u;
+    WR32(a[2], r);
+    return 0;
+}
+static int16_t acm_clamp(int v) { return (int16_t)(v < -32768 ? -32768 : v > 32767 ? 32767 : v); }
+static uint32_t acm_msadpcm(const acmfmt *f, const uint8_t *in, int16_t *out)
+{
+    static const int adapt[16] = { 230, 230, 230, 230, 307, 409, 512, 614, 768, 614, 512, 409, 307, 230, 230, 230 };
+    static const int16_t defc[14] = { 256, 0, 512, -256, 0, 0, 192, 64, 240, 0, 460, -208, 392, -232 };
+    int c1[2], c2[2], dl[2], s1[2], s2[2], ch, nch = f->ch, n, k = 0;
+    const uint8_t *p = in;
+    for (ch = 0; ch < nch; ch++) {
+        int idx = *p++;
+        const int16_t *co = f->ncoef ? f->coef : defc;
+        int nco = f->ncoef ? f->ncoef : 7;
+        if (idx >= nco) idx = 0;
+        c1[ch] = co[idx * 2]; c2[ch] = co[idx * 2 + 1];
+    }
+    for (ch = 0; ch < nch; ch++, p += 2) dl[ch] = (int16_t)(p[0] | p[1] << 8);
+    for (ch = 0; ch < nch; ch++, p += 2) s1[ch] = (int16_t)(p[0] | p[1] << 8);
+    for (ch = 0; ch < nch; ch++, p += 2) s2[ch] = (int16_t)(p[0] | p[1] << 8);
+    for (ch = 0; ch < nch; ch++) out[k++] = (int16_t)s2[ch];
+    for (ch = 0; ch < nch; ch++) out[k++] = (int16_t)s1[ch];
+    for (n = 0; n < (int)(f->spb - 2) * nch; n++) {
+        int nib = (n & 1) ? (p[n >> 1] & 15) : (p[n >> 1] >> 4), sn = nib & 8 ? nib - 16 : nib, pred;
+        ch = nch == 2 ? (n & 1) : 0;
+        pred = (s1[ch] * c1[ch] + s2[ch] * c2[ch]) / 256 + sn * dl[ch];
+        pred = acm_clamp(pred);
+        s2[ch] = s1[ch]; s1[ch] = pred;
+        dl[ch] = adapt[nib] * dl[ch] / 256;
+        if (dl[ch] < 16) dl[ch] = 16;
+        out[k++] = (int16_t)pred;
+    }
+    return f->spb;
+}
+static uint32_t acm_ima(const acmfmt *f, const uint8_t *in, int16_t *out)
+{
+    static const int steps[89] = { 7, 8, 9, 10, 11, 12, 13, 14, 16, 17, 19, 21, 23, 25, 28, 31, 34, 37, 41, 45, 50, 55, 60, 66, 73, 80, 88, 97, 107,
+        118, 130, 143, 157, 173, 190, 209, 230, 253, 279, 307, 337, 371, 408, 449, 494, 544, 598, 658, 724, 796, 876, 963, 1060, 1166, 1282, 1411,
+        1552, 1707, 1878, 2066, 2272, 2499, 2749, 3024, 3327, 3660, 4026, 4428, 4871, 5358, 5894, 6484, 7132, 7845, 8630, 9493, 10442, 11487,
+        12635, 13899, 15289, 16818, 18500, 20350, 22385, 24623, 27086, 29794, 32767 };
+    static const int idxt[8] = { -1, -1, -1, -1, 2, 4, 6, 8 };
+    int pv[2], ix[2], ch, nch = f->ch, n;
+    const uint8_t *p = in;
+    for (ch = 0; ch < nch; ch++, p += 4) {
+        pv[ch] = (int16_t)(p[0] | p[1] << 8); ix[ch] = p[2] > 88 ? 88 : p[2];
+        out[ch] = (int16_t)pv[ch];
+    }
+    /* then groups of 4 bytes (8 samples) per channel, low nibble first */
+    for (n = 0; n < (int)(f->spb - 1) * nch; n++) {
+        int grp = n / (8 * nch), within = n % (8 * nch), c = within / 8, j = within % 8, nib, st, dif;
+        const uint8_t b = p[grp * 4 * nch + c * 4 + j / 2];
+        nib = (j & 1) ? b >> 4 : b & 15;
+        st = steps[ix[c]];
+        dif = st >> 3;
+        if (nib & 4) dif += st;
+        if (nib & 2) dif += st >> 1;
+        if (nib & 1) dif += st >> 2;
+        pv[c] = acm_clamp(nib & 8 ? pv[c] - dif : pv[c] + dif);
+        ix[c] += idxt[nib & 7];
+        if (ix[c] < 0) ix[c] = 0; else if (ix[c] > 88) ix[c] = 88;
+        out[nch + (grp * 8 + j) * nch + c] = (int16_t)pv[c];
+    }
+    return f->spb;
+}
+/* acmStreamConvert(has, pash, fdwConvert) */
+FN(c_acmStreamConvert) {
+    acmstr *s = acm_of(a[0]);
+    uint32_t h = a[1], src, slen, dst, dlen, used = 0, out = 0, dfb, frames = 0, i, k;
+    int16_t *pcm;
+    uint8_t *raw, *ob;
+    if (!s) return 5;
+    src = RD32(h + 12); slen = RD32(h + 16); dst = RD32(h + 28); dlen = RD32(h + 32);
+    if (a[2] & 0x10u) s->pos = 0;                                    /* ACM_STREAMCONVERTF_START */
+    raw = (uint8_t *)malloc(slen ? slen : 1);
+    x86_read_mem(C, src, raw, slen);
+    /* the source as 16-bit frames, whole blocks only */
+    if (s->s.tag == 1) {
+        uint32_t sfb = s->s.ch * (s->s.bits / 8u);
+        frames = slen / sfb;
+        pcm = (int16_t *)malloc(sizeof(int16_t) * s->s.ch * (frames ? frames : 1));
+        for (i = 0; i < frames * s->s.ch; i++) pcm[i] = s->s.bits == 8 ? (int16_t)((raw[i] - 128) << 8) : (int16_t)(raw[2 * i] | raw[2 * i + 1] << 8);
+        used = frames * sfb;
+    } else {
+        uint32_t nb = slen / s->s.ba;
+        pcm = (int16_t *)malloc(sizeof(int16_t) * s->s.ch * s->s.spb * (nb ? nb : 1));
+        for (i = 0; i < nb; i++) frames += (s->s.tag == 2 ? acm_msadpcm : acm_ima)(&s->s, raw + i * s->s.ba, pcm + frames * s->s.ch);
+        used = nb * s->s.ba;
+    }
+    /* resample (nearest, with the fractional position kept across calls) and write the destination format */
+    dfb = s->d.ch * (s->d.bits / 8u);
+    ob = (uint8_t *)malloc(dlen ? dlen : 1);
+    for (;;) {
+        uint64_t sp = (s->pos * s->s.rate) / s->d.rate;
+        if (sp >= frames || out + dfb > dlen) break;
+        for (k = 0; k < s->d.ch; k++) {
+            int v;
+            if (s->s.ch == s->d.ch) v = pcm[sp * s->s.ch + k];
+            else if (s->s.ch == 1) v = pcm[sp];
+            else v = (pcm[sp * 2] + pcm[sp * 2 + 1]) / 2;
+            if (s->d.bits == 8) ob[out++] = (uint8_t)((v >> 8) + 128);
+            else { ob[out++] = (uint8_t)v; ob[out++] = (uint8_t)(v >> 8); }
+        }
+        s->pos++;
+    }
+    /* the position counts from the start of the next source chunk */
+    {
+        uint64_t consumed = (uint64_t)frames * s->d.rate / s->s.rate;
+        s->pos = s->pos >= consumed ? s->pos - consumed : 0;
+    }
+    x86_write_mem(C, dst, ob, out);
+    WR32(h + 20, used);
+    WR32(h + 36, out);
+    WR32(h + 4, (RD32(h + 4) | 0x10000u) & ~0x100000u);              /* DONE, no longer queued */
+    free(raw); free(pcm); free(ob);
+    if ((s->flags & 2u) && s->cb) {                                  /* ACM_STREAMOPENF_ASYNC */
+        uint32_t cbt = s->flags & 0x70000u;
+        if (cbt == 0x10000u) win_post(w, s->cb, 0x3D6, a[0], h);    /* MM_ACM_DONE to a window */
+        else if (cbt == 0x50000u) { qsync *e = sync_of(s->cb); if (e) e->count = 1; }
+        else if (cbt == 0x30000u) { uint32_t ar[5]; int ok; ar[0] = a[0]; ar[1] = 0x3D6; ar[2] = s->inst; ar[3] = h; ar[4] = 0; x86_call(C, s->cb, 5, ar, &ok); }
+    }
+    return 0;
+}
+FN(c_acmStreamPrepareHeader) { UNUSED; if (!acm_of(a[0])) return 5; WR32(a[1] + 4, RD32(a[1] + 4) | 0x20000u); return 0; }
+FN(c_acmStreamUnprepareHeader) { UNUSED; if (!acm_of(a[0])) return 5; WR32(a[1] + 4, RD32(a[1] + 4) & ~0x20000u); return 0; }
+/* acmFormatTagDetails / acmDriverEnum: a single built-in driver, nothing to enumerate */
+FN(c_acmDriverEnum) { UNUSED; return 0; }
+
 FN(c_FileVersionNone) { UNUSED; return 0; }
 FN(c_GetCharWidthA) { uint32_t i; for (i = a[1]; i <= a[2] && i - a[1] < 256; i++) WR32(a[3] + (i - a[1]) * 4, 8); return 1; }
 FN(c_CharPrevA) { (void)w; return a[1] > a[0] ? a[1] - 1 : a[0]; }
@@ -3270,7 +4669,7 @@ const qhle qw_compat[] = {
     K("SetEvent", c_SetEvent, 1), K("ResetEvent", c_ResetEvent, 1), K("PulseEvent", c_PulseEvent, 1),
     K("ReleaseMutex", c_ReleaseMutex, 1), K("ReleaseSemaphore", c_ReleaseSemaphore, 3),
     K("WaitForSingleObject", c_WaitForSingleObject, 2), K("WaitForMultipleObjects", c_WaitForMultipleObjects, 4),
-    K("WaitForSingleObjectEx", c_WaitForSingleObject, 3), K("WaitForMultipleObjectsEx", c_WaitForMultipleObjects, 5),
+    K("WaitForSingleObjectEx", c_WaitForSingleObjectEx, 3), K("WaitForMultipleObjectsEx", c_WaitForMultipleObjectsEx, 5), K("QueueUserAPC", c_QueueUserAPC, 3),
     K("CloseHandle", c_CloseHandle, 1), K("Sleep", c_Sleep, 1), K("SleepEx", c_SleepEx, 2),
     K("GetCurrentThreadId", c_GetCurrentThreadId, 0),
     K("InitializeCriticalSection", c_InitializeCriticalSection, 1), K("InitializeCriticalSectionAndSpinCount", c_InitializeCriticalSection, 2),
@@ -3295,35 +4694,35 @@ const qhle qw_compat[] = {
     K("GlobalMemoryStatus", c_GlobalMemoryStatus, 1), K("GlobalHandle", c_arg0, 1), K("LocalHandle", c_arg0, 1), K("GlobalReAlloc", c_GlobalReAlloc, 3),
     K("LocalSize", c_LocalSize, 1), K("VirtualLock", c_ok1, 2), K("VirtualUnlock", c_ok1, 2), K("HeapCompact", c_ok0, 2), K("HeapValidate", c_ok1, 3),
     K("CreateFileMappingA", c_CreateFileMappingA, 6), K("OpenFileMappingA", c_OpenFileMappingA, 3), K("MapViewOfFile", c_MapViewOfFile, 5),
-    K("UnmapViewOfFile", c_ok1, 1), K("FlushViewOfFile", c_ok1, 2), K("FreeResource", c_ok0, 1),
+    K("UnmapViewOfFile", c_UnmapViewOfFile, 1), K("FlushViewOfFile", c_ok1, 2), K("FreeResource", c_ok0, 1),
     /* strings and misc */
     K("lstrcmpA", c_lstrcmpA, 2), K("lstrcmpiA", c_lstrcmpiA, 2), K("lstrcpynA", c_lstrcpynA, 3), K("MulDiv", c_MulDiv, 3),
     K("SetConsoleCtrlHandler", c_ok1, 2), K("GetComputerNameA", c_GetComputerNameA, 2), K("GetSystemDefaultLangID", c_LangId, 0),
     K("GetUserDefaultLangID", c_LangId, 0), K("GetSystemDefaultLCID", c_LangId, 0), K("GetThreadLocale", c_LangId, 0), K("SystemTimeToFileTime", c_SystemTimeToFileTime, 2),
     K("GetExitCodeProcess", c_GetExitCodeProcess, 2), K("WinExec", c_WinExec, 2), K("CreateProcessA", c_CreateProcessA, 10), K("GetNumberFormatA", c_GetNumberFormatA, 6), K("CreateProcessW", c_CreateProcessW, 10), K("TerminateProcess", c_TerminateProcess, 2), K("GetDateFormatA", c_FormatDT, 6), K("GetTimeFormatA", c_FormatDT, 6),
-    K("IsValidLocale", c_ok1, 2), K("IsValidCodePage", c_ok1, 1), K("UTRegister", c_ok0, 7), K("UTUnRegister", c_ok0, 1),
+    K("IsValidLocale", c_ok1, 2), K("CompareFileTime", c_CompareFileTime, 2), K("SetVolumeLabelA", c_ok1, 2), K("CreateToolhelp32Snapshot", c_CreateToolhelp32Snapshot, 2), K("Process32First", c_Process32First, 2), K("Process32Next", c_Process32First, 2), K("Module32First", c_Process32First, 2), K("Module32Next", c_Process32First, 2), K("IsValidCodePage", c_ok1, 1), K("UTRegister", c_ok0, 7), K("UTUnRegister", c_ok0, 1),
     K("GetOverlappedResult", c_ok0, 4), K("PeekNamedPipe", c_ok0, 6), K("GetCommState", c_ok0, 2), K("SetCommState", c_ok0, 2), K("SetCommTimeouts", c_ok0, 2),
     K("GetCommModemStatus", c_ok0, 2), K("GetCommProperties", c_ok0, 2), K("PurgeComm", c_ok0, 2), K("EscapeCommFunction", c_ok0, 2),
     K("LoadModule", c_LoadModule, 2),
     /* user32 */
-    U("WaitForInputIdle", c_ok0, 2), U("GetUpdateRect", c_ok0, 3), U("GetUpdateRgn", c_ok0, 3), U("GetWindowThreadProcessId", c_GetWindowThreadProcessId, 2),
+    U("WaitForInputIdle", c_ok0, 2), U("GetWindowThreadProcessId", c_GetWindowThreadProcessId, 2),
     U("EnumThreadWindows", c_ok1, 3), U("EnumWindows", c_ok1, 2), U("SetSysColors", c_ok1, 3),
-    U("GetKeyNameTextA", c_GetKeyNameTextA, 3), U("CharUpperBuffA", c_CharUpperBuffA, 2), U("CharLowerBuffA", c_CharLowerBuffA, 2), U("CharToOemA", c_CharToOemA, 2), U("OemToCharA", c_CharToOemA, 2),
+    U("GetKeyNameTextA", c_GetKeyNameTextA, 3), U("CharUpperBuffA", c_CharUpperBuffA, 2), U("CharLowerBuffA", c_CharLowerBuffA, 2), U("CharToOemA", c_CharToOemA, 2), U("OemToCharA", c_CharToOemA, 2), U("OemToCharBuffA", c_CharToOemBuffA, 3), U("SendMessageTimeoutA", c_SendMessageTimeoutA, 7), U("SendMessageTimeoutW", c_SendMessageTimeoutW, 7), U("CharToOemBuffA", c_CharToOemBuffA, 3),
     U("mouse_event", c_ok0, 5), U("keybd_event", c_ok0, 4), U("GetCaretBlinkTime", c_ok1, 0), U("GetDoubleClickTime", c_ok1, 0),
     U("ShowWindowAsync", c_ok1, 2), U("CloseWindow", c_ok1, 1), U("SetScrollPos", c_ok0, 4), U("SetScrollRange", c_ok1, 5), U("GetScrollPos", c_ok0, 2),
     U("ShowScrollBar", c_ok1, 3), U("SetScrollInfo", c_ok0, 4), U("GetKeyboardType", c_ok0, 1), U("GetInputState", c_ok0, 0),
     U("SetCaretPos", c_ok1, 2), U("CreateCaret", c_ok1, 4), U("DestroyCaret", c_ok1, 0), U("HideCaret", c_ok1, 1), U("ShowCaret", c_ok1, 1),
     U("DestroyAcceleratorTable", c_ok1, 1), U("CreateAcceleratorTableA", c_ok1, 2), U("GetClipCursor", c_ok1, 1), U("AnyPopup", c_ok0, 0), U("InsertMenuA", c_ok1, 5),
     /* gdi32 */
-    G("SetStretchBltMode", c_ok1, 2), G("GetStretchBltMode", c_ok1, 1), G("GdiFlush", c_ok1, 0), G("SetMapMode", c_ok1, 2), G("GetMapMode", c_ok1, 1),
-    G("SetWindowOrgEx", c_ok1, 4), G("SetViewportOrgEx", c_ok1, 4), G("GetBkMode", c_ok1, 1), G("ResizePalette", c_ok1, 2), G("AnimatePalette", qw_gdi_AnimatePalette, 4),
+    G("SetStretchBltMode", c_ok1, 2), G("GetStretchBltMode", c_ok1, 1), G("GdiFlush", c_ok1, 0), G("GdiSetBatchLimit", c_GdiBatchLimit, 1), G("GdiGetBatchLimit", c_GdiBatchLimit, 0), G("SetMapMode", c_ok1, 2), G("GetMapMode", c_ok1, 1),
+    G("GetBkMode", c_ok1, 1), G("ResizePalette", c_ok1, 2), G("AnimatePalette", qw_gdi_AnimatePalette, 4),
     G("GetNearestPaletteIndex", c_ok0, 2), G("CreateHalftonePalette", c_ok1, 1), G("AddFontResourceA", c_ok1, 1),
-    G("RemoveFontResourceA", c_ok1, 1), G("GetRegionData", c_ok0, 3),
+    G("RemoveFontResourceA", c_ok1, 1),
     /* winmm */
     WM("timeGetDevCaps", c_timeGetDevCaps, 2), WM("timeSetEvent", c_timeSetEvent, 5), WM("timeKillEvent", c_timeKillEvent, 1),
-    WM("mciSendCommandA", c_mciError, 4), WM("mciSendStringA", c_mciError, 4), WM("mciGetErrorStringA", c_mciGetErrorStringA, 3), WM("mciGetDeviceIDA", c_ok0, 1),
+    WM("mciSendCommandA", c_mciSendCommandA, 4), WM("mciSendStringA", c_mciSendStringA, 4), WM("mciGetErrorStringA", c_mciGetErrorStringA, 3), WM("mciGetDeviceIDA", c_mciGetDeviceIDA, 1),
     WM("mmioOpenA", c_mmioOpenA, 3), WM("mmioClose", c_mmioClose, 2), WM("mmioRead", c_mmioRead, 3), WM("mmioWrite", c_mmioWrite, 3), WM("mmioSeek", c_mmioSeek, 3),
-    WM("mmioDescend", c_mmioDescend, 4), WM("mmioAscend", c_mmioAscend, 3), WM("mmioGetInfo", c_ok1, 3), WM("mmioSetInfo", c_ok0, 3), WM("mmioAdvance", c_ok1, 3),
+    WM("mmioDescend", c_mmioDescend, 4), WM("mmioAscend", c_mmioAscend, 3), WM("mmioGetInfo", c_mmioGetInfo, 3), WM("mmioSetInfo", c_mmioSetInfo, 3), WM("mmioAdvance", c_mmioAdvance, 3),
     WM("joyGetPos", c_fail_mm, 2), WM("joySetCapture", c_fail_mm, 4), WM("joyReleaseCapture", c_ok0, 1),
     WM("auxGetNumDevs", c_ok0, 0), WM("auxGetDevCapsA", c_fail_mm, 3), WM("auxSetVolume", c_fail_mm, 2), WM("auxGetVolume", c_fail_mm, 2),
     WM("mixerGetNumDevs", c_ok0, 0), WM("mixerOpen", c_fail_mm, 5), WM("mixerClose", c_ok0, 1), WM("mixerGetDevCapsA", c_fail_mm, 3),
@@ -3336,6 +4735,10 @@ const qhle qw_compat[] = {
     WM("midiStreamOpen", c_midiStreamOpen, 6), WM("midiStreamClose", c_midiStreamClose, 1), WM("midiStreamOut", c_midiStreamOut, 3),
     WM("midiStreamRestart", c_midiStreamRestart, 1), WM("midiStreamPause", c_midiStreamPause, 1), WM("midiStreamStop", c_midiStreamStop, 1),
     WM("midiStreamProperty", c_midiStreamProperty, 3), WM("midiStreamPosition", c_midiStreamPosition, 3),
+    /* no recording device: waveIn has none, its calls fail with MMSYSERR_BADDEVICEID */
+    WM("waveInGetNumDevs", c_ok0, 0), WM("waveInGetDevCapsA", c_bad_device, 3), WM("waveInGetDevCapsW", c_bad_device, 3), WM("waveInOpen", c_bad_device, 6),
+    WM("waveInClose", c_bad_device, 1), WM("waveInPrepareHeader", c_bad_device, 3), WM("waveInUnprepareHeader", c_bad_device, 3), WM("waveInAddBuffer", c_bad_device, 3),
+    WM("waveInStart", c_bad_device, 1), WM("waveInStop", c_bad_device, 1), WM("waveInReset", c_bad_device, 1),
     WM("waveOutGetNumDevs", c_ok1, 0), WM("waveOutOpen", c_waveOutOpen, 6), WM("waveOutClose", c_waveOutClose, 1),
     WM("waveOutPrepareHeader", c_waveOutPrepareHeader, 3), WM("waveOutUnprepareHeader", c_waveOutUnprepareHeader, 3), WM("waveOutWrite", c_waveOutWrite, 3),
     WM("waveOutReset", c_waveOutReset, 1), WM("waveOutPause", c_waveOutPause, 1), WM("waveOutRestart", c_waveOutRestart, 1),
@@ -3344,24 +4747,28 @@ const qhle qw_compat[] = {
     K("FindFirstFileA", c_FindFirstFileA, 2), K("FindNextFileA", c_FindNextFileA, 2), K("FindClose", c_FindClose, 1),
     { "comctl32", "#17", 0, c_ok0 }, { "comctl32", "InitCommonControls", 0, c_ok0 },
     G("GetPaletteEntries", qw_gdi_GetPaletteEntries, 4), G("GetDIBColorTable", c_GetDIBColorTable, 4), G("RectVisible", c_ok1, 2), G("PtVisible", c_ok1, 3),
-    G("GetClipBox", c_GetClipBox, 2), G("SetWindowExtEx", c_ok1, 4), G("SetViewportExtEx", c_ok1, 4), G("OffsetViewportOrgEx", c_ok1, 4),
+    G("GetClipBox", c_GetClipBox, 2), G("SetWindowExtEx", c_ok1, 4), G("SetViewportExtEx", c_ok1, 4), G("GetViewportExtEx", c_GetExtEx1, 2), G("GetWindowExtEx", c_GetExtEx1, 2),
     G("ScaleViewportExtEx", c_ok1, 6), G("ScaleWindowExtEx", c_ok1, 6), G("GetCharWidthA", c_GetCharWidthA, 4), G("DPtoLP", c_ok1, 3), G("LPtoDP", c_ok1, 3),
     G("SetRectRgn", c_ok1, 5), G("CombineRgn", c_ok1, 4), G("CreateICA", c_ok0, 4), G("GetTextAlign", c_ok0, 1), G("GetNearestColor", c_ok0, 2),
     G("StartDocA", c_ok0, 2), G("StartPage", c_ok0, 1), G("EndPage", c_ok0, 1), G("EndDoc", c_ok0, 1), G("AbortDoc", c_ok0, 1), G("SetAbortProc", c_ok0, 2),
-    G("PlayMetaFile", c_ok1, 2), G("GetCurrentPositionEx", c_ok1, 2), G("GetWindowOrgEx", c_ok1, 2), G("TabbedTextOutA", c_ok0, 8),
+    G("PlayMetaFile", c_ok1, 2), G("GetCurrentPositionEx", c_ok1, 2), G("TabbedTextOutA", c_ok0, 8),
     U("GetScrollRange", c_ok1, 4), U("ScrollWindow", c_ok1, 5),
     U("ShowOwnedPopups", c_ok1, 2), U("GrayStringA", c_ok1, 9), U("DefMDIChildProcA", c_DefMDIChildProc, 4), U("DefFrameProcA", c_DefFrameProc, 5), U("DefMDIChildProcW", c_DefMDIChildProc, 4), U("DefFrameProcW", c_DefFrameProc, 5), U("TranslateMDISysAccel", c_ok0, 2),
     U("ReuseDDElParam", c_ok0, 5), U("UnpackDDElParam", c_ok1, 4), U("GetMenuStringA", c_ok0, 5), U("GetDCEx", c_ok0, 3), U("GetMenuCheckMarkDimensions", c_ok0, 0),
     U("SetMenuItemBitmaps", c_ok1, 5), U("LockWindowUpdate", c_ok1, 1), U("GetScrollInfo", c_ok0, 3), U("CharPrevA", c_CharPrevA, 2),
-    U("SetPropA", c_SetPropA, 3), U("GetPropA", c_GetPropA, 2), U("RemovePropA", c_RemovePropA, 2), U("SetPropW", c_SetPropW, 3), U("GetPropW", c_GetPropW, 2), U("RemovePropW", c_RemovePropW, 2), U("SendNotifyMessageA", c_ok1, 4), U("GetWindowWord", c_ok0, 2), U("SetWindowWord", c_ok0, 3),
-    U("FindWindowExA", c_ok0, 4), U("DrawTextExA", c_ok0, 6),
-    K("GetShortPathNameA", c_GetShortPathNameA, 3), K("FatalAppExitA", c_FatalAppExitA, 2), K("FatalExit", c_FatalAppExitA, 1), K("GlobalFlags", c_ok0, 1),
+    U("SetPropA", c_SetPropA, 3), U("GetPropA", c_GetPropA, 2), U("RemovePropA", c_RemovePropA, 2), U("SetPropW", c_SetPropW, 3), U("GetPropW", c_GetPropW, 2), U("RemovePropW", c_RemovePropW, 2), U("SendNotifyMessageA", c_ok1, 4),
+    U("FindWindowExA", c_ok0, 4), U("DrawTextExA", c_DrawTextExA, 6), U("DrawTextExW", c_DrawTextExW, 6),
+    K("GetShortPathNameA", c_GetShortPathNameA, 3), K("GetLongPathNameA", c_GetShortPathNameA, 3), K("FatalAppExitA", c_FatalAppExitA, 2), K("FatalExit", c_FatalAppExitA, 1), K("GlobalFlags", c_ok0, 1),
     K("GlobalAddAtomA", c_atom_add, 1), K("GlobalDeleteAtom", c_atom_delete, 1), K("GlobalGetAtomNameA", c_atom_name, 3), K("GlobalFindAtomA", c_atom_find, 1), K("AddAtomA", c_atom_add, 1), K("DeleteAtom", c_atom_delete, 1), K("GetAtomNameA", c_atom_name, 3), K("FindAtomA", c_atom_find, 1), K("GetPrivateProfileSectionNamesA", c_GetPrivateProfileSectionNamesA, 3), K("GetProcessVersion", c_GetProcessVersion, 1),
     K("GetStringTypeExA", c_ok1, 5), K("LockFile", c_ok1, 5), K("UnlockFile", c_ok1, 5), K("GetProcessAffinityMask", c_ok0, 3), K("IsProcessorFeaturePresent", c_IsProcessorFeaturePresent, 1),
     ADV("RegQueryValueA", c_RegQueryValueA, 4), ADV("RegSetValueA", c_ok0, 5), ADV("SetFileSecurityA", c_ok1, 3), ADV("GetFileSecurityA", c_ok0, 5),
-    { "shell32", "ShellExecuteA", 6, c_ShellExecuteA }, { "shell32", "DragFinish", 1, c_ok0 }, { "shell32", "DragQueryFileA", 4, c_ok0 }, { "shell32", "DragAcceptFiles", 2, c_ok0 },
-    { "shell32", "SHGetFileInfoA", 5, c_ok0 }, { "shell32", "SHChangeNotify", 4, c_ok0 }, { "gdi32", "GetClipRgn", 2, c_ok0 }, { "gdi32", "OffsetClipRgn", 3, c_ok1 }, { "shell32", "SHBrowseForFolder", 1, c_ok0 }, { "shell32", "SHGetMalloc", 1, c_efail }, { "shell32", "SHGetDesktopFolder", 1, c_efail }, { "shell32", "SHGetSpecialFolderLocation", 3, c_efail }, { "shell32", "SHGetPathFromIDList", 2, c_ok0 },
+    { "shell32", "ShellExecuteA", 6, c_ShellExecuteA }, { "shell32", "ShellExecuteExA", 1, c_ShellExecuteExA }, { "shell32", "DragFinish", 1, c_ok0 },
+    /* no icons in a file: a NULL icon, none extracted (Sam & Max asks for its own) */
+    { "shell32", "ExtractIconExA", 5, c_ok0 }, { "shell32", "ExtractIconExW", 5, c_ok0 }, { "shell32", "ExtractIconA", 3, c_ok0 }, { "shell32", "ExtractIconW", 3, c_ok0 }, { "shell32", "DragQueryFileA", 4, c_ok0 }, { "shell32", "DragAcceptFiles", 2, c_ok0 },
+    { "shell32", "SHGetFileInfoA", 5, c_ok0 }, { "shell32", "SHChangeNotify", 4, c_ok0 }, { "gdi32", "GetClipRgn", 2, c_ok0 }, { "gdi32", "OffsetClipRgn", 3, c_ok1 }, { "shell32", "SHBrowseForFolder", 1, c_ok0 },
     { "version", "VerLanguageNameA", 3, c_VerLanguageNameA }, { "dsetup", "DirectXSetupGetVersion", 2, c_DirectXSetupGetVersion },
+    { "advpack", "DoInfInstall", 1, c_DoInfInstall }, { "advpack", "RunSetupCommandA", 8, c_RunSetupCommandA }, { "advpack", "RunSetupCommand", 8, c_RunSetupCommandA },
+    { "advpack", "LaunchINFSectionA", 4, c_LaunchINFSectionA }, { "advpack", "LaunchINFSection", 4, c_LaunchINFSectionA }, { "advpack", "LaunchINFSectionEx", 4, c_LaunchINFSectionA }, { "advpack", "IsNTAdmin", 2, c_ok1 },
     { "dsetup", "DirectXSetupA", 3, c_ok0 }, { "dsetup", "DirectXSetupW", 3, c_ok0 }, { "dsetup", "DirectXSetup", 3, c_ok0 }, { "dsetup", "DirectXDeviceDriverSetupA", 4, c_ok0 },
     { "dsetup", "DirectXRegisterApplicationA", 2, c_ok1 }, { "dsetup", "DirectXRegisterApplicationW", 2, c_ok1 }, { "dsetup", "DirectXUnRegisterApplication", 2, c_ok1 },
     /* MIDL proxy/stub DLLs (IS6's objectps.dll): marshaling runs in com.c from the type library,
@@ -3370,7 +4777,7 @@ const qhle qw_compat[] = {
     { "rpcrt4", "NdrDllGetClassObject", 6, c_classna }, { "rpcrt4", "NdrDllCanUnloadNow", 1, c_ok1 },
     { "dsetup", "DirectXSetupSetCallback", 1, c_ok0 }, { "dsetup", "DirectXSetupGetEULAA", 3, c_ok1 }, { "user32", "ExitWindowsEx", 2, c_ok0 },
     { "user32", "DdeDisconnect", 1, c_ok1 }, { "user32", "DdeClientTransaction", 8, c_ok0 }, { "user32", "DdeCreateDataHandle", 7, c_ok0 },
-    { "comctl32", "ImageList_Create", 5, c_ok1 }, { "comctl32", "ImageList_Add", 3, c_ok0 }, { "comctl32", "ImageList_Destroy", 1, c_ok1 },
+    { "comctl32", "ImageList_Create", 5, c_ok1 }, { "comctl32", "ImageList_Add", 3, c_ok0 }, { "comctl32", "ImageList_AddMasked", 3, c_ok0 }, { "comctl32", "ImageList_Destroy", 1, c_ok1 },
     { "imm32", "ImmGetContext", 1, c_ok0 }, { "imm32", "ImmReleaseContext", 2, c_ok1 }, { "imm32", "ImmSetOpenStatus", 2, c_ok1 }, { "imm32", "ImmGetOpenStatus", 1, c_ok0 },
     { "imm32", "ImmAssociateContext", 2, c_ok0 }, { "imm32", "ImmNotifyIME", 4, c_ok1 }, { "imm32", "ImmGetDefaultIMEWnd", 1, c_ok0 },
     { "oleaut32", "LoadTypeLib", 2, ole_LoadTypeLib }, { "oleaut32", "#161", 2, ole_LoadTypeLib },
@@ -3383,7 +4790,7 @@ const qhle qw_compat[] = {
     { "oleaut32", "ITypeLib::GetTypeInfoCount", 1, tl_zero }, { "oleaut32", "ITypeLib::GetTypeInfo", 3, tl_notimpl },
     { "oleaut32", "ITypeLib::GetTypeInfoType", 3, tl_notimpl }, { "oleaut32", "ITypeLib::GetTypeInfoOfGuid", 3, tl_notimpl },
     { "oleaut32", "ITypeLib::GetLibAttr", 2, tl_GetLibAttr }, { "oleaut32", "ITypeLib::GetTypeComp", 2, tl_notimpl },
-    { "oleaut32", "ITypeLib::GetDocumentation", 6, tl_notimpl }, { "oleaut32", "ITypeLib::IsName", 4, tl_notimpl },
+    { "oleaut32", "ITypeLib::GetDocumentation", 6, tl_GetDocumentation }, { "oleaut32", "ITypeLib::IsName", 4, tl_notimpl },
     { "oleaut32", "ITypeLib::FindName", 6, tl_notimpl }, { "oleaut32", "ITypeLib::ReleaseTLibAttr", 2, tl_ReleaseTLibAttr },
     { "oleaut32", "SysAllocString", 1, ole_SysAllocString }, { "oleaut32", "#2", 1, ole_SysAllocString }, { "oleaut32", "SysAllocStringLen", 2, ole_SysAllocStringLen }, { "oleaut32", "#4", 2, ole_SysAllocStringLen },
     { "oleaut32", "SysReAllocStringLen", 3, ole_SysReAllocStringLen }, { "oleaut32", "#5", 3, ole_SysReAllocStringLen }, { "oleaut32", "SysFreeString", 1, ole_SysFreeString }, { "oleaut32", "#6", 1, ole_SysFreeString },
@@ -3411,9 +4818,9 @@ const qhle qw_compat[] = {
     { "oleaut32", "SetErrorInfo", 2, ole_SetErrorInfo }, { "oleaut32", "#201", 2, ole_SetErrorInfo },
     { "oleaut32", "GetErrorInfo", 2, ole_GetErrorInfo }, { "oleaut32", "#200", 2, ole_GetErrorInfo },
     { "oleaut32", "CreateErrorInfo", 1, ole_CreateErrorInfo }, { "oleaut32", "#202", 1, ole_CreateErrorInfo },
-    { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExA", 5, c_EnumFontFamiliesExA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, { "advapi32", "OpenProcessToken", 3, c_nosec }, { "advapi32", "LookupPrivilegeValueA", 3, c_nosec }, { "advapi32", "AdjustTokenPrivileges", 6, c_nosec },
-    { "advapi32", "OpenThreadToken", 4, c_nosec }, { "advapi32", "GetTokenInformation", 5, c_nosec }, { "advapi32", "AllocateAndInitializeSid", 11, c_nosec },
-    { "advapi32", "FreeSid", 1, c_ok0 }, { "advapi32", "EqualSid", 2, c_nosec }, { "advapi32", "IsValidSid", 1, c_nosec }, { "advapi32", "GetLengthSid", 1, c_nosec },
+    { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExA", 5, c_EnumFontFamiliesExA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, { "advapi32", "SetSecurityDescriptorGroup", 3, c_ok1 }, { "advapi32", "SetSecurityDescriptorSacl", 4, c_ok1 }, { "advapi32", "SetSecurityDescriptorOwner", 3, c_ok1 }, { "iphlpapi", "GetAdaptersInfo", 2, c_no_data }, 
+    
+    
     /* No service control manager, as on Windows 9x: 3DMark2001's system information then
        skips loading its PCI driver. Neither a device configuration manager nor SetupAPI. */
     { "advapi32", "OpenSCManagerA", 3, c_nosec }, { "advapi32", "OpenSCManagerW", 3, c_nosec }, { "advapi32", "OpenServiceA", 3, c_nosec },
@@ -3429,13 +4836,14 @@ const qhle qw_compat[] = {
     { "kernel32", "IsBadStringPtrW", 2, c_ok0 }, { "kernel32", "GlobalFindAtomA", 1, c_ok0 }, { "user32", "InSendMessage", 0, c_ok0 },
     { "user32", "CountClipboardFormats", 0, c_ok0 },
     { "advapi32", "InitializeAcl", 3, c_nosec }, { "advapi32", "AddAccessAllowedAce", 4, c_nosec }, { "advapi32", "AccessCheck", 8, c_nosec },
-    { "version", "GetFileVersionInfoSizeA", 2, c_GetFileVersionInfoSizeA }, { "version", "GetFileVersionInfoA", 4, c_GetFileVersionInfoA }, { "version", "VerQueryValueA", 4, c_VerQueryValueA },
-    { "msacm32", "acmMetrics", 3, c_acmMetrics }, { "msacm32", "acmStreamOpen", 8, c_acmNoDriver }, { "msacm32", "acmStreamClose", 2, c_ok0 }, { "msacm32", "acmStreamSize", 4, c_acmNoDriver },
-    { "msacm32", "acmStreamPrepareHeader", 3, c_acmNoDriver }, { "msacm32", "acmStreamUnprepareHeader", 3, c_ok0 }, { "msacm32", "acmStreamConvert", 3, c_acmNoDriver },
+    { "version", "GetFileVersionInfoSizeA", 2, c_GetFileVersionInfoSizeA }, { "version", "GetFileVersionInfoA", 4, c_GetFileVersionInfoA }, { "version", "VerQueryValueA", 4, c_VerQueryValueA }, { "version", "VerQueryValueW", 4, c_VerQueryValueW },
+    { "msacm32", "acmMetrics", 3, c_acmMetrics }, { "msacm32", "acmGetVersion", 0, c_acmGetVersion }, { "msacm32", "acmStreamOpen", 8, c_acmStreamOpen }, { "msacm32", "acmStreamClose", 2, c_acmStreamClose }, { "msacm32", "acmStreamReset", 2, c_acmStreamReset }, { "msacm32", "acmDriverEnum", 3, c_acmDriverEnum }, { "msacm32", "acmStreamSize", 4, c_acmStreamSize },
+    { "msacm32", "acmStreamPrepareHeader", 3, c_acmStreamPrepareHeader }, { "msacm32", "acmStreamUnprepareHeader", 3, c_acmStreamUnprepareHeader }, { "msacm32", "acmStreamConvert", 3, c_acmStreamConvert },
     { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },
-    { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA },
+    { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA }, { "user32", "RegisterClipboardFormatW", 1, c_RegisterClipboardFormatA },
+    { "user32", "InsertMenuW", 5, c_ok1 },
     { "lz32", "LZOpenFileA", 3, c_LZOpenFileA }, { "lz32", "LZRead", 3, c_LZRead }, { "lz32", "LZSeek", 3, c_LZSeek },
-    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "user32", "SetWindowRgn", 3, c_ok1 }, { "advapi32", "IsValidSecurityDescriptor", 1, c_ok1 }, { "advapi32", "RegConnectRegistryA", 3, c_RegConnectRegistryA },
+    { "lz32", "LZClose", 1, c_LZClose }, { "lz32", "LZCopy", 2, c_LZCopy }, { "version", "VerInstallFileA", 8, c_VerInstallFileA }, { "version", "VerFindFileA", 8, c_VerFindFileA }, { "ole32", "CoFreeAllLibraries", 0, c_ok0 }, { "ole32", "CoFreeUnusedLibraries", 0, c_ok0 }, { "user32", "SetWindowRgn", 3, c_ok1 }, { "advapi32", "IsValidSecurityDescriptor", 1, c_ok1 }, { "advapi32", "RegConnectRegistryA", 3, c_RegConnectRegistryA },
     { "gdi32", "DeleteMetaFile", 1, c_ok1 }, { "gdi32", "SetMetaFileBitsEx", 2, c_ok0 }, { "ole32", "CoReleaseMarshalData", 1, c_ok0 },
     { "ole32", "CLSIDFromProgID", 2, c_CLSIDFromProgID }, { "ole32", "WriteClassStm", 2, c_WriteClassStm }, { "ole32", "ReadClassStm", 2, c_ReadClassStm },
     { "ole32", "OleSaveToStream", 2, c_OleSaveToStream }, { "ole32", "OleLoadFromStream", 3, c_OleLoadFromStream }, { "kernel32", "FlushInstructionCache", 3, c_ok1 }, { "ole32", "CoGetClassObject", 5, c_CoGetClassObject }, { "ole32", "CoMarshalInterThreadInterfaceInStream", 3, c_CoMarshalInterThreadInterfaceInStream },
@@ -3443,7 +4851,7 @@ const qhle qw_compat[] = {
     { "ole32", "QrxMarshalStream::AddRef", 1, ms_AddRef }, { "ole32", "QrxMarshalStream::Release", 1, ms_Release }, { "lz32", "LZInit", 1, c_LZInit }, { "lz32", "LZStart", 0, c_ok1 }, { "lz32", "LZDone", 0, c_ok0 },
     { "user32", "SetMessageQueue", 1, c_ok1 }, { "user32", "GetKeyboardLayoutList", 2, c_GetKeyboardLayoutList },
     { "kernel32", "OpenMutexA", 3, c_OpenEventA },
-    { "kernel32", "OpenEventA", 3, c_OpenEventA }, { "msacm32", "acmFormatSuggest", 5, c_acmNoDriver },
+    { "kernel32", "OpenEventA", 3, c_OpenEventA }, { "msacm32", "acmFormatSuggest", 5, c_acmFormatSuggest },
     { "user32", "DdeInitializeA", 4, c_DdeInitializeA }, { "user32", "DdeUninitialize", 1, c_ok1 },
     { "user32", "DdeCreateStringHandleA", 3, c_ok0 }, { "user32", "DdeFreeStringHandle", 2, c_ok1 },
     { "user32", "DdeNameService", 4, c_ok0 }, { "user32", "DdeConnect", 4, c_ok0 }, { "user32", "DdeGetLastError", 1, c_ok0 },
@@ -3454,6 +4862,6 @@ const qhle qw_compat[] = {
     { "ole32", "CoRevokeClassObject", 1, c_ok0 },
     /* ole32 */
     { "ole32", "CoLoadLibrary", 2, c_CoLoadLibrary }, { "ole32", "CoFreeLibrary", 1, c_CoFreeLibrary },
-    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
+    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "RegisterDragDrop", 2, c_ok0 }, { "ole32", "RevokeDragDrop", 1, c_ok0 }, { "ole32", "OleInitialize", 1, c_ok0 }, { "ole32", "OleCreate", 7, c_OleCreate }, { "ole32", "OleSetContainedObject", 2, c_ok0 }, { "ole32", "OleUninitialize", 0, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
     { NULL, NULL, 0, NULL }
 };

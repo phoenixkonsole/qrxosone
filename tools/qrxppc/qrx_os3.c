@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/time.h>
 #include <strings.h>
 #include <time.h>
 
@@ -61,6 +62,13 @@ typedef struct {
     uint32_t vbl[16];
     unsigned nvbl;
     uint32_t vec6c_sys, l3stub;  /* the level 3 autovector as the system left it; the stub that calls a program's own */
+    uint32_t vec68_sys;          /* the level 2 one (CIA-A: the keyboard) */
+    uint64_t key_last;           /* when the keyboard last sent a key */
+    uint64_t vertb_last;         /* when VERTB was last raised in INTREQR */
+    uint8_t mouse_x, mouse_y;    /* JOY0DAT's counters (the mouse in port 1) */
+    unsigned buttons_last;       /* the mouse buttons as input.device's handlers last heard */
+    uint32_t tod_last[2], tod_off[2];   /* the CIAs' TOD counters as last written here; a program's own setting */
+    int tod_set[2];
     uint32_t intvec[16];       /* SetIntVector's handlers (the audio ones run: qrx_os3_audio_irq) */
     int in_vbl;
     uint64_t vbl_last;
@@ -227,6 +235,7 @@ static void chipset_init(qrx_mos_t *m, os3_t *o)
         qrx_mos_wr16(m, 0xDFF3FCu, 0x050Cu);
     o->chip_t0 = now_us();
     o->vec6c_sys = qrx_mos_rd32(m, 0x6Cu);
+    o->vec68_sys = qrx_mos_rd32(m, 0x68u);
     o->l3stub = qrx_mos_perm(m, 32, 4);
 }
 /* one interrupt server (struct Interrupt) as exec calls it: A1 is_Data, A5 is_Code, A6 SysBase */
@@ -375,6 +384,167 @@ static int time_up(qrx_mos_t *m, os3_t *o)
     return 1;
 }
 
+/* a program's own handler in the vector table at VBR + off, as the CPU calls it: move.w #off,-(sp);
+ * pea ret(pc); move.w #$2300,-(sp); jmp handler; ret: rts (its RTE takes the frame, the RTS ends
+ * the call) */
+static void call_vector(qrx_mos_t *m, os3_t *o, uint32_t handler, uint16_t off)
+{
+    const uint16_t stub[] = { 0x3F3C, off, 0x487A, 0x000C, 0x3F3C, 0x2300, 0x4EF9 };
+    uint32_t regs[15] = { 0 }, k;
+    for (k = 0; k < 7; k++)
+        qrx_mos_wr16(m, o->l3stub + 2u * k, stub[k]);
+    qrx_mos_wr32(m, o->l3stub + 14u, handler);
+    qrx_mos_wr16(m, o->l3stub + 18u, 0x4E75u);
+    qrx_mos_call_68k(m, o->l3stub, regs);
+}
+
+/* input.device's handlers (BlockQuest's keyboard and mouse): a key (IECLASS_RAWKEY) and the
+ * mouse's movement and buttons (IECLASS_RAWMOUSE, relative) as a chain of InputEvents, through each
+ * handler in priority order (A0 the events, A1 is_Data; D0 the events it passes on) */
+static void input_events(qrx_mos_t *m, os3_t *o, int key, int dx, int dy, unsigned buttons, unsigned changed)
+{
+    static uint32_t buf;
+    uint32_t ev[4], n = 0, k, chain, qual = 0;
+    struct timeval tv;
+    static const uint8_t qk[8] = { 0x60, 0x61, 0x62, 0x63, 0x64, 0x65, 0x66, 0x67 };
+    static const uint16_t qb[8] = { 0x01, 0x02, 0x04, 0x08, 0x10, 0x20, 0x40, 0x80 };
+    if (!m->n_in_handlers || (key < 0 && !dx && !dy && !changed))
+        return;
+    if (!buf && !(buf = qrx_mos_perm(m, 4u * 24u, 4)))
+        return;
+    for (k = 0; k < 8; k++)
+        if (m->keys[qk[k]])
+            qual |= qb[k];
+    if (buttons & 1u) qual |= 0x4000u;      /* IEQUALIFIER_LEFTBUTTON */
+    if (buttons & 2u) qual |= 0x2000u;      /* IEQUALIFIER_RBUTTON */
+    gettimeofday(&tv, NULL);
+#define EV(cls, code, q, x, y) do {                                             \
+        uint32_t e_ = buf + 24u * n;                                           \
+        memset(m->mem + e_, 0, 24);                                            \
+        qrx_mos_wr8(m, e_ + 4, (cls));                                         \
+        qrx_mos_wr16(m, e_ + 6, (uint16_t)(code));                             \
+        qrx_mos_wr16(m, e_ + 8, (uint16_t)(q));                                \
+        qrx_mos_wr16(m, e_ + 10, (uint16_t)(x));                               \
+        qrx_mos_wr16(m, e_ + 12, (uint16_t)(y));                               \
+        qrx_mos_wr32(m, e_ + 14, (uint32_t)tv.tv_sec - 252460800u);            \
+        qrx_mos_wr32(m, e_ + 18, (uint32_t)tv.tv_usec);                        \
+        ev[n++] = e_;                                                          \
+    } while (0)
+    if (key >= 0)
+        EV(1u, key, qual, 0, 0);                                    /* IECLASS_RAWKEY */
+    if (changed & 1u)
+        EV(2u, (buttons & 1u) ? 0x68u : 0xE8u, qual | 0x8000u, 0, 0);   /* IECODE_LBUTTON, RELATIVEMOUSE */
+    if (changed & 2u)
+        EV(2u, (buttons & 2u) ? 0x69u : 0xE9u, qual | 0x8000u, 0, 0);   /* IECODE_RBUTTON */
+    if (dx || dy)
+        EV(2u, 0xFFu, qual | 0x8000u, dx, dy);                      /* IECODE_NOBUTTON: a move */
+#undef EV
+    for (k = 0; k + 1 < n; k++)
+        qrx_mos_wr32(m, ev[k], ev[k + 1]);
+    chain = ev[0];
+    if (m->trace)
+        qrx_mos_log(m, "input.device: %u event(s) (key %d, mouse %+d %+d, buttons %u) to %u handler(s)", n, key, dx, dy,
+                    buttons, m->n_in_handlers);
+    for (k = 0; k < m->n_in_handlers && chain && !m->exited; k++) {
+        uint32_t is = m->in_handler[k], regs[15] = { 0 }, code = qrx_mos_rd32(m, is + 18u);
+        if (!code)
+            continue;
+        regs[8] = chain;
+        regs[9] = qrx_mos_rd32(m, is + 14u);
+        regs[14] = m->sysbase;
+        chain = qrx_mos_call_68k(m, code, regs);
+    }
+    (void)o;
+}
+
+/* The keyboard, mouse buttons and a joystick for a program that reads the chips (QRXOS3 shows its
+ * picture on a screen of its own, qrx_mos_gui_chip_key): a key goes to CIA-A's serial register
+ * ($BFEC01, as the keyboard sends it: inverted, rotated left, bit 0 the key up) with SP in the ICR
+ * and PORTS in INTREQ, to the program's own level 2 handler (VBR + $68) or ciaa.resource's SP
+ * interrupt; one key a frame, the time a handler takes for its handshake. The left mouse button
+ * is /FIR0 in CIA-A's PRA, the right one POTGOR's bit 10, its movement JOY0DAT's counters. The
+ * cursor keys are a joystick in port 2 (JOY1DAT) and either Alt key its fire button (/FIR1), as
+ * emulators lay it out. input.device's handlers (IND_ADDHANDLER) get the keys and the mouse as
+ * InputEvents (input_events). */
+static void keyboard_run(qrx_mos_t *m, os3_t *o, uint64_t t)
+{
+    static uint8_t held[128];               /* the keys as delivered: a short press holds a frame */
+    unsigned buttons = 0;
+    int take = t - o->key_last >= 20000u, key = qrx_mos_gui_chip_key(m, &buttons, take);
+    uint32_t joy = 0, pra = qrx_mos_rd8(m, 0xBFE001u) | 0xC0u;
+    int up, dn, rt, lt;
+    {   /* QRX_OS3_KEYS="seconds:rawkey,...": keys at those times since the start (tests without a screen) */
+        static const char *env;
+        static int read;
+        if (!read) {
+            read = 1;
+            env = getenv("QRX_OS3_KEYS");
+        }
+        while (key < 0 && take && env && *env) {
+            char *e;
+            double at = strtod(env, &e);
+            if (*e != ':' || (uint64_t)(at * 1e6) > t - o->chip_t0)
+                break;
+            key = (int)strtoul(e + 1, &e, 0) & 0xFF;
+            env = *e == ',' ? e + 1 : e;
+        }
+    }
+    if (key >= 0)
+        held[key & 0x7F] = !(key & 0x80);
+    up = held[0x4C], dn = held[0x4D], rt = held[0x4E], lt = held[0x4F];
+    if (rt) joy |= 2u;
+    if (lt) joy |= 0x200u;
+    if (rt ^ dn) joy |= 1u;
+    if (lt ^ up) joy |= 0x100u;
+    qrx_mos_wr16(m, 0xDFF00Cu, (uint16_t)joy);
+    {   /* the mouse's counters in JOY0DAT: they count its movement, and wrap */
+        int dx, dy;
+        qrx_mos_gui_chip_mouse(&dx, &dy);
+        {   /* QRX_OS3_MOUSE="seconds:dx:dy:buttons,...": the mouse in tests without a screen */
+            static const char *env;
+            static int read;
+            static unsigned held_b;
+            if (!read) {
+                read = 1;
+                env = getenv("QRX_OS3_MOUSE");
+            }
+            while (env && *env) {
+                char *e;
+                double at = strtod(env, &e);
+                if (*e != ':' || (uint64_t)(at * 1e6) > t - o->chip_t0)
+                    break;
+                dx += (int)strtol(e + 1, &e, 0);
+                dy += (int)strtol(e + 1, &e, 0);
+                held_b = (unsigned)strtoul(e + 1, &e, 0);
+                env = *e == ',' ? e + 1 : e;
+            }
+            buttons |= held_b;
+        }
+        o->mouse_x = (uint8_t)(o->mouse_x + dx);
+        o->mouse_y = (uint8_t)(o->mouse_y + dy);
+        qrx_mos_wr16(m, 0xDFF00Au, (uint16_t)(o->mouse_y << 8 | o->mouse_x));
+        input_events(m, o, key, dx, dy, buttons, buttons ^ o->buttons_last);
+        o->buttons_last = buttons;
+    }
+    if (buttons & 1u) pra &= ~0x40u;
+    if (held[0x64] || held[0x65]) pra &= ~0x80u;
+    qrx_mos_wr8(m, 0xBFE001u, (uint8_t)pra);
+    qrx_mos_wr16(m, 0xDFF016u, (uint16_t)((qrx_mos_rd16(m, 0xDFF016u) | 0x0400u) & ~((buttons & 2u) ? 0x0400u : 0u)));
+    if (key < 0)
+        return;
+    o->key_last = t;
+    qrx_mos_wr8(m, 0xBFEC01u, (uint8_t)~((unsigned)key << 1 | (unsigned)key >> 7));
+    qrx_mos_wr8(m, 0xBFED01u, 0x88u);           /* ICR: IR, SP */
+    qrx_os3_intreq(m, 0x0008u);                 /* PORTS */
+    {
+        uint32_t v = qrx_mos_rd32(m, (uint32_t)o->cpu.vbr + 0x68u);
+        if (o->l3stub && v && v != o->vec68_sys && v < m->mem_size && (qrx_os3_intena() & 0x4008u) == 0x4008u)
+            call_vector(m, o, v, 0x0068u);
+        else if (m->cia_vec[0][3] && (m->cia_able[0] & 8u))
+            call_server(m, m->cia_vec[0][3]);
+    }
+}
+
 static void vbl_run(qrx_mos_t *m, os3_t *o)
 {
     uint64_t t;
@@ -395,9 +565,15 @@ static void vbl_run(qrx_mos_t *m, os3_t *o)
         if (v && v != o->vec6c_sys && v < m->mem_size && (qrx_os3_intena() & 0x4020u) == 0x4020u)
             l3 = v;
     }
-    if (!o->nvbl && !(m->cia_able[0] | m->cia_able[1]) && !aud && !l3)
+    if (!o->nvbl && !(m->cia_able[0] | m->cia_able[1]) && !aud && !l3 && !o->chipset)
         return;
     t = now_us();
+    if (o->chipset && !l3 && t - o->vertb_last >= 20000u) {
+        /* the vertical blank in INTREQR every frame, for programs that poll it (La noche
+         * mascorta's frame wait); a program's own level 3 handler gets it with its call below */
+        o->vertb_last = t;
+        qrx_os3_intreq(m, 0x0020u);
+    }
     vbl = (o->nvbl || l3) && t - o->vbl_last >= 20000u;
     if (vbl)
         o->vbl_last = t;
@@ -408,17 +584,11 @@ static void vbl_run(qrx_mos_t *m, os3_t *o)
     for (i = 0; vbl && i < o->nvbl && !m->exited; i++)
         call_server(m, o->vbl[i]);
     if (vbl && l3 && !m->exited) {
-        /* move.w #$006C,-(sp); pea ret(pc); move.w #$2300,-(sp); jmp handler; ret: rts: the
-         * handler's RTE takes the frame, the RTS ends the call */
-        static const uint16_t stub[] = { 0x3F3C, 0x006C, 0x487A, 0x000C, 0x3F3C, 0x2300, 0x4EF9 };
-        uint32_t regs[15] = { 0 }, k;
-        for (k = 0; k < 7; k++)
-            qrx_mos_wr16(m, o->l3stub + 2u * k, stub[k]);
-        qrx_mos_wr32(m, o->l3stub + 14u, l3);
-        qrx_mos_wr16(m, o->l3stub + 18u, 0x4E75u);
         qrx_os3_intreq(m, 0x0020u);                 /* VERTB */
-        qrx_mos_call_68k(m, o->l3stub, regs);
+        call_vector(m, o, l3, 0x006Cu);
     }
+    if (o->chipset && !m->exited)
+        keyboard_run(m, o, t);
     for (i = 0; aud && i < 4 && !m->exited; i++)
         /* as exec's dispatcher: a request a handler before cleared is not served again */
         if ((qrx_os3_audio_irq() & (1u << i)) && o->intvec[7 + i])
@@ -448,6 +618,28 @@ static int os3_idle(qrx_mos_t *m)
     return o->vbl_last != before;
 }
 
+/* The CIAs' TOD counters: CIA-A's counts the vertical blanks (50 a second), CIA-B's the lines
+ * (15625 a second), from $BFE801/$BFE901/$BFEA01 and $BFD800/$BFD900/$BFDA00 (low, middle, high).
+ * A value the program wrote (with CRB's ALARM bit clear: not the alarm) counts on from there. */
+static void tod_tick(qrx_mos_t *m, os3_t *o, uint64_t t)
+{
+    unsigned c;
+    for (c = 0; c < 2; c++) {
+        uint32_t base = c ? 0xBFD800u : 0xBFE801u, ticks = (uint32_t)(c ? t * 15625u / 1000000u : t / 20000u);
+        uint32_t cur = (uint32_t)qrx_mos_rd8(m, base + 0x200u) << 16 | (uint32_t)qrx_mos_rd8(m, base + 0x100u) << 8 |
+                       qrx_mos_rd8(m, base), v;
+        int alarm = (qrx_mos_rd8(m, c ? 0xBFDF00u : 0xBFEF01u) & 0x80u) != 0;
+        if (o->tod_set[c] && cur != o->tod_last[c] && !alarm)
+            o->tod_off[c] = cur - ticks;
+        v = (ticks + o->tod_off[c]) & 0xFFFFFFu;
+        qrx_mos_wr8(m, base + 0x200u, (uint8_t)(v >> 16));
+        qrx_mos_wr8(m, base + 0x100u, (uint8_t)(v >> 8));
+        qrx_mos_wr8(m, base, (uint8_t)v);
+        o->tod_last[c] = v;
+        o->tod_set[c] = 1;
+    }
+}
+
 static void chipset_tick(qrx_mos_t *m, os3_t *o)
 {
     uint64_t t = now_us() - o->chip_t0;
@@ -460,6 +652,7 @@ static void chipset_tick(qrx_mos_t *m, os3_t *o)
         qrx_amiga_beam(t, b);
         memcpy(m->mem + 0xDFF004u, b, 4);
     }
+    tod_tick(m, o, t);
     qrx_mos_wr32(m, 0xDE0008u, (uint32_t)(t * 80u));
     /* $DFF204: a counter that runs up through the frame and starts again at the vertical blank
      * (Zelda ROTH's SDL waits for the next frame by watching it fall) */
@@ -1137,7 +1330,9 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
  * lock: on AROS from the system's own list (devices, volumes, assigns), on the host from the assigns
  * and the volumes (the drawers of the root). Dateimanager (LittleFile, DOpus) show their drives
  * from it. An entry: dol_Next (BPTR, 0), dol_Type (4), dol_Task (8, a port nothing reads, for
- * devices and volumes: "mounted"), dol_Lock (12), the type's fields (16-39), dol_Name (40, BSTR). */
+ * devices and volumes: "mounted"), dol_Lock (12), the type's fields (16-39), dol_Name (40, BSTR).
+ * Each handler has a port of its own, a volume the one of the device it is in (on AROS: the same
+ * handler port): programs name a volume by its device that way (DefBrowser: "DH0:", not "Work:"). */
 #define DL_MAX 64
 #define DL_SIZE 80u                    /* the entry (44) and its name (BSTR, up to 35 letters) */
 #define DLT_DEVICE_ 0u
@@ -1147,8 +1342,41 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
 #define DLT_NONBINDING_ 4u
 
 static uint32_t dl_block, dl_port;
+/* --trace, or --tracelib with dos.library: the DOS list calls too */
+#define DL_TRACE(m) ((m)->trace || strstr((m)->tracelib, "dos.library"))
+#define DL_PORTS 32
+static struct {
+    const void *key;
+    uint32_t port;
+} dl_ports[DL_PORTS];
 
+/* the port for a handler (key: AROS' dol_Task; NULL: one of its own) */
+static uint32_t dl_port_for(qrx_mos_t *m, const void *key)
+{
+    unsigned i;
+    for (i = 0; i < DL_PORTS && dl_ports[i].port; i++)
+        if (key && dl_ports[i].key == key)
+            return dl_ports[i].port;
+    if (i == DL_PORTS)
+        return dl_port;
+    dl_ports[i].port = qrx_mos_perm(m, 40, 4);
+    if (!dl_ports[i].port)
+        return dl_port;
+    dl_ports[i].key = key ? key : (const void *)&dl_ports[i];
+    qrx_mos_wr8(m, dl_ports[i].port + 8, 4);           /* NT_MSGPORT */
+    qrx_mos_wr8(m, dl_ports[i].port + 14, 2);          /* PA_IGNORE */
+    qrx_mos_wr32(m, dl_ports[i].port + 20, dl_ports[i].port + 24);
+    qrx_mos_wr32(m, dl_ports[i].port + 28, dl_ports[i].port + 20);
+    return dl_ports[i].port;
+}
+
+static void dl_add_(qrx_mos_t *m, uint32_t *n, uint32_t type, const char *name, uint32_t port);
 static void dl_add(qrx_mos_t *m, uint32_t *n, uint32_t type, const char *name)
+{
+    dl_add_(m, n, type, name, dl_port);
+}
+
+static void dl_add_(qrx_mos_t *m, uint32_t *n, uint32_t type, const char *name, uint32_t port)
 {
     uint32_t e, len = (uint32_t)strlen(name), i;
     if (*n >= DL_MAX || !len)
@@ -1165,7 +1393,7 @@ static void dl_add(qrx_mos_t *m, uint32_t *n, uint32_t type, const char *name)
     memset(m->mem + e, 0, DL_SIZE);
     qrx_mos_wr32(m, e + 4u, type);
     if (type == DLT_DEVICE_ || type == DLT_VOLUME_)
-        qrx_mos_wr32(m, e + 8u, dl_port);
+        qrx_mos_wr32(m, e + 8u, port);
     if (type == DLT_VOLUME_)
         qrx_mos_wr32(m, e + 32u, 0x444F5301u);          /* dl_DiskType: DOS\1 */
     qrx_mos_wr32(m, e + 40u, (e + 44u) >> 2);           /* dol_Name */
@@ -1192,16 +1420,27 @@ static uint32_t dl_build(qrx_mos_t *m)
     memset(m->mem + dl_block, 0, DL_SIZE);
 #ifdef __AROS__
     {
-        struct DosList *dl = LockDosList(LDF_DEVICES | LDF_VOLUMES | LDF_ASSIGNS | LDF_READ);
+        /* RAM: gets its volume ("Ram Disk") on first use; file managers list a device only
+         * with a volume of the same handler, so RAM: was missing (LittleFile) */
+        BPTR ram = Lock((CONST_STRPTR)"RAM:", SHARED_LOCK);
+        struct DosList *dl;
+        if (ram)
+            UnLock(ram);
+        dl = LockDosList(LDF_DEVICES | LDF_VOLUMES | LDF_ASSIGNS | LDF_READ);
         struct DosList *d = dl;
         while ((d = NextDosEntry(d, LDF_DEVICES | LDF_VOLUMES | LDF_ASSIGNS)) != NULL) {
             const char *name = (const char *)AROS_BSTR_ADDR(d->dol_Name);
             uint32_t t = d->dol_Type == DLT_DEVICE ? DLT_DEVICE_ : d->dol_Type == DLT_VOLUME ? DLT_VOLUME_ :
                          d->dol_Type == DLT_LATE ? DLT_LATE_ : d->dol_Type == DLT_NONBINDING ? DLT_NONBINDING_ :
                          DLT_DIRECTORY_;
-            /* a device without a handler running is not mounted yet: dol_Task 0 tells programs */
-            if (name)
-                dl_add(m, &n, t, name);
+            /* a device and its volume: the port of their handler (DoPkt on it reaches it) */
+            if (name) {
+                uint32_t port = dl_port;
+                if ((t == DLT_DEVICE_ || t == DLT_VOLUME_) && d->dol_Task &&
+                    !(port = qrx_os3_handler_proxy(m, d->dol_Task)))
+                    port = dl_port_for(m, d->dol_Task);
+                dl_add_(m, &n, t, name, port);
+            }
         }
         UnLockDosList(LDF_DEVICES | LDF_VOLUMES | LDF_ASSIGNS | LDF_READ);
     }
@@ -1209,6 +1448,7 @@ static uint32_t dl_build(qrx_mos_t *m)
     if (m->root[0]) {
         DIR *dir = opendir(m->root);
         struct dirent *de;
+        uintptr_t k = 0;
         while (dir && (de = readdir(dir)) != NULL) {
             char path[QRX_MOS_PATH + 300];
             struct stat st;
@@ -1216,7 +1456,7 @@ static uint32_t dl_build(qrx_mos_t *m)
                 continue;
             snprintf(path, sizeof(path), "%s/%s", m->root, de->d_name);
             if (!stat(path, &st) && S_ISDIR(st.st_mode))
-                dl_add(m, &n, DLT_VOLUME_, de->d_name);
+                dl_add_(m, &n, DLT_VOLUME_, de->d_name, dl_port_for(m, (const void *)++k));
         }
         if (dir)
             closedir(dir);
@@ -1256,9 +1496,11 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     qrx_ppc_state_t *s = &m->ppc.cpu;
     if (qrx_os3_bridge_call(m, libi, lvo, r))
         return 1;
-    if ((lvo == -684 || lvo == -690 || lvo == -240) && !strcmp(m->libs[libi].def->name, "dos.library") &&
-        qrx_os3_handler_call(m, lvo, r))
-        return 1;                           /* AROS' DOS devices: FindDosEntry, NextDosEntry, DoPkt */
+    /* AROS' DOS devices: FindDosEntry of a device (its handler's port), DoPkt; the rest of the
+     * DOS list (NextDosEntry, FindDosEntry of a volume or an assign) is the list below */
+    if ((lvo == -684 || lvo == -240) && !strcmp(m->libs[libi].def->name, "dos.library") &&
+        qrx_os3_handler_call(m, lvo, r) && (lvo == -240 || *r))
+        return 1;
     if (!strcmp(m->libs[libi].def->name, "dos.library") && (lvo == -150 || lvo == -156 || lvo == -768)) {
         /* LoadSeg(D1 name), NewLoadSeg(D1 name, D2 tags): a HUNK file as a 68k seglist;
          * UnLoadSeg(D1 seglist): the memory stays (a detached process unloads the code it runs) */
@@ -1393,11 +1635,12 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
         case -552:     /* OpenLibrary(A1 name, D0 version) */
         case -408: {   /* OldOpenLibrary(A1 name) */
             char name[128];
-            uint32_t ver = lvo == -552 ? s->gpr[QRX_M68_D(0)] : 0, b;
+            uint32_t ver = lvo == -552 ? s->gpr[QRX_M68_D(0)] : 0, b = 0;
             qrx_mos_str(m, s->gpr[QRX_M68_A(1)], name, sizeof(name));
-            if (qrx_mos_find_lib(m, name, ver))
-                return 0;                     /* the HLE's own */
-            b = qrx_os3_open68(m, name, ver);
+            if (qrx_mos_find_lib(m, name, ver) && !(qrx_mos_lib_is_stub(m, name) &&
+                                                    (b = qrx_os3_open68(m, name, ver)) != 0))
+                return 0;                     /* the HLE's own (a placeholder yields to a 68k file) */
+            b = b ? b : qrx_os3_open68(m, name, ver);
             if (!b)
                 b = mcc_probe(m, name, ver);
             if (!b) {
@@ -1464,6 +1707,13 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
         case -654:     /* LockDosList(D1 flags) */
         case -666:     /* AttemptLockDosList */
             *r = dl_build(m);
+            if (DL_TRACE(m)) {
+                uint32_t e = *r, k = 0;
+                qrx_mos_log(m, "LockDosList(%x)", s->gpr[QRX_M68_D(1)]);
+                while (e && (e = qrx_mos_rd32(m, e) << 2) != 0 && k++ < DL_MAX)
+                    qrx_mos_log(m, "  type %u task %08x \"%.*s\"", qrx_mos_rd32(m, e + 4u), qrx_mos_rd32(m, e + 8u),
+                                (int)qrx_mos_rd8(m, e + 44u), (const char *)m->mem + e + 45u);
+            }
             return 1;
         case -660:     /* UnLockDosList */
             *r = 0;
@@ -1504,10 +1754,15 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             if (k && name[k - 1] == ':')
                 name[k - 1] = 0;
             *r = dl_next(m, s->gpr[QRX_M68_D(1)], s->gpr[QRX_M68_D(3)], name);
+            if (DL_TRACE(m))
+                qrx_mos_log(m, "FindDosEntry(\"%s\", %x) -> %x", name, s->gpr[QRX_M68_D(3)], *r);
             return 1;
         }
         case -690:     /* NextDosEntry(D1 dlist, D2 flags) */
             *r = dl_next(m, s->gpr[QRX_M68_D(1)], s->gpr[QRX_M68_D(2)], NULL);
+            if (DL_TRACE(m) && *r)
+                qrx_mos_log(m, "NextDosEntry(%x) -> type %u \"%.*s\"", s->gpr[QRX_M68_D(2)], qrx_mos_rd32(m, *r + 4u),
+                            (int)qrx_mos_rd8(m, *r + 44u), (const char *)m->mem + *r + 45u);
             return 1;
         default:
             break;
@@ -1544,11 +1799,11 @@ void qrx_os3_prepare(void)
     unsigned k;
     qrx_os3_bridge_defs();
     qrx_mos_nextra = 0;
-    for (k = 0; k < qrx_os3_nblibs && k < 32; k++)
+    for (k = 0; k < qrx_os3_nblibs && k < QRX_MOS_MAX_EXTRA - 1; k++)
         qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_blib_defs[k];
 #ifdef __AROS__
     /* minigl.library on the board's GL door (qrx_os3_minigl.c) */
-    if (qrx_os3_minigl_available() && qrx_mos_nextra < 32) {
+    if (qrx_os3_minigl_available() && qrx_mos_nextra < QRX_MOS_MAX_EXTRA) {
         extern const qrx_mos_libdef_t qrx_os3_minigl_lib;
         qrx_mos_extra_libraries[qrx_mos_nextra++] = &qrx_os3_minigl_lib;
     }

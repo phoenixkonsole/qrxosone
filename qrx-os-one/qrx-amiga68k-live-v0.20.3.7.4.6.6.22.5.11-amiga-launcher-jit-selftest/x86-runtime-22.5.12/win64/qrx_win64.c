@@ -1278,6 +1278,75 @@ static uint64_t k_LoadLibraryExW(qwin *w, x64cpu *c, uint64_t *a)
 static uint64_t k_QueryPerformanceCounter(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), now_ns() / 100u); return 1; }
 static uint64_t k_QueryPerformanceFrequency(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), 10000000u); return 1; }
 static uint64_t k_GetTickCount64(qwin *w, x64cpu *c, uint64_t *a) { return now_ms(); }
+/* GetIfTable2(&table): an empty interface table (NumEntries 0) from the process heap; FreeMibTable frees it.
+ * (A stub that returned 0 without a table made Chromium read through a null pointer.) */
+static uint64_t ip_GetIfTable2(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t t;
+    if (!A(0)) return 87;                                    /* ERROR_INVALID_PARAMETER */
+    if (!(t = hle_call(w, "kernel32", "HeapAlloc", 3, 0x00150000u, 8u, 16u))) return 8;   /* ERROR_NOT_ENOUGH_MEMORY */
+    wr64(A(0), t);
+    return 0;
+}
+static uint64_t ip_FreeMibTable(qwin *w, x64cpu *c, uint64_t *a)
+{
+    if (A(0)) hle_call(w, "kernel32", "HeapFree", 3, 0x00150000u, 0u, (uint32_t)A(0));
+    return 0;
+}
+/* wlanapi: no WLAN service here (ERROR_SERVICE_NOT_ACTIVE), so callers skip it; a stub returning 0 meant
+ * success and Chromium read the interface list through a null pointer */
+static uint64_t wl_NoService(qwin *w, x64cpu *c, uint64_t *a) { return 1062; }
+static uint64_t wl_ok(qwin *w, x64cpu *c, uint64_t *a) { return 0; }
+/* KUSER_SHARED_DATA: the read-only page every Windows process has at 0x7FFE0000. Programs read the clocks
+ * there directly (GetTickCount and QueryInterruptTime are inlined from it), and the OS version, system root and
+ * processor features. The clocks are the program's clock (QRX_W64_TIME_SCALE), the system time the real one;
+ * kuser_update writes them again whenever the scheduler picks a thread. */
+#define W64_KUSER 0x7FFE0000u
+static uint8_t *g_kuser;
+static void ksystime(uint8_t *p, uint64_t v)       /* KSYSTEM_TIME: LowPart, High1Time, High2Time */
+{
+    uint32_t lo = (uint32_t)v, hi = (uint32_t)(v >> 32);
+    p[8] = (uint8_t)hi; p[9] = (uint8_t)(hi >> 8); p[10] = (uint8_t)(hi >> 16); p[11] = (uint8_t)(hi >> 24);   /* High2 first: readers retry while High1 != High2 */
+    p[0] = (uint8_t)lo; p[1] = (uint8_t)(lo >> 8); p[2] = (uint8_t)(lo >> 16); p[3] = (uint8_t)(lo >> 24);
+    p[4] = (uint8_t)hi; p[5] = (uint8_t)(hi >> 8); p[6] = (uint8_t)(hi >> 16); p[7] = (uint8_t)(hi >> 24);
+}
+static void kuser_update(void)
+{
+    struct timespec ts;
+    uint64_t ns, ms;
+    if (!g_kuser) return;
+    ns = now_ns(); ms = ns / 1000000u;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    g_kuser[0] = (uint8_t)ms; g_kuser[1] = (uint8_t)(ms >> 8); g_kuser[2] = (uint8_t)(ms >> 16); g_kuser[3] = (uint8_t)(ms >> 24);   /* TickCountLow */
+    ksystime(g_kuser + 0x008, ns / 100u);                                                      /* InterruptTime (100 ns) */
+    ksystime(g_kuser + 0x014, (uint64_t)ts.tv_sec * 10000000u + (uint64_t)ts.tv_nsec / 100u + 116444736000000000ull);   /* SystemTime */
+    ksystime(g_kuser + 0x320, ms);                                                             /* TickCount (multiplier 1 << 24: ms) */
+}
+static void kuser_init(x64cpu *c)
+{
+    static const char root[] = "C:\\Windows";
+    x86page *e;
+    uint8_t *p;
+    unsigned i;
+    int simd = 1;
+    if (!x64_map(c, W64_KUSER, 4096, 0) || !(e = x64_page(c, W64_KUSER))) return;
+    p = g_kuser = e->mem;
+    memset(p, 0, 4096);
+#define K32(o, v) do { uint32_t v_ = (uint32_t)(v); p[o] = (uint8_t)v_; p[(o) + 1] = (uint8_t)(v_ >> 8); p[(o) + 2] = (uint8_t)(v_ >> 16); p[(o) + 3] = (uint8_t)(v_ >> 24); } while (0)
+    K32(0x004, 1u << 24);                                                    /* TickCountMultiplier */
+    K32(0x02C, 0x86648664u);                                                 /* ImageNumberLow/High: AMD64 */
+    for (i = 0; root[i]; i++) p[0x030 + i * 2] = (uint8_t)root[i];          /* NtSystemRoot */
+    K32(0x260, 19045);                                                       /* NtBuildNumber */
+    K32(0x264, 1); p[0x268] = 1;                                             /* NtProductType WinNt, valid */
+    p[0x26A] = 9;                                                            /* NativeProcessorArchitecture AMD64 */
+    K32(0x26C, 10); K32(0x270, 0);                                           /* NtMajorVersion, NtMinorVersion */
+    p[0x274 + 2] = p[0x274 + 3] = p[0x274 + 6] = p[0x274 + 8] = p[0x274 + 10] = p[0x274 + 13] = (uint8_t)simd;   /* ProcessorFeatures: CX8, MMX, SSE, RDTSC, SSE2, SSE3 */
+    K32(0x2E8, 2u << 20);                                                    /* NumberOfPhysicalPages: 8 GB */
+    K32(0x300, 10000000u);                                                   /* QpcFrequency (as QueryPerformanceFrequency) */
+    K32(0x3C0, 4);                                                           /* ActiveProcessorCount */
+#undef K32
+    kuser_update();
+}
 static uint64_t k_GetSystemTimeAsFileTime(qwin *w, x64cpu *c, uint64_t *a)
 {
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
@@ -3488,6 +3557,9 @@ static const w64api x64_api[] = {
     { "ws2_32", "WSALookupServiceBeginW", ws_WSALookupServiceBeginW }, { "ws2_32", "WSALookupServiceNextW", ws_WSALookupServiceNextW }, { "ws2_32", "WSALookupServiceEnd", ws_WSALookupServiceEnd },
     { "ws2_32", "ntohs", ws_ntohs }, { "ws2_32", "htons", ws_ntohs }, { "ws2_32", "ntohl", ws_ntohl }, { "ws2_32", "htonl", ws_ntohl },
     { "iphlpapi", "GetAdaptersAddresses", ip_GetAdaptersAddresses }, { "ole32", "CoCreateInstance", o_CoCreateInstance }, { "iphlpapi", "NotifyAddrChange", ip_NotifyAddrChange },
+    { "iphlpapi", "GetIfTable2", ip_GetIfTable2 }, { "iphlpapi", "FreeMibTable", ip_FreeMibTable },
+    { "wlanapi", "WlanOpenHandle", wl_NoService }, { "wlanapi", "WlanEnumInterfaces", wl_NoService },
+    { "wlanapi", "WlanQueryInterface", wl_NoService }, { "wlanapi", "WlanCloseHandle", wl_ok }, { "wlanapi", "WlanFreeMemory", wl_ok },
 #endif
     { "dwmapi", "DwmGetWindowAttribute", dwm_GetWindowAttribute }, { "dwmapi", "DwmGetCompositionTimingInfo", dwm_GetCompositionTimingInfo },
     { "dwmapi", "DwmIsCompositionEnabled", dwm_IsCompositionEnabled }, { "dwmapi", "DwmFlush", dwm_ok }, { "dwmapi", "DwmSetWindowAttribute", dwm_ok },
@@ -3758,6 +3830,7 @@ static int setup(qwin *w, const char *path, int argc, char **argv)
     wr32(W64_PEB + 0x118, 10); wr32(W64_PEB + 0x11C, 0);
     x64_write_mem(c, W64_PEB + 0x120, "\x61\x4a", 2);              /* build 19041 */
     wr32(W64_PEB + 0x124, 2);
+    kuser_init(c);
     g_thr[0].used = 0;
     if (!new_thread(w, (uint64_t)w->image_base + w->entry, W64_PEB, QW_STACK_SIZE, 1)) return 0;
     g_thr[0].c.r[X64_RCX] = W64_PEB;
@@ -3807,6 +3880,7 @@ static int schedule(qwin *w)
     while (!g_exit) {
         t64 *t = NULL;
         int alive = 0;
+        kuser_update();
         for (i = 0; i < W64_MAXTHR; i++) if (g_thr[i].used && !g_thr[i].done) alive++;
         if (!alive || g_thr[0].done) break;
         idle = 1;

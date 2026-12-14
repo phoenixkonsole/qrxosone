@@ -47,7 +47,8 @@
 #define QRX_MOS_MAX_FILES 64u
 #define QRX_MOS_MAX_LOCKS 256u
 #define QRX_MOS_MAX_ASSIGNS 32u
-#define QRX_MOS_MAX_LIBS 96u
+#define QRX_MOS_MAX_LIBS 160u
+#define QRX_MOS_MAX_EXTRA 64u      /* qrx_mos_extra_libraries: QRXOS3's ReAction classes, minigl */
 #define QRX_MOS_PATH 512u
 
 /* Reserved code window: never backed by guest memory. */
@@ -128,7 +129,8 @@ enum {
     QRX_MOS_TASK_READY,
     QRX_MOS_TASK_WAIT,     /* signals in sig_wait */
     QRX_MOS_TASK_SEM,      /* semaphore in wait_obj */
-    QRX_MOS_TASK_SLEEP     /* until wake_ms */
+    QRX_MOS_TASK_SLEEP,    /* until wake_ms */
+    QRX_MOS_TASK_NESTED    /* waits for sig_wait inside a host-to-guest call (qrx_mos_nested_wait) */
 };
 
 /* How a blocking HLE call resumes: re-run the call (its result depends on
@@ -198,6 +200,10 @@ typedef struct qrx_mos {
     /* the keyboard as the program's windows saw it (RAWKEY): keys down, the last code, qualifiers */
     uint8_t keys[128];
     uint16_t last_key, key_qual;
+    /* input.device's handlers (IND_ADDHANDLER: struct Interrupt), highest priority first; QRXOS3
+     * calls them with the keys and the mouse of a program that reads the chips */
+    uint32_t in_handler[8];
+    uint32_t n_in_handlers;
     uint32_t emul;       /* EmulHandle of the (only) task */
     uint32_t process;
     uint32_t cli;
@@ -233,6 +239,7 @@ typedef struct qrx_mos {
     char root[QRX_MOS_PATH];          /* host directory for unknown volumes */
     uint32_t argstr;
     uint32_t arglen;
+    uint32_t in_args;                 /* QRXOS3: the bytes of the argument line Input()'s buffer still holds */
     uint32_t prog_dir_lock;
 
     /* Signals of the running task (copied to/from tasks[cur] on a switch). */
@@ -261,10 +268,15 @@ typedef struct qrx_mos {
     /* Run state. */
     int trace;           /* log every library call to stderr */
     int trace_task, trace_left;   /* QRX_AHI_DEBUG: the calls of one task after it opened ahi.device */
+    int cx_popup;        /* QRXOS3 --cx-popup: a commodity broker gets CXCMD_APPEAR when it is activated */
     int wb_start;        /* start as from the Workbench: pr_CLI 0, a WBStartup message on pr_MsgPort */
     int exited;
     uint32_t exit_code;
     uint32_t depth;      /* nested host-to-guest calls */
+    int nest_wait;       /* 1 + the task in qrx_mos_nested_wait (the innermost), 0 for none */
+    int (*nest_fn)(struct qrx_mos *m, void *arg);   /* ... or what it waits for (qrx_mos_nested_until) */
+    void *nest_arg;
+    uint64_t nest_until; /* ... and until when (host ms, 0: no time limit) */
     uint64_t insns;
     uint32_t lib_calls;
     char error[256];
@@ -297,6 +309,7 @@ typedef struct qrx_mos {
     uint32_t mostrace_at, mostrace_done;
     uint32_t mostrace_off, mostrace_cand[32], mostrace_ncand, mostrace_cand_end; /* its append offset, once found */
     uint64_t next_beat;
+    uint64_t deadline_ms;    /* QRXMorphOS --seconds: stop at this qrx_mos_now_ms() (0: none) */
 
     /* QRXOS3 (qrx_os3.c): the program is classic AmigaOS 68k code. cpu68_run runs the current
      * task's 68k code for up to budget instructions. Its registers live in ppc.cpu (D0-D7 in
@@ -305,6 +318,7 @@ typedef struct qrx_mos {
      * with fault_addr == pc in the magic window, the 68k registers copied into the EmulHandle and
      * the return address in lr; the call's result goes to gpr[3] as for PowerPC code. */
     qrx_ppc_status_t (*cpu68_run)(struct qrx_mos *m, uint32_t budget);
+    uint32_t call68_a3;   /* A3 when the last host-to-68k call returned (RawDoFmt's PutChProc) */
     uint32_t exit68;   /* a 68k program's return address: JMP to the exit service, readable memory */
     void *cpu68;
     /* first look at every library call (QRXOS3: StackSwap and the other calls whose 68k meaning
@@ -318,6 +332,9 @@ typedef struct qrx_mos {
     uint32_t (*ext68)(struct qrx_mos *m, uint32_t pc);
     /* QRXOS3: audio.device requests on the chips (qrx_os3_audio_io), 0 elsewhere */
     int (*audio_io)(struct qrx_mos *m, uint32_t io, int abort);
+    /* input.device PeekQualifier(): buttons a host MUI class saw go down (Piano.mcc), on top of
+     * the host's own qualifier */
+    uint16_t mouse_qual;
 } qrx_mos_t;
 
 /* QRXOS3's 68k registers inside qrx_ppc_state_t (see cpu68_run) */
@@ -339,6 +356,7 @@ uint32_t qrx_mos_bridge_find(qrx_mos_t *m, const char *name);
 int qrx_mos_bridge_put(qrx_mos_t *m, uint32_t port, uint32_t msg);
 uint64_t qrx_mos_bridge_pump(qrx_mos_t *m);
 void qrx_mos_bridge_close(qrx_mos_t *m);
+void qrx_mos_socket_cleanup(qrx_mos_t *m);   /* the program's sockets at its end */
 /* exec's PutMsg, GetMsg and ReplyMsg on guest ports, for the bridge */
 void qrx_mos_put_msg(qrx_mos_t *m, uint32_t port, uint32_t msg);
 uint32_t qrx_mos_get_msg(qrx_mos_t *m, uint32_t port);
@@ -368,6 +386,9 @@ void qrx_mos_wr32(qrx_mos_t *m, uint32_t a, uint32_t v);
 void qrx_mos_wr16(qrx_mos_t *m, uint32_t a, uint16_t v);
 void qrx_mos_wr8(qrx_mos_t *m, uint32_t a, uint8_t v);
 int qrx_mos_valid(qrx_mos_t *m, uint32_t a, uint32_t len);
+/* input.device (qrx_mos_gui.c) and clipboard.device (qrx_mos_iffparse.c): a request handled, 1 */
+int qrx_mos_inputdev_io(qrx_mos_t *m, uint32_t io);
+int qrx_mos_clipdev_io(qrx_mos_t *m, uint32_t io);
 /* Copies a NUL-terminated guest string (truncated to size-1). */
 int qrx_mos_str(qrx_mos_t *m, uint32_t a, char *out, uint32_t size);
 uint32_t qrx_mos_strlen(qrx_mos_t *m, uint32_t a);
@@ -418,6 +439,7 @@ void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...);
 void qrx_mos_stop(qrx_mos_t *m, const char *fmt, ...);
 /* Call library libi's LVO with the 68k registers in the EmulHandle. */
 uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo);
+const qrx_mos_func_t *qrx_mos_direct_func(const char *lib, int32_t lvo);
 const char *qrx_mos_lvo_name(const char *lib, int32_t lvo);
 
 /* Tasks (qrx_mos.c). */
@@ -430,11 +452,14 @@ int qrx_mos_task_index(qrx_mos_t *m, uint32_t task);
 void qrx_mos_signal(qrx_mos_t *m, uint32_t task, uint32_t sigs);
 /* Can the current call block (top level and another task exists)? */
 int qrx_mos_can_block(qrx_mos_t *m);
+int qrx_mos_nested_wait(qrx_mos_t *m, uint32_t mask);
+int qrx_mos_nested_until(qrx_mos_t *m, int (*done)(qrx_mos_t *m, void *arg), void *arg, uint64_t until_ms);
 /* End the current task (not the main one) once the HLE call returns. */
 void qrx_mos_end_task(qrx_mos_t *m, int index);
 uint64_t qrx_mos_now_ms(void);
 uint64_t qrx_mos_timers(qrx_mos_t *m);   /* replies due timer requests; next due time or 0 */
 void qrx_mos_sem_released(qrx_mos_t *m, uint32_t sem);
+int qrx_mos_lib_is_stub(qrx_mos_t *m, const char *name);
 uint32_t qrx_mos_find_lib(qrx_mos_t *m, const char *name, uint32_t version);
 
 /* RawDoFmt engine: 68k data stream (16-bit %d unless 'l').  Writes through
@@ -450,6 +475,7 @@ extern const qrx_mos_libdef_t qrx_mos_intuition_lib;
 extern const qrx_mos_libdef_t qrx_mos_graphics_lib;
 extern const qrx_mos_libdef_t qrx_mos_locale_lib;
 extern const qrx_mos_libdef_t qrx_mos_timer_dev;
+extern const qrx_mos_libdef_t qrx_mos_input_hle;
 extern const qrx_mos_libdef_t qrx_mos_ahi_dev;
 extern const qrx_mos_libdef_t qrx_mos_cybergraphics_lib;
 extern const qrx_mos_libdef_t qrx_mos_gadtools_lib;
@@ -463,10 +489,44 @@ extern const qrx_mos_libdef_t qrx_mos_keymap_lib;
 extern const qrx_mos_libdef_t qrx_mos_clipboard_lib;
 extern const qrx_mos_libdef_t qrx_mos_usergroup_lib;
 extern const qrx_mos_libdef_t qrx_mos_tinygl_lib;
+extern const qrx_mos_libdef_t qrx_mos_powersdl_lib;
+extern const qrx_mos_libdef_t qrx_mos_powersdl_mixer_lib;
+extern const qrx_mos_libdef_t qrx_mos_sdl2_lib;
+extern const qrx_mos_libdef_t qrx_mos_sdl2_image_lib;
+extern const qrx_mos_libdef_t qrx_mos_sdl2_mixer_lib;
+extern const qrx_mos_libdef_t qrx_mos_sdl2_ttf_lib;
+extern const qrx_mos_libdef_t qrx_mos_ixemul_lib;   /* qrx_mos_ixemul.c */
+void qrx_mos_ixemul_init(qrx_mos_t *m, uint32_t base, uint32_t index);
+extern const qrx_mos_libdef_t qrx_mos_xadmaster_lib;   /* qrx_mos_xad.c */
+void qrx_mos_xad_init(qrx_mos_t *m);
+extern const qrx_mos_libdef_t qrx_mos_z_lib;
 extern const qrx_mos_libdef_t qrx_mos_screennotify_lib;
 extern const qrx_mos_libdef_t qrx_mos_random_lib;
 extern const qrx_mos_libdef_t qrx_mos_openurl_lib;
 extern const qrx_mos_libdef_t qrx_mos_charsets_lib;
+extern const qrx_mos_libdef_t qrx_mos_objdata_lib;
+extern const qrx_mos_libdef_t qrx_mos_openssl4_lib;
+extern const qrx_mos_libdef_t qrx_mos_openssl3_lib;
+extern const qrx_mos_libdef_t qrx_mos_multimedia_lib;
+/* qrx_mos_reggae.c: Reggae's classes (memory.stream, file.stream, rawaudio.filter, audio.output),
+ * their objects (NewObjectA, DoMethod, GetAttr, SetAttrsA, DisposeObject) and audio.output's sound */
+extern const qrx_mos_libdef_t qrx_mos_reggae_audio_output_lib;
+extern const qrx_mos_libdef_t qrx_mos_reggae_memory_stream_lib;
+extern const qrx_mos_libdef_t qrx_mos_reggae_file_stream_lib;
+extern const qrx_mos_libdef_t qrx_mos_reggae_rawaudio_lib;
+int qrx_mos_reggae_new(qrx_mos_t *m, const char *cls, uint32_t tags, uint32_t *out);
+int qrx_mos_reggae_owns(uint32_t obj);
+int qrx_mos_reggae_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *ret);
+uint32_t qrx_mos_reggae_getattr(qrx_mos_t *m, uint32_t attr, uint32_t obj, uint32_t store);
+uint32_t qrx_mos_reggae_setattrs(qrx_mos_t *m, uint32_t obj, uint32_t tags);
+void qrx_mos_reggae_dispose(qrx_mos_t *m, uint32_t obj);
+uint64_t qrx_mos_reggae_pump(qrx_mos_t *m);
+void qrx_mos_reggae_cleanup(qrx_mos_t *m);
+extern const qrx_mos_libdef_t qrx_mos_jfif_lib;
+extern const qrx_mos_libdef_t qrx_mos_png_lib;
+extern const qrx_mos_libdef_t qrx_mos_vorbisfile_lib;
+extern const qrx_mos_libdef_t qrx_mos_fluidsynth_lib;
+extern const qrx_mos_libdef_t qrx_mos_ttengine_lib;
 extern const qrx_mos_libdef_t qrx_mos_layers_lib;
 extern const qrx_mos_libdef_t qrx_mos_amigaguide_lib;
 extern const qrx_mos_libdef_t qrx_mos_mathieeedoubbas_lib;   /* qrx_mos_math.c */
@@ -493,7 +553,10 @@ void qrx_os3_intreq(qrx_mos_t *m, unsigned bits);
 unsigned qrx_os3_audio_irq(void);         /* AUD0-3 interrupts due (bits 0-3), taken */
 int qrx_os3_audio_io(qrx_mos_t *m, uint32_t io, int abort);   /* audio.device CMD_WRITE on Paula */
 extern const qrx_mos_libdef_t qrx_mos_commodities_lib;
+extern const qrx_mos_libdef_t qrx_mos_expansion_lib;
 extern const qrx_mos_libdef_t qrx_mos_lowlevel_lib;
+extern const qrx_mos_libdef_t qrx_mos_nonvolatile_lib;
+extern const qrx_mos_libdef_t qrx_mos_version_lib;
 extern const qrx_mos_libdef_t qrx_mos_console_dev;
 extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 
@@ -503,9 +566,14 @@ int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
 int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);   /* QRXOS3: the copper display */
+/* QRXOS3: the next key (RAWKEY code, -1: none; take 0 only looks) and the mouse buttons (bit 0 left,
+ * bit 1 right) for a program that reads the chips */
+int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take);
+void qrx_mos_gui_chip_mouse(int *dx, int *dy);   /* and the mouse's movement since the last look */
 int qrx_os3_ocs_frame(qrx_mos_t *m, const uint8_t **buf, uint32_t *w, uint32_t *h);
 void qrx_mos_gui_planar(qrx_mos_t *m);   /* QRXOS3: planar screens the program writes itself */   /* QRXOS3: SAGA's chunky display */
-int qrx_mos_gui_wait(qrx_mos_t *m);        /* block for window events or CTRL-C */
+int qrx_mos_gui_wait(qrx_mos_t *m);
+void qrx_mos_gui_peek_foreign(qrx_mos_t *m);   /* (debugging) messages at Zune's window ports */        /* block for window events or CTRL-C */
 int qrx_mos_gui_reply(qrx_mos_t *m, uint32_t msg); /* ReplyMsg of a copied IntuiMessage */
 void qrx_mos_gui_cleanup(qrx_mos_t *m);
 /* guest mirrors of host objects the MUI layer hands to custom classes
@@ -520,6 +588,7 @@ uint32_t qrx_mos_gui_drawinfo(qrx_mos_t *m, void *drawinfo);
 void qrx_mos_gui_forget(qrx_mos_t *m, void *host);
 /* the host object behind a guest mirror (0 window, 1 screen, 2 font), or NULL */
 void *qrx_mos_gui_host_of(qrx_mos_t *m, uint32_t guest, int kind);
+void *qrx_mos_gui_host_rp(qrx_mos_t *m, uint32_t grp);   /* struct RastPort * */
 
 /* MUI and BOOPSI (qrx_mos_mui.c). */
 extern const qrx_mos_libdef_t qrx_mos_muimaster_lib;
@@ -541,18 +610,21 @@ uint32_t qrx_mos_mui_sigmask(qrx_mos_t *m);  /* host signals the MUI programs wa
 int64_t qrx_mos_mui_timer_ms(qrx_mos_t *m);   /* next MUI timer input handler: ms, -1 none */
 void qrx_mos_mui_timer_wake(qrx_mos_t *m);
 void qrx_mos_mui_got(qrx_mos_t *m, uint32_t got);
+int qrx_mos_mui_poll(qrx_mos_t *m);         /* Zune's signals without blocking: >0 when some came */
 int qrx_mos_mui_active(qrx_mos_t *m);
 void qrx_mos_mui_cleanup(qrx_mos_t *m);
 extern const qrx_mos_libdef_t *const qrx_mos_libraries[];
 extern const uint32_t qrx_mos_nlibraries;
 /* more libraries a front end adds after the list (QRXOS3's class libraries), set before qrx_mos_init */
-extern const qrx_mos_libdef_t *qrx_mos_extra_libraries[32];
+extern const qrx_mos_libdef_t *qrx_mos_extra_libraries[QRX_MOS_MAX_EXTRA];
 extern uint32_t qrx_mos_nextra;
 
 /* DOS setup hooks (qrx_mos_dos.c). */
 void qrx_mos_dos_init(qrx_mos_t *m);
 /* a shared lock on an Amiga path (PROGDIR:...), 0 if it is not there */
 uint32_t qrx_mos_dos_lock_path(qrx_mos_t *m, const char *name);
+const char *qrx_mos_dos_lock_host(qrx_mos_t *m, uint32_t bptr);
+extern const qrx_mos_libdef_t qrx_mos_datatypes_lib;
 int qrx_mos_dos_packet(qrx_mos_t *m, uint32_t port, uint32_t msg);
 uint32_t qrx_mos_dos_open_host(qrx_mos_t *m, const char *host, uint32_t pos);
 /* the host path of an Amiga path, as dos.library resolves it (1 if it could) */
@@ -575,5 +647,8 @@ int qrx_mos_ahi_abort(qrx_mos_t *m, uint32_t io);
 void qrx_mos_ahi_close(qrx_mos_t *m, uint32_t io);
 int qrx_mos_ahi_board(void);
 extern unsigned long qrx_mos_ahi_frames;
+
+struct Region;
+struct Region *qrx_mos_take_region(qrx_mos_t *m, uint32_t gr);
 
 #endif

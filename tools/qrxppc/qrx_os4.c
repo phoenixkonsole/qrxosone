@@ -88,6 +88,7 @@ int qrx_os4_in_image(uint32_t a)
 
 /* Loads an AmigaOS 4 ELF image (program or library) into one block of guest memory and applies
  * its relocations. */
+static void near_reserve(qrx_mos_t *m, uint32_t image_size);
 static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size, os4img_t *img)
 {
     uint32_t phoff, phnum, phentsize, shoff, shnum, shentsize, i, lo = 0xFFFFFFFFu, hi = 0, raw;
@@ -127,6 +128,9 @@ static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size
         nimages++;
     }
     img->delta = img->image - lo;
+    if (qrx_mos_env_on("QRX_OS4_LOADLOG"))      /* where an ELF lands: its link address + delta */
+        qrx_mos_log(m, "ELF image 0x%08x..0x%08x, link 0x%08x, delta 0x%08x", img->image,
+                    img->image + img->image_size, lo, img->delta);
     for (i = 0; i < phnum; i++) {
         const uint8_t *ph = d + phoff + i * phentsize;
         uint32_t off = be32(ph + 4), va = be32(ph + 8), fsz = be32(ph + 16);
@@ -261,6 +265,7 @@ qrx_mos_status_t qrx_os4_load(qrx_mos_t *m, qrx_os4_t *o, const uint8_t *d, uint
     st = load_image(m, d, size, &img);
     if (st != QRX_MOS_OK)
         return st;
+    near_reserve(m, img.image_size);
     o->image = img.image;
     o->image_size = img.image_size;
     o->delta = img.delta;
@@ -1148,7 +1153,18 @@ static uint32_t get_interface(qrx_mos_t *m, qrx_os4_t *o, uint32_t base, const c
     if (def < 0 && !strcmp(iname, "main") && qrx_os4_reaction_known(lname))
         def = find_def("gadgets/slider.gadget", "main");     /* (gradientslider: a ..._GetClass at 4) */
     if (def < 0) {
-        qrx_mos_log(m, "GetInterface(%s, \"%s\"): unknown interface", lname, iname);
+        /* once per name: LuaJIT asks for exec's "mmu" at each trace it compiles */
+        static char said[16][64];
+        char key[64];
+        unsigned k;
+        snprintf(key, sizeof(key), "%s/%s", lname, iname);
+        for (k = 0; k < 16 && said[k][0] && strcmp(said[k], key); k++)
+            ;
+        if (k == 16 || !said[k][0]) {
+            if (k < 16)
+                snprintf(said[k], sizeof(said[k]), "%s", key);
+            qrx_mos_log(m, "GetInterface(%s, \"%s\"): unknown interface", lname, iname);
+        }
         return 0;
     }
     {
@@ -1281,6 +1297,57 @@ uint32_t qrx_os4_tag_value(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t d
             return qrx_mos_rd32(m, list + i * 8u + 4u);
     }
     return def;
+}
+
+/* Code memory near the program's own. A JIT on the PowerPC branches between its machine code and
+ * its VM with 26-bit relative branches: LuaJIT (Pragtical) wants its code within about 14 MB of
+ * lj_vm_exit_handler and probes, through clib4's mmap, for such memory: AllocVecTags, a look at the
+ * address, FreeVec, again. The heap has long moved on by then. A pool of 8 MB right behind the
+ * program's image serves a block of the same size asked for again right after it was freed. */
+#define NEAR_SIZE (8u << 20)
+#define NEAR_PAGE 4096u
+static uint32_t near_pool;
+static uint8_t near_used[NEAR_SIZE / NEAR_PAGE];
+static uint32_t near_len[NEAR_SIZE / NEAR_PAGE];     /* pages of the block that starts here */
+static uint32_t near_last_size, near_last_addr;
+static int near_last_freed;
+
+static void near_reserve(qrx_mos_t *m, uint32_t image_size)
+{
+    uint32_t raw;
+    if (near_pool || image_size < (1u << 20) || getenv("QRX_OS4_NONEAR"))
+        return;
+    raw = qrx_mos_alloc(m, NEAR_SIZE + NEAR_PAGE, 0);
+    if (raw)
+        near_pool = (raw + NEAR_PAGE - 1u) & ~(NEAR_PAGE - 1u);
+}
+static uint32_t near_alloc(uint32_t size)
+{
+    uint32_t n = (size + NEAR_PAGE - 1u) / NEAR_PAGE, i, k;
+    if (!near_pool)
+        return 0;
+    for (i = 0; i + n <= NEAR_SIZE / NEAR_PAGE; i++) {
+        for (k = 0; k < n && !near_used[i + k]; k++)
+            ;
+        if (k == n) {
+            memset(near_used + i, 1, n);
+            near_len[i] = n;
+            return near_pool + i * NEAR_PAGE;
+        }
+        i += k;
+    }
+    return 0;
+}
+static int near_free(uint32_t p)
+{
+    uint32_t i;
+    if (!near_pool || p < near_pool || p >= near_pool + NEAR_SIZE || (p - near_pool) % NEAR_PAGE)
+        return 0;
+    i = (p - near_pool) / NEAR_PAGE;
+    if (near_len[i])
+        memset(near_used + i, 0, near_len[i]);
+    near_len[i] = 0;
+    return 1;
 }
 
 #define AVT_Type 0x80000064u   /* tags of AllocVecTags (exec/exectags.h) */
@@ -1468,6 +1535,8 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         return 1;
     }
     if (qrx_os4_gfx_method(m, o, lib, name, r))
+        return 1;
+    if (!strcmp(lib, "diskfont") && qrx_os4_font_method(m, name, r))
         return 1;
     if (qrx_os4_reaction_method(m, o, lib, name, r))
         return 1;
@@ -1980,6 +2049,22 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         return 1;
     }
     if (!strcmp(name, "AllocVecTags") || !strcmp(name, "AllocVecTagList")) {
+        uint32_t size0 = qrx_os4_arg(m, 1);
+        if (size0 >= 0x8000u && size0 == near_last_size && near_last_freed) {
+            /* the same size again right after its block was freed: a JIT probing for code memory
+             * near its own (below) */
+            uint32_t q = near_alloc(size0);
+            if (q) {
+                if (!strcmp(name, "AllocVecTags") && qrx_os4_tags(m, 2))
+                    qrx_mos_dealloc(m, qrx_os4_tags(m, 2));
+                memset(m->mem + q, 0, size0);
+                near_last_freed = 0;
+                *r = q;
+                return 1;
+            }
+        }
+    }
+    if (!strcmp(name, "AllocVecTags") || !strcmp(name, "AllocVecTagList")) {
         uint32_t tags = !strcmp(name, "AllocVecTags") ? qrx_os4_tags(m, 2) : qrx_os4_arg(m, 2);
         uint32_t size = qrx_os4_arg(m, 1), fill = qrx_os4_tag_value(m, tags, AVT_ClearWithValue, 0x100u);
         uint32_t align = qrx_os4_tag_value(m, tags, AVT_Alignment, 0);
@@ -1995,10 +2080,22 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
             /* aligned blocks are not freed again (FreeVec of an inner pointer would fail) */
             p = (p + align - 1u) & ~(align - 1u);
         }
+        if (size >= 0x8000u) {
+            near_last_size = size;
+            near_last_addr = p;
+            near_last_freed = 0;
+        }
         *r = p;
         return 1;
     }
     if (!strcmp(name, "FreeVec")) {
+        uint32_t f = qrx_os4_arg(m, 1);
+        if (f && f == near_last_addr)
+            near_last_freed = 1;
+        if (near_free(f)) {
+            *r = 0;
+            return 1;
+        }
         if (qrx_os4_arg(m, 1) && qrx_mos_alloc_size(m, qrx_os4_arg(m, 1)))
             qrx_mos_dealloc(m, qrx_os4_arg(m, 1));
         *r = 0;
@@ -2162,6 +2259,55 @@ static uint32_t exec_private(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
 }
 
 /* QRX_OS4_CALLSTAT: the most frequent interface calls, every 2 million calls (to the log) */
+/* QRX_OS4_CALLRING: the last library calls (Delay left out); once a task has called Delay 200
+ * times in a row (a program polling at its end: its threads did not end), they go to the log */
+static void callring(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
+{
+    enum { N = 1500 };
+    static struct { uint32_t idx, slot, lr, a1, a2, task; } ring[N];
+    static unsigned pos, delays, dumped;
+    const char *iname = idx < o->nifaces ? o->ifaces[idx].name : "?", *mname = "?";
+    int def = idx < o->nifaces ? o->ifaces[idx].def : -1;
+    unsigned k;
+    if (def >= 0 && slot < qrx_os4_ifacedefs[def].nmethods)
+        mname = qrx_os4_ifacedefs[def].m[slot].name;
+    if (!strcmp(iname, "dos.main") && !strcmp(mname, "Delay")) {
+        if (++delays == 200 && dumped++ < 2) {
+            qrx_mos_log(m, "callring: task %d polls with Delay; its last %u calls before:", m->cur, N);
+            for (k = 0; k < N; k++) {
+                unsigned i = (pos + k) % N, d;
+                const char *in, *mn = "?";
+                if (!ring[i].lr)
+                    continue;
+                in = ring[i].idx < o->nifaces ? o->ifaces[ring[i].idx].name : "?";
+                d = ring[i].idx < o->nifaces && o->ifaces[ring[i].idx].def >= 0 ? (unsigned)o->ifaces[ring[i].idx].def : ~0u;
+                if (d != ~0u && ring[i].slot < qrx_os4_ifacedefs[d].nmethods)
+                    mn = qrx_os4_ifacedefs[d].m[ring[i].slot].name;
+                qrx_mos_log(m, "callring: [%u] %s->%s (slot %u)(%08x, %08x) lr %08x", ring[i].task, in, mn,
+                            ring[i].slot, ring[i].a1, ring[i].a2, ring[i].lr);
+            }
+        }
+        return;
+    }
+    delays = 0;
+    if (!strcmp(iname, "dos.main") && !strcmp(mname, "Write") && qrx_mos_valid(m, qrx_os4_arg(m, 2), 9) &&
+        !memcmp(m->mem + qrx_os4_arg(m, 2), "Abnormal ", 9)) {
+        qrx_mos_log(m, "callring: abort() (lr %08x), the tasks:", m->ppc.cpu.lr);
+        qrx_mos_dump_tasks(m);          /* who called abort: the current task's return chain */
+    }
+    if (!strncmp(mname, "Mutex", 5) || !strcmp(mname, "SetMem") || !strcmp(mname, "CopyMem") ||
+        !strcmp(mname, "AllocVec") || !strcmp(mname, "FreeVec") || !strcmp(mname, "GetSysTime") ||
+        !strcmp(mname, "GetTimezoneAttrs") || !strcmp(mname, "IDoSuperMethodA") || !strcmp(mname, "MoveMem"))
+        return;                     /* (the C library's malloc: hides the rest) */
+    ring[pos].idx = idx;
+    ring[pos].slot = slot;
+    ring[pos].lr = m->ppc.cpu.lr;
+    ring[pos].a1 = qrx_os4_arg(m, 1);
+    ring[pos].a2 = qrx_os4_arg(m, 2);
+    ring[pos].task = (uint32_t)m->cur;
+    pos = (pos + 1) % N;
+}
+
 static void callstat(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
 {
     enum { N = 4096 };
@@ -2213,6 +2359,13 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
             stat_on = qrx_mos_env_on("QRX_OS4_CALLSTAT");
         if (stat_on)
             callstat(m, o, idx, slot);
+    }
+    {
+        static int ring_on = -1;
+        if (ring_on < 0)
+            ring_on = qrx_mos_env_on("QRX_OS4_CALLRING");
+        if (ring_on)
+            callring(m, o, idx, slot);
     }
     if (idx >= o->nifaces) {
         qrx_mos_stop(m, "jump into the interface window 0x%08x (lr 0x%08x)", pc, m->ppc.cpu.lr);
