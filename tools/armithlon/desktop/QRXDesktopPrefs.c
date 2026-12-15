@@ -699,13 +699,13 @@ static void page_general(void)
 {
     char a[64], b[64];
     struct Screen *s;
-    ULONG fr = AvailMem(MEMF_ANY), tot = AvailMem(MEMF_ANY | MEMF_TOTAL);
+    IPTR fr = AvailMem(MEMF_ANY), tot = AvailMem(MEMF_ANY | MEMF_TOTAL);
     title("General");
     card(4);
     row_info("System", sizeof(void *) == 8 ? "QRX OS One 64 (AROS, 64-bit)" : "QRX OS One (AROS)");
     snprintf(a, sizeof(a), "exec %d.%d", SysBase->LibNode.lib_Version, SysBase->LibNode.lib_Revision);
     row_info("Kickstart", a);
-    snprintf(a, sizeof(a), "%lu MB free of %lu MB", (unsigned long)(fr >> 20), (unsigned long)(tot >> 20));
+    snprintf(a, sizeof(a), "%lu MiB free of %lu MiB", (unsigned long)(fr >> 20), (unsigned long)(tot >> 20));
     row_info("Memory", a);
     s = LockPubScreen(NULL);
     if (s) {

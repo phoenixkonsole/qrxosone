@@ -153,7 +153,7 @@ static void sh_sample(void)
 }
 static int sh_mem_pct(void)
 {
-    ULONG freem = AvailMem(MEMF_ANY), tot = AvailMem(MEMF_ANY | MEMF_TOTAL);
+    IPTR freem = AvailMem(MEMF_ANY), tot = AvailMem(MEMF_ANY | MEMF_TOTAL);
     if (!tot) return 0;
     return (int)(100 - (ULONG)((UQUAD)freem * 100 / tot));
 }

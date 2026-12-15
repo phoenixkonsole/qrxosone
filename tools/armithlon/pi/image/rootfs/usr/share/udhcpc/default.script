@@ -1,20 +1,25 @@
 #!/bin/sh
 # BusyBox udhcpc: address, route and DNS for eth0 / wlan0
+export PATH=/usr/sbin:/usr/bin
+case "$interface" in eth0|wlan0) ;; *) exit 1 ;; esac
 case "$1" in
-deconfig) ip addr flush dev "$interface"; ip link set "$interface" up ;;
+deconfig) ip addr flush dev "$interface"; ip link set "$interface" up
+  rm -f "/run/resolv.conf.$interface" ;;
 bound|renew)
   ip addr flush dev "$interface"
-  ip addr add "$ip/${mask:-24}" dev "$interface"
+  ip addr add "$ip/${mask:-24}" dev "$interface" || exit 1
   [ -n "$router" ] && { ip route del default dev "$interface" 2>/dev/null; for r in $router; do ip route add default via "$r" dev "$interface" metric "$([ "$interface" = eth0 ] && echo 10 || echo 20)"; break; done; }
   for d in $dns; do echo "nameserver $d"; done > "/run/dns-$$"
   mv "/run/dns-$$" "/run/resolv.conf.$interface"
-  # Both clients can bind at once. Publish whole files, with wired DNS first.
-  n=0
-  until mkdir /run/qrx-dns.lock 2>/dev/null; do
-    n=$((n + 1)); [ "$n" -lt 5 ] || exit 1
-    sleep 1
-  done
-  trap 'rmdir /run/qrx-dns.lock' EXIT
-  cat /run/resolv.conf.eth0 /run/resolv.conf.wlan0 > "/run/dns-$$" 2>/dev/null
-  mv "/run/dns-$$" /run/resolv.conf ;;
+  ;;
+*) exit 0 ;;
 esac
+# Both clients can bind at once. Publish whole files, with wired DNS first.
+n=0
+until mkdir /run/qrx-dns.lock 2>/dev/null; do
+  n=$((n + 1)); [ "$n" -lt 5 ] || exit 1
+  sleep 1
+done
+trap 'rmdir /run/qrx-dns.lock' EXIT
+cat /run/resolv.conf.eth0 /run/resolv.conf.wlan0 > "/run/dns-$$" 2>/dev/null
+mv "/run/dns-$$" /run/resolv.conf

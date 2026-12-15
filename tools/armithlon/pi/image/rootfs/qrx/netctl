@@ -48,9 +48,14 @@ status)
     else printf 'wlan0\tnone\n'; fi
     printf 'bt\t%s\n' "$(bluetoothctl show 2>/dev/null | sed -n 's/^[[:space:]]*Powered: //p' | head -1)"
     ;;
-wifi-scan) $W scan >/dev/null && echo ok ;;
+wifi-scan)
+    case "$($W scan 2>/dev/null)" in
+        OK|FAIL-BUSY) echo ok ;;
+        *) echo "Wi-Fi scan unavailable"; exit 1 ;;
+    esac ;;
 wifi-list)
-    $W scan_results | awk -F'\t' 'NR>1 && $5!="" {
+    results=$($W scan_results) || exit 1
+    printf '%s\n' "$results" | awk -F'\t' 'NR>1 && $5!="" {
         sec = ($4 ~ /WPA|RSN|WEP/) ? "secured" : "open"
         if (!($5 in best) || $3 > best[$5]) { best[$5] = $3; s[$5] = sec } }
         END { for (n in best) printf "%s\t%s\t%s\n", best[n], s[n], n }' | sort -t"$(printf '\t')" -k1,1nr

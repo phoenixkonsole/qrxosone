@@ -49,15 +49,33 @@ W
 # each client in its own job so neither client delays the desktop or SSH.
 network_start() {
     iface=$1
-    [ -e "/sys/class/net/$iface" ] || return 0
-    ip link set "$iface" up || return 1
+    # SDIO firmware loading and PHY registration can finish after rcS.
+    until [ -e "/sys/class/net/$iface" ] && ip link set "$iface" up; do
+        sleep 2
+    done
     if [ "$iface" = wlan0 ]; then
-        wpa_supplicant -B -D nl80211 -i wlan0 -c /etc/qrx/wpa_supplicant.conf -P /run/wpa_supplicant.pid || return 1
+        until wpa_supplicant -B -D nl80211 -i wlan0 -c /etc/qrx/wpa_supplicant.conf -P /run/wpa_supplicant.pid; do
+            sleep 5
+        done
     fi
-    exec udhcpc -f -S -x hostname:"$(hostname)" -i "$iface" -p "/run/udhcpc.$iface.pid"
+    exec udhcpc -f -s /usr/share/udhcpc/default.script -A 5 -x hostname:"$(hostname)" -i "$iface" -p "/run/udhcpc.$iface.pid"
 }
 for nic in eth0 wlan0; do
-    network_start "$nic" </dev/null >"/run/network-$nic.log" 2>&1 &
+    # /run is RAM-backed. Retain the last block of DHCP retries when offline.
+    network_start "$nic" </dev/null 2>&1 | (
+        log="/run/network-$nic.log"
+        exec > "$log"
+        n=0
+        while IFS= read -r line; do
+            printf '%s\n' "$line"
+            n=$((n + 1))
+            if [ "$n" -ge 256 ]; then
+                mv "$log" "$log.old"
+                exec > "$log"
+                n=0
+            fi
+        done
+    ) &
 done
 
 # Bluetooth: the UART's hci0 comes up by itself (device tree + hci_uart in the kernel)
