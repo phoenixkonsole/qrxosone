@@ -405,3 +405,67 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
   "WHATSAMI" (ARexx). In the guest STATUS, UNREAD ("0"), CURRENT and CURRENTNAME answer rc 0, an
   unknown command rc 10; QUIT is not one of its commands.
 
+
+### AROS-Archives uploads (2026-12-15): m.library, z1.library, asl, older SDKs
+
+- **m.library** (`qrx_aros86_crt.c`, `qrx_aros86_m.h`): the `<math.h>` functions of AROS' `m.conf`
+  (double and float; table from `gen_conf.py`) on the qmath library QRX OS One links in. Results go
+  to xmm0 (x86_64), ST(0) (i386) or v0 (AArch64). Not provided: the Bessel functions, lgamma/gamma_r,
+  nexttoward and the long double and complex variants. QuickCalc (x86_64 and AArch64) and
+  Adjust_HSL (x86_64) start with it ([QuickCalc](compat/screenshots/quickcalc-x86_64-aros-qrxdesktop.png),
+  [Adjust HSL](compat/screenshots/adjust_hsl-x86_64-aros-qrxdesktop.png)).
+- **z1.library** (`qrx_aros86_z.c`): AROS' shared zlib on the static zlib of the AROS SDK. A guest
+  z_stream is mirrored by a host one; each inflate/deflate copies the guest's input window in and
+  the output and counters back. compress/uncompress, crc32/adler32 (+combine), get_crc_table,
+  zError; no gz* functions. For anzip and arZip (x86_64).
+- **asl.library**: AllocAslRequest/AllocFileRequest, AslRequest/RequestFile, Free*: a guest
+  FileRequester (fr_File, fr_Drawer, fr_NumArgs, fr_Pattern) remembers the tags; in QRX OS One 64
+  AslRequest opens a native ASL requester and copies the choice back, on Linux it is cancelled.
+- **ELF loader**: R_*_NONE relocations are skipped (MilkyTracker has 614).
+- **AArch64 programs with the short struct Task**: most released AArch64 programs read pr_MsgPort
+  at 0xC0 and pr_CLI at 0x180; MilkyTracker's startup reads pr_CLI at 0x170 as x86_64 does. The
+  loader looks at the startup (FindTask(NULL), then `ldr xN, [x0, #0x170]` or `#0x180]`) and gives
+  such programs the x86_64 Process layout. MilkyTracker then opens its windows (no ahi.device).
+- **An unnamed __ctype_init** (FA-BASIC's faedit): when no `__ctype_init` symbol gives StdCBase's
+  ctype offset, the code is searched for `add xA, x0, #o; add xB, x0, #o+8; add xC, x0, #o+16`.
+- **i386 programs of an older SDK** (CFish NNUE, Sandra's Game) read pr_CLI at 0xB8 instead of
+  0xC0: the CLI pointer is also written there (found from the startup's FindTask and the load after
+  it). They use **arosc.library**, whose vector numbers come from the program's own named stubs
+  (`printf: movl aroscbase,%eax; jmp *-vec*4(%eax)`; aroscbase's address from
+  `__aros_getbase_aroscbase`). `__arosc_program_startup/end`, `__get_arosc_userdata` (stdin, stdout,
+  stderr) and `__get_arosc_ctype` are added. CFish prints its banner, then waits for its own
+  threads; Sandra's Game has scrambled symbol names, so its stubs are not found.
+- Still missing for the uploads: gl.library (Homeworld, TFIY), SDL2.library and png.library for
+  AArch64 (OpenTyrian, yquake2, GrafX2; the archive has only an x86_64 SDL2), kernel.resource and
+  mbox.resource of the Raspberry Pi (PiAROS MicroPython).
+
+### MUI custom classes that draw, NList hooks, TextEditor (2026-12-15)
+- **MUI_AreaData in the proxy** (`qrx_aros86_mui.c`): a custom class's object now has room for
+  MUI_NotifyData and MUI_AreaData in front of its instance data (256 bytes on 64-bit, 160 on i386;
+  cl_InstOffset is the layer's). Before the program's dispatcher runs, and after each
+  DoSuperMethod, the public part is copied from the Zune object: mad_RenderInfo, mad_Font,
+  mad_MinMax, mad_Box, add/sub offsets, mad_Flags. MUI_AreaData starts at 7 pointers (x86_64 and
+  i386 SDKs) or at 64 (AArch64, CLASS_INSTANCE_ALIGN), as the programs' `_mleft(obj)` reads it.
+- **MUI_RenderInfo** as the program sees it: window object (proxy), screen and DrawInfo of the GUI
+  layer, mri_Pens as pens of the program's palette with the colours of Zune's pens, the window (the
+  mirror of the native one) and a guest RastPort that stands for Zune's.
+- **Drawing on Zune's RastPort** (`qrx_aros86_gui.c`): Draw, PolyDraw, RectFill, EraseRect,
+  WritePixel, ReadPixel, DrawEllipse, Text, TextLength, TextExtent, TextFit, ScrollRaster,
+  BltBitMapRastPort, WritePixelArray, FillPixelArray and WriteRGBPixel on such a RastPort go to a
+  copy of the native one. The guest pens become RPTAG_FgColor/BgColor, and a font Zune gave the
+  object is used natively.
+- **MUIM_AskMinMax** gets a MUI_MinMax in the program's memory. Zune's sizes go in, the
+  super class's after DoSuperMethod, and the program's come back. MUIM_Setup gets the render info,
+  MUIM_HandleEvent/HandleInput a copy of the IntuiMessage. MUI_Redraw, MUI_AddClipping/RemoveClipping,
+  MUI_ObtainPen, MUI_RequestIDCMP/RejectIDCMP and MUI_Layout are added.
+- **List and NList hooks**: construct/destruct hooks get (pool, entry), with a pool of the program
+  for AllocPooled; display hooks get an array in the program's memory, and its strings go back as
+  host copies (NList also the preparse half). Compare hooks get both entries. A list with such a
+  hook keeps the program's entries as they are (InsertSingle, Insert, GetEntry, ReplaceSingle,
+  InsertSingleWrap, InsertWrap); without one, entries are text as before.
+- MUIM_FindUData, MUIM_Family_GetChild: the object as a proxy, also one Zune made. Get/SetUData,
+  TextEditor ExportText/ExportBlock (an AllocVec'ed copy in the program's memory) and BlockInfo are
+  added. stdc gained strspn, strcspn and strpbrk.
+- Results: anzip (gauge with scale), arZip (NList with title, gauge) and FA-BASIC's faedit
+  (TextEditor, volume and procedure lists) open and draw their windows. Image buttons from
+  Dtpic.mui stay empty: QRX OS One 64 has no picture datatypes yet.

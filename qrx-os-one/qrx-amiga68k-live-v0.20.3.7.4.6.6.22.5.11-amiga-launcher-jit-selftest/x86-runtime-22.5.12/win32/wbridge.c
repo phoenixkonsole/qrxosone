@@ -507,6 +507,42 @@ FN(w_wcstol) {
     if (a[1]) WR32(a[1], a[0] + (uint32_t)(end - b) * 2u);
     return (uint32_t)v;
 }
+uint32_t qw_enum_res_names(qwin *w, uint32_t hmod, uint32_t type, uint32_t cb_type, uint32_t proc, uint32_t lp, int wide);
+FN(w_EnumResourceNamesW) { return qw_enum_res_names(w, a[0], a[1], a[1], a[2], a[3], 1); }
+FN(w_EnumResourceNamesA) {                      /* the type name as a wide string for the lookup */
+    uint32_t t = a[1], r, i;
+    if (a[1] >= 0x10000u) {
+        t = qw_alloc(w, 128);
+        for (i = 0; i < 63; i++) { uint8_t ch = x86_rd8(C, a[1] + i); x86_wr16(C, t + i * 2, ch); if (!ch) break; }
+        x86_wr16(C, t + 126, 0);
+    }
+    r = qw_enum_res_names(w, a[0], t, a[1], a[2], a[3], 0);
+    if (t != a[1]) qw_free(w, t);
+    return r;
+}
+FN(w_wcstoul) {
+    char b[64];
+    uint32_t i;
+    char *end;
+    unsigned long v;
+    UNUSED;
+    for (i = 0; i < 63; i++) { uint16_t c = x86_rd16(C, a[0] + i * 2u); b[i] = c < 128 ? (char)c : '?'; if (!c) break; }
+    b[63] = 0;
+    v = strtoul(b, &end, (int)a[2]);
+    if (a[1]) WR32(a[1], a[0] + (uint32_t)(end - b) * 2u);
+    return (uint32_t)v;
+}
+FN(w_wcsspn) {                                  /* the length of the start made only of the set's characters */
+    uint32_t n = 0, k;
+    UNUSED;
+    for (;; n++) {
+        uint16_t c = x86_rd16(C, a[0] + n * 2u), s;
+        if (!c) break;
+        for (k = 0; (s = x86_rd16(C, a[1] + k * 2u)) && s != c; k++) {}
+        if (!s) break;
+    }
+    return n;
+}
 FN(w_iswctype) {
     uint16_t c = (uint16_t)a[0], m = (uint16_t)a[1], r = 0;
     UNUSED;
@@ -610,7 +646,7 @@ const qhle qw_wbridge[] = {
     K("IsWow64Process", w_IsWow64Process, 2), K("Wow64DisableWow64FsRedirection", w_Wow64Disable, 1), K("Wow64RevertWow64FsRedirection", w_ok1, 1),
     K("GetNativeSystemInfo", w_GetNativeSystemInfo, 1), K("GlobalMemoryStatusEx", w_GlobalMemoryStatusEx, 1),
     K("GetTickCount64", w_GetTickCount64, 0), { "kernel32_vista", "GetTickCount64", 0, w_GetTickCount64 },
-    K("TzSpecificLocalTimeToSystemTime", w_TzSpecificLocalTimeToSystemTime, 3), K("EnumResourceNamesW", w_fail0, 4),
+    K("TzSpecificLocalTimeToSystemTime", w_TzSpecificLocalTimeToSystemTime, 3), K("EnumResourceNamesW", w_EnumResourceNamesW, 4), K("EnumResourceNamesA", w_EnumResourceNamesA, 4),
     K("FindActCtxSectionGuid", w_fail0, 5), K("QueryActCtxW", w_fail0, 7), K("ReleaseActCtx", w_ok1, 1),
     K("CreateNamedPipeW", w_invalid, 8), K("ConnectNamedPipe", w_fail0, 2),
     { "ntdll", "RtlGetVersion", 1, w_RtlGetVersion }, { "ntdll", "RtlFreeHeap", 3, w_RtlFreeHeap },
@@ -635,7 +671,7 @@ const qhle qw_wbridge[] = {
     { "user32", "CharLowerW", 1, w_CharLowerW }, { "user32", "FlashWindow", 2, w_fail0 }, { "user32", "FlashWindowEx", 1, w_fail0 }, { "user32", "MessageBoxExW", 5, w_MessageBoxExW },
     { "user32", "MsgWaitForMultipleObjectsEx", 5, w_MsgWaitForMultipleObjectsEx },
     { "msvcrt", "_makepath", -1, w_makepath }, { "msvcrt", "_wcslwr", -1, w_wcslwr }, { "msvcrt", "_wcsupr", -1, w_wcsupr }, { "msvcrt", "_wcsnicmp", -1, w_wcsnicmp },
-    { "msvcrt", "wcsstr", -1, w_wcsstr }, { "msvcrt", "wcstol", -1, w_wcstol }, { "msvcrt", "iswctype", -1, w_iswctype },
+    { "msvcrt", "wcsstr", -1, w_wcsstr }, { "msvcrt", "wcstol", -1, w_wcstol }, { "msvcrt", "wcstoul", -1, w_wcstoul }, { "msvcrt", "wcsspn", -1, w_wcsspn }, { "msvcrt", "iswctype", -1, w_iswctype },
     { "shell32", "SHGetFileInfoW", 5, w_SHGetFileInfoW },
     { "user32", "CharPrevW", 2, w_CharPrevW }, { "kernel32", "SetDefaultDllDirectories", 1, w_ok1 }, { "kernel32", "AddDllDirectory", 1, w_ok1 },
     { "shlwapi", "PathStripToRootW", 1, w_PathStripToRootW }, { "shlwapi", "StrFormatByteSizeW", 4, w_StrFormatByteSizeW },

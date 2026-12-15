@@ -574,7 +574,9 @@ extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
 int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);
-void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);   /* QRXOS3: the copper display */
+void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);
+uint32_t qrx_mos_gui_bitmap_argb(qrx_mos_t *m, uint32_t argb, uint32_t w, uint32_t h);   /* QRXOS3: a datatype picture as a graphics bitmap */
+void qrx_mos_gui_bitmap_free(qrx_mos_t *m, uint32_t gbm);   /* QRXOS3: the copper display */
 /* QRXOS3: the next key (RAWKEY code, -1: none; take 0 only looks) and the mouse buttons (bit 0 left,
  * bit 1 right) for a program that reads the chips */
 int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take);

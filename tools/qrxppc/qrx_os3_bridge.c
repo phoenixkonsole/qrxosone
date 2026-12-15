@@ -155,6 +155,8 @@ static const vec_t v_layout[] = {
     { -48, "RethinkLayout", { A(0), A(1), A(2), D(0) }, 4 },
     { -54, "LayoutLimits", { A(0), A(1), A(2), A(3) }, 4 },
     { -60, "PAGE_GetClass", { 0 }, 0 },
+    { -66, "SetPageGadgetAttrsA", { A(0), A(1), A(2), A(3), A(4) }, 5 },
+    { -72, "RefreshPageGadget", { A(0), A(1), A(2), A(3) }, 4 },
 };
 static const vec_t v_listbrowser[] = {
     { -30, "_GetClass", { 0 }, 0 },

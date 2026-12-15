@@ -288,7 +288,6 @@ uint8_t *qrx_mos_sdl_png_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_
 uint8_t *qrx_mos_sdl_jpeg_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
 extern uint8_t *qrx_os4_ilbm_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h) __attribute__((weak));
 uint32_t qrx_mos_gui_argb_bitmap(qrx_mos_t *m, const uint8_t *argb, uint32_t w, uint32_t h);
-void qrx_mos_gui_free_bitmap(qrx_mos_t *m, uint32_t g);
 
 #define DTA_Dummy 0x80001000u
 #define DTA_TopVert (DTA_Dummy + 11)
@@ -367,7 +366,7 @@ static void pic_free(qrx_mos_t *m, dtpic_t *p)
         if (pics[i] == p)
             pics[i] = NULL;
     if (p->bm)
-        qrx_mos_gui_free_bitmap(m, p->bm);
+        qrx_mos_gui_bitmap_free(m, p->bm);
     if (p->bmhd)
         qrx_mos_dealloc(m, p->bmhd);
     if (p->name)

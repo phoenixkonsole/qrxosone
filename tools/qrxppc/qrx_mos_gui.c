@@ -3736,6 +3736,38 @@ static struct Screen *chip_screen(gui_t *g)
 }
 
 /* QRXOS3: the Amiga's own display (copper and bitplanes, qrx_os3_ocs.c) as an ARGB picture */
+/* A 24-bit bitmap of the display with these ARGB pixels (guest memory, A R G B bytes) as a guest
+ * struct BitMap that graphics knows: QRXOS3's datatypes pictures (PDTA_DestBitMap), which programs
+ * blit with BltBitMapRastPort and read with ReadPixel (Solitude's card sets). 0 if none. */
+uint32_t qrx_mos_gui_bitmap_argb(qrx_mos_t *m, uint32_t argb, uint32_t w, uint32_t h)
+{
+    struct BitMap *bm, *friend_bm = NULL;
+    struct Screen *wb;
+    struct RastPort rp;
+    uint32_t g;
+    gobj_t *o;
+    if (!libs_ok(m) || !w || !h || !qrx_mos_valid(m, argb, w * h * 4u))
+        return 0;
+    if ((wb = LockPubScreen(NULL)) != NULL) {
+        friend_bm = wb->RastPort.BitMap;
+        UnlockPubScreen(NULL, wb);
+    }
+    bm = AllocBitMap(w, h, 24, BMF_CLEAR | BMF_MINPLANES, friend_bm);
+    if (!bm)
+        return 0;
+    InitRastPort(&rp);
+    rp.BitMap = bm;
+    WritePixelArray(G(argb), 0, 0, (UWORD)(w * 4u), &rp, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+    g = qrx_mos_alloc(m, 40, MEMF_CLEAR);
+    if (!g || !(o = add_obj(m, K_BM, g, bm))) {
+        FreeBitMap(bm);
+        return 0;
+    }
+    o->flags |= OF_OWN;
+    sync_bm(m, g, bm);
+    return g;
+}
+
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h)
 {
     gui_t *g = (gui_t *)m->gui;
@@ -4491,6 +4523,24 @@ static uint32_t g_getrgb32(qrx_mos_t *m)
     return 0;
 }
 
+/* GetRGB4(A0 colormap, D0 entry): 0xRGB, -1 without a colour map (Rubik) */
+static uint32_t g_getrgb4(qrx_mos_t *m)
+{
+    struct ColorMap *cm = host_cm(m, QRX_A(0));
+    return cm ? (uint32_t)GetRGB4(cm, (LONG)QRX_D(0)) : 0xFFFFFFFFu;
+}
+
+/* BltClear(A1 memory, D0 bytes or rows << 16 | bytes per row with flag 2, D1 flags): zeros (Saddle) */
+static uint32_t g_bltclear(qrx_mos_t *m)
+{
+    uint32_t a = QRX_A(1), n = QRX_D(0);
+    if (QRX_D(1) & 2u)
+        n = (n >> 16) * (n & 0xFFFFu);
+    if (a && n && qrx_mos_valid(m, a, n))
+        memset(m->mem + a, 0, n);
+    return 0;
+}
+
 static uint32_t g_setrgb32cm(qrx_mos_t *m)
 {
     struct ColorMap *cm = host_cm(m, QRX_A(0));
@@ -4526,17 +4576,35 @@ static uint32_t g_nextdisplayinfo(qrx_mos_t *m)
         return INVALID_ID;
     return (uint32_t)NextDisplayInfo((ULONG)QRX_D(0));
 }
+/* a classic chipset mode ID (monitor 0 DEFAULT .. 0xA DBLPAL, OCS/ECS/AGA keys): AROS's display
+ * database has none, but OpenScreenTagList opens such a screen on the display's own mode, so the
+ * mode counts as there. Fills the nominal size. */
+static int classic_mode(uint32_t id, uint16_t *w, uint16_t *h)
+{
+    uint32_t mon = id >> 16 & 0xFFFFu, key = id & 0xFFFFu;
+    if (id == INVALID_ID || mon > 0x000Au || (mon && !(id & 0x1000u)))
+        return 0;
+    *w = (key & 0x8020u) == 0x8020u ? 1280 : (key & 0x8000u) ? 640 : 320;
+    *h = (mon == 0x0001u || mon == 0x0009u) ? 200 : 256;
+    if (key & 0x0004u)
+        *h *= 2;
+    return 1;
+}
 static uint32_t g_finddisplayinfo(qrx_mos_t *m)
 {
     if (!libs_ok(m))
         return 0;
-    return FindDisplayInfo((ULONG)QRX_D(0)) ? QRX_D(0) : 0;
+    uint16_t w, h;
+    return FindDisplayInfo((ULONG)QRX_D(0)) || classic_mode(QRX_D(0), &w, &h) ? QRX_D(0) : 0;
 }
 static uint32_t g_modenotavailable(qrx_mos_t *m)
 {
     if (!libs_ok(m))
         return 1;   /* DI_AVAIL_NOCHIPS: nothing to show it on */
     ULONG id = (ULONG)QRX_D(0), r = ModeNotAvailable(id);
+    uint16_t cw, ch;
+    if (r && classic_mode(id, &cw, &ch))
+        return 0;
     if (r && id != INVALID_ID) {
         /* the mode of the default public screen is there, whatever the database says: AROS answers
          * 2 (no monitor) for the QRX desktop's own 0x50001000, and Aveterna took the Workbench for
@@ -4550,6 +4618,26 @@ static uint32_t g_modenotavailable(qrx_mos_t *m)
     }
     return (uint32_t)r;
 }
+/* QueryOverscan(A0 display ID, A1 struct Rectangle, D0 type): the mode's overscan rectangle, a
+ * classic mode's nominal size (Xtracker 2 asks for PAL hires before it opens its screen) */
+static uint32_t i_queryoverscan(qrx_mos_t *m)
+{
+    uint32_t id = QRX_A(0), r = QRX_A(1);
+    uint16_t w, h;
+    struct Rectangle rc;
+    if (!r || !qrx_mos_valid(m, r, 8) || !libs_ok(m))
+        return 0;
+    if (FindDisplayInfo(id) && QueryOverscan(id, &rc, (WORD)QRX_D(0))) {
+        WR16(r, (uint16_t)rc.MinX); WR16(r + 2, (uint16_t)rc.MinY);
+        WR16(r + 4, (uint16_t)rc.MaxX); WR16(r + 6, (uint16_t)rc.MaxY);
+        return 1;
+    }
+    if (!classic_mode(id, &w, &h))
+        return 0;
+    WR16(r, 0); WR16(r + 2, 0);
+    WR16(r + 4, (uint16_t)(w - 1)); WR16(r + 6, (uint16_t)(h - 1));
+    return 1;
+}
 static void dih(qrx_mos_t *m, uint32_t g, uint32_t tag, uint32_t id, uint32_t len)
 {
     WR32(g + 0, tag);                       /* QueryHeader: StructID, DisplayID, SkipID, Length (8-byte units) */
@@ -4562,11 +4650,69 @@ static void rect(qrx_mos_t *m, uint32_t g, const struct Rectangle *r)
     WR16(g, (uint16_t)r->MinX); WR16(g + 2, (uint16_t)r->MinY); WR16(g + 4, (uint16_t)r->MaxX); WR16(g + 6, (uint16_t)r->MaxY);
 }
 /* GetDisplayInfoData(A0 handle, A1 buf, D0 size, D1 tagID, D2 displayID) */
+/* GetDisplayInfoData for a classic mode AROS does not know: what the chipset would answer */
+static uint32_t classic_info(qrx_mos_t *m, uint32_t buf, uint32_t size, uint32_t tag, uint32_t id,
+                             uint16_t w, uint16_t h)
+{
+    uint32_t n, key = id & 0xFFFFu, mon = id >> 16 & 0xFu;
+    memset(m->mem + buf, 0, size);
+    switch (tag) {
+    case DTAG_DISP:
+        if (size < 48) return 0;
+        dih(m, buf, tag, id, 56);
+        WR32(buf + 18, DIPF_IS_WB | DIPF_IS_DRAGGABLE | DIPF_IS_SPRITES | DIPF_IS_AA | DIPF_IS_PANELLED |
+                       (key & 0x0004u ? DIPF_IS_LACE : 0) | (key & 0x0800u ? DIPF_IS_HAM : 0) |
+                       (key & 0x0080u ? DIPF_IS_EXTRAHALFBRITE : 0) | (mon == 2 || mon == 0xA ? DIPF_IS_PAL : 0));
+        WR16(buf + 22, (uint16_t)(1280 / w * 11)); WR16(buf + 24, (uint16_t)(512 / h * 22));
+        WR16(buf + 26, w >= 1280 ? 35 : w >= 640 ? 70 : 140);
+        WR16(buf + 28, 8); WR16(buf + 30, 4096);
+        WR16(buf + 32, 1); WR16(buf + 34, 1);
+        WR8(buf + 40, 8); WR8(buf + 41, 8); WR8(buf + 42, 8);
+        n = 56;
+        break;
+    case DTAG_DIMS:
+        if (size < 66) return 0;
+        dih(m, buf, tag, id, 88);
+        WR16(buf + 16, 8);
+        WR16(buf + 18, 1); WR16(buf + 20, 1); WR16(buf + 22, 16368); WR16(buf + 24, 16384);
+        for (n = 26; n <= 58; n += 8) {   /* Nominal, MaxOScan, VideoOScan, TxtOScan, StdOScan */
+            WR16(buf + n, 0); WR16(buf + n + 2, 0);
+            WR16(buf + n + 4, (uint16_t)(w - 1)); WR16(buf + n + 6, (uint16_t)(h - 1));
+        }
+        n = 88;
+        break;
+    case DTAG_MNTR:
+        if (size < 40) return 0;
+        dih(m, buf, tag, id, 96);
+        WR16(buf + 36, (mon == 1 || mon == 9) ? 262 : 312); WR16(buf + 38, 227);
+        n = 96;
+        break;
+    case DTAG_NAME: {
+        char nm[32];
+        if (size < 48) return 0;
+        dih(m, buf, tag, id, 56);
+        snprintf(nm, sizeof nm, "%s:%s%s", (mon == 1 || mon == 9) ? "NTSC" : "PAL",
+                 (key & 0x8020u) == 0x8020u ? "SuperHighRes" : (key & 0x8000u) ? "HighRes" : "LowRes",
+                 (key & 0x0004u) ? " Laced" : "");
+        memcpy(m->mem + buf + 16, nm, strlen(nm) + 1);
+        n = 56;
+        break;
+    }
+    default:
+        return 0;
+    }
+    return n < size ? n : size;
+}
 static uint32_t g_getdisplayinfodata(qrx_mos_t *m)
 {
     uint32_t buf = QRX_A(1), size = QRX_D(0), tag = QRX_D(1), id = QRX_A(0) ? QRX_A(0) : QRX_D(2), n;
     DisplayInfoHandle h = libs_ok(m) ? FindDisplayInfo(id) : NULL;
-    if (!h || !buf || !size || !qrx_mos_valid(m, buf, size))
+    uint16_t cw, ch;
+    if (!buf || !size || !qrx_mos_valid(m, buf, size))
+        return 0;
+    if (!h && libs_ok(m) && classic_mode(id, &cw, &ch))
+        return classic_info(m, buf, size, tag, id, cw, ch);
+    if (!h)
         return 0;
     memset(m->mem + buf, 0, size);
     switch (tag) {
@@ -4708,10 +4854,11 @@ uint32_t qrx_mos_gui_argb_bitmap(qrx_mos_t *m, const uint8_t *argb, uint32_t w, 
     return g;
 }
 
-void qrx_mos_gui_free_bitmap(qrx_mos_t *m, uint32_t g)
+/* FreeBitMap of a bitmap qrx_mos_gui_bitmap_argb made */
+void qrx_mos_gui_bitmap_free(qrx_mos_t *m, uint32_t gbm)
 {
     uint32_t a0 = QRX_A(0);
-    qrx_mos_setreg(m, QRX_MOS_EH_A(0), g);
+    qrx_mos_setreg(m, QRX_MOS_EH_A(0), gbm);
     g_freebitmap(m);
     qrx_mos_setreg(m, QRX_MOS_EH_A(0), a0);
 }
@@ -5497,13 +5644,14 @@ int qrx_mos_gui_pump(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port) { (void)m; (void)guest_window; (void)port; }
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo) { (void)m; (void)fb; (void)gfxmode; (void)modulo; }
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h) { (void)m; (void)buf; (void)w; (void)h; }
+uint32_t qrx_mos_gui_bitmap_argb(qrx_mos_t *m, uint32_t argb, uint32_t w, uint32_t h) { (void)m; (void)argb; (void)w; (void)h; return 0; }
+void qrx_mos_gui_bitmap_free(qrx_mos_t *m, uint32_t gbm) { (void)m; (void)gbm; }
 int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take) { (void)m; (void)take; *buttons = 0; return -1; }
 void qrx_mos_gui_chip_mouse(int *dx, int *dy) { *dx = *dy = 0; }
 void qrx_mos_gui_planar(qrx_mos_t *m) { (void)m; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_peek_foreign(qrx_mos_t *m) { (void)m; }
 uint32_t qrx_mos_gui_argb_bitmap(qrx_mos_t *m, const uint8_t *argb, uint32_t w, uint32_t h) { (void)m; (void)argb; (void)w; (void)h; return 0; }
-void qrx_mos_gui_free_bitmap(qrx_mos_t *m, uint32_t g) { (void)m; (void)g; }
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
 {
     free(m->gui);
@@ -5711,6 +5859,17 @@ static uint32_t c_iscybermodeid(qrx_mos_t *m) { return (QRX_D(0) & 0xF0000000u) 
 #define g_loadrgb32 i_nop
 #define g_loadrgb4 i_nop
 #define g_getrgb32 i_nop
+#define g_getrgb4 g_invalid_id
+#define i_queryoverscan i_nop
+static uint32_t g_bltclear(qrx_mos_t *m)
+{
+    uint32_t a = QRX_A(1), n = QRX_D(0);
+    if (QRX_D(1) & 2u)
+        n = (n >> 16) * (n & 0xFFFFu);
+    if (a && n && qrx_mos_valid(m, a, n))
+        memset(m->mem + a, 0, n);
+    return 0;
+}
 #define g_setrgb32cm i_nop
 #define g_obtainpen i_fail
 #define g_getvpmodeid i_nop
@@ -6243,6 +6402,7 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -456, "RefreshWindowFrame", i_refreshwindowframe, 0 },
     { -486, "ChangeWindowBox", i_changewindowbox, 0 },
     { -510, "LockPubScreen", i_lockpubscreen, 0 },
+    { -474, "QueryOverscan", i_queryoverscan, 0 },
     { -582, "GetDefaultPubScreen", i_getdefaultpubscreen, 0 },
     { -516, "UnlockPubScreen", i_unlockpubscreen, 0 },
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
@@ -6363,6 +6523,8 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -852, "SetRGB32", g_setrgb32, 0 },
     { -882, "LoadRGB32", g_loadrgb32, 0 },
     { -900, "GetRGB32", g_getrgb32, 0 },
+    { -582, "GetRGB4", g_getrgb4, 0 },
+    { -300, "BltClear", g_bltclear, 0 },
     { -918, "AllocBitMap", g_allocbitmap, 0 },
     { -924, "FreeBitMap", g_freebitmap, 0 },
     { -954, "ObtainPen", g_obtainpen, 0 },

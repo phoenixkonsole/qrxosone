@@ -35,6 +35,7 @@ typedef struct {
     uint64_t errno_addr;
     uint64_t strtok_last;
     uint32_t rand_state;
+    uint64_t arosc_ud, arosc_ctype;   /* old i386 arosc.library: its userdata (stdin/out/err) and ctype block */
 } crt_t;
 
 static crt_t *crt(qa_ctx *q)
@@ -524,6 +525,28 @@ static uint64_t c_strrchr(qa_ctx *q)
     uint8_t want = (uint8_t)A(1);
     for (i = 0;; i++) { uint8_t c = qa_rd8(q, A(0) + i); if (c == want) r = A(0) + i; if (!c) return r; }
 }
+/* strspn/strcspn(s, set), strpbrk(s, set) */
+static int in_set(qa_ctx *q, uint64_t set, uint8_t c)
+{
+    uint64_t i;
+    for (i = 0; i < 256; i++) { uint8_t k = qa_rd8(q, set + i); if (!k) return 0; if (k == c) return 1; }
+    return 0;
+}
+static uint64_t c_strspn(qa_ctx *q)
+{
+    uint64_t i;
+    for (i = 0;; i++) { uint8_t c = qa_rd8(q, A(0) + i); if (!c || !in_set(q, A(1), c)) return i; }
+}
+static uint64_t c_strcspn(qa_ctx *q)
+{
+    uint64_t i;
+    for (i = 0;; i++) { uint8_t c = qa_rd8(q, A(0) + i); if (!c || in_set(q, A(1), c)) return i; }
+}
+static uint64_t c_strpbrk(qa_ctx *q)
+{
+    uint64_t i;
+    for (i = 0;; i++) { uint8_t c = qa_rd8(q, A(0) + i); if (!c) return 0; if (in_set(q, A(1), c)) return A(0) + i; }
+}
 static uint64_t c_strstr(qa_ctx *q)
 {
     char *h = gstr(q, A(0)), *n = gstr(q, A(1)), *p;
@@ -848,6 +871,25 @@ static uint64_t c_nixmain(qa_ctx *q)
     return r;
 }
 static uint64_t c_zero(qa_ctx *q) { (void)q; return 0; }
+/* arosc.library (old i386 SDK): __get_arosc_userdata()->stdin/stdout/stderr at 0/4/8 */
+static uint64_t c_arosc_userdata(qa_ctx *q)
+{
+    crt_t *c = crt(q);
+    std_files(q);
+    if (!c->arosc_ud && (c->arosc_ud = qa_alloc(q, 256, 1))) {
+        qa_wrptr(q, c->arosc_ud, c->stdin_);
+        qa_wrptr(q, c->arosc_ud + q->psize, c->stdout_);
+        qa_wrptr(q, c->arosc_ud + 2 * q->psize, c->stderr_);
+    }
+    return c->arosc_ud;
+}
+/* __get_arosc_ctype(): the class table and case maps' pointers, read by the program's __ctype_init */
+static uint64_t c_arosc_ctype(qa_ctx *q)
+{
+    crt_t *c = crt(q);
+    if (!c->arosc_ctype && (c->arosc_ctype = qa_alloc(q, 3 * q->psize, 1))) qa_crt_ctype(q, c->arosc_ctype);
+    return c->arosc_ctype;
+}
 static uint64_t c_getuid(qa_ctx *q) { (void)q; return 0; }   /* AROS: one user, root-like ids 0 */
 
 void qa_crt_exit(qa_ctx *q)
@@ -953,6 +995,9 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
     { "__progonly_program_startup", c_program_startup }, { "__progonly_program_end", c_zero },
     { "__progonly_nixmain", c_nixmain }, { "__progonly_allow_shareable", c_zero },
     { "getuid", c_getuid }, { "geteuid", c_getuid }, { "getgid", c_getuid }, { "getegid", c_getuid },
+    { "__arosc_program_startup", c_program_startup }, { "__arosc_program_end", c_zero },
+    { "__cxa_atexit", c_zero },   /* C++ static destructors: not run at exit */
+    { "__get_arosc_userdata", c_arosc_userdata }, { "__get_arosc_ctype", c_arosc_ctype },
     { "__stdc_program_startup", c_program_startup }, { "__stdc_program_end", c_zero },   /* AArch64 stdc */
     { "__stdc_threaderrnoptr", c_errno }, { "unlink", c_remove }, { "mkdir", c_mkdir },
     { "__modonly_exit", c_exit }, { "__modonly_abort", c_abort },
@@ -972,7 +1017,7 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
     { "memcpy", c_memcpy }, { "memmove", c_memcpy }, { "memset", c_memset }, { "memcmp", c_memcmp }, { "memchr", c_memchr },
     { "strlen", c_strlen }, { "strcpy", c_strcpy }, { "strncpy", c_strncpy }, { "strcat", c_strcat },
     { "strncat", c_strncat }, { "strcmp", c_strcmp }, { "strncmp", c_strncmp }, { "strcasecmp", c_strcasecmp },
-    { "strncasecmp", c_strncasecmp }, { "strchr", c_strchr }, { "strrchr", c_strrchr }, { "strstr", c_strstr },
+    { "strncasecmp", c_strncasecmp }, { "strchr", c_strchr }, { "strrchr", c_strrchr }, { "strstr", c_strstr }, { "strspn", c_strspn }, { "strcspn", c_strcspn }, { "strpbrk", c_strpbrk },
     { "strdup", c_strdup }, { "strtol", c_strtol }, { "strtoul", c_strtoul }, { "atoi", c_atoi }, { "atol", c_atoi },
     { "strtok", c_strtok }, { "toupper", c_toupper }, { "tolower", c_tolower }, { "strcoll", c_strcmp },
     { "getenv", c_getenv }, { "exit", c_exit }, { "_exit", c_exit }, { "abort", c_abort }, { "atexit", c_atexit },
@@ -1030,6 +1075,7 @@ static crtlib_t libs[] = {
     { "stdcio.library", aros86_vec_stdcio_library, AROS86_NVEC_stdcio_library },
     { "posixc.library", aros86_vec_posixc_library, AROS86_NVEC_posixc_library },
     { "m.library", aros86_vec_m_library, AROS86_NVEC_m_library },
+    { "arosc.library", NULL, 0 },   /* old i386 SDK: numbered by the program's stubs only */
 };
 
 /* AArch64: the library as the program's own stubs number it (qa_load read them) */

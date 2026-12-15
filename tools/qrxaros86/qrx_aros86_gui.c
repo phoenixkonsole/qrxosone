@@ -576,6 +576,104 @@ static uint64_t tag_get(qa_ctx *q, uint64_t list, uint32_t tag, uint64_t dflt)
     return dflt;
 }
 
+/* --------------------------------------------------------------- asl.library: file requesters
+ * A guest FileRequester (fr_File, fr_Drawer, fr_NumArgs, fr_ArgList, fr_Pattern at the program's
+ * pointer size) remembers the tags of AllocAslRequest; AslRequest opens a native ASL requester in
+ * QRX OS One 64 and copies the choice back; on Linux it is cancelled. Other requester types fail. */
+#ifdef __AROS__
+#include <proto/asl.h>
+#include <libraries/asl.h>
+#endif
+#define FR_FILE(q) ((q)->is64 ? 8u : 4u)
+#define FR_DRAWER(q) ((q)->is64 ? 16u : 8u)
+#define FR_NUMARGS(q) ((q)->is64 ? 44u : 32u)
+#define FR_ARGLIST(q) ((q)->is64 ? 48u : 36u)
+#define FR_PATTERN(q) ((q)->is64 ? 72u : 52u)
+#define FR_SIZE 96u
+#define FR_STR 512u            /* file, drawer, pattern, title buffers after the structure */
+typedef struct { uint64_t g; int save, dirs; } aslreq_t;
+static aslreq_t aslreqs[16];
+static void asl_tags(qa_ctx *q, uint64_t g, uint64_t tags, aslreq_t *r)
+{
+    uint32_t tg;
+    uint64_t d;
+    char s[FR_STR];
+    while (tag_next(q, &tags, &tg, &d)) {
+        switch (tg) {
+        case 0x80080001u: s[0] = 0; if (d) qa_str(q, d, s, sizeof(s)); qa_write(q, g + FR_SIZE + 3 * FR_STR, s, strlen(s) + 1); break;
+        case 0x80080008u: s[0] = 0; if (d) qa_str(q, d, s, sizeof(s)); qa_write(q, g + FR_SIZE, s, strlen(s) + 1); break;
+        case 0x80080009u: s[0] = 0; if (d) qa_str(q, d, s, sizeof(s)); qa_write(q, g + FR_SIZE + FR_STR, s, strlen(s) + 1); break;
+        case 0x8008000Au: s[0] = 0; if (d) qa_str(q, d, s, sizeof(s)); qa_write(q, g + FR_SIZE + 2 * FR_STR, s, strlen(s) + 1); break;
+        case 0x8008002Cu: r->save = d != 0; break;
+        case 0x8008002Fu: r->dirs = d != 0; break;
+        }
+    }
+}
+static aslreq_t *asl_find(uint64_t g)
+{
+    int i;
+    for (i = 0; i < 16; i++) if (aslreqs[i].g == g && g) return &aslreqs[i];
+    return NULL;
+}
+static uint64_t asl_alloc(qa_ctx *q, uint32_t type, uint64_t tags)
+{
+    uint64_t g;
+    aslreq_t *r;
+    int i;
+    if (type != 0) return 0;                       /* ASL_FileRequest only */
+    for (i = 0; i < 16 && aslreqs[i].g; i++) ;
+    if (i == 16) return 0;
+    g = qa_alloc(q, FR_SIZE + 4 * FR_STR, 1);
+    if (!g) return 0;
+    r = &aslreqs[i];
+    r->g = g; r->save = r->dirs = 0;
+    qa_wrptr(q, g + FR_FILE(q), g + FR_SIZE);
+    qa_wrptr(q, g + FR_DRAWER(q), g + FR_SIZE + FR_STR);
+    qa_wrptr(q, g + FR_PATTERN(q), g + FR_SIZE + 2 * FR_STR);
+    asl_tags(q, g, tags, r);
+    return g;
+}
+static uint64_t asl_allocaslrequest(qa_ctx *q) { return asl_alloc(q, (uint32_t)A(0), A(1)); }
+static uint64_t asl_allocfilerequest(qa_ctx *q) { return asl_alloc(q, 0, 0); }
+static uint64_t asl_free(qa_ctx *q) { aslreq_t *r = asl_find(A(0)); (void)q; if (r) r->g = 0; return 0; }
+static uint64_t asl_request(qa_ctx *q, uint64_t g, uint64_t tags)
+{
+    aslreq_t *r = asl_find(g);
+    char file[FR_STR], drawer[FR_STR], pat[FR_STR], title[FR_STR];
+    if (!r) return 0;
+    asl_tags(q, g, tags, r);
+    qa_str(q, g + FR_SIZE, file, sizeof(file));
+    qa_str(q, g + FR_SIZE + FR_STR, drawer, sizeof(drawer));
+    qa_str(q, g + FR_SIZE + 2 * FR_STR, pat, sizeof(pat));
+    qa_str(q, g + FR_SIZE + 3 * FR_STR, title, sizeof(title));
+#ifdef __AROS__
+    {
+        struct Library *AslBase = OpenLibrary((CONST_STRPTR)"asl.library", 37);
+        struct FileRequester *fr;
+        int ok = 0;
+        if (!AslBase) return 0;
+        fr = (struct FileRequester *)AllocAslRequestTags(ASL_FileRequest,
+                ASLFR_TitleText, (IPTR)(title[0] ? title : "QRXAROS86"), ASLFR_InitialFile, (IPTR)file,
+                ASLFR_InitialDrawer, (IPTR)drawer, ASLFR_InitialPattern, (IPTR)(pat[0] ? pat : "#?"),
+                ASLFR_DoSaveMode, (IPTR)r->save, ASLFR_DrawersOnly, (IPTR)r->dirs, TAG_DONE);
+        if (fr && AslRequest(fr, NULL)) {
+            qa_write(q, g + FR_SIZE, fr->fr_File ? (const char *)fr->fr_File : "", strlen(fr->fr_File ? (const char *)fr->fr_File : "") + 1);
+            qa_write(q, g + FR_SIZE + FR_STR, fr->fr_Drawer ? (const char *)fr->fr_Drawer : "", strlen(fr->fr_Drawer ? (const char *)fr->fr_Drawer : "") + 1);
+            qa_wr32(q, g + FR_NUMARGS(q), 0);
+            ok = 1;
+        }
+        if (fr) FreeAslRequest(fr);
+        CloseLibrary(AslBase);
+        return (uint64_t)ok;
+    }
+#else
+    qa_log(q, "file requester \"%s\" (drawer \"%s\", file \"%s\"): cancelled on this host", title, drawer, file);
+    return 0;
+#endif
+}
+static uint64_t asl_aslrequest(qa_ctx *q) { return asl_request(q, A(0), A(1)); }
+static uint64_t asl_requestfile(qa_ctx *q) { return asl_request(q, A(0), 0); }
+
 /* --------------------------------------------------------------- pens and drawing */
 static uint32_t pen_rgb(gui_t *g, uint32_t pen) { return g->pal[pen & 255]; }
 
@@ -1778,18 +1876,17 @@ static uint64_t g_getrpattrs(qa_ctx *q)
     }
     return 0;
 }
-static uint64_t g_setfont(qa_ctx *q)
+static void g_setfont_to(qa_ctx *q, uint64_t rp, uint64_t f)
 {
-    uint64_t rp = A(0), f = A(1);
     int ys, xs, bl;
-    if (!rp || !f) return 0;
+    if (!rp || !f) return;
     ys = qa_rd16(q, f + L->TextFont_tf_YSize); xs = qa_rd16(q, f + L->TextFont_tf_XSize); bl = qa_rd16(q, f + L->TextFont_tf_Baseline);
     qa_wrptr(q, rp + L->RastPort_Font, f);
     qa_wr16(q, rp + L->RastPort_TxHeight, (uint16_t)ys);
     qa_wr16(q, rp + L->RastPort_TxWidth, (uint16_t)xs);
     qa_wr16(q, rp + L->RastPort_TxBaseline, (uint16_t)bl);
-    return 0;
 }
+static uint64_t g_setfont(qa_ctx *q) { g_setfont_to(q, A(0), A(1)); return 0; }
 /* OpenFont/OpenDiskFont(TextAttr): the 8x8 glyphs, doubled from YSize 15 */
 static uint64_t g_openfont(qa_ctx *q)
 {
@@ -2345,6 +2442,241 @@ static uint64_t ic_matchtoolvalue(qa_ctx *q)
     return 0;
 }
 
+/* QRX OS One 64: RastPorts, fonts and pens that stand for native ones. A custom MUI class of the
+ * program draws into Zune's window: its _rp(obj) is a guest RastPort registered here, and the
+ * drawing calls on it go to a copy of the native RastPort, the guest pens as their RGB colours. */
+#define MAXNRP 32
+#define MAXNF 32
+#ifdef __AROS__
+#include <graphics/rpattr.h>
+static struct { uint64_t g; struct RastPort *n; } nrp[MAXNRP];
+static struct { uint64_t g; struct TextFont *n; } nfont[MAXNF];
+static struct RastPort nrp_tmp;
+
+uint64_t qa_gui_native_font(qa_ctx *q, void *tf)
+{
+    struct TextFont *f = (struct TextFont *)tf;
+    uint64_t g;
+    int i, k = -1;
+    if (!f) return G(q)->font;
+    for (i = 0; i < MAXNF; i++) { if (nfont[i].n == f) return nfont[i].g; if (k < 0 && !nfont[i].n) k = i; }
+    g = make_font(q, f->tf_Message.mn_Node.ln_Name ? (const char *)f->tf_Message.mn_Node.ln_Name : "topaz.font", f->tf_YSize);
+    if (!g) return G(q)->font;
+    qa_wr16(q, g + L->TextFont_tf_YSize, f->tf_YSize);
+    qa_wr16(q, g + L->TextFont_tf_XSize, f->tf_XSize);
+    qa_wr16(q, g + L->TextFont_tf_Baseline, f->tf_Baseline);
+    qa_wr8(q, g + L->TextFont_tf_Style, f->tf_Style);
+    qa_wr8(q, g + L->TextFont_tf_Flags, f->tf_Flags);
+    if (k >= 0) { nfont[k].n = f; nfont[k].g = g; }
+    return g;
+}
+static struct TextFont *nfont_of(uint64_t g)
+{
+    int i;
+    for (i = 0; g && i < MAXNF; i++) if (nfont[i].g == g) return nfont[i].n;
+    return NULL;
+}
+uint64_t qa_gui_native_rp(qa_ctx *q, void *rp)
+{
+    struct RastPort *n = (struct RastPort *)rp;
+    uint64_t g;
+    int i, k = -1;
+    if (!n) return 0;
+    for (i = 0; i < MAXNRP; i++) { if (nrp[i].n == n) return nrp[i].g; if (k < 0 && !nrp[i].n) k = i; }
+    if (k < 0) k = 0;                          /* the oldest goes */
+    g = nrp[k].g ? nrp[k].g : qa_alloc(q, L->RastPort_SIZE, 1);
+    if (!g) return 0;
+    init_rastport(q, g);
+    g_setfont_to(q, g, qa_gui_native_font(q, n->Font));
+    nrp[k].n = n; nrp[k].g = g;
+    return g;
+}
+void qa_gui_native_rp_gone(void *rp)
+{
+    int i;
+    for (i = 0; i < MAXNRP; i++) if (nrp[i].n == (struct RastPort *)rp) nrp[i].n = NULL;
+}
+/* a native pen (Zune's mri_Pens) as a guest pen of the same colour */
+uint64_t qa_gui_native_pen(qa_ctx *q, uint32_t pen)
+{
+    struct Screen *scr = LockPubScreen(NULL);
+    ULONG rgb[3] = { 0, 0, 0 };
+    if (!scr) return 1;
+    GetRGB32(scr->ViewPort.ColorMap, pen, 1, rgb);
+    UnlockPubScreen(NULL, scr);
+    return pen_for(q, rgb32(rgb[0], rgb[1], rgb[2]));
+}
+/* the native RastPort behind a guest one, set up with its pens, mode, font and position */
+static struct RastPort *nrp_begin(qa_ctx *q, uint64_t rp)
+{
+    gui_t *g = G(q);
+    struct RastPort *r = &nrp_tmp;
+    struct TextFont *f;
+    int i;
+    for (i = 0; rp && i < MAXNRP; i++) if (nrp[i].g == rp && nrp[i].n) break;
+    if (!rp || i == MAXNRP) return NULL;
+    *r = *nrp[i].n;
+    SetDrMd(r, qa_rd8(q, rp + L->RastPort_DrawMode) & 7);
+    SetRPAttrs(r, RPTAG_FgColor, (IPTR)(0xFF000000u | g->pal[qa_rd8(q, rp + L->RastPort_FgPen)]),
+                  RPTAG_BgColor, (IPTR)(0xFF000000u | g->pal[qa_rd8(q, rp + L->RastPort_BgPen)]), TAG_DONE);
+    if ((f = nfont_of(qa_rdptr(q, rp + L->RastPort_Font))) != NULL) SetFont(r, f);
+    Move(r, (WORD)rd16s(q, rp + L->RastPort_cp_x), (WORD)rd16s(q, rp + L->RastPort_cp_y));
+    return r;
+}
+static void nrp_end(qa_ctx *q, uint64_t rp, struct RastPort *r)
+{
+    qa_wr16(q, rp + L->RastPort_cp_x, (uint16_t)r->cp_x);
+    qa_wr16(q, rp + L->RastPort_cp_y, (uint16_t)r->cp_y);
+}
+static int nrp_str(qa_ctx *q, uint64_t s, int n, char *buf, int max)
+{
+    if (n > max) n = max;
+    if (n > 0) qa_read(q, s, buf, (uint64_t)n);
+    return n > 0 ? n : 0;
+}
+#define NRP(rp) struct RastPort *r = nrp_begin(q, (rp)); if (r)
+static uint64_t n_draw(qa_ctx *q) { NRP(A(0)) { Draw(r, SA(1), SA(2)); nrp_end(q, A(0), r); return 0; } return g_draw(q); }
+static uint64_t n_rectfill(qa_ctx *q) { NRP(A(0)) { if (SA(1) <= SA(3) && SA(2) <= SA(4)) RectFill(r, SA(1), SA(2), SA(3), SA(4)); return 0; } return g_rectfill(q); }
+static uint64_t n_eraserect(qa_ctx *q) { NRP(A(0)) { if (SA(1) <= SA(3) && SA(2) <= SA(4)) EraseRect(r, SA(1), SA(2), SA(3), SA(4)); return 0; } return g_eraserect(q); }
+static uint64_t n_writepixel(qa_ctx *q) { NRP(A(0)) { WritePixel(r, SA(1), SA(2)); return 0; } return g_writepixel(q); }
+static uint64_t n_drawellipse(qa_ctx *q) { NRP(A(0)) { DrawEllipse(r, SA(1), SA(2), SA(3), SA(4)); return 0; } return g_drawellipse(q); }
+static uint64_t n_scrollraster(qa_ctx *q) { NRP(A(0)) { ScrollRaster(r, SA(1), SA(2), SA(3), SA(4), SA(5), SA(6)); return 0; } return g_scrollraster(q); }
+static uint64_t n_readpixel(qa_ctx *q)
+{
+    NRP(A(0)) { ULONG c = ReadRGBPixel(r, SA(1), SA(2)); return pen_for(q, c & 0xFFFFFF); }
+    return g_readpixel(q);
+}
+static uint64_t n_polydraw(qa_ctx *q)
+{
+    NRP(A(0)) {
+        int n = (int)(int32_t)A(1), i;
+        for (i = 0; i < n && i < 65536; i++) Draw(r, rd16s(q, A(2) + 4 * (uint64_t)i), rd16s(q, A(2) + 4 * (uint64_t)i + 2));
+        nrp_end(q, A(0), r);
+        return 0;
+    }
+    return g_polydraw(q);
+}
+static uint64_t n_text(qa_ctx *q)
+{
+    char buf[1024];
+    NRP(A(0)) { int n = nrp_str(q, A(1), (int)(A(2) & 0xFFFF), buf, sizeof(buf)); if (n) Text(r, buf, n); nrp_end(q, A(0), r); return 0; }
+    return g_text(q);
+}
+static uint64_t n_textlength(qa_ctx *q)
+{
+    char buf[1024];
+    NRP(A(0)) { int n = nrp_str(q, A(1), (int)(A(2) & 0xFFFF), buf, sizeof(buf)); return n ? TextLength(r, buf, n) : 0; }
+    return g_textlength(q);
+}
+static uint64_t n_textextent(qa_ctx *q)
+{
+    char buf[1024];
+    uint64_t te = A(3);
+    NRP(A(0)) {
+        struct TextExtent e;
+        int n = nrp_str(q, A(1), (int)(A(2) & 0xFFFF), buf, sizeof(buf));
+        memset(&e, 0, sizeof(e));
+        TextExtent(r, buf, n, &e);
+        if (te) {
+            qa_wr16(q, te + L->TextExtent_te_Width, (uint16_t)e.te_Width);
+            qa_wr16(q, te + L->TextExtent_te_Height, (uint16_t)e.te_Height);
+            qa_wr16(q, te + L->TextExtent_te_Extent + L->Rectangle_MinX, (uint16_t)e.te_Extent.MinX);
+            qa_wr16(q, te + L->TextExtent_te_Extent + L->Rectangle_MinY, (uint16_t)e.te_Extent.MinY);
+            qa_wr16(q, te + L->TextExtent_te_Extent + L->Rectangle_MaxX, (uint16_t)e.te_Extent.MaxX);
+            qa_wr16(q, te + L->TextExtent_te_Extent + L->Rectangle_MaxY, (uint16_t)e.te_Extent.MaxY);
+        }
+        return 0;
+    }
+    return g_textextent(q);
+}
+static uint64_t n_textfit(qa_ctx *q)
+{
+    char buf[1024];
+    NRP(A(0)) {
+        int n = nrp_str(q, A(1), (int)(A(2) & 0xFFFF), buf, sizeof(buf)), k = 0, wmax = (int)(A(6) & 0xFFFF);
+        while (k < n && TextLength(r, buf, k + 1) <= wmax) k++;
+        if (A(3)) {
+            qa_wr16(q, A(3) + L->TextExtent_te_Width, (uint16_t)(k ? TextLength(r, buf, k) : 0));
+            qa_wr16(q, A(3) + L->TextExtent_te_Height, (uint16_t)r->TxHeight);
+        }
+        return (uint64_t)k;
+    }
+    return g_textfit(q);
+}
+/* BltBitMapRastPort from one of the program's bitmaps into a native RastPort */
+static uint64_t n_bltbitmaprastport(qa_ctx *q)
+{
+    NRP(A(3)) {
+        surf_t *s = surf_of_bm(q, A(0));
+        int sx = SA(1), sy = SA(2), w = SA(6), h = SA(7);
+        if (s && w > 0 && h > 0 && sx >= 0 && sy >= 0 && sx + w <= s->w && sy + h <= s->h)
+            WritePixelArray(s->px, sx, sy, s->w * 4, r, SA(4), SA(5), w, h, RECTFMT_BGRA32);
+        return 0;
+    }
+    return g_bltbitmaprastport(q);
+}
+static uint64_t n_writepixelarray(qa_ctx *q)
+{
+    NRP(A(4)) {
+        int sx = (int)(A(1) & 0xFFFF), sy = (int)(A(2) & 0xFFFF), mod = (int)(A(3) & 0xFFFF);
+        int w = (int)(A(7) & 0xFFFF), h = (int)(A(8) & 0xFFFF), fmt = (int)(A(9) & 0xFF), bpp = fmt_bpp(fmt), x, y;
+        uint32_t *px;
+        uint8_t *row;
+        if (w <= 0 || h <= 0 || w > 8192 || h > 8192) return 0;
+        px = (uint32_t *)malloc((size_t)w * h * 4);
+        row = (uint8_t *)malloc((size_t)w * bpp);
+        if (px && row)
+            for (y = 0; y < h; y++) {
+                qa_read(q, A(0) + (uint64_t)(sy + y) * (uint32_t)mod + (uint64_t)sx * bpp, row, (uint64_t)w * bpp);
+                for (x = 0; x < w; x++) px[y * w + x] = fmt_px(q, row + x * bpp, fmt);
+            }
+        if (px && row) WritePixelArray(px, 0, 0, w * 4, r, SA(5), SA(6), w, h, RECTFMT_BGRA32);
+        free(px); free(row);
+        return (uint64_t)w * h;
+    }
+    return c_writepixelarray(q);
+}
+static uint64_t n_fillpixelarray(qa_ctx *q)
+{
+    NRP(A(0)) { FillPixelArray(r, SA(1), SA(2), (UWORD)A(3), (UWORD)A(4), (ULONG)A(5)); return 0; }
+    return c_fillpixelarray(q);
+}
+static uint64_t n_writergbpixel(qa_ctx *q)
+{
+    NRP(A(0)) { WriteRGBPixel(r, SA(1), SA(2), (ULONG)A(3)); return 0; }
+    return c_writergbpixel(q);
+}
+#undef NRP
+#else
+uint64_t qa_gui_native_font(qa_ctx *q, void *tf) { (void)tf; return G(q)->font; }
+uint64_t qa_gui_native_rp(qa_ctx *q, void *rp) { (void)q; (void)rp; return 0; }
+void qa_gui_native_rp_gone(void *rp) { (void)rp; }
+uint64_t qa_gui_native_pen(qa_ctx *q, uint32_t pen) { (void)q; return pen; }
+#define n_draw g_draw
+#define n_rectfill g_rectfill
+#define n_eraserect g_eraserect
+#define n_writepixel g_writepixel
+#define n_drawellipse g_drawellipse
+#define n_scrollraster g_scrollraster
+#define n_readpixel g_readpixel
+#define n_polydraw g_polydraw
+#define n_text g_text
+#define n_textlength g_textlength
+#define n_textextent g_textextent
+#define n_textfit g_textfit
+#define n_bltbitmaprastport g_bltbitmaprastport
+#define n_writepixelarray c_writepixelarray
+#define n_fillpixelarray c_fillpixelarray
+#define n_writergbpixel c_writergbpixel
+#endif
+uint64_t qa_gui_screen(qa_ctx *q) { return G(q)->screen; }
+uint64_t qa_gui_dri(qa_ctx *q) { return G(q)->dri; }
+#ifdef __AROS__
+uint64_t qa_gui_native_win(qa_ctx *q, void *w) { fw_sync(q); return fw_guest(q, (struct Window *)w); }
+#else
+uint64_t qa_gui_native_win(qa_ctx *q, void *w) { (void)q; (void)w; return 0; }
+#endif
+
 static const impl_t impl[] = {
     /* intuition */
     { "EasyRequestArgs", i_easyrequestargs },
@@ -2371,18 +2703,22 @@ static const impl_t impl[] = {
     { "ClearMenuStrip", g_zero }, { "SetMenuStrip", g_one }, { "ResetMenuStrip", g_one },
     { "RefreshGList", g_zero }, { "RefreshGadgets", g_zero }, { "AddGList", g_zero }, { "RemoveGList", g_zero },
     { "AddGadget", g_zero }, { "RemoveGadget", g_zero },
+    /* asl */
+    { "AllocAslRequest", asl_allocaslrequest }, { "AllocFileRequest", asl_allocfilerequest },
+    { "FreeAslRequest", asl_free }, { "FreeFileRequest", asl_free }, { "AslRequest", asl_aslrequest },
+    { "RequestFile", asl_requestfile },
     /* graphics */
     { "SetAPen", g_setapen }, { "SetRPAttrsA", g_setrpattrs }, { "GetRPAttrsA", g_getrpattrs }, { "SetBPen", g_setbpen }, { "SetDrMd", g_setdrmd }, { "SetOutlinePen", g_setoutlinepen },
     { "SetABPenDrMd", g_setabpendrmd }, { "GetAPen", g_getapen }, { "GetBPen", g_getbpen }, { "GetDrMd", g_getdrmd },
-    { "GetOutlinePen", g_getoutlinepen }, { "Move", g_move }, { "Draw", g_draw }, { "PolyDraw", g_polydraw },
-    { "RectFill", g_rectfill }, { "EraseRect", g_eraserect }, { "SetRast", g_setrast }, { "WritePixel", g_writepixel },
-    { "ReadPixel", g_readpixel }, { "DrawEllipse", g_drawellipse }, { "Text", g_text }, { "TextLength", g_textlength },
-    { "TextExtent", g_textextent }, { "TextFit", g_textfit }, { "SetFont", g_setfont }, { "OpenFont", g_openfont },
+    { "GetOutlinePen", g_getoutlinepen }, { "Move", g_move }, { "Draw", n_draw }, { "PolyDraw", n_polydraw },
+    { "RectFill", n_rectfill }, { "EraseRect", n_eraserect }, { "SetRast", g_setrast }, { "WritePixel", n_writepixel },
+    { "ReadPixel", n_readpixel }, { "DrawEllipse", n_drawellipse }, { "Text", n_text }, { "TextLength", n_textlength },
+    { "TextExtent", n_textextent }, { "TextFit", n_textfit }, { "SetFont", g_setfont }, { "OpenFont", g_openfont },
     { "OpenDiskFont", g_openfont }, { "CloseFont", g_zero }, { "AskFont", g_askfont }, { "SetSoftStyle", g_setsoftstyle },
     { "AskSoftStyle", g_asksoftstyle }, { "InitRastPort", g_initrastport }, { "InitBitMap", g_initbitmap },
     { "AllocBitMap", g_allocbitmap }, { "FreeBitMap", g_freebitmap }, { "GetBitMapAttr", g_getbitmapattr },
-    { "BltBitMapRastPort", g_bltbitmaprastport }, { "BltBitMap", g_bltbitmap }, { "ClipBlit", g_clipblit },
-    { "ScrollRaster", g_scrollraster }, { "ScrollRasterBF", g_scrollraster }, { "SetRGB32", g_setrgb32 },
+    { "BltBitMapRastPort", n_bltbitmaprastport }, { "BltBitMap", g_bltbitmap }, { "ClipBlit", g_clipblit },
+    { "ScrollRaster", n_scrollraster }, { "ScrollRasterBF", n_scrollraster }, { "SetRGB32", g_setrgb32 },
     { "SetRGB4", g_setrgb4 }, { "GetRGB32", g_getrgb32 }, { "LoadRGB32", g_loadrgb32 },
     { "ObtainBestPenA", g_obtainbestpen }, { "ObtainPen", g_obtainpen }, { "ReleasePen", g_zero },
     { "FindColor", g_findcolor }, { "WaitTOF", g_zero }, { "WaitBlit", g_zero }, { "OwnBlitter", g_zero },
@@ -2398,8 +2734,8 @@ static const impl_t impl[] = {
     { "NewRegion", g_one }, { "DisposeRegion", g_zero }, { "OrRectRegion", g_one }, { "AndRectRegion", g_zero },
     { "ClearRegion", g_zero },
     /* cybergraphics */
-    { "WritePixelArray", c_writepixelarray }, { "WritePixelArrayAlpha", c_writepixelarrayalpha },
-    { "FillPixelArray", c_fillpixelarray }, { "WriteRGBPixel", c_writergbpixel }, { "ReadRGBPixel", c_readrgbpixel },
+    { "WritePixelArray", n_writepixelarray }, { "WritePixelArrayAlpha", c_writepixelarrayalpha },
+    { "FillPixelArray", n_fillpixelarray }, { "WriteRGBPixel", n_writergbpixel }, { "ReadRGBPixel", c_readrgbpixel },
     { "ReadPixelArray", c_readpixelarray }, { "GetCyberMapAttr", c_getcybermapattr }, { "GetCyberIDAttr", c_getcyberidattr },
     { "IsCyberModeID", c_iscybermodeid },
     /* icon */

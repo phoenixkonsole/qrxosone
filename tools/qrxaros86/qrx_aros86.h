@@ -98,6 +98,7 @@ struct qa_ctx {
     uint32_t nlibs;
     uint64_t stub_next;
     uint64_t sysbase, process, cli;
+    uint32_t cli_alias;   /* i386 programs of an older SDK read pr_CLI here (0: none) */
     uint64_t argstr;
     /* dos */
     qa_file files[QA_MAX_FILES];
@@ -184,6 +185,9 @@ uint64_t qa_dos_lock_path(qa_ctx *q, const char *name);
 #define QA_I386 0
 #define QA_X86_64 1
 #define QA_AARCH64 2
+#define QA_AARCH64_SHORTTASK 3   /* AArch64 built against a struct Task of x86_64's size (176) */
+int      qa_arm_short_task(const uint8_t *elf, size_t size);
+uint32_t qa_i386_cli_offset(const uint8_t *elf, size_t size);
 int      qa_init(qa_ctx *q, int arch);
 int      qa_load(qa_ctx *q, const uint8_t *elf, size_t size, uint64_t *entry);
 int      qa_run(qa_ctx *q, uint64_t entry, const char *args);
@@ -214,6 +218,16 @@ const qa_libdef *qa_gui_libdef(qa_ctx *q, const char *name, uint32_t version);
 int qa_gui_wait(qa_ctx *q);
 /* a program that polls (Delay, GetMsg): GUI input without blocking; the run limit on Linux */
 void qa_gui_poll(qa_ctx *q);
+/* native RastPorts, fonts, pens and windows as the program sees them (a custom MUI class draws) */
+uint64_t qa_gui_native_rp(qa_ctx *q, void *rp);
+void qa_gui_native_rp_gone(void *rp);
+uint64_t qa_gui_native_font(qa_ctx *q, void *tf);
+uint64_t qa_gui_native_pen(qa_ctx *q, uint32_t pen);
+uint64_t qa_gui_native_win(qa_ctx *q, void *w);
+uint64_t qa_gui_screen(qa_ctx *q);
+uint64_t qa_gui_dri(qa_ctx *q);
+/* a memory pool of the program, as its CreatePool() makes one (qrx_aros86_exec.c) */
+uint64_t qa_exec_newpool(qa_ctx *q, uint32_t flags);
 /* qrx_aros86_dev.c: exec's device functions, timer.device */
 uint64_t qa_d_opendevice(qa_ctx *q); uint64_t qa_d_closedevice(qa_ctx *q); uint64_t qa_d_doio(qa_ctx *q);
 uint64_t qa_d_sendio(qa_ctx *q); uint64_t qa_d_checkio(qa_ctx *q); uint64_t qa_d_waitio(qa_ctx *q);

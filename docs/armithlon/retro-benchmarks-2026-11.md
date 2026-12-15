@@ -1084,6 +1084,77 @@ Fehler, die diese Demos aufgedeckt haben:
   auf einem Objekt aus `DirectDrawCreateEx` liefert die v1-Schnittstelle (`SetDisplayMode` mit
   drei Argumenten).
 
+## Windows-Spieledemos 2011 (Stand 2026-12-15)
+
+| Demo (2011) | Setup | Installation | Spiel |
+|---|---|---|---|
+| ED2 (Strategie) | eigenes Setup | vollständig | spielbar: Hauptmenü, Szenario „Desert of Darkness“, Karte mit Spielregeln |
+| Detective Rizal and the Jaded Ruby (AGS) | Zip, `winsetup.exe` | Einstellungen gespeichert, Spiel startet aus dem Setup | spielbar: Intro und erste Szene |
+| Land of Zombies (Tomb Raider Level Editor, `tomb4.exe`) | Zip, eigener Setup-Dialog des Spiels | – | spielbar: Titel-Kameraflug, Level mit Lara und Zombies, Steuerung mit den Pfeiltasten |
+| Distorted (Visual Basic 6) | Inno Setup 1.3 | vollständig (50 MB); die Registrierung von `msdxm6.ocx` schlägt fehl und wird mit „Ignorieren“ übergangen, wie es das Setup anbietet | startet nicht ganz: Laufzeit, Steuerelemente und Grafiken laden, die Spiellogik in VBScript bricht im VBScript von ReactOS/Wine ab („Wrong number of arguments“, „Object doesn't support this action“) |
+| Limbo | eigenes Setup | vollständig | bricht ab: verlangt Shader Model 3.0 (Direct3D-9-Shader führen wir nicht aus) |
+
+![ED2](screenshots/ed2-qrxwin32.png)
+![Detective Rizal](screenshots/detectiverizal-qrxwin32.png)
+![Land of Zombies](screenshots/landofzombies-qrxwin32.png)
+
+Fehler, die diese Demos aufgedeckt haben:
+
+- `WaitMessage` verwarf fällige `WM_TIMER`-Nachrichten, statt den Timer neu aufzuziehen: ein
+  Installer, der seinen Fortschritt nur über einen Timer weiterschaltet, blieb nach „Install“ stehen.
+- Neu in `gdi32`: `MaskBlt` (pro Zeile die Läufe des Maskenbits, je mit dem Vorder- oder
+  Hintergrund-ROP). ED2 zeichnet damit seine Karte. ROP `0x00AA0029` (Ziel bleibt) ist bekannt.
+- `GetFileInformationByHandle` liefert Größe, Attribute und Indexnummer (Limbo: „Failed to obtain
+  file size“).
+- Installer prüfen Rechte und Token: `AccessCheck`, `InitializeAcl`, `AddAccessAllowedAce`,
+  `DuplicateToken(Ex)`, `ImpersonateSelf`, `RevertToSelf`, `OpenProcess`, `FindWindowExW`,
+  `GetDiskFreeSpaceW`; `GlobalReAlloc` auf Größe 0; `RegOpenKeyEx` mit leerem Unterschlüssel öffnet die
+  Wurzel.
+- Fenstertitel und Klassennamen in `CREATESTRUCTA` werden nach Windows-1252 umgesetzt statt zu `?`.
+  Distorted hat einen Gedankenstrich (0x96) im Ordnernamen; Inno Setup 1.3 meldete daraus „Der
+  Ordnername darf … nicht enthalten“.
+- Neu in `oleaut32`: `VarI4FromStr`, `VarR8FromStr` (für `DllRegisterServer` von `msdxm6.ocx`).
+- Direct3D (DirectX 6/7):
+  - `EnumDevices` meldet vor dem HAL-Gerät „RGB Emulation“. Der Setup-Dialog von `tomb4.exe`
+    wählt Eintrag 1 und stürzte mit nur einem Gerät ab.
+  - `IDirect3DVertexBuffer::ProcessVertices` rechnet World·View·Projection und den Viewport auf
+    die Ecken des Ziel-Puffers; Farben und Texturkoordinaten werden kopiert. Tomb Raider IV
+    transformiert damit seine Räume und liest das Ergebnis selbst aus. Vorher tat die Methode nichts,
+    und alle Räume blieben schwarz.
+  - `IDirect3DViewport3::SetViewport2` speichert das Clip-Volumen von `D3DVIEWPORT2`
+    (`dvClipX/Y/Width/Height`), `ProcessVertices` bildet darauf ab. `D3DVIEWPORT` und
+    `D3DVIEWPORT2` sind beide 44 Bytes groß; vorher wurde das Clip-Volumen als `dvScaleX/Y`
+    gelesen. Tomb Raider IV setzt ein Clip-Volumen in Bildschirmgröße und bekommt so Kamerakoordinaten
+    zurück, die es selbst projiziert.
+- DirectInput: `QueryInterface` auf IDirectInput2A/7A liefert dasselbe Objekt.
+- DirectSound: `IDirectSoundNotify` (`SetNotificationPositions`). Die Ereignisse werden gesetzt,
+  wenn die Abspielposition eine Marke überschreitet.
+- ACM: `acmDriverEnum` meldet einen Treiber (Microsoft ADPCM), `acmDriverDetails`, `acmDriverOpen`,
+  `acmDriverClose`. Ohne Treiber lud `tomb4.exe` keine Klänge („Non present sample“).
+
+- Visual-Basic-6-Programme (Distorted):
+  - Enthält die exe `msvbvm50/60.dll` und ist ein ReactOS-Ordner gesetzt, kommen `oleaut32` und
+    `olepro32` aus ReactOS (`QRX_NATIVE_OLEAUT=0/1` erzwingt es). Der VB-Laufzeit fehlten sonst
+    Ordinalzahlen, und `DispCallFunc` braucht die echten Modul-Handles (`GetModuleHandle`).
+  - `ole32`: `CoRegisterMessageFilter`, `Set/Get/CreateErrorInfo`, `CoDisconnectObject`,
+    `CoLockObjectExternal`, OLE-Menü- und Zwischenablage-Stubs. `CreateStreamOnHGlobal` übernimmt
+    den Inhalt des HGLOBAL (sonst scheiterte `IPersistStream::Load` jeder OCX-Eigenschaft).
+  - `CoGetClassObject` holt die WIC-Fabrik (GIF-Decoder) aus `windowscodecs.dll` und den ATL-Registrar
+    aus `atl.dll`; `CLSIDFromProgID` registriert `vbscript.dll`, `jscript.dll` und `scrrun.dll` bei
+    Bedarf.
+  - Registry: bis zu 8192 Schlüssel statt 512 (der Überlauf ging vorher still verloren),
+    `RegQueryValueA/W` lesen den Standardwert.
+  - `EnumResourceNamesA/W` zählt wirklich auf. Wines Registrierung über `.rgs`-Ressourcen lief
+    vorher nicht, und VBScript war nicht registriert (Laufzeitfehler 380).
+  - `InitializeCriticalSection` setzt `DebugInfo` (Wines `windowscodecs` schreibt dort hinein).
+  - `GetMenuItemInfoA/W`, `SetMenuItemInfoA/W`, `SetMenuDefaultItem`, `GetObjectType`,
+    `GetTextFaceA/W`, `GdiGetCharDimensions`, `GetROP2`, `IsCharAlpha*`, `CharLower/UpperBuffW`,
+    `ImageList_Remove`.
+  - `QRX_DBGPRINT=1` zeigt die Debug-Ausgaben der ReactOS/Wine-DLLs.
+
+Offen: Iconoclasts (Testversion) brauchte `SearchPathA`; das liefert inzwischen die Arbeit an
+`files.c` in der anderen Sitzung, der Test folgt nach deren Merge.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
