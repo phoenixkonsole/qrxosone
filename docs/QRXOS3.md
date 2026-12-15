@@ -904,3 +904,20 @@ That message needed `BuildEasyRequestArgs`, which was missing. `BuildEasyRequest
 WBArg (lock of its drawer and its name), like a double click on a project icon. AmiPCEngine 2.7
 reads its `RTG` ToolType from the `RTG` project icon this way (`C:QRXOS3 --wb AGA RTG`). From a
 Shell, `C:QRXOS3 AGA Homebrew/PadTest.pce RTG` runs a HuCard on the RTG screen.
+
+## Lamp.mcc, NList subclasses: LumiSMB 1.0 (2026-12-15)
+
+LumiSMB's status lamps are `Lamp.mcc`. AROS has it in its own tree
+(`workbench/classes/zune/lamp`), and it is now built with the other Zune classes in
+`tools/armithlon/aros-qrx/build-linux.sh` and installed to `SYS:Classes/Zune/Lamp.mcc`.
+
+LumiSMB subclasses NList and implements `MUIM_NList_Construct` and `MUIM_NList_Display` itself.
+The bridge now translates both methods:
+- **Display** (entry, position, strings, preparses): the guest gets 32-bit copies of both arrays.
+  The position sits in front of the strings, as in Zune List's array. What the program writes
+  goes back to the host arrays, and what NList's own Display writes after a super call goes to
+  the guest's copies.
+- **Construct**: the entry returned by the guest becomes a host pointer, as the result of
+  `MUIA_NList_ConstructHook` already does.
+
+LumiSMB still stops with a bus error in the first list display after these changes (open).

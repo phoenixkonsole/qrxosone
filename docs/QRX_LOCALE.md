@@ -32,6 +32,8 @@ jeweiligen Ebene:
 | Windows (qrx-win32, qrx-win64) | LCID 0x0407 für `GetUserDefaultLCID` und die Ressourcensprache; `GetLocaleInfo(Ex)` mit Komma, Punkt, `dd.MM.yyyy`, EUR, `de`/`DE`; `GetUserDefaultLocaleName` „de-DE“ |
 | Linux (QRXLinuxRun/qrx-i386, qrx-x64) | `LANG=de_DE.UTF-8`, `LANGUAGE=de_DE:de` statt `LANG=C`; `-e LANG=…` überschreibt das |
 | Mac OS X (QRXDarwin) | `AppleLanguages` („de“, „en“), `AppleLocale` „de_DE“, `CFLocale` mit Trennzeichen und Währung; `.lproj`-Ressourcen in der Sprache |
+| Raspberry Pi 4 (ARMithlon-Linux) | Bootmenü, RAM-Auswahl, Startbildschirme und Ersteinrichtung auf Deutsch, sonst Englisch (siehe unten) |
+| QRX-Programme (IPFS-Einstellungen, IPFS in QRX Drive) | Texte auf Deutsch, sonst Englisch |
 
 **Kataloge für AmigaOS- und MorphOS-Programme:**
 - `OpenCatalogA` liest den IFF-Katalog (CTLG) aus `PROGDIR:Catalogs/<Sprache>/` oder
@@ -40,6 +42,23 @@ jeweiligen Ebene:
   unter dem AROS-Namen („german“).
 - `OC_Language` und `OC_BuiltInLanguage` werden beachtet. Fehlt eine Nummer im Katalog, gilt der
   eingebaute Text.
+
+## Raspberry Pi 4: Bootmenü und Startbildschirme
+
+Die Linux-Seite des Pi-Images spricht Englisch oder Deutsch. Das gilt für Bootmenü, RAM-Auswahl,
+Startbildschirme und Ersteinrichtung. `/usr/sbin/qrx-lang` entscheidet, der Reihe nach:
+
+1. `lang=de` oder `lang=en` in `qrx.txt` auf der Boot-Partition. Das lässt sich an jedem Rechner
+   ändern.
+2. Die erste bevorzugte Sprache aus den Locale-Einstellungen von QRX OS One 64
+   (`/data/qrx64/Prefs/Env-Archive/Sys/locale.prefs`). „german“ oder „deutsch“ ergibt Deutsch,
+   jede andere Sprache Englisch.
+3. Die letzte Antwort aus `/etc/qrx/lang`. Die ersten Startbildschirme laufen, bevor `/boot` und
+   `/data` eingehängt sind.
+4. Englisch.
+
+Wer in QRX OS One Deutsch einstellt, sieht beim nächsten Start auch das Bootmenü auf Deutsch.
+Umlaute schreibt die Linux-Konsole als „ue“, „oe“, „ae“.
 
 ## Woher die Datei kommt, der Reihe nach
 

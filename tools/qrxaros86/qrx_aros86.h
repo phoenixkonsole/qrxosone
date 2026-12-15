@@ -82,8 +82,8 @@ struct qa_ctx {
     uint32_t ctype_off;
     uint64_t image_end;   /* the end of the loaded images: a disk library goes after it */
     uint64_t call_base;   /* qa_call_guest: the library base for %r12 (x86_64), once */   /* where the program's __ctype_init reads __ctype_b in StdCBase (0: not seen) */
-    qa_libdef armdef[6];  /* ... and the libraries built from them */
-    qa_func *armfuncs[6];
+    qa_libdef armdef[8];  /* ... and the libraries built from them */
+    qa_func *armfuncs[8];
     x86cpu c32;
     x64cpu c64;
     a64cpu ca;
@@ -222,6 +222,7 @@ extern const qa_libdef qa_timer_dev;
 /* qrx_aros86_net.c: bsdsocket.library (phase 4) */
 extern const qa_libdef qa_bsdsocket_lib;
 extern const qa_libdef qa_iffparse_lib;          /* qrx_aros86_iff.c */
+extern const qa_libdef qa_z1_lib;                /* qrx_aros86_z.c */
 extern const qa_libdef qa_rexxsyslib_lib;        /* qrx_aros86_rexx.c: rexxsyslib, ARexx ports */
 void     qa_rexx_addport(qa_ctx *q, uint64_t port);
 void     qa_rexx_remport(qa_ctx *q, uint64_t port);

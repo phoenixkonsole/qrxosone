@@ -12,29 +12,31 @@
 export PATH=/usr/sbin:/usr/bin
 conf() { sed -n "s/^[[:space:]]*$1[[:space:]]*=[[:space:]]*\([0-9A-Za-z]*\).*/\1/p" /boot/qrx.txt 2>/dev/null | tail -1; }
 [ -s /run/qrx-mode ] && exit 0
+. /usr/sbin/qrx-lang
 mode=$(conf mode); case "$mode" in dev|armithlon) ;; *) mode=armithlon ;; esac
 wait_s=$(conf menu); [ "$wait_s" -ge 0 ] 2>/dev/null || wait_s=3
 TTY=/dev/tty1
 sys=$(conf system); [ "$sys" = 32 ] || sys=64
 other=$([ $sys = 64 ] && echo 32 || echo 64)
-name() { [ "$1" = 64 ] && echo 'QRX OS One 64' || echo 'QRX OS One (32-bit classic)'; }
+name() { [ "$1" = 64 ] && echo 'QRX OS One 64' || t 'QRX OS One (32-bit classic)' 'QRX OS One (32 Bit, klassisch)'; }
 if [ "$wait_s" -gt 0 ] && [ -c $TTY ]; then
     . /usr/sbin/qrx-ram
     override=$(conf ram64)
     {
         printf '\033[2J\033[H\n  QRX ARMithlon\n\n'
         printf '    1  %s%s\n' "$(name $sys)" "$([ $mode = armithlon ] && echo '   <')"
-        printf '    2  Developer mode (SSH)%s\n' "$([ $mode = dev ] && echo '     <')"
-        printf '    3  %s (this time)\n' "$(name $other)"
+        printf '    2  %s%s\n' "$(t 'Developer mode (SSH)' 'Entwicklermodus (SSH)')" "$([ $mode = dev ] && echo '     <')"
+        printf '    3  %s %s\n' "$(name $other)" "$(t '(this time)' '(nur dieses Mal)')"
         prev=$(sed -n 's/^previous=//p' /data/system/state 2>/dev/null | tail -1)
-        [ -n "$prev" ] && [ -d /data/system/slots/$prev ] && printf '    4  Back to the version before the update (%s)\n' "$prev"
+        [ -n "$prev" ] && [ -d /data/system/slots/$prev ] && printf '    4  %s (%s)\n' "$(t 'Back to the version before the update' 'Zurueck zur Version vor dem Update')" "$prev"
         if [ -z "$override" ]; then
-            printf '    R  RAM fuer QRX OS One 64 einstellen\n'
+            printf '    R  %s\n' "$(t 'Set the RAM for QRX OS One 64' 'RAM fuer QRX OS One 64 einstellen')"
         else
-            printf '    RAM-Vorgabe in qrx.txt: ram64=%s\n' "$override"
+            printf '    %s ram64=%s\n' "$(t 'RAM set in qrx.txt:' 'RAM-Vorgabe in qrx.txt:')" "$override"
         fi
         printf '\n'
-        printf '  %s s, then the one marked. Default: mode= in qrx.txt on the boot partition.\n' "$wait_s"
+        printf "  $(t '%s s, then the one marked. Default: mode= in qrx.txt on the boot partition.' \
+            '%s s, dann der markierte Eintrag. Vorgabe: mode= in qrx.txt auf der Boot-Partition.')\n" "$wait_s"
     } > $TTY
     key=
     read -r -s -n 1 -t "$wait_s" key < $TTY 2>/dev/null

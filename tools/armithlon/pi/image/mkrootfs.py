@@ -139,7 +139,7 @@ def main():
     shutil.copy2(HERE.parents[2] / 'aresav/host/ares-signatures', OUT / 'qrx/ares/signatures')
     for f in ('etc/init.d/rcS', 'etc/init.d/rcK', 'qrx/session', 'usr/share/udhcpc/default.script', 'qrx/netctl', 'qrx/appstore/store', 'qrx/aura/models', 'qrx/ares/signatures', 'usr/sbin/qrx-grow', 'usr/sbin/qrx-splash',
               'usr/sbin/qrx-bootmenu', 'usr/sbin/qrx-dev', 'usr/sbin/qrx-mode', 'usr/sbin/qrx-start', 'usr/sbin/qrx-log',
-              'usr/sbin/qrx-audio', 'usr/sbin/qrx-usb', 'usr/sbin/qrx-update', 'usr/sbin/qrx-sshd', 'usr/sbin/qrx-restart'):
+              'usr/sbin/qrx-audio', 'usr/sbin/qrx-usb', 'usr/sbin/qrx-update', 'usr/sbin/qrx-sshd', 'usr/sbin/qrx-restart', 'usr/sbin/qrx-lang'):
         p = OUT / f
         if p.exists(): p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
     # qrx-console: the text console back after the engine (static, no libraries)
