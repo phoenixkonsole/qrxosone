@@ -1194,8 +1194,17 @@ static uint32_t i_modifyidcmp(qrx_mos_t *m)
     if (!o)
         return 0;
     if (QRX_D(0) && !o->b) {
-        o->b = new_guest_port(m);
-        WR32(o->guest + 86, o->b);
+        /* the shared-port idiom: the window opened without IDCMP, the program put its own port
+         * into wd_UserPort and then calls ModifyIDCMP, which keeps that port (CrylicEdit checks
+         * that wd_UserPort is still its port and gives up otherwise) */
+        uint32_t up = RD32(o->guest + 86);
+        if (up) {
+            o->b = up;
+            o->flags |= OF_USERPORT;
+        } else {
+            o->b = new_guest_port(m);
+            WR32(o->guest + 86, o->b);
+        }
     }
     ModifyIDCMP((struct Window *)o->host, QRX_D(0) | IDCMP_RAWKEY);
     WR32(o->guest + 82, QRX_D(0));
@@ -5617,6 +5626,65 @@ static uint32_t gt_replyimsg(qrx_mos_t *m)
 
 #endif
 
+/* BuildEasyRequestArgs(A0 window, A1 easystruct, D0 idcmp, A3 args): the requester is answered
+ * here at once, as EasyRequestArgs does. 0 and 1 go back as they are (SysReqHandler passes
+ * them on unchanged); another gadget's number goes back as a small stand-in window whose
+ * UserPort is already signalled, so that a Wait() on it returns and SysReqHandler gives the
+ * number (CrylicEdit's message requesters) */
+static struct { uint32_t win, port; uint32_t r; } sysreq[8];
+
+static uint32_t i_buildeasyrequestargs(qrx_mos_t *m)
+{
+    uint32_t r = i_easyrequestargs(m), w, port, k;
+    if (r <= 1)
+        return r;
+    for (k = 0; k < 8 && sysreq[k].win; k++)
+        ;
+    w = k < 8 ? qrx_mos_alloc(m, 160, MEMF_CLEAR) : 0;
+    port = w ? qrx_mos_alloc(m, 40, MEMF_CLEAR) : 0;
+    if (!port)
+        return w ? (qrx_mos_dealloc(m, w), 1u) : 1u;
+    WR8(port + 8, 4);                   /* NT_MSGPORT */
+    WR8(port + 15, 31);                 /* mp_SigBit */
+    WR32(port + 16, m->process);        /* mp_SigTask */
+    WR32(port + 20, port + 24);         /* an empty mp_MsgList */
+    WR32(port + 28, port + 20);
+    WR32(w + 86, port);                 /* wd_UserPort */
+    sysreq[k].win = w;
+    sysreq[k].port = port;
+    sysreq[k].r = r;
+    qrx_mos_signal(m, m->process, 1u << 31);
+    return w;
+}
+
+/* SysReqHandler(A0 window, A1 idcmpflags pointer, D0 waitinput) */
+static uint32_t i_sysreqhandler(qrx_mos_t *m)
+{
+    uint32_t w = QRX_A(0), k;
+    if (QRX_A(1))
+        WR32(QRX_A(1), 0);
+    if (w <= 1)
+        return w;
+    for (k = 0; k < 8; k++)
+        if (sysreq[k].win == w)
+            return sysreq[k].r;
+    return 0;
+}
+
+/* FreeSysRequest(A0 window) */
+static uint32_t i_freesysrequest(qrx_mos_t *m)
+{
+    uint32_t w = QRX_A(0), k;
+    for (k = 0; k < 8; k++)
+        if (w > 1 && sysreq[k].win == w) {
+            qrx_mos_dealloc(m, sysreq[k].port);
+            qrx_mos_dealloc(m, w);
+            sysreq[k].win = 0;
+        }
+    return 0;
+}
+
+
 /* AutoRequest(window A0, body A1, positive A2, negative A3, flags D0/D1, size D2/D3): the
  * AmigaOS 1.x requester with struct IntuiText chains (IText 12, NextText 16). Shown as an
  * EasyRequest: TRUE for the positive gadget, FALSE for the negative one. */
@@ -6034,6 +6102,9 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -582, "GetDefaultPubScreen", i_getdefaultpubscreen, 0 },
     { -516, "UnlockPubScreen", i_unlockpubscreen, 0 },
     { -588, "EasyRequestArgs", i_easyrequestargs, 0 },
+    { -594, "BuildEasyRequestArgs", i_buildeasyrequestargs, 0 },
+    { -600, "SysReqHandler", i_sysreqhandler, 0 },
+    { -372, "FreeSysRequest", i_freesysrequest, 0 },
     { -216, "PrintIText", i_printitext, 0 },
     { -330, "IntuiTextLength", i_intuitextlength, 0 },
     { -114, "DrawImage", i_drawimage, 0 },
