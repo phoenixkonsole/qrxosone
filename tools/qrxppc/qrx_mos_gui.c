@@ -474,6 +474,29 @@ static void sync_window(qrx_mos_t *m, uint32_t gw, struct Window *w)
     WR16(gw + 114, w->GZZHeight);
 }
 
+/* A plane pointer of a guest planar bitmap: NULL is a plane of 0 bits and -1 one of 1 bits, as
+ * the blitter takes them (DOpus 5 gives its images of few colours 8 planes so) */
+static PLANEPTR guest_plane(qrx_mos_t *m, uint32_t p, uint32_t size)
+{
+    static UBYTE *zeros, *ones;
+    static uint32_t have;
+    if (p && p != 0xFFFFFFFFu)
+        return (PLANEPTR)G(p);
+    if (size > have) {
+        UBYTE *z = (UBYTE *)realloc(zeros, size), *o;
+        if (!z)
+            return NULL;
+        zeros = z;
+        if (!(o = (UBYTE *)realloc(ones, size)))
+            return NULL;
+        ones = o;
+        memset(zeros, 0, size);
+        memset(ones, 0xFF, size);
+        have = size;
+    }
+    return (PLANEPTR)(p ? ones : zeros);
+}
+
 /* A guest struct BitMap the host does not know: a planar bitmap the
  * program built itself (InitBitMap, AllocRaster).  The host gets a struct
  * BitMap whose planes point into guest memory. */
@@ -491,9 +514,11 @@ static struct BitMap *wrap_planar(qrx_mos_t *m, uint32_t gbm)
     depth = qrx_mos_rd8(m, gbm + 5);
     if (!bpr || !rows || !depth || depth > 8)
         return NULL;
-    for (i = 0; i < depth; i++)
-        if (!qrx_mos_valid(m, RD32(gbm + 8 + i * 4), (uint32_t)bpr * rows))
+    for (i = 0; i < depth; i++) {
+        uint32_t p = RD32(gbm + 8 + i * 4);
+        if (p && p != 0xFFFFFFFFu && !qrx_mos_valid(m, p, (uint32_t)bpr * rows))
             return NULL;
+    }
     o = add_obj(m, K_BM, gbm, NULL);
     if (!o)
         return NULL;
@@ -517,8 +542,10 @@ static struct BitMap *host_bm(qrx_mos_t *m, uint32_t gbm)
         int i;
         bm->BytesPerRow = RD16(gbm);
         bm->Rows = RD16(gbm + 2);
+        if (qrx_mos_rd8(m, gbm + 5) && qrx_mos_rd8(m, gbm + 5) <= 8)
+            bm->Depth = qrx_mos_rd8(m, gbm + 5);   /* InitBitMap() again on the same struct */
         for (i = 0; i < bm->Depth && i < 8; i++)
-            bm->Planes[i] = (PLANEPTR)G(RD32(gbm + 8 + i * 4));
+            bm->Planes[i] = guest_plane(m, RD32(gbm + 8 + i * 4), (uint32_t)bm->BytesPerRow * bm->Rows);
         return bm;
     }
     if (o)
