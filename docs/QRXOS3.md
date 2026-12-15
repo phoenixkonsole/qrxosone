@@ -950,3 +950,6 @@ LumiSMB still stops with a bus error in the first list display after these chang
   - `InitBitMap` auf dieselbe Struktur übernimmt die neue Tiefe.
 - **Stand:** DOpus 5.107 (OS3) läuft mit eigenem Screen, Lister (Name/Größe/Datum/Rechte), Button-Bank und Geräteleiste.
   - Die Toolbar-Bilder des Listers sind noch verrauscht.
+- **Image2PDF 2.12 (RapaGUI):** Ein `MUIA_Cycle_Entries`, das an den Dispatcher einer Gast-Unterklasse geht (`OM_NEW`), ist jetzt wieder ein Array von Gast-Strings.
+  - Vorher bekam der Dispatcher den Zeiger auf das Host-Array. Sein `DoSuperNew` las ihn als leeres Array, und die Cycles hatten keine Beschriftung.
+  - MUILOG zeigt String-Arrays jetzt mit ihren ersten Einträgen.
