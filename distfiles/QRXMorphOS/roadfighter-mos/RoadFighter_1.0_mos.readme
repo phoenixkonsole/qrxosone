@@ -1,0 +1,9 @@
+Short:        Car racing
+Author:       Herbert 'HAK' Klackl
+Uploader:     Herbert Klackl <hak vip at>
+Type:         game/race
+Version:      1.0
+Requires:     powersdl.library
+Architecture: ppc-morphos
+
+Remake of the Konami classic.
