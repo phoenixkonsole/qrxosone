@@ -1242,3 +1242,28 @@ to the bridge; Zune's objects stay with QRXMorphOS.
   leaves it; AmiArcadia checks it.
 
 Build lists: `build64.sh` (QRXMorphOS) and `test_mos.sh` have the eight files too.
+
+## Directory Opus 5 (MorphOS) (2026-12-15)
+
+DOpus 5.107 for MorphOS (Aminet util/dopus/DOpus5_mos.lha) opens its screen, a lister and the
+button bank. What it needed:
+
+- `DOSBase->dl_Root` (qrx-mos.c, `mos_dos_root`): a RootNode with a DosInfo and an empty
+  `rn_CliList`. libnix' startup sets RNF_WILDSTAR in `rn_Flags`; without a root that was a write
+  to 0x34.
+- The ELF loader (qrx_mos.c) accepts an undefined symbol that no relocation uses
+  (dopus5.library has an unused `__start`).
+- Native libraries are also looked for in `SYS:LibsMOS/`. The distribution puts the MorphOS
+  build of codesets.library 6.22 (LGPL, from the same Aminet archive as the 68k one) there:
+  `fetch-libs68.sh` → `<drawer>/LibsMOS`, `build-qrxos64.sh` → `SYS:LibsMOS`.
+- A native library's base counts as known while its init routine runs (codesets calls its own
+  vectors through CodesetsBase during init).
+- exec `AllocVecPooled`/`FreeVecPooled`; keymap `AskKeyMapDefault`, `GetKeymapCodepage`
+  ("ISO-8859-1"), `ToUCS4`; locale `UCS4ToUTF8` (SysV); dos `AttemptLockDosList` (as
+  LockDosList), `StartNotify`/`EndNotify` (accepted, nothing is ever sent).
+- The guest BOOPSI's strgclass and propgclass (qrx_os4_boopsi.c, shared with QRXOS3) give their
+  gadgets a StringInfo or PropInfo in `SpecialInfo`; dopusstrgclass reads it after OM_NEW.
+
+Still open: the lister stays empty ("BUSY"). Its process waits for a signal nobody sends
+("Wait(0x20000000) would block forever") and finds a semaphore held by another task. The
+lister toolbar images have wrong colours, as in the OS3 version.
