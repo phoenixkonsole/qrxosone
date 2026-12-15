@@ -1,0 +1,110 @@
+name: arcedit
+description: Edit archives (LHA, ZIP, LZX, TAR, GZ) in place
+version: 1.2
+date: 20261120-09.45
+author: Björn Hagström
+submitter: Björn Hagström
+url: http://openamiga.org/?function=gitproject&name=Arcedit
+category: utility/archive
+replaces: utility/archive/arcedit.lha
+license: Public domain
+minosversion: 4.1
+texttype: Markdown
+distribute: yes
+fileid: 14289
+hend:
+
+
+# arcedit 1.2 - edit archives in place
+
+**arcedit** changes archives in place, without unpacking and repacking
+them: rename, delete and add entries, and change their comments (file
+notes) and protection bits. It is a Shell command, so file managers and
+scripts can use it too, like they use LhA.
+
+arcedit is an [OpenAmiga.org project](http://openamiga.org/?function=gitproject&name=Arcedit).
+The source code, test versions and bug reports are at
+<https://github.com/OpenAmiga-org/Arcedit>.
+
+## Features
+
+- LHA (`.lha`, `.lzh`): delete, rename, comment, protection; add (packed).
+- ZIP (`.zip`): delete, rename, comment, protection; add (packed).
+- LZX (`.lzx`): delete (except one file of a merged group), rename,
+  comment, protection; add (stored).
+- TAR (`.tar`): delete, rename, comment; protection (owner rwe); add.
+- TGZ (`.tgz`, `.tar.gz`): delete, rename, comment; protection (owner
+  rwe); add (packed).
+- GZIP (`.gz`): the stored name and the comment; add replaces the file.
+
+This holds for every format.
+
+- Only the changed parts are written: a delete copies the other entries
+  byte for byte, a rename or comment rewrites only that entry's header, an
+  add packs only the new files. Changing one comment in a 100 MB archive
+  takes a moment, not a full repack.
+- Self-extracting LHA archives and all LHA header levels (0, 1, 2) work.
+- Drawers: deleting or renaming a drawer changes everything in it; added
+  drawers come with all their contents.
+- Added files keep their protection bits, file note and date.
+- **Safe**: the new archive is written to a temporary file next to the old
+  one and replaces it only when everything worked. Before writing,
+  arcedit checks free space, write protection and memory. Ctrl-C stops it
+  and leaves the archive as it was. `WORKDIR` puts the temporary files in
+  another drawer.
+- No libraries needed.
+
+## Installation
+
+Double-click Install, or copy `C/arcedit` to `C:`. The documentation is in
+`arcedit.txt`.
+
+## Using it
+
+Some examples, and below them the command's template.
+
+    arcedit Work:a.lha docs/old.txt DELETE
+    arcedit Work:a.lha DELETE FROM RAM:list
+    arcedit Work:a.lha RENAME docs/a.txt AS docs/b.txt
+    arcedit Work:a.zip docs/a.txt COMMENT "a note"
+    arcedit Work:a.lzx docs/a.txt PROTECT +s-d
+    arcedit Work:a.lha ADD RAM:new.txt RAM:Drawer TO docs
+    arcedit Work:a.zip INFO
+    arcedit Work:a.lha docs DELETE WORKDIR RAM:
+
+    ARCHIVE/A,ENTRIES/M,DELETE/S,RENAME/K,AS/K,COMMENT/K,PROTECT/K,ADD/S,TO/K,FROM=LIST/K,INFO/S,WORKDIR/K,QUIET/S
+
+For programs that use arcedit: `arcedit <archive> INFO` prints one line,
+the archive type and the operations this archive allows, for example
+`ZIP: DELETE RENAME COMMENT PROTECT ADD`. It reads only the first bytes of
+the archive, so it is instant for any archive size, and lists nothing when
+the archive can't be replaced (write protected volume, delete protected
+archive).
+
+When an operation fails, the last line of the output is
+`Error: <message>`, the return code is 10 (20 when out of memory) and the
+archive is unchanged. Return code 5 with `Warning:` lines means some
+entries weren't in the archive; the others were done.
+
+## License
+
+Public domain. All of arcedit's code is written for it, the Deflate and
+`-lh5-` packers too.
+
+## History
+
+### 1.2 (20.11.2026)
+
+- New icons in the AmigaOS 4.1 style.
+
+### 1.1 (15.11.2026)
+
+- `WORKDIR` keeps the temporary files in another drawer.
+- `PROTECT` on an LHA entry made on Unix removes its Unix permission
+  header, so xadmaster and other readers show the new bits.
+
+### 1.0 (15.11.2026)
+
+- First release.
+
+
