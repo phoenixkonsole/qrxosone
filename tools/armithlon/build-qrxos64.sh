@@ -328,7 +328,7 @@ If EXISTS SYS:Prefs/Env-Archive/Sys/ahi.prefs
 EndIf
 ; QRXMount's units from the last boot are gone
 Delete >NIL: ENV:QRXImage ALL QUIET
-; drive C: of installed Windows programs (qrx-win32 --lnk and installers; the start menu's "Windows Software")
+; drive C: of installed Windows programs (qrx-win32 --lnk and installers; the start menu's "All Apps", heading Windows)
 If EXISTS SYS:Home
   If NOT EXISTS SYS:Home/Windows
     MakeDir >NIL: SYS:Home/Windows

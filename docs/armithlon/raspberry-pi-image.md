@@ -43,7 +43,7 @@ wie früher Amithlon: Linux ist nur der Unterbau.
   - Header und SDK liegen nicht im Repository. Der Header wird lokal erzeugt, `tools/qrxppc/.gitignore`.
   - `FONTS:TrueType` enthält Open Sans, Bitstream Vera und DejaVu. Odyssey braucht eine Serifenschrift.
 - **Windows-Software im QRX-Startmenü:** Installer legen Startmenü-Einträge an. Diese erscheinen im
-  QRX-Startmenü unter „Windows Software“, lassen sich dort starten und verschwinden beim Deinstallieren.
+  QRX-Startmenü im Reiter „All Apps“ unter „Windows“, lassen sich dort starten und verschwinden beim Deinstallieren.
   Siehe [windows-software.md](windows-software.md).
 - qrx-win32 und qrx-win64: `IShellLinkW`, `--lnk`, die Uninstall-Registry bleibt erhalten, echte
   NSIS-Installer und -Deinstaller laufen, dazu C++-Ausnahmen und Direct3D-7-Licht.

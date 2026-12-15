@@ -1,0 +1,63 @@
+V-MPlayer 1.6.6 (20.10.2026)  --  engine licence
+==============================================
+
+V-MPlayer is the decoder binary (PROGDIR:V-MPlayer).
+It is based on MPlayer and FFmpeg 9.0.1.
+
+This engine is free software. You may run it fully standalone,
+without the Spectra GUI and without license.key:
+
+  PROGDIR:V-MPlayer "RAM:clip.avi"
+
+No shareware. No key. YouTube / YT also uses this engine alone.
+Same licence for V-MPlayer.x1000, V-MPlayer.a1222 and V-MPlayer.g3.
+V-MPlayer.a1222 (A1222 SPE) is fully working on real hardware.
+V-MPlayer.g3 (Pegasos2 / Sam460) is included but untested.
+
+
+GNU GPL
+-------
+V-MPlayer as a whole is licensed under the GNU General Public License
+version 2. The full text is in PROGDIR:COPYING.
+
+MPlayer copyright: see PROGDIR:Copyright-MPlayer
+(MPlayer team; originally Arpad Gereoffy). Individual file headers
+in the source tree have their own notices.
+
+FFmpeg is normally LGPL v2.1+. This build is configured with
+--enable-gpl, so FFmpeg in this binary is GPL v2+ as well.
+See https://ffmpeg.org  and PROGDIR:COPYING.
+
+
+HTTPS / AmiSSL
+--------------
+This binary is linked with OpenSSL/AmiSSL so DualPlay HTTPS
+(googlevideo) works. MPlayer configure uses
+--enable-openssl-nondistributable. Keep AmiSSL on the Amiga.
+Do not strip TLS from this build (HTTP rewrite of DualPlay = 403).
+
+
+No warranty
+-----------
+This program is distributed in the hope that it will be useful,
+but WITHOUT ANY WARRANTY; without even the implied warranty of
+MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE. See COPYING.
+
+
+Source
+------
+Engine sources are the MPlayer / FFmpeg trees used to build this
+binary. The Spectra GUI is a separate program (see Licence-Spectra).
+
+
+German (ASCII, no umlauts)
+--------------------------
+V-MPlayer ist die Engine. Frei (GPL Version 2, Datei COPYING).
+Du darfst sie allein nutzen, ohne Spectra und ohne Key.
+
+  PROGDIR:V-MPlayer "RAM:clip.avi"
+
+Kein Shareware. YouTube / YT startet dieselbe Engine standalone.
+FFmpeg 9.0.1 steckt mit --enable-gpl in diesem Binary (dann GPL).
+HTTPS braucht AmiSSL/OpenSSL. Keine Garantie, Details in COPYING.
+Die Spectra-GUI ist ein anderes Programm (Licence-Spectra).

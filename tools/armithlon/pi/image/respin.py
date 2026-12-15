@@ -228,6 +228,15 @@ def main():
                     shutil.copy2(f, s64 / 'C' / f.name)
                     print(f'  + QRX OS One 64 C:{f.name}')
         (s64 / 'Apps').mkdir(exist_ok=True); (s64 / 'Home').mkdir(exist_ok=True)
+        # programs shipped with the system (distfiles/: SYS:Apps/<platform>/...) would be hidden by
+        # the user's Apps64 mounted on System64/Apps: they move to System64/AppsShipped, and the
+        # session mounts each platform drawer back into APPS: (rootfs/qrx/session)
+        shipped = [d for d in (s64 / 'Apps').iterdir() if d.is_dir()]
+        if shipped:
+            (s64 / 'AppsShipped').mkdir(exist_ok=True)
+            for d in shipped:
+                shutil.move(str(d), str(s64 / 'AppsShipped' / d.name))
+                print(f'  + shipped programs: APPS:{d.name}')
 
         # ---- apps in advance, only with the catalog's checksum
         if o.apps:

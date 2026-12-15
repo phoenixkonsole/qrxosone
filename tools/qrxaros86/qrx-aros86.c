@@ -67,7 +67,14 @@ int main(int argc, char **argv)
     q.trace = trace;
     if (elf[4] != 2) {   /* i386 of an older SDK: pr_CLI where its startup reads it, too */
         uint32_t co = q.arm32 ? qa_arm32_cli_offset(elf, size) : qa_i386_cli_offset(elf, size);
-        if (co && co != q.L->Process_pr_CLI) { q.cli_alias = co; qa_wrptr(&q, q.process + co, q.cli); }
+        if (co && co != q.L->Process_pr_CLI) {
+            uint64_t et = q.L->Process_pr_Task + q.L->Task_tc_SigRecvd + 8;   /* tc_SigExcept, then tc_ETask */
+            q.cli_alias = co; qa_wrptr(&q, q.process + co, q.cli);
+            /* its arosc keeps its per-task data in the ETask (FindTask(NULL)->tc_ETask + 0x6c): one,
+             * zeroed, for that */
+            et = (et + q.psize - 1) & ~(uint64_t)(q.psize - 1);
+            if (!qa_rdptr(&q, q.process + et)) qa_wrptr(&q, q.process + et, qa_alloc(&q, 1024, 1));
+        }
     }
     q.shot = shot ? shot : getenv("QRX_AROS86_SHOT");
     q.wb = wb || getenv("QRX_AROS86_WB") != NULL;

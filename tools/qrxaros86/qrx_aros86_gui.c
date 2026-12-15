@@ -1147,6 +1147,7 @@ static uint64_t i_activatewindow(qa_ctx *q)
     return 0;
 }
 
+static void gt_refresh(qa_ctx *q, uint64_t win);
 static uint64_t i_openwindowtaglist(qa_ctx *q)
 {
     gui_t *g = G(q);
@@ -1265,6 +1266,7 @@ static uint64_t i_openwindowtaglist(qa_ctx *q)
     if (idcmp) qa_wrptr(q, gw + L->Window_UserPort, new_port(q));
     fill(&g->s[si], 0, 0, width - 1, height - 1, g->pal[0]);
     draw_frame(q, w);
+    if (gadgets) gt_refresh(q, gw);
 #ifdef __AROS__
     native_open(q, w);
 #endif
@@ -2677,6 +2679,630 @@ uint64_t qa_gui_native_win(qa_ctx *q, void *w) { fw_sync(q); return fw_guest(q, 
 uint64_t qa_gui_native_win(qa_ctx *q, void *w) { (void)q; (void)w; return 0; }
 #endif
 
+/* --------------------------------------------------------------- gadtools
+ * GadTools in software: CreateGadgetA makes a guest struct Gadget (with a StringInfo for STRING and
+ * INTEGER) and keeps the gadget's state here. The gadgets are drawn into the window's surface;
+ * clicks and keys on them turn into IDCMP_GADGETUP/GADGETDOWN (IAddress = the gadget) as GadTools
+ * sends them. Menus are made (CreateMenusA) but not shown. */
+#define IDCMP_GADGETDOWN 0x20
+#define IDCMP_GADGETUP 0x40
+#define GTB 0x80080000u
+enum { GT_GENERIC, GT_BUTTON, GT_CHECKBOX, GT_INTEGER, GT_LISTVIEW, GT_MX, GT_NUMBER, GT_CYCLE, GT_PALETTE,
+       GT_SCROLLER, GT_10, GT_SLIDER, GT_STRING, GT_TEXT };
+typedef struct gtg {
+    uint64_t g, win, labels, si, buf, textp, fmt;
+    int kind, x, y, w, h, id, place, under, border, disabled, ctx;
+    int checked, active, num, level, min, max, top, total, visible, sel, showsel, itemh, spacing, readonly;
+    int pressed, editing, cur, maxchars, nlabels;
+    char str[512], label[128], text[256];
+} gtg_t;
+#define MAXGT 512
+static gtg_t *gts[MAXGT];
+static gtg_t *gt_of(uint64_t g) { int i; if (g) for (i = 0; i < MAXGT; i++) if (gts[i] && gts[i]->g == g) return gts[i]; return NULL; }
+static int gt_fonth(void) { return 8; }
+static int gt_tlen(const char *s) { return 8 * text_chars((const uint8_t *)s, (int)strlen(s)); }
+static void gt_text(surf_t *s, int x, int y, const char *str, uint32_t c) { text(s, x, y, (const uint8_t *)str, (int)strlen(str), 1, c, 0, 0); }
+/* a label without its underscore; *ux = the underlined character's x offset or -1 */
+static void gt_strip(const char *in, int under, char *out, int n, int *ux)
+{
+    int i = 0, k = 0;
+    *ux = -1;
+    for (; in[i] && k < n - 1; i++) {
+        if (under && (uint8_t)in[i] == under && in[i + 1]) { *ux = k; continue; }
+        out[k++] = in[i];
+    }
+    out[k] = 0;
+}
+static void bevel(surf_t *s, int x, int y, int w, int h, uint32_t hi, uint32_t lo)
+{
+    if (w < 2 || h < 2) return;
+    line(s, x, y, x + w - 1, y, hi); line(s, x, y, x, y + h - 1, hi);
+    line(s, x + 1, y + h - 1, x + w - 1, y + h - 1, lo); line(s, x + w - 1, y + 1, x + w - 1, y + h - 1, lo);
+}
+static uint64_t gt_label_at(qa_ctx *q, gtg_t *t, int i)
+{
+    if (!t->labels || i < 0 || i >= t->nlabels) return 0;
+    return qa_rdptr(q, t->labels + (uint64_t)i * q->psize);
+}
+static int gt_count(qa_ctx *q, uint64_t arr)
+{
+    int n = 0;
+    if (arr) while (n < 256 && qa_rdptr(q, arr + (uint64_t)n * q->psize)) n++;
+    return n;
+}
+/* the listview's List: the n-th node's name */
+static int lv_count(qa_ctx *q, uint64_t list)
+{
+    uint64_t n;
+    int k = 0;
+    if (!list || list == ~(uint64_t)0 || (q->psize == 4 && list == 0xFFFFFFFFu)) return 0;
+    for (n = qa_rdptr(q, list + L->List_lh_Head); n && qa_rdptr(q, n + L->Node_ln_Succ) && k < 100000; n = qa_rdptr(q, n + L->Node_ln_Succ)) k++;
+    return k;
+}
+static uint64_t lv_node(qa_ctx *q, uint64_t list, int i)
+{
+    uint64_t n;
+    int k = 0;
+    if (!lv_count(q, list)) return 0;
+    for (n = qa_rdptr(q, list + L->List_lh_Head); n && qa_rdptr(q, n + L->Node_ln_Succ); n = qa_rdptr(q, n + L->Node_ln_Succ))
+        if (k++ == i) return n;
+    return 0;
+}
+static void gt_fmt(char *out, int n, const char *fmt, long v)
+{
+    char f[32];
+    int k = 0, o = 0;
+    const char *p = fmt;
+    while (*p && o < n - 1) {
+        if (*p != '%') { out[o++] = *p++; continue; }
+        if (p[1] == '%') { out[o++] = '%'; p += 2; continue; }
+        k = 0; f[k++] = *p++;
+        while (*p && strchr("-+ 0#123456789", *p) && k < 20) f[k++] = *p++;
+        while (*p == 'l' || *p == 'h') p++;
+        if (*p && strchr("dioux", *p)) { f[k++] = 'l'; f[k++] = *p++; f[k] = 0; o += snprintf(out + o, (size_t)(n - o), f, v); }
+        else if (*p) p++;
+        if (o > n - 1) o = n - 1;
+    }
+    out[o] = 0;
+}
+static void gt_si_write(qa_ctx *q, gtg_t *t)
+{
+    uint64_t si = t->si;
+    int len = (int)strlen(t->str), P = (int)q->psize;
+    if (!si) return;
+    if (t->buf) { qa_write(q, t->buf, t->str, (uint64_t)len + 1); }
+    if (t->cur > len) t->cur = len;
+    qa_wr16(q, si + 2 * P + 0, (uint16_t)t->cur);          /* BufferPos */
+    qa_wr16(q, si + 2 * P + 2, (uint16_t)t->maxchars);     /* MaxChars */
+    qa_wr16(q, si + 2 * P + 8, (uint16_t)len);             /* NumChars */
+    qa_wr32(q, si + 3 * P + 16, (uint32_t)(int32_t)strtol(t->str, NULL, 10));   /* LongInt */
+}
+static void gt_draw(qa_ctx *q, gtg_t *t)
+{
+    gui_t *g = G(q);
+    gwin_t *w = win_of(q, t->win);
+    surf_t *s;
+    uint32_t bg = g->pal[0], tx = g->pal[1], hi = g->pal[2], lo = g->pal[1], fi = g->pal[3];
+    int x = t->x, y = t->y, W = t->w, H = t->h, fh = gt_fonth(), ux, i;
+    char lab[160], b[300];
+    if (!w || t->ctx || t->kind == GT_GENERIC) return;
+    s = &g->s[w->surf];
+    /* the label */
+    if (t->label[0] && t->kind != GT_BUTTON) {
+        int lw, lx, ly, pl = t->place;
+        gt_strip(t->label, t->under, lab, sizeof(lab), &ux);
+        lw = gt_tlen(lab);
+        if (!(pl & 0x1F)) pl = 1;
+        if (t->kind == GT_MX) { lx = 0; ly = 0; }
+        if (pl & 2) { lx = x + W + 4; ly = y + (H - fh) / 2; }
+        else if (pl & 4) { lx = x + (W - lw) / 2; ly = y - fh - 2; }
+        else if (pl & 8) { lx = x + (W - lw) / 2; ly = y + H + 2; }
+        else if (pl & 0x10) { lx = x + (W - lw) / 2; ly = y + (H - fh) / 2; }
+        else { lx = x - lw - 4; ly = y + (H - fh) / 2; }
+        if (t->kind != GT_MX) {
+            fill(s, lx, ly, lx + lw - 1, ly + fh - 1, bg);
+            gt_text(s, lx, ly, lab, tx);
+            if (ux >= 0) line(s, lx + 8 * ux, ly + fh, lx + 8 * ux + 6, ly + fh, tx);
+        }
+    }
+    switch (t->kind) {
+    case GT_BUTTON:
+        fill(s, x, y, x + W - 1, y + H - 1, t->pressed ? fi : bg);
+        if (t->pressed) bevel(s, x, y, W, H, lo, hi); else bevel(s, x, y, W, H, hi, lo);
+        gt_strip(t->label, t->under, lab, sizeof(lab), &ux);
+        { int lx = x + (W - gt_tlen(lab)) / 2, ly = y + (H - fh) / 2;
+          gt_text(s, lx, ly, lab, t->disabled ? lo : tx);
+          if (ux >= 0) line(s, lx + 8 * ux, ly + fh, lx + 8 * ux + 6, ly + fh, tx); }
+        break;
+    case GT_CHECKBOX:
+        fill(s, x, y, x + W - 1, y + H - 1, bg);
+        bevel(s, x, y, W, H, hi, lo);
+        if (t->checked) {
+            int cx = x + W / 2, cy = y + H / 2;
+            for (i = 0; i < 2; i++) {
+                line(s, cx - W / 4 + i, cy, cx - 1 + i, cy + H / 4, tx);
+                line(s, cx - 1 + i, cy + H / 4, cx + W / 4 + i, cy - H / 4, tx);
+            }
+        }
+        break;
+    case GT_STRING: case GT_INTEGER: {
+        int vis = (W - 12) / 8, st = 0, n = (int)strlen(t->str);
+        fill(s, x, y, x + W - 1, y + H - 1, bg);
+        bevel(s, x, y, W, H, hi, lo); bevel(s, x + 1, y + 1, W - 2, H - 2, lo, hi);
+        if (vis < 1) vis = 1;
+        if (t->cur > vis - 1) st = t->cur - (vis - 1);
+        snprintf(b, sizeof(b), "%.*s", vis, t->str + (st < n ? st : n));
+        gt_text(s, x + 6, y + (H - fh) / 2, b, t->disabled ? lo : tx);
+        if (t->editing) { int cx = x + 6 + 8 * (t->cur - st); fill(s, cx, y + (H - fh) / 2, cx + 7, y + (H - fh) / 2 + fh - 1, fi);
+            if (t->cur < n) { char c[2] = { t->str[t->cur], 0 }; gt_text(s, cx, y + (H - fh) / 2, c, hi); } }
+        break; }
+    case GT_TEXT: case GT_NUMBER: {
+        const char *v = b;
+        fill(s, x, y, x + W - 1, y + H - 1, bg);
+        if (t->border) bevel(s, x, y, W, H, lo, hi);
+        if (t->kind == GT_NUMBER) gt_fmt(b, sizeof(b), t->fmt ? t->text : "%ld", t->num);
+        else if (t->textp) qa_str(q, t->textp, b, sizeof(b));
+        else b[0] = 0;
+        snprintf(lab, sizeof(lab), "%.*s", (W - 4) / 8 > 0 ? (W - 4) / 8 : 0, v);
+        gt_text(s, x + (t->border ? 4 : 0), y + (H - fh) / 2, lab, tx);
+        break; }
+    case GT_CYCLE: {
+        uint64_t l = gt_label_at(q, t, t->active);
+        fill(s, x, y, x + W - 1, y + H - 1, bg);
+        bevel(s, x, y, W, H, hi, lo);
+        /* the cycle glyph and its separator */
+        line(s, x + 6, y + 3, x + 6, y + H - 4, tx); line(s, x + 6, y + 3, x + 11, y + 3, tx);
+        line(s, x + 6, y + H - 4, x + 11, y + H - 4, tx); line(s, x + 9, y + 1, x + 11, y + 3, tx); line(s, x + 9, y + 5, x + 11, y + 3, tx);
+        line(s, x + 16, y + 2, x + 16, y + H - 3, lo); line(s, x + 17, y + 2, x + 17, y + H - 3, hi);
+        if (l) { qa_str(q, l, b, sizeof(b)); snprintf(lab, sizeof(lab), "%.*s", (W - 24) / 8 > 0 ? (W - 24) / 8 : 0, b);
+            gt_text(s, x + 18 + (W - 18 - gt_tlen(lab)) / 2, y + (H - fh) / 2, lab, tx); }
+        break; }
+    case GT_MX:
+        for (i = 0; i < t->nlabels; i++) {
+            int yy = y + i * (H + t->spacing);
+            uint64_t l = gt_label_at(q, t, i);
+            fill(s, x, yy, x + W - 1, yy + H - 1, bg);
+            bevel(s, x, yy, W, H, i == t->active ? lo : hi, i == t->active ? hi : lo);
+            if (i == t->active) fill(s, x + 3, yy + 2, x + W - 4, yy + H - 3, fi);
+            if (l) { qa_str(q, l, b, sizeof(b)); gt_strip(b, t->under, lab, sizeof(lab), &ux);
+                if (t->place & 2 || !(t->place & 1)) gt_text(s, x + W + 6, yy + (H - fh) / 2, lab, tx);
+                else gt_text(s, x - gt_tlen(lab) - 6, yy + (H - fh) / 2, lab, tx); }
+        }
+        break;
+    case GT_SLIDER: case GT_SCROLLER: {
+        int range, kw, kx, horiz = W >= H, len = horiz ? W - 4 : H - 4;
+        long lv = t->kind == GT_SLIDER ? t->level - t->min : t->top;
+        range = t->kind == GT_SLIDER ? t->max - t->min + 1 : (t->total > 0 ? t->total : 1);
+        kw = t->kind == GT_SLIDER ? len / (range > 0 ? range : 1) : (int)((long)len * (t->visible > 0 ? t->visible : 1) / range);
+        if (kw < 6) kw = 6;
+        if (kw > len) kw = len;
+        kx = range > 1 ? (int)((long)(len - kw) * lv / (t->kind == GT_SLIDER ? range - 1 : (range - t->visible > 0 ? range - t->visible : 1))) : 0;
+        if (kx < 0) kx = 0;
+        if (kx > len - kw) kx = len - kw;
+        fill(s, x, y, x + W - 1, y + H - 1, bg);
+        bevel(s, x, y, W, H, lo, hi);
+        if (horiz) { fill(s, x + 2 + kx, y + 2, x + 2 + kx + kw - 1, y + H - 3, fi); bevel(s, x + 2 + kx, y + 2, kw, H - 4, hi, lo); }
+        else { fill(s, x + 2, y + 2 + kx, x + W - 3, y + 2 + kx + kw - 1, fi); bevel(s, x + 2, y + 2 + kx, W - 4, kw, hi, lo); }
+        if (t->kind == GT_SLIDER && t->fmt) {
+            int ml = t->maxchars > 0 ? t->maxchars : 3;
+            gt_fmt(b, sizeof(b), t->text, t->level);
+            fill(s, x - 8 * ml - 6, y, x - 5, y + H - 1, bg);
+            if (t->place & 2) gt_text(s, x + W + 4, y + (H - fh) / 2, b, tx);
+            else gt_text(s, x - gt_tlen(b) - 4, y + (H - fh) / 2, b, tx);
+        }
+        break; }
+    case GT_LISTVIEW: {
+        int ih = t->itemh > 0 ? t->itemh : fh, sw = 16, rows, n = lv_count(q, t->labels);
+        rows = (H - 4) / ih;
+        fill(s, x, y, x + W - 1, y + H - 1, bg);
+        bevel(s, x, y, W - sw, H, lo, hi);
+        for (i = 0; i < rows && t->top + i < n; i++) {
+            uint64_t nd = lv_node(q, t->labels, t->top + i), nm = nd ? qa_rdptr(q, nd + L->Node_ln_Name) : 0;
+            int yy = y + 2 + i * ih, sel = t->top + i == t->sel && t->sel >= 0;
+            if (sel) fill(s, x + 2, yy, x + W - sw - 3, yy + ih - 1, fi);
+            if (nm) { qa_str(q, nm, b, sizeof(b)); snprintf(lab, sizeof(lab), "%.*s", (W - sw - 8) / 8 > 0 ? (W - sw - 8) / 8 : 0, b);
+                gt_text(s, x + 4, yy + (ih - fh) / 2, lab, sel ? hi : tx); }
+        }
+        { int sx = x + W - sw, len = H - 4, kw = n > rows ? len * rows / n : len, kx = n > rows ? (len - kw) * t->top / (n - rows) : 0;
+          if (kw < 6) kw = 6;
+          bevel(s, sx, y, sw, H, lo, hi);
+          fill(s, sx + 2, y + 2 + kx, sx + sw - 3, y + 2 + kx + kw - 1, fi); bevel(s, sx + 2, y + 2 + kx, sw - 4, kw, hi, lo); }
+        break; }
+    case GT_PALETTE:
+        bevel(s, x, y, W, H, lo, hi);
+        break;
+    default: break;
+    }
+    if (t->disabled) {                                            /* the ghosting pattern */
+        int xx, yy;
+        for (yy = y; yy < y + H; yy++) for (xx = x + (yy & 1); xx < x + W; xx += 2) plot(s, xx, yy, bg);
+    }
+    s->dirty = 1;
+}
+/* every GadTools gadget in a window's list gets the window and is drawn */
+static void gt_refresh(qa_ctx *q, uint64_t win)
+{
+    uint64_t gd;
+    int k = 0;
+    if (!win) return;
+    for (gd = qa_rdptr(q, win + L->Window_FirstGadget); gd && k < 4096; gd = qa_rdptr(q, gd + L->Gadget_NextGadget), k++) {
+        gtg_t *t = gt_of(gd);
+        if (t) { t->win = win; gt_draw(q, t); }
+    }
+}
+static void gt_settags(qa_ctx *q, gtg_t *t, uint64_t tags, int create)
+{
+    uint64_t tp = tags, d;
+    uint32_t tg;
+    while (tag_next(q, &tp, &tg, &d)) {
+        int32_t v = (int32_t)d;
+        switch (tg) {
+        case GTB + 4: t->checked = d != 0; break;
+        case GTB + 5: t->top = v; break;
+        case GTB + 6: t->labels = d; if (t->kind == GT_LISTVIEW && !lv_count(q, d)) t->sel = t->sel; break;
+        case GTB + 7: t->readonly = d != 0; break;
+        case GTB + 9: case GTB + 14: t->labels = d; t->nlabels = gt_count(q, d); if (t->active >= t->nlabels) t->active = 0; break;
+        case GTB + 10: case GTB + 15: t->active = v; break;
+        case GTB + 11: t->textp = d; break;
+        case GTB + 12: if (create && t->textp) { char b[256]; qa_str(q, t->textp, b, sizeof(b)); t->textp = gstrdup(q, b); } break;
+        case GTB + 13: case GTB + 47: t->num = v; if (t->kind == GT_INTEGER) snprintf(t->str, sizeof(t->str), "%ld", (long)v); break;
+        case GTB + 21: t->top = v; break;
+        case GTB + 22: t->total = v; break;
+        case GTB + 23: t->visible = v; break;
+        case GTB + 38: t->min = v; break;
+        case GTB + 39: t->max = v; break;
+        case GTB + 40: t->level = v; break;
+        case GTB + 41: t->maxchars = v; break;
+        case GTB + 42: t->fmt = d; if (d) qa_str(q, d, t->text, sizeof(t->text)); break;
+        case GTB + 75: t->fmt = d; if (d) qa_str(q, d, t->text, sizeof(t->text)); break;
+        case GTB + 45: if (d) qa_str(q, d, t->str, sizeof(t->str)); else t->str[0] = 0; t->cur = (int)strlen(t->str); break;
+        case GTB + 46: case GTB + 48: if (create) t->maxchars = v; break;
+        case GTB + 53: t->showsel = 1; break;
+        case GTB + 54: t->sel = v; break;
+        case GTB + 57: case GTB + 58: t->border = d != 0; break;
+        case GTB + 61: t->spacing = v; break;
+        case GTB + 64: t->under = (int)(d & 0xFF); break;
+        case GTB + 78: t->top = v; break;
+        case GTB + 79: t->itemh = v; break;
+        case 0x8003000Eu: t->disabled = d != 0; break;                  /* GA_Disabled */
+        default: break;
+        }
+    }
+    if (t->kind == GT_SLIDER) { if (t->level < t->min) t->level = t->min; if (t->level > t->max) t->level = t->max; }
+    if (t->kind == GT_STRING || t->kind == GT_INTEGER) { if (t->maxchars > 0 && (int)strlen(t->str) >= t->maxchars) t->str[t->maxchars - 1] = 0; gt_si_write(q, t); }
+    if (t->g) {
+        uint16_t f = qa_rd16(q, t->g + L->Gadget_Flags);
+        qa_wr16(q, t->g + L->Gadget_Flags, (uint16_t)(t->disabled ? f | 0x100 : f & ~0x100));
+        if (t->kind == GT_CHECKBOX) qa_wr16(q, t->g + L->Gadget_Flags, (uint16_t)(t->checked ? qa_rd16(q, t->g + L->Gadget_Flags) | 0x80 : qa_rd16(q, t->g + L->Gadget_Flags) & ~0x80));
+    }
+}
+static gtg_t *gt_new(qa_ctx *q, int kind, int ctx)
+{
+    int i;
+    for (i = 0; i < MAXGT; i++) if (!gts[i]) break;
+    if (i == MAXGT) return NULL;
+    gts[i] = (gtg_t *)calloc(1, sizeof(gtg_t));
+    if (!gts[i]) return NULL;
+    gts[i]->kind = kind; gts[i]->ctx = ctx; gts[i]->sel = -1; gts[i]->max = 15; gts[i]->spacing = 1;
+    gts[i]->g = qa_alloc(q, L->Gadget_SIZE + 64, 1);
+    if (!gts[i]->g) { free(gts[i]); gts[i] = NULL; return NULL; }
+    qa_wr16(q, gts[i]->g + L->Gadget_GadgetType, 0x0100 | 0x0001);   /* GTYP_GADTOOLS | GTYP_BOOLGADGET */
+    return gts[i];
+}
+static uint64_t gt_createcontext(qa_ctx *q)
+{
+    gtg_t *t = gt_new(q, GT_GENERIC, 1);
+    if (!t) return 0;
+    if (A(0)) qa_wrptr(q, A(0), t->g);
+    return t->g;
+}
+static uint64_t gt_creategadget(qa_ctx *q)
+{
+    uint32_t kind = (uint32_t)A(0);
+    uint64_t prev = A(1), ng = A(2), tags = A(3), gt;
+    gtg_t *t;
+    if (!prev || !ng || kind >= 14) return 0;
+    t = gt_new(q, (int)kind, 0);
+    if (!t) return 0;
+    gt = t->g;
+    t->x = rd16s(q, ng + L->NewGadget_ng_LeftEdge); t->y = rd16s(q, ng + L->NewGadget_ng_TopEdge);
+    t->w = rd16s(q, ng + L->NewGadget_ng_Width); t->h = rd16s(q, ng + L->NewGadget_ng_Height);
+    t->id = qa_rd16(q, ng + L->NewGadget_ng_GadgetID);
+    t->place = (int)qa_rd32(q, ng + L->NewGadget_ng_Flags);
+    if (!(t->place & 0x1F)) t->place = kind == GT_BUTTON ? 0x10 : (kind == GT_LISTVIEW ? 4 : 1);
+    { uint64_t gtx = qa_rdptr(q, ng + L->NewGadget_ng_GadgetText); if (gtx) qa_str(q, gtx, t->label, sizeof(t->label)); }
+    if (kind == GT_CHECKBOX && !tag_get(q, tags, GTB + 68, 0)) { t->w = 26; t->h = 11; }
+    if (kind == GT_MX && !tag_get(q, tags, GTB + 69, 0)) { t->w = 17; t->h = 9; }
+    if (kind == GT_STRING || kind == GT_INTEGER) {
+        t->maxchars = kind == GT_STRING ? 64 : 10;
+        t->maxchars = (int)tag_get(q, tags, kind == GT_STRING ? GTB + 46 : GTB + 48, (uint64_t)t->maxchars) + (kind == GT_INTEGER);
+        if (t->maxchars > (int)sizeof(t->str)) t->maxchars = (int)sizeof(t->str);
+        t->si = qa_alloc(q, 8 * q->psize + 32, 1);
+        t->buf = qa_alloc(q, (uint64_t)t->maxchars + 2, 1);
+        qa_wrptr(q, t->si, t->buf);
+        qa_wrptr(q, t->si + q->psize, qa_alloc(q, (uint64_t)t->maxchars + 2, 1));
+        qa_wrptr(q, gt + L->Gadget_SpecialInfo, t->si);
+        qa_wr16(q, gt + L->Gadget_GadgetType, 0x0100 | 0x0004);   /* GTYP_STRGADGET */
+        if (kind == GT_INTEGER) { strcpy(t->str, "0"); qa_wr16(q, gt + L->Gadget_Activation, 0x0800); }   /* GACT_LONGINT */
+    }
+    if (kind == GT_SLIDER) t->max = 15;
+    if (kind == GT_SCROLLER) { t->total = 0; t->visible = 2; }
+    gt_settags(q, t, tags, 1);
+    qa_wr16(q, gt + L->Gadget_LeftEdge, (uint16_t)t->x);
+    qa_wr16(q, gt + L->Gadget_TopEdge, (uint16_t)t->y);
+    qa_wr16(q, gt + L->Gadget_Width, (uint16_t)(kind == GT_MX ? t->w : t->w));
+    qa_wr16(q, gt + L->Gadget_Height, (uint16_t)(kind == GT_MX ? t->nlabels * (t->h + t->spacing) : t->h));
+    qa_wr16(q, gt + L->Gadget_GadgetID, (uint16_t)t->id);
+    qa_wr16(q, gt + L->Gadget_Activation, (uint16_t)(qa_rd16(q, gt + L->Gadget_Activation) | 0x0001));  /* GACT_RELVERIFY */
+    qa_wrptr(q, gt + L->Gadget_UserData, qa_rdptr(q, ng + L->NewGadget_ng_UserData));
+    qa_wrptr(q, prev + L->Gadget_NextGadget, gt);
+    if (q->trace) qa_log(q, "gadtools: kind %u id %d at %d,%d %dx%d \"%s\"", kind, t->id, t->x, t->y, t->w, t->h, t->label);
+    return gt;
+}
+static uint64_t gt_freegadgets(qa_ctx *q)
+{
+    uint64_t gd = A(0);
+    int k = 0;
+    while (gd && k++ < 4096) {
+        uint64_t nx = qa_rdptr(q, gd + L->Gadget_NextGadget);
+        gtg_t *t = gt_of(gd);
+        if (t) { int i; for (i = 0; i < MAXGT; i++) if (gts[i] == t) gts[i] = NULL; free(t); }
+        gd = nx;
+    }
+    return 0;
+}
+static uint64_t gt_setgadgetattrs(qa_ctx *q)
+{
+    gtg_t *t = gt_of(A(0));
+    if (!t) return 0;
+    gt_settags(q, t, A(3), 0);
+    if (A(1)) t->win = A(1);
+    gt_draw(q, t);
+    return 0;
+}
+static uint64_t gt_getgadgetattrs(qa_ctx *q)
+{
+    gtg_t *t = gt_of(A(0));
+    uint64_t tp = A(3), d;
+    uint32_t tg;
+    long n = 0;
+    if (!t) return 0;
+    while (tag_next(q, &tp, &tg, &d)) {
+        int64_t v; int ok = 1;
+        switch (tg) {
+        case GTB + 4: v = t->checked; break;
+        case GTB + 5: case GTB + 21: case GTB + 78: v = t->top; break;
+        case GTB + 6: case GTB + 9: case GTB + 14: v = (int64_t)t->labels; break;
+        case GTB + 10: case GTB + 15: v = t->active; break;
+        case GTB + 11: v = (int64_t)t->textp; break;
+        case GTB + 13: v = t->num; break;
+        case GTB + 47: v = strtol(t->str, NULL, 10); break;
+        case GTB + 45: v = (int64_t)t->buf; break;
+        case GTB + 22: v = t->total; break;
+        case GTB + 23: v = t->visible; break;
+        case GTB + 38: v = t->min; break;
+        case GTB + 39: v = t->max; break;
+        case GTB + 40: v = t->level; break;
+        case GTB + 54: v = t->sel; break;
+        case 0x8003000Eu: v = t->disabled; break;
+        default: ok = 0; v = 0; break;
+        }
+        if (ok && d) { qa_wrptr(q, d, (uint64_t)v); n++; }
+    }
+    return (uint64_t)n;
+}
+static uint64_t gt_getimsg(qa_ctx *q)
+{
+    uint64_t m = qa_remhead(q, A(0) + L->MsgPort_mp_MsgList);
+    if (!m) { qa_gui_poll(q); m = qa_remhead(q, A(0) + L->MsgPort_mp_MsgList); }
+    return m;
+}
+static uint64_t gt_replyimsg(qa_ctx *q)
+{
+    uint64_t m = A(0), rp;
+    if (!m) return 0;
+    rp = qa_rdptr(q, m + L->Message_mn_ReplyPort);
+    if (rp) { qa_addtail(q, rp + L->MsgPort_mp_MsgList, m); qa_wr8(q, m + L->Message_mn_Node + L->Node_ln_Type, 7); }
+    return 0;
+}
+static uint64_t gt_arg0(qa_ctx *q) { return A(0); }
+static uint64_t gt_refreshwindow(qa_ctx *q) { gt_refresh(q, A(0)); return 0; }
+static uint64_t i_refreshglist(qa_ctx *q)
+{
+    uint64_t gd = A(0), win = A(1);
+    int n = (int)(int32_t)A(3), k = 0;
+    if (!win) return 0;
+    for (; gd && (n < 0 || k < n) && k < 4096; gd = qa_rdptr(q, gd + L->Gadget_NextGadget), k++) {
+        gtg_t *t = gt_of(gd);
+        if (t) { t->win = win; gt_draw(q, t); }
+    }
+    return 0;
+}
+static uint64_t i_refreshgadgets(qa_ctx *q) { uint64_t gd = A(0), win = A(1); int k = 0;
+    for (; win && gd && k < 4096; gd = qa_rdptr(q, gd + L->Gadget_NextGadget), k++) { gtg_t *t = gt_of(gd); if (t) { t->win = win; gt_draw(q, t); } }
+    return 0; }
+/* AddGList(win, gad, pos, num, req): the gadgets go to the end of the window's list */
+static uint64_t i_addglist(qa_ctx *q)
+{
+    uint64_t win = A(0), gd = A(1), last = win + L->Window_FirstGadget, x;
+    int n = (int)(int32_t)A(3), k = 0;
+    if (!win || !gd) return 0;
+    while ((x = qa_rdptr(q, last)) && k++ < 4096) { if (x == gd) return 0; last = x + L->Gadget_NextGadget; }
+    qa_wrptr(q, last, gd);
+    if (n >= 0) {                                                  /* only num of them */
+        uint64_t e = gd;
+        for (k = 1; k < n && qa_rdptr(q, e + L->Gadget_NextGadget); k++) e = qa_rdptr(q, e + L->Gadget_NextGadget);
+        qa_wrptr(q, e + L->Gadget_NextGadget, 0);
+    }
+    return 0;
+}
+static uint64_t i_removeglist(qa_ctx *q)
+{
+    uint64_t win = A(0), gd = A(1), p = win + L->Window_FirstGadget, x, e = gd;
+    int n = (int)(int32_t)A(2), k;
+    if (!win || !gd) return 0;
+    for (k = 1; (n < 0 || k < n) && qa_rdptr(q, e + L->Gadget_NextGadget) && k < 4096; k++) e = qa_rdptr(q, e + L->Gadget_NextGadget);
+    for (k = 0; (x = qa_rdptr(q, p)) && k < 4096; k++) {
+        if (x == gd) { qa_wrptr(q, p, qa_rdptr(q, e + L->Gadget_NextGadget)); qa_wrptr(q, e + L->Gadget_NextGadget, 0); return (uint64_t)k; }
+        p = x + L->Gadget_NextGadget;
+    }
+    return (uint64_t)-1;
+}
+static uint64_t gt_drawbevelbox(qa_ctx *q)
+{
+    surf_t *s = surf_of_rp(q, A(0));
+    gui_t *g = G(q);
+    int rec = (int)tag_get(q, A(5), GTB + 51, 0) != 0;
+    if (s) { if (rec) bevel(s, SA(1), SA(2), SA(3), SA(4), g->pal[1], g->pal[2]); else bevel(s, SA(1), SA(2), SA(3), SA(4), g->pal[2], g->pal[1]); }
+    return 0;
+}
+static uint64_t gt_createmenus(qa_ctx *q) { return qa_alloc(q, 256, 1); }
+static uint64_t gt_freemenus(qa_ctx *q) { if (A(0)) qa_free(q, A(0)); return 0; }
+
+/* input: the window's gadgets under the mouse, the active string gadget gets the keys */
+static gtg_t *gt_active;
+static gtg_t *gt_hit(qa_ctx *q, gwin_t *w, int mx, int my)
+{
+    uint64_t gd;
+    int k = 0;
+    for (gd = qa_rdptr(q, w->win + L->Window_FirstGadget); gd && k < 4096; gd = qa_rdptr(q, gd + L->Gadget_NextGadget), k++) {
+        gtg_t *t = gt_of(gd);
+        int h;
+        if (!t || t->ctx || t->disabled || t->kind == GT_TEXT || t->kind == GT_NUMBER || t->kind == GT_GENERIC) continue;
+        h = t->kind == GT_MX ? t->nlabels * (t->h + t->spacing) : t->h;
+        if (mx >= t->x && mx < t->x + t->w && my >= t->y && my < t->y + h) { t->win = w->win; return t; }
+    }
+    return NULL;
+}
+static void gt_end_edit(qa_ctx *q, gwin_t *w, int code, int post)
+{
+    gtg_t *t = gt_active;
+    if (!t) return;
+    gt_active = NULL;
+    t->editing = 0;
+    if (t->kind == GT_INTEGER) { t->num = (int)strtol(t->str, NULL, 10); }
+    gt_si_write(q, t);
+    gt_draw(q, t);
+    if (post && w) post_msg(q, w, IDCMP_GADGETUP, (uint32_t)code, 0, t->g, 0, 0);
+}
+static int gt_slider_set(gtg_t *t, int mx, int my)
+{
+    int horiz = t->w >= t->h, len = horiz ? t->w - 4 : t->h - 4, pos = horiz ? mx - t->x - 2 : my - t->y - 2, old;
+    if (len < 1) len = 1;
+    if (pos < 0) pos = 0;
+    if (pos > len) pos = len;
+    if (t->kind == GT_SLIDER) { old = t->level; t->level = t->min + (int)((long)pos * (t->max - t->min) / len); return t->level != old; }
+    old = t->top;
+    t->top = (int)((long)pos * t->total / len) - t->visible / 2;
+    if (t->top > t->total - t->visible) t->top = t->total - t->visible;
+    if (t->top < 0) t->top = 0;
+    return t->top != old;
+}
+static gtg_t *gt_drag;
+/* 1: the click or release belonged to a gadget */
+static int gt_mouse(qa_ctx *q, gwin_t *w, int code, int qual, int mx, int my)
+{
+    gtg_t *t;
+    if (code == 0x68) {                                            /* SELECTDOWN */
+        t = gt_hit(q, w, mx, my);
+        if (gt_active && gt_active != t) gt_end_edit(q, w, 0, 1);
+        if (!t) return 0;
+        switch (t->kind) {
+        case GT_BUTTON: t->pressed = 1; gt_drag = t; gt_draw(q, t); break;
+        case GT_CHECKBOX: t->checked = !t->checked; gt_settags(q, t, 0, 0); gt_draw(q, t); post_msg(q, w, IDCMP_GADGETUP, (uint32_t)t->checked, (uint32_t)qual, t->g, mx, my); break;
+        case GT_CYCLE:
+            if (t->nlabels > 0) t->active = (qual & 3) ? (t->active + t->nlabels - 1) % t->nlabels : (t->active + 1) % t->nlabels;
+            gt_draw(q, t); post_msg(q, w, IDCMP_GADGETUP, (uint32_t)t->active, (uint32_t)qual, t->g, mx, my); break;
+        case GT_MX: {
+            int i = (my - t->y) / (t->h + t->spacing);
+            if (i >= 0 && i < t->nlabels) { t->active = i; gt_draw(q, t); post_msg(q, w, IDCMP_GADGETDOWN, (uint32_t)i, (uint32_t)qual, t->g, mx, my); }
+            break; }
+        case GT_STRING: case GT_INTEGER:
+            gt_active = t; t->editing = 1;
+            t->cur = (mx - t->x - 6) / 8 + (t->cur > (t->w - 12) / 8 - 1 ? t->cur - ((t->w - 12) / 8 - 1) : 0);
+            if (t->cur > (int)strlen(t->str)) t->cur = (int)strlen(t->str);
+            if (t->cur < 0) t->cur = 0;
+            gt_draw(q, t); break;
+        case GT_SLIDER: case GT_SCROLLER:
+            gt_slider_set(t, mx, my); gt_drag = t; gt_draw(q, t);
+            post_msg(q, w, IDCMP_GADGETDOWN, (uint32_t)(t->kind == GT_SLIDER ? t->level : t->top), (uint32_t)qual, t->g, mx, my); break;
+        case GT_LISTVIEW: {
+            int ih = t->itemh > 0 ? t->itemh : gt_fonth(), n = lv_count(q, t->labels), rows = (t->h - 4) / ih;
+            if (mx >= t->x + t->w - 16) {                               /* the scroller */
+                int len = t->h - 4, pos = my - t->y - 2;
+                if (n > rows && len > 0) { t->top = (int)((long)pos * n / len) - rows / 2; if (t->top > n - rows) t->top = n - rows; if (t->top < 0) t->top = 0; }
+                gt_draw(q, t);
+            } else if (!t->readonly) {
+                int i = t->top + (my - t->y - 2) / ih;
+                if (i >= 0 && i < n) { t->sel = i; gt_draw(q, t); post_msg(q, w, IDCMP_GADGETUP, (uint32_t)i, (uint32_t)qual, t->g, mx, my); }
+            }
+            break; }
+        default: break;
+        }
+        return 1;
+    }
+    if (code == 0xE8 && gt_drag) {                                 /* SELECTUP */
+        t = gt_drag; gt_drag = NULL;
+        if (t->kind == GT_BUTTON) {
+            t->pressed = 0; gt_draw(q, t);
+            if (mx >= t->x && mx < t->x + t->w && my >= t->y && my < t->y + t->h) post_msg(q, w, IDCMP_GADGETUP, 0, (uint32_t)qual, t->g, mx, my);
+        } else post_msg(q, w, IDCMP_GADGETUP, (uint32_t)(t->kind == GT_SLIDER ? t->level : t->top), (uint32_t)qual, t->g, mx, my);
+        return 1;
+    }
+    return 0;
+}
+static int gt_move(qa_ctx *q, gwin_t *w, int mx, int my)
+{
+    gtg_t *t = gt_drag;
+    if (!t || (t->kind != GT_SLIDER && t->kind != GT_SCROLLER)) return 0;
+    if (gt_slider_set(t, mx, my)) { gt_draw(q, t); post_msg(q, w, IDCMP_MOUSEMOVE, (uint32_t)(t->kind == GT_SLIDER ? t->level : t->top), 0, t->g, mx, my); }
+    return 1;
+}
+/* a key for the active string gadget: c is the character (0: none), raw the raw key code */
+static int gt_key(qa_ctx *q, gwin_t *w, int c, int raw)
+{
+    gtg_t *t = gt_active;
+    int n;
+    if (!t || (raw & 0x80)) return t != NULL;
+    n = (int)strlen(t->str);
+    if (raw == 0x4F) { if (t->cur > 0) t->cur--; }
+    else if (raw == 0x4E) { if (t->cur < n) t->cur++; }
+    else if (c == 13 || c == 10) { gt_end_edit(q, w, 0, 1); return 1; }
+    else if (c == 9) { gt_end_edit(q, w, 9, 1); return 1; }
+    else if (c == 27) { gt_end_edit(q, w, 0, 0); return 1; }
+    else if (c == 8) { if (t->cur > 0) { memmove(t->str + t->cur - 1, t->str + t->cur, (size_t)(n - t->cur + 1)); t->cur--; } }
+    else if (c == 127) { if (t->cur < n) memmove(t->str + t->cur, t->str + t->cur + 1, (size_t)(n - t->cur)); }
+    else if (c >= 32 && c != 127 && n + 1 < (t->maxchars > 0 ? t->maxchars : (int)sizeof(t->str))) {
+        if (t->kind == GT_INTEGER && !((c >= '0' && c <= '9') || (c == '-' && t->cur == 0))) return 1;
+        memmove(t->str + t->cur + 1, t->str + t->cur, (size_t)(n - t->cur + 1));
+        t->str[t->cur++] = (char)c;
+    }
+    gt_si_write(q, t);
+    gt_draw(q, t);
+    return 1;
+}
+static uint64_t i_addgadget(qa_ctx *q)
+{
+    uint64_t win = A(0), gd = A(1), last = win + L->Window_FirstGadget, x;
+    int k = 0;
+    if (!win || !gd) return 0;
+    while ((x = qa_rdptr(q, last)) && k++ < 4096) { if (x == gd) return 0; last = x + L->Gadget_NextGadget; }
+    qa_wrptr(q, gd + L->Gadget_NextGadget, 0);
+    qa_wrptr(q, last, gd);
+    return (uint64_t)k;
+}
+static uint64_t i_removegadget(qa_ctx *q)
+{
+    uint64_t win = A(0), gd = A(1), p = win + L->Window_FirstGadget, x;
+    int k;
+    if (!win || !gd) return (uint64_t)-1;
+    for (k = 0; (x = qa_rdptr(q, p)) && k < 4096; k++) {
+        if (x == gd) { qa_wrptr(q, p, qa_rdptr(q, gd + L->Gadget_NextGadget)); qa_wrptr(q, gd + L->Gadget_NextGadget, 0); return (uint64_t)k; }
+        p = x + L->Gadget_NextGadget;
+    }
+    return (uint64_t)-1;
+}
+
 static const impl_t impl[] = {
     /* intuition */
     { "EasyRequestArgs", i_easyrequestargs },
@@ -2701,8 +3327,8 @@ static const impl_t impl[] = {
     { "WindowLimits", i_windowlimits }, { "SetWindowPointerA", g_zero }, { "ClearPointer", g_zero },
     { "SetPointer", g_zero }, { "ShowTitle", g_zero }, { "OffMenu", g_zero }, { "OnMenu", g_zero },
     { "ClearMenuStrip", g_zero }, { "SetMenuStrip", g_one }, { "ResetMenuStrip", g_one },
-    { "RefreshGList", g_zero }, { "RefreshGadgets", g_zero }, { "AddGList", g_zero }, { "RemoveGList", g_zero },
-    { "AddGadget", g_zero }, { "RemoveGadget", g_zero },
+    { "RefreshGList", i_refreshglist }, { "RefreshGadgets", i_refreshgadgets }, { "AddGList", i_addglist }, { "RemoveGList", i_removeglist },
+    { "AddGadget", i_addgadget }, { "RemoveGadget", i_removegadget },
     /* asl */
     { "AllocAslRequest", asl_allocaslrequest }, { "AllocFileRequest", asl_allocfilerequest },
     { "FreeAslRequest", asl_free }, { "FreeFileRequest", asl_free }, { "AslRequest", asl_aslrequest },
@@ -2743,8 +3369,12 @@ static const impl_t impl[] = {
     { "GetDefDiskObject", ic_getdefdiskobject }, { "GetIconTagList", ic_getdiskobjectnew }, { "FreeDiskObject", ic_freediskobject },
     { "FindToolType", ic_findtooltype }, { "MatchToolValue", ic_matchtoolvalue },
     /* gadtools */
-    { "GetVisualInfoA", i_getvisualinfo }, { "FreeVisualInfo", g_zero }, { "GT_RefreshWindow", g_zero },
-    { "GT_BeginRefresh", g_zero }, { "GT_EndRefresh", g_zero },
+    { "GetVisualInfoA", i_getvisualinfo }, { "FreeVisualInfo", g_zero }, { "GT_RefreshWindow", gt_refreshwindow },
+    { "GT_BeginRefresh", g_zero }, { "GT_EndRefresh", g_zero }, { "CreateContext", gt_createcontext },
+    { "CreateGadgetA", gt_creategadget }, { "FreeGadgets", gt_freegadgets }, { "GT_SetGadgetAttrsA", gt_setgadgetattrs },
+    { "GT_GetGadgetAttrsA", gt_getgadgetattrs }, { "GT_GetIMsg", gt_getimsg }, { "GT_ReplyIMsg", gt_replyimsg },
+    { "GT_FilterIMsg", gt_arg0 }, { "GT_PostFilterIMsg", gt_arg0 }, { "DrawBevelBoxA", gt_drawbevelbox },
+    { "CreateMenusA", gt_createmenus }, { "FreeMenus", gt_freemenus }, { "LayoutMenusA", g_one }, { "LayoutMenuItemsA", g_one },
 };
 static const size_t nimpl = sizeof(impl) / sizeof(impl[0]);
 
@@ -2774,14 +3404,14 @@ static void native_open(qa_ctx *q, gwin_t *w)
     int br = qa_rd8(q, gw + L->Window_BorderRight), bb = qa_rd8(q, gw + L->Window_BorderBottom);
     int borderless = (flags & WFLG_BORDERLESS) != 0;
     ULONG idcmp = IDCMP_CLOSEWINDOW | IDCMP_MOUSEBUTTONS | IDCMP_RAWKEY | IDCMP_ACTIVEWINDOW | IDCMP_INACTIVEWINDOW;
-    if (want & IDCMP_MOUSEMOVE) idcmp |= IDCMP_MOUSEMOVE;
+    if ((want & IDCMP_MOUSEMOVE) || qa_rdptr(q, gw + L->Window_FirstGadget)) idcmp |= IDCMP_MOUSEMOVE;
     if (want & IDCMP_INTUITICKS) idcmp |= IDCMP_INTUITICKS;
     w->nw = OpenWindowTags(NULL,
         WA_Left, (IPTR)(int16_t)qa_rd16(q, gw + L->Window_LeftEdge), WA_Top, (IPTR)(int16_t)qa_rd16(q, gw + L->Window_TopEdge),
         WA_InnerWidth, (IPTR)(borderless ? s->w : s->w - bl - br), WA_InnerHeight, (IPTR)(borderless ? s->h : s->h - bt - bb),
         WA_Title, (IPTR)(w->title[0] ? w->title : NULL), WA_DragBar, (IPTR)!borderless, WA_DepthGadget, (IPTR)!borderless,
         WA_CloseGadget, (IPTR)((flags & WFLG_CLOSEGADGET) != 0), WA_Borderless, (IPTR)borderless,
-        WA_Activate, (IPTR)TRUE, WA_RMBTrap, (IPTR)((flags & 0x10000) != 0), WA_ReportMouse, (IPTR)((want & IDCMP_MOUSEMOVE) != 0),
+        WA_Activate, (IPTR)TRUE, WA_RMBTrap, (IPTR)((flags & 0x10000) != 0), WA_ReportMouse, (IPTR)((idcmp & IDCMP_MOUSEMOVE) != 0),
         WA_IDCMP, idcmp, WA_SmartRefresh, (IPTR)TRUE, TAG_DONE);
     s->dirty = 1;
     if (!w->nw) qa_log(q, "native window for \"%s\" did not open", w->title);
@@ -2833,7 +3463,7 @@ static int native_msgs(qa_ctx *q)
             uint32_t want = qa_rd32(q, w->win + L->Window_IDCMPFlags);
             char key[8];
             int nk = 0;
-            if (cls == IDCMP_RAWKEY && (want & IDCMP_VANILLAKEY) && !(code & 0x80)) {
+            if (cls == IDCMP_RAWKEY && ((want & IDCMP_VANILLAKEY) || gt_active) && !(code & 0x80)) {
                 struct InputEvent ie;
                 memset(&ie, 0, sizeof(ie));
                 ie.ie_Class = IECLASS_RAWKEY;
@@ -2843,6 +3473,10 @@ static int native_msgs(qa_ctx *q)
                 nk = MapRawKey(&ie, (STRPTR)key, sizeof(key), NULL);
             }
             ReplyMsg(&im->ExecMessage);
+            if (cls == IDCMP_RAWKEY && gt_active && gt_key(q, w, nk == 1 ? (uint8_t)key[0] : 0, code)) { got = 1; continue; }
+            if (cls == IDCMP_MOUSEBUTTONS && gt_mouse(q, w, code, qual, mx, my)) { got = 1; continue; }
+            if (cls == IDCMP_MOUSEMOVE && gt_move(q, w, mx, my) && !(want & IDCMP_MOUSEMOVE)) { got = 1; continue; }
+            if (cls == IDCMP_MOUSEMOVE && !(want & IDCMP_MOUSEMOVE)) continue;
             switch (cls) {
             case IDCMP_RAWKEY:
                 if (nk == 1) { post_msg(q, w, IDCMP_VANILLAKEY, (uint8_t)key[0], qual, 0, mx, my); got = 1; }

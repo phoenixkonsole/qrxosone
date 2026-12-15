@@ -1,0 +1,30 @@
+V-MPlayer plugins
+-----------------
+
+Drop AmigaOS 4 shared libraries here:
+
+  PROGDIR:Plugins/#?.library
+
+Each library may export Spectra_Plugin() (see src/plugin_api.h):
+
+  api 1  - GLES 3.2 visualizer
+  init / render / shutdown
+  host gives PCM samples + time + size
+
+Visualizer plugins run only for audio. Video playback disables the
+stage so the picture is not covered.
+
+Built-in GLES 3.2 scenes (click Viz to cycle):
+
+  Equalizer 3D, Beat Strobe, Photon Gate,
+  Mercury Wake, Liquid Chrome, Orbit Halo
+
+Stop turns the stage off.
+
+Skins are not libraries. Put a folder in PROGDIR:Skins/<Name>/ with:
+
+  banner.png   (keep it around 720 x 88, not wider)
+  bg.png
+  name.txt     (optional display name)
+
+Built-in packs: Neon, Studio, Ice.
