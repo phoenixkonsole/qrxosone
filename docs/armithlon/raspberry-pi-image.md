@@ -3,6 +3,25 @@
 Ein Image, das man auf eine SD-Karte schreibt. Der Pi 4 startet damit direkt in QRX OS One,
 wie früher Amithlon: Linux ist nur der Unterbau.
 
+## Stand 2026-12-15: Snapshot `2026-12-15`
+
+- **Dateien:**
+  - `dist/pi4/QRX-ARMithlon-Pi4-2026-12-15.img.xz.part00` bis `part02`: zusammenfügen mit `cat …part0* > QRX-ARMithlon-Pi4-2026-12-15.img.xz`, prüfen mit `QRX-ARMithlon-Pi4-2026-12-15.img.xz.sha256`.
+  - QRX OS One 64 für Linux x86-64: `dist/qrx64/QRX-OS-One-64-x86_64-linux-2026-12-15.tar.xz`.
+  - Release-Text: `dist/snapshot-2026-12-15.md`. Das GitHub-Release `snapshot-2026.12.15` legt der Nutzer an (diese Session darf keine Releases anlegen).
+- **Basis:** `pi4-2026.12.14-pre1`, also derselbe Kernel, dieselbe Firmware und dasselbe Linux-Userland. Neu kommen hinzu:
+  - QRX OS One 64 vom 15.12. mit beiden Engines aus dem aktuellen Quelltext;
+  - das 32-Bit-System aus `2026-12-09`;
+  - die Bluetooth-Audio-Pakete (`bluealsa`);
+  - vorinstalliert: KittyPlay, PawHub, ARES AV, PawCast, Blender und ThunderCat Rev. 2.
+- **Neu im System:**
+  - **Desktop:** kein Flackern, Topmenüs wechseln beim Überfahren.
+  - **Schriften und Bilder:** Zune mit arial 13, PNG- und WebP-Datatypes.
+  - **68k-Bibliotheken:** `SYS:Libs68k` und `SYS:Classes68k` sind dabei.
+  - **Runner:** die Verbesserungen der Kompatibilitäts-Sessions.
+- **Geprüft:** auf der x86-Engine (bootet ohne Guru; ThunderCat mit 2 und 4 GB). Auf einem echten Pi 4 noch nicht.
+- **Hinweis:** Im Image sind weder ein Update-Schlüssel noch ein Entwickler-SSH-Schlüssel.
+
 ## Stand 2026-12-09: Image `2026-12-09`
 
 **Fertiges Image:** `dist/pi4/QRX-ARMithlon-Pi4-2026-12-09.img.xz`.
