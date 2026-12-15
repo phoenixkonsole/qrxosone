@@ -1,0 +1,18 @@
+--- a/workbench/locale/languages/mmakefile.src	2026-12-10 07:45:31.942724945 +0000
++++ b/workbench/locale/languages/mmakefile.src	2026-12-10 07:45:58.675065224 +0000
+@@ -14,9 +14,14 @@
+ 
+ workbench-locale-languages : $(MODULES)
+ 
++# QRX OS One 64: without "includes linklibs", which pull in AROSTCP (no m68k64 build); the
++# link finds the compiler's builtins (64-bit division) where the other modules find them
++#MM workbench-locale-languages-qrx
++workbench-locale-languages-qrx : $(MODULES)
++
+ $(MODULES) : | $(MODDIR)
+ $(MODDIR)/%.language : $(OBJDIR)/%.o
+-	%link_module_q err="$(notdir $(basename $<)).err" objs=$< module="$(notdir $@)"
++	%link_module_q err="$(notdir $(basename $<)).err" objs=$< module="$(notdir $@)" ldflags="$(LDFLAGS) -L$(CROSSTOOLSDIR)/lib/generic"
+ 
+ %rule_compile_multi basenames=$(LANGUAGES) targetdir=$(OBJDIR)
+ 

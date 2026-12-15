@@ -36,8 +36,27 @@ FN(m_OpenMutexW) { uint32_t n = to_ansi(w, a[2]), b[3] = { a[0], a[1], n }, r = 
 FN(m_OpenEventW) { uint32_t n = to_ansi(w, a[2]), b[3] = { a[0], a[1], n }, r = fwd(w, "kernel32", "OpenEventA", b); qw_free(w, n); return r; }
 FN(m_MapViewOfFileEx) { return fwd(w, "kernel32", "MapViewOfFile", a); }
 FN(m_LCMapStringEx) { uint32_t b[6] = { 0x409, a[1], a[2], a[3], a[4], a[5] }; return fwd(w, "kernel32", "LCMapStringW", b); }
-FN(m_GetLocaleInfoEx) { uint32_t b[4] = { 0x409, a[1], a[2], a[3] }; return fwd(w, "kernel32", "GetLocaleInfoW", b); }
-FN(m_GetUserDefaultLocaleName) { static const char n[] = "en-US"; uint32_t i; if (a[1] < 6) return 0; for (i = 0; i < 6; i++) x86_wr16(C, a[0] + i * 2u, (uint16_t)n[i]); return 6; }
+/* GetLocaleInfoEx(name, type, buf, size): NULL (LOCALE_NAME_USER_DEFAULT) and the system's own name
+   answer for the system's language, other names as US English */
+FN(m_GetLocaleInfoEx) {
+    uint32_t b[4] = { 0x409, a[1], a[2], a[3] };
+    if (!a[0]) b[0] = w->lang;
+    else if (qw_sysloc.iso[0] && qw_sysloc.lcid == w->lang) {
+        wchar16 t[16];
+        int k, n = qw_rd_wstr(w, a[0], t, 16), same = n == (int)strlen(qw_sysloc.bcp47);
+        for (k = 0; same && k < n; k++) same = t[k] == (wchar16)(uint8_t)qw_sysloc.bcp47[k];
+        if (same) b[0] = w->lang;
+    }
+    return fwd(w, "kernel32", "GetLocaleInfoW", b);
+}
+/* GetUserDefaultLocaleName(buf, size): the system's language ("de-DE"; QRX_LANG/-l: German or English) */
+FN(m_GetUserDefaultLocaleName) {
+    const char *n = qw_sysloc.iso[0] && qw_sysloc.lcid == w->lang ? qw_sysloc.bcp47 : (w->lang & 0x3FF) == 7 ? "de-DE" : "en-US";
+    uint32_t i, len = (uint32_t)strlen(n) + 1;
+    if (a[1] < len) return 0;
+    for (i = 0; i < len; i++) x86_wr16(C, a[0] + i * 2u, (uint16_t)(uint8_t)n[i]);
+    return len;
+}
 FN(m_one) { UNUSED; return 1; }
 FN(m_zero) { UNUSED; return 0; }
 FN(m_EnumSystemLocalesW) { UNUSED; return 1; }

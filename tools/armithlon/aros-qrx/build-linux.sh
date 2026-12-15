@@ -73,6 +73,10 @@ grep -q ForeignRunner "$SRC/rom/dos/loadseg.c" ||
 # returns to bare Intuition, C:Decoration BUILTIN (the desktop's look switch, themes/make-themes.py)
 grep -q GadgetsOnLeft "$SRC/workbench/c/Decoration/config.h" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-intuition-decor-switch.patch"
+# The language modules (german.language...) build without the link libraries of AROSTCP, which
+# have no m68k64 build: a target of their own, -qrx (the Locale editor and locale.library need them)
+grep -q workbench-locale-languages-qrx "$SRC/workbench/locale/languages/mmakefile.src" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-locale-languages.patch"
 AHI_NEW=0
 grep -q m68k64 "$SRC/workbench/devs/AHI/config.sub" ||
   { patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-ahi-m68k64.patch"; AHI_NEW=1; }
@@ -219,7 +223,9 @@ for c in dtpic palette process knob; do mk workbench-classes-zune-$c-quick; done
 # The AROS preferences editors (Zune) that QRX Settings opens (desktop/QRXDesktopPrefs.c), and the
 # country files of the Locale editor. The -quick targets leave out their catalog headers and the
 # images Locale and IControl compile in, so those come first; the full targets would pull in
-# AROSTCP's link libraries, which do not build for m68k64.
+# AROSTCP's link libraries, which do not build for m68k64. The languages (german.language...)
+# come with the countries: one language for the system and all its compatibility layers
+# (tools/qrxlocale/qrx_syslocale.h).
 # (Palette is left out: its editor stops with a bus error on m68k64.)
 for p in time font screenmode input pointer printer; do
     mk workbench-prefs-$p-catalogs-quick workbench-prefs-$p-quick
@@ -227,7 +233,7 @@ done
 for p in locale icontrol; do
     mk workbench-prefs-$p-catalogs-quick workbench-prefs-$p-images workbench-prefs-$p-quick
 done
-mk workbench-locale-countries-quick
+mk workbench-locale-countries-quick workbench-locale-languages-qrx
 # The Zune classes the editors are built on (PrefsEditor, SystemPrefsWindow for Locale and
 # IControl, Clock and Calendar for Time, HotkeyString for IControl) and codesets.library (Locale)
 mk workbench-classes-zune-prefseditor-quick workbench-classes-zune-calendar-quick \

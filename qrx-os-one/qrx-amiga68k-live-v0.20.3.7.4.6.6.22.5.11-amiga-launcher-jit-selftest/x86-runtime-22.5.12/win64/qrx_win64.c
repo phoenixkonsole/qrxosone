@@ -4015,7 +4015,7 @@ static int run_main(int argc, char **argv)
     const char *script = NULL;
     int i = 1, rc;
     memset(w, 0, sizeof *w);
-    w->windowed = 1; w->lang = 0x0407; w->log = stderr;
+    w->windowed = 1; qrx_syslocale_get(&qw_sysloc); w->lang = getenv("QRX_LANG") ? (uint16_t)strtoul(getenv("QRX_LANG"), NULL, 0) : qw_sysloc.lcid; w->log = stderr;
     snprintf(w->outdir, sizeof w->outdir, ".");
     while (i < argc && argv[i][0] == '-') {
         if (!strcmp(argv[i], "-s") && i + 1 < argc) script = argv[++i];

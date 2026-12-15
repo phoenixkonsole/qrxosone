@@ -42,6 +42,8 @@
 #include <proto/gadtools.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
+#include "../../qrxlocale/qrx_syslocale.h"   /* the system's language for every layer */
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -838,9 +840,32 @@ static void page_simple(int i)
         }
         break;
     case 12:
-        card(1);
-        row_open("Language, country and time zone", "Locale", "SYS:Prefs/Locale", NULL, NULL);
-        card_end();
+        {   /* what every layer reads (tools/qrxlocale/qrx_syslocale.h): the Locale editor's Sys/locale.prefs */
+            qrx_syslocale_t l;
+            char num[32];
+            qrx_syslocale_get(&l);
+            snprintf(a, sizeof(a), "%s (%s)", l.native, l.english);
+            snprintf(num, sizeof(num), "1%s234%s56   %s", l.group, l.decimal, l.currency);
+            card(4);
+            row_info("Language", a);
+            snprintf(a, sizeof(a), "%s   %s", l.country, l.posix);
+            row_info("Region", a);
+            row_info("Numbers and currency", num);
+            {   /* today in the region's formats (locale.library codes are strftime's) */
+                time_t now = time(NULL);
+                struct tm *tm = localtime(&now);
+                char d[40] = "", t[40] = "";
+                if (tm) { strftime(d, sizeof(d), l.date_short, tm); strftime(t, sizeof(t), l.time_fmt, tm); }
+                snprintf(a, sizeof(a), "%s   %s", d, t);
+            }
+            row_info("Date and time", a);
+            card_end();
+            caption("For AROS, AmigaOS 3/4, MorphOS, Windows, Linux and Mac OS X.");
+            card(1);
+            row_open("Language, country and time zone", "Locale", "SYS:Prefs/Locale", NULL, NULL);
+            card_end();
+            caption(l.from_prefs ? "Programs take a change when they start." : "Not set yet: English, United States.");
+        }
         break;
     }
 }
