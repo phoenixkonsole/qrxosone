@@ -1,0 +1,152 @@
+Short:        DOOM 64 (remaster) for minigl.library
+Author:       Doom 64 EX+ contributors, M. Gerards (Amiga port)
+Uploader:     marcus gerards googlemail com (Marcus Gerards)
+Type:         game/shoot
+Version:      1.0
+Requires:     driver/video/RadeonGL.lha or PiStorm3D, 040/060 FPU, game files
+Architecture: m68k-amigaos >= 3.1
+Distribution: Aminet
+Kurz:         DOOM 64 (Remaster) fuer minigl.library
+
+Doom 64 for AmigaOS  --  1.0  --  28.11.2026
+
+
+WHAT IT IS
+
+DOOM 64, the 1997 Doom for the Nintendo 64, as its 2020 remaster brought
+it back -- in 3D on an Amiga. This is Doom 64 EX+, the PC engine for the
+remaster's data, ported to AmigaOS 3.x as a minigl.library 29.1 program:
+the same binary runs with RadeonGL on an R200 Radeon and with PiStorm3D on
+a PiStorm. Paula sound by default (the remaster's own effects), AHI as an
+option; the music played by the game itself from the remaster's own
+DOOMSND.DLS, or as MIDI to an mt32-pi or a General MIDI module; a
+joystick or CD32 pad; the screen mode, depth and display sync change from
+the menu at once.
+
+THE GAME IS NOT IN THIS ARCHIVE. Doom 64 plays the files of your own copy
+of the 2020 remaster of DOOM 64 (GOG, Steam or Epic): DOOM64.WAD,
+DOOMSND.DLS and Doom64.kpf from its installation drawer -- or, without a
+PC, straight from GOG's offline installer (setup_doom_64_*.exe): the
+included GOGExtract unpacks the three files from it on the Amiga.
+
+
+REQUIREMENTS
+
+- AmigaOS 3.1 or newer; a 68040 or 68060 with FPU (the program is 68060
+  code; it also runs on a PiStorm's Emu68)
+- minigl.library 29.1 (dispatch ABI 5): RadeonGL 0.11 or later, 0.17 or
+  later recommended (driver/video/RadeonGL) for a Radeon 8500, 9000,
+  9100, 9200 or 9250, or PiStorm3D 30.0 on a PiStorm
+- about 33 MB of fast memory, 3.5 MB more for the built-in music (a
+  PiStorm uses about 70 MB)
+- the remaster's DOOM64.WAD, DOOMSND.DLS and Doom64.kpf, or GOG's
+  offline installer of it (GOGExtract's window needs ReAction, AmigaOS
+  3.5+; on 3.1 it works from the Shell; about 46 MB free on the disk)
+- sound: Paula (the default) or AHI; music: built-in (the default) or
+  MIDI through camd.library to an mt32-pi or a General MIDI module
+
+
+INSTALLATION
+
+Copy the remaster's three files -- or GOG's offline installer,
+setup_doom_64_*.exe -- to the Amiga, then double-click Install in the
+Doom64 drawer. The Installer asks where Doom 64 goes (a drawer of its
+own), copies the program and the manual, offers to unpack the game's
+files from GOG's installer (GOGExtract, checked against the installer's
+checksums) or to copy them from a drawer you choose, and says at the end
+whether a minigl.library is installed and what is still missing.
+Doom64.guide is the manual.
+
+
+SPEED
+
+MAP01, 640 x 480, a camera tour: A4000D (68060/50, Radeon 9200, RadeonGL
+0.14) about 53 frames a second without tearing; A1200 with a PiStorm
+CM4 and PiStorm3D 58 to 59 with its own present on a 60 Hz display (the
+display's limit), about 110 without sync.
+
+
+KNOWN LIMITS
+
+- The built-in music costs processor time: on a 68060/50 about 7% in a
+  level, 16% in the intro (Options > Sound > Music: Off saves it).
+- The remaster's demos (Nintendo 64 format) are not played.
+- Joysticks and pads only in the joystick port, as a digital stick; no
+  network play.
+- General MIDI: the remaster's sounds replaced by a first, not yet tuned
+  choice of GM instruments; an mt32-pi with the SoundFont comes closer.
+- RadeonGL before 0.17 has no mirrored texture repeat: such walls repeat
+  their texture.
+
+
+CREDITS
+
+DOOM 64 by Midway; the 2020 remaster by Nightdive Studios; Doom by id
+Software. Doom 64 EX by Samuel "Kaiser" Villarreal, Doom 64 EX+ by Adam
+"Gibbon" Bilbrough and contributors (this port: EX+ as of 97f363c2, the
+last state under the GPL). Frank Wille: the Paula sound driver, from his
+Amiga port of Quake (its interrupt with changes by Matt Hey). Martin
+"Mason" Merz: the Doom 64 program and drawer icons, drawn for this port.
+The Install and AmigaGuide icons are AmigaOS 3.2's own (his artwork too),
+the text icon's GlowIcon from his AmigaOS 3.2 icon pack, by his
+permission. Jean-loup Gailly and Mark Adler: zlib 1.3.1 (inflate); Sean
+Barrett: stb_image (inflate, as a fallback). Igor Pavlov: the LZMA
+SDK's decoder (public domain) in GOGExtract, which reads the Inno Setup
+format as Daniel Scharrer's innoextract describes it.
+
+
+LICENCE
+
+GNU General Public License version 2 or later, as Doom 64 EX+ (COPYING);
+the complete source is in the archive's Source drawer and on GitHub:
+
+  https://github.com/bubbob42/Doom64
+
+The LZMA SDK is public domain. The game's data is not part of this
+archive and not covered by its licence.
+
+
+MADE WITH AI
+
+This port was made with the help of AI. Claude, an AI model by Anthropic,
+wrote the Amiga layer, the changes, the tests and the documentation.
+
+
+HISTORY
+
+1.0  the first full release: Options > Sound shows its values in full;
+     no mouse pointer on the game's screen; the manual brought up to date
+0.11 switches on walls no longer flicker on RadeonGL
+0.10 the music: played by the game itself from DOOMSND.DLS through Paula
+     or AHI (the default), or as MIDI to an mt32-pi (GOGExtract makes and
+     sends its SoundFont); a joystick or CD32 pad; AHI on both sides in
+     modes without panning; the intro's effects quieter
+0.9  the monsters' other palettes load with the level again (no decoding
+     in play; the intro's load 1.5 s longer), the game logic faster with
+     the same results (the intro on the A4000D 15.5 -> 17.4 fps)
+0.8  sprites drawn in batches where the picture stays the same (the intro
+     on the A4000D 3% faster)
+0.7  levels load faster: zlib inflates the pictures, the reader keeps its
+     buffers, the other palettes of the monsters load when first seen
+     (the intro on the A4000D 9.3 s -> 4.8 s); the loading screen counts
+     the textures and the sprites as two steps
+0.6  the start much faster: the pictures read from DOOM64.WAD in a few
+     large reads (A4000D 12.8 s -> 4.7 s, PiStorm 1.0 s)
+0.5  GOGExtract: the Installer takes the game's files straight from GOG's
+     installer; a loading screen while the game starts and while a level
+     loads; the start faster (2.3 s -> 1.3 s on a PiStorm); big scenes
+     such as the intro faster (12.1 -> 14.7 frames a second on the
+     A4000D); below 30 frames a second the game keeps its speed instead
+     of slowing down
+0.4  restarting a level: on a PiStorm no pause before the melt (16.9 s
+     at 1920 x 1080, now 0.4 s) and no memory lost; the level's textures
+     are kept; the melt without the dark band at the top, smoother on
+     smaller screens
+0.3  Sound Output (Paula or AHI) switched in the game; Display Sync
+     ScrollVPort (the default, as fast as no sync with RadeonGL 0.14) and
+     ChangeScreenBuffer; on a PiStorm no mouse pointer and the large
+     screen modes; the restart's melt drawn with far less work
+0.2  restarting a level: the melt takes seconds, not minutes, and the
+     menu after it is intact
+0.1  Doom 64 EX+ on minigl.library 29.1: the Installer, Mason's icons and
+     an AmigaGuide manual

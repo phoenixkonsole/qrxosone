@@ -1,0 +1,36 @@
+Short:        Close other programs
+Author:       tygre@chingu.asia
+Uploader:     tygre chingu asia
+Type:         util/cli
+Version:      0.1
+Replaces:     util/cli/AmiCloser*
+Architecture: m68k-amigaos >= 2.0.4
+
+IF YOU LIKE IT, BUY ME A COFFEE AT https://buymeacoffee.com/tygre
+
+MORE INFORMATION AT https://www.chingu.asia/wiki/index.php?title=AmiCloser
+
+
+*** AmiCloser
+
+As Amiga programs become more interesting, complex, and professional, it
+becomes necessary to close them "cleanly" before switching off our beloved
+Amigas.
+
+AmiCloser attempts to close opened programs so that you can be warned if
+some programs need your attention before switching off your Amiga.
+
+
+*** License
+
+AmiCloser is free software: you can redistribute it and/or modify it under
+the terms of the GNU General Public License as published by the Free Software
+Foundation, either version 3 of the License, or (at your option) any later
+version.
+
+AmiCloser is distributed in the hope that it will be useful, but WITHOUT ANY
+WARRANTY; without even the implied warranty of MERCHANTABILITY or FITNESS FOR
+A PARTICULAR PURPOSE. See the GNU General Public License for more details.
+
+You should have received a copy of the GNU General Public License along with
+AmiCloser. If not, see <http://www.gnu.org/licenses/>.

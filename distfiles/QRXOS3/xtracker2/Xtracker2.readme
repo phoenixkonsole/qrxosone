@@ -1,0 +1,71 @@
+Short:        OctaMED-style tracker+timeline for A1200
+Author:       Johannes Naumanen
+Uploader:     xmies live com (Johannes Naumanen)
+Type:         mus/edit
+Version:      0.10b
+Requires:     68020, Fast RAM, AmigaOS 3.1, hard disk
+Architecture: m68k-amigaos >= 3.1.0
+Distribution: Aminet
+Kurz:         Tracker mit Timeline, Effekten, Live-Export
+
+Xtracker 2 0.10b (2.12.2026), a test version.
+
+A music program for the Amiga 1200: a tracker in the spirit of OctaMED
+Soundstudio, joined to a horizontal song timeline, a sample editor, an
+instrument library, a mixer with effects, MIDI, and export to Ableton
+Live, MIDI files and ProTracker modules. It runs on a stock A1200: a
+68EC020 at 14 MHz with Fast RAM, no FPU and no accelerator card.
+
+Features
+--------
+
+- Tracker: OctaMED-style editing, four command pages per line, follows
+  playback.
+- Timeline: blocks on tracks, linked copies (edit one, all change),
+  "make unique", sections and loops, audio clips, control tracks.
+- Sample editor: chop by hits, slices to a pattern in the break's own
+  rhythm, trim, fades, normalise, reverse, resample, filter, time-stretch,
+  loops to the song's tempo.
+- Recording from a parallel-port sampler straight into the editor.
+- Playback modes: Paula 4 channels, mixed 8 channels, and STEREO 14:
+  8 software-mixed voices with free panning and 14-bit output through
+  Paula. All 8 voices fit at 16.7 kHz on a stock A1200.
+- Effects (reverb, delay and more) rendered ahead in the background and
+  streamed from disk while the song plays, so a 14 MHz machine plays what
+  it could never compute live.
+- Mixer with sends to two returns, and a master with gain, a real-time
+  limiter and a GLUE bus compressor.
+- Export: an Ableton Live set (stems, MIDI, tempo and sections), WAV or
+  IFF audio, ProTracker MOD, MIDI files. MOD import.
+- MIDI in and out (clock, notes, MIDI learn) and an ARexx port.
+- Its own fast 640x256 16-colour interface, sized to your overscan.
+
+Requirements
+------------
+
+An Amiga 1200 (a 68EC020 at 14 MHz is enough) with Fast RAM, AmigaOS 3.1
+or newer and a hard disk. More Fast RAM means longer samples and renders.
+
+Installing
+----------
+
+Unpack the archive anywhere (RAM: is fine), open the Xtracker2 drawer and
+double-click Install: choose a drawer and an Xtracker2 drawer is made
+there. Installing over an earlier version keeps its autosaves, renders
+and settings. The manual is Xtracker2.guide (MultiView), and the same in
+HTML with pictures in the Manual drawer.
+
+New in 0.10b
+
+- Renders are found again when the same song is opened a second time.
+- A large sample (2 MB and more) loads even when Fast RAM is fragmented.
+- Keys and buttons answer at once in big songs.
+- The tracker follows playback without freezing, and draws faster.
+- The EXPORT LIVE row's progress bar is drawn cleanly.
+
+This is a test version: save often, and keep copies of your songs.
+
+Licence
+
+Freeware: free to use, copy and share unchanged. No warranty: use it at
+your own risk.

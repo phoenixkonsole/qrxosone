@@ -1,0 +1,344 @@
+Short:        Moonlight game streaming client (beta)
+Author:       Anubis (direction and testing), Claude (code)
+Uploader:     god inpu es (Anubis)
+Type:         comm/net
+Version:      0.5
+Requires:     PiStorm32+PI4/CM4 with Emu68 1.1 beta, Picasso96, MUI 3.8 or ReAction, AmiSSL 6, videocodec.library, opusfile.library, TCP/IP stack
+Architecture: m68k-amigaos >= 3.0.0
+Distribution: Aminet
+
+Moonlight-Amiga 0.5 (13.12.2026)
+
+Moonlight client for the Amiga, compatible with Sunshine: it lets you use
+the desktop and play the games of a PC remotely from the Amiga, with
+low-latency picture and sound.
+
+WARNING: it needs an Amiga with a PiStorm32 and a PI4/CM4 running Emu68 1.1
+beta.
+
+I have tested it on an A1200 with a PiStorm32 and a CM4 running Emu68 1.1
+beta, over a cable, against a PC with Sunshine. It should also work with
+GeForce Experience, but I have not tried it.
+
+This is a beta: it has bugs and no warranty. The details are in the guide:
+Moonlight_en.guide (open it with MultiView). Also in Spanish, German, French
+and Italian (Moonlight.guide, Moonlight_de.guide, Moonlight_fr.guide,
+Moonlight_it.guide).
+
+What it does
+
+  - Pairs with the server and shows its applications.
+  - Starts the session full screen or in a Workbench window.
+  - Sound through Paula or AHI.
+  - H.264 and H.265 video.
+  - Keyboard and mouse.
+  - ARexx port.
+  - MUI or ReAction interface, with locale support.
+
+What is new in 0.5
+
+  - Audio and video run in their own task instead of the main one.
+  - New option (audio.ahiswap) to swap the left and right channels in AHI.
+  - With the MUI interface, the windowed video follows the main window if it
+    moves to another screen, without stopping the decoding.
+  - Minor cosmetic changes.
+
+What is new in 0.4
+
+  - H.265 support. video.codec=auto picks H.265 if rpivid.codec is installed
+    and the server offers HEVC, otherwise H.264. h264 always asks for H.264;
+    h265 asks for H.265 and, if it cannot, uses H.264 and says so on screen.
+  - The statistics show the active codec.
+  - MLStream.log is off by default. Set misc.log to events or all to write
+    it.
+  - In a window, the bad-connection warning is only the red line over the
+    video, with no pop-up window.
+  - "Find dependencies..." also looks for rpivid.codec.
+
+Requirements
+
+  On the Amiga:
+
+  - PiStorm32 with a PI4/CM4 running Emu68 1.1 beta.
+  - AmigaOS 3.x, Picasso96 and a 32-bit Workbench.
+  - A TCP/IP stack with bsdsocket.library. Tested with Roadshow and Miami.
+  - In the Pi's config.txt (the first line is the Picasso96 video memory:
+    1080p at 32 bits needs 64 MB for the triple buffer; the second is the
+    decoder's contiguous memory):
+        dtoverlay=videocore,mem=64
+        dtoverlay=cma,size=16
+  - videocodec.library 0.5 or newer, with videocore.codec and vchiq.device
+    (emu68-driver-stack).
+  - rpivid.codec (emu68-driver-stack): only for H.265 (used by video.codec=auto or h265).
+  - Picasso96API.library.
+  - AmiSSL v6 (6.1).
+  - opusfile.library 1.0.
+  - MUI 3.8 or ReAction (AmigaOS 3.2): the interface.
+  - Guigfx.mcc and png.datatype: the cover art.
+  - AHI: only for sound through AHI.
+  - lowlevel.library: game pads on the Amiga ports.
+  - Neptune: for USB devices (game pad, keyboard, mouse).
+
+  I have not tested minimum versions: I used the latest of everything.
+
+  On the PC:
+
+  - Sunshine (tested with 7.1.431). For H.265, a server that offers HEVC.
+  - Same network as the Amiga. Tested over a cable and over Wi-Fi.
+  - Ports open in the firewall: TCP 47984, 47989, 47990 and 48010; UDP
+    47998, 47999 and 48000. To find the server by itself, mDNS (UDP 5353).
+
+Game pads
+
+  - GIP plugin, the protocol of the Xbox One pads and compatibles, with the
+    Neptune USB stack. Tested only with model 1537 and Neptune 6.3, with
+    rumble.
+  - lowlevel.library plugin (Amiga joysticks and pads): not tested.
+
+Limits
+
+  - In a window at 1080p there can be tearing and more CPU use.
+  - The keyboard is sent by position, with the PC's symbols.
+  - To unpair, delete the client in Sunshine's web page.
+
+Installation
+
+  Open the icon of your language in the Install drawer (or copy the whole
+  drawer by hand, plugins included: the Plugins/ folder must sit next to
+  "Moonlight"). Then click the Moonlight icon and the main window opens.
+  To pair, type the PIN in Sunshine's web page (https://PC-IP:47990, PIN
+  tab).
+
+From the Shell the program takes arguments (HOST, WINDOW, VERBOSE, SET,
+SAVE...); the guide lists them all.
+
+Shortcuts (with keyboard and mouse captured)
+
+  Ctrl+Alt+Shift+Q    quits the stream
+  Ctrl+Alt+Shift+R    releases the mouse in window mode
+  Ctrl+Alt+Shift+S    shows or hides the statistics
+
+If something fails, the guide says which logs to send: MLStream.log (off by
+default: turn it on with misc.log=all) and, with "SetEnv MLPLUGDEBUG 1",
+MLPlug.log. Never send client.key.
+
+Contents
+
+  Moonlight               the program
+  Plugins/                the .mlplug plugins (required)
+  Catalogs/               translations (English, German, French, Italian)
+  Catalogs/Source/        the example for translating into another language
+  Install/                the installer, one per language
+  Docs/                   guides and summaries, in each language
+
+Credits
+
+Direction and testing: Anubis. Code: Claude.
+
+Licence: GNU GPL version 3 (the text is in Docs/COPYING). Source code:
+moonlight-amiga-src.lha.
+
+Thanks
+
+Thanks to Claude Schwarz and Michal Schulz, for creating PiStorm and Emu68,
+and to everyone who works with them.
+
+To 70lk13n and Ferrán García.
+
+To rondoval, for videocodec.library, its drivers and the Neptune USB stack,
+based on Poseidon, by Chris Hodges and the AROS Development Team.
+
+To the AmigaOS development team, for keeping the system alive.
+
+System and graphics:
+  - Alexander Kneer and Tobias Abt, for Picasso96.
+  - Stefan Stuntz, for MUI, and Thore Boeckelmann and Jens Maus, who
+    maintain it.
+  - Matthias Bethke, for Guigfx.mcc, and TEK neoscientists, for
+    guigfx.library and render.library.
+
+Network:
+  - Olaf Barthel, for Roadshow.
+  - Holger Kruse (Nordic Global), for Miami.
+  - AmiTCP/IP Group, for AmiTCP.
+  - AmiSSL Open Source Team, for AmiSSL.
+
+Sound:
+  - Martin Blom, for AHI.
+  - Xiph.Org, for libopus, libogg and opusfile, and Matthias Muench, for
+    opusfile.library.
+
+Moonlight:
+  - moonlight-stream, for moonlight-common-c.
+  - Lee Salzman, for ENet.
+  - Joseph Calderon, for nanors.
+
+------------------------------------------------------------------------
+Español
+------------------------------------------------------------------------
+
+Moonlight-Amiga 0.5 (13.12.2026)
+
+Cliente de Moonlight para Amiga, compatible con Sunshine: permite usar el
+escritorio y jugar a los juegos de un PC en remoto desde el Amiga, con
+imagen y sonido en baja latencia.
+
+ADVERTENCIA: necesita un Amiga con PiStorm32 y PI4/CM4 con Emu68 1.1 beta.
+
+Las pruebas han sido en un A1200 con PiStorm32 y CM4 con Emu68 1.1 beta, por
+cable, contra un PC con Sunshine. Con GeForce Experience debería funcionar
+también, pero no lo he probado.
+
+Es una beta: tiene fallos y no hay ninguna garantía. Los detalles están en
+la guía: Moonlight.guide (se abre con MultiView). También en inglés, alemán,
+francés e italiano (Moonlight_en.guide, Moonlight_de.guide,
+Moonlight_fr.guide, Moonlight_it.guide).
+
+Qué hace
+
+  - Empareja con el servidor y muestra sus aplicaciones.
+  - Lanza la sesión a pantalla completa o en una ventana del Workbench.
+  - Sonido por Paula o por AHI.
+  - Vídeo H.264 y H.265.
+  - Teclado y ratón.
+  - Puerto ARexx.
+  - Interfaz en MUI o ReAction, con soporte de locales.
+
+Novedades de la 0.5
+
+  - El audio y el vídeo van en su propia tarea en vez de la principal.
+  - Nueva opción (audio.ahiswap) para intercambiar los canales izquierdo y
+    derecho en AHI.
+  - Con la interfaz MUI, el vídeo en ventana sigue a la ventana principal si
+    esta cambia de pantalla, sin parar la decodificación.
+  - Cambios cosméticos menores.
+
+Novedades de la 0.4
+
+  - Soporte de H.265. video.codec=auto lo elige si rpivid.codec está
+    instalado y el servidor ofrece HEVC, y si no H.264. h264 pide siempre
+    H.264; h265 pide H.265 y, si no puede, usa H.264 y lo avisa en pantalla.
+  - Las estadísticas muestran el códec activo.
+  - MLStream.log viene apagado. Pon misc.log en events o all para
+    escribirlo.
+  - En ventana, el aviso de mala conexión es solo la línea roja sobre el
+    vídeo, sin ventana emergente.
+  - «Buscar dependencias...» mira también rpivid.codec.
+
+Requisitos
+
+  En el Amiga:
+
+  - PiStorm32 con PI4/CM4 con Emu68 1.1 beta.
+  - AmigaOS 3.x, Picasso96 y Workbench a 32 bits.
+  - Una pila TCP/IP con bsdsocket.library. Probado con Roadshow y con Miami.
+  - En el config.txt de la Pi (la primera línea es la memoria de vídeo de
+    Picasso96: 1080p a 32 bits necesita 64 MB para el triple buffer; la
+    segunda, la memoria contigua del decodificador):
+        dtoverlay=videocore,mem=64
+        dtoverlay=cma,size=16
+  - videocodec.library 0.5 o superior, con videocore.codec y vchiq.device
+    (emu68-driver-stack).
+  - rpivid.codec (emu68-driver-stack): solo para H.265 (lo usa video.codec=auto o h265).
+  - Picasso96API.library.
+  - AmiSSL v6 (6.1).
+  - opusfile.library 1.0.
+  - MUI 3.8 o ReAction (AmigaOS 3.2): la interfaz.
+  - Guigfx.mcc y png.datatype: las carátulas.
+  - AHI: solo para el sonido por AHI.
+  - lowlevel.library: los mandos de los puertos del Amiga.
+  - Neptune: para los dispositivos USB (mando, teclado, ratón).
+
+  No he probado versiones mínimas: usé las más recientes de cada cosa.
+
+  En el PC:
+
+  - Sunshine (probado con la 7.1.431). Para H.265, un servidor que ofrezca HEVC.
+  - Misma red que el Amiga. Probado por cable y por Wi-Fi.
+  - Puertos abiertos en el cortafuegos: TCP 47984, 47989, 47990 y 48010; UDP
+    47998, 47999 y 48000. Para encontrar el servidor solo, mDNS (UDP 5353).
+
+Mandos
+
+  - Plugin GIP, el protocolo de los mandos de Xbox One y compatibles, con la
+    pila USB Neptune. Probado solo con el modelo 1537 y Neptune 6.3, con
+    vibración.
+  - Plugin de lowlevel.library (joysticks y mandos de Amiga): no está
+    probado.
+
+Límites
+
+  - En ventana a 1080p puede haber tearing y más uso de CPU.
+  - El teclado se manda por posición, con los símbolos del PC.
+  - Para desemparejar hay que borrar el cliente en la web de Sunshine.
+
+Instalación
+
+  Abre el icono del cajón Install que corresponda a tu idioma (o copia el
+  cajón entero a mano, con los plugins: la carpeta Plugins/ tiene que
+  estar junto a "Moonlight"). Después pulsa el icono de Moonlight y se
+  abre la ventana principal. Para emparejar, escribe el PIN en la web de
+  Sunshine (https://IP-DEL-PC:47990, pestaña PIN).
+
+Desde el Shell el programa acepta argumentos (HOST, WINDOW, VERBOSE, SET,
+SAVE...); la guía los lista todos.
+
+Atajos (con el teclado y el ratón capturados)
+
+  Ctrl+Alt+Mayús+Q    sale del stream
+  Ctrl+Alt+Mayús+R    suelta el ratón en modo ventana
+  Ctrl+Alt+Mayús+S    muestra u oculta las estadísticas
+
+Si algo falla, la guía dice qué registros mandar: MLStream.log (viene
+apagado: actívalo con misc.log=all) y, con "SetEnv MLPLUGDEBUG 1", MLPlug.log. client.key no se manda nunca.
+
+Contenido
+
+  Moonlight               el programa
+  Plugins/                los plugins .mlplug (hacen falta)
+  Catalogs/               traducciones (inglés, alemán, francés, italiano)
+  Catalogs/Source/        el ejemplo para traducir a otro idioma
+  Install/                el instalador, uno por idioma
+  Docs/                   guías y leeme, en cada idioma
+
+Créditos
+
+Dirección y pruebas: Anubis. Código: Claude.
+
+Licencia: GNU GPL versión 3 (el texto, en Docs/COPYING). Código fuente:
+moonlight-amiga-src.lha.
+
+Agradecimientos
+
+Gracias a Claude Schwarz y a Michal Schulz, por crear PiStorm y Emu68, y a
+todos los que colaboran con ellos.
+
+A 70lk13n y Ferrán García.
+
+A rondoval, por videocodec.library, sus drivers y la pila USB Neptune,
+basada en Poseidon, de Chris Hodges y el AROS Development Team.
+
+Al equipo de desarrollo de AmigaOS, por mantener el sistema vivo.
+
+Sistema y gráficos:
+  - Alexander Kneer y Tobias Abt, por Picasso96.
+  - Stefan Stuntz, por MUI, y Thore Böckelmann y Jens Maus, que lo
+    mantienen.
+  - Matthias Bethke, por Guigfx.mcc, y TEK neoscientists, por guigfx.library
+    y render.library.
+
+Red:
+  - Olaf Barthel, por Roadshow.
+  - Holger Kruse (Nordic Global), por Miami.
+  - AmiTCP/IP Group, por AmiTCP.
+  - AmiSSL Open Source Team, por AmiSSL.
+
+Sonido:
+  - Martin Blom, por AHI.
+  - Xiph.Org, por libopus, libogg y opusfile, y Matthias Münch, por
+    opusfile.library.
+
+Moonlight:
+  - moonlight-stream, por moonlight-common-c.
+  - Lee Salzman, por ENet.
+  - Joseph Calderon, por nanors.

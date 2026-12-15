@@ -1,0 +1,161 @@
+Short:        One MUI program for all preferences
+Author:       Renaud Schweingruber <renaud.schweingruber@protonmail.com>
+Uploader:     Renaud Schweingruber <renaud schweingruber protonmail com>
+Type:         util/wb
+Version:      0.33
+Requires:     68020 or better, util/libs/mui38usr.lha
+Architecture: m68k-amigaos >= 3.0.0
+Distribution: Aminet
+
+UniPrefs puts the preferences of your Amiga in one MUI window: a list on
+the left, the page of the chosen module on the right. Each page is a module,
+a small file of its own, that reads and writes the same files as the
+original program, in the same format and the same places (ENV:, ENVARC:),
+with Save & Quit, Save, Use, Reset and Quit.
+
+The list groups the modules by heading. UniPrefs recognises the system it
+runs on and shows its modules first.
+
+
+UniPrefs was called Preferences before version 0.21 (on GitHub only; this
+is its first Aminet release).
+
+
+What it does
+------------
+
+* One window for all settings, or one page alone:
+
+    UniPrefs                     the window with the list of modules
+    UniPrefs <module>            the window, opened on that page
+    UniPrefs <module> ALONE      that page alone, without the list
+                                 (tool type ALONE from Workbench)
+
+* A command line for the modules that have keys, for scripts:
+
+    UniPrefs <module> LIST
+    UniPrefs <module> GET=<key>
+    UniPrefs <module> SET <key>=<value> USE|SAVE
+    UniPrefs <module> FROM=<file> USE|SAVE
+
+* An ARexx port (UNIPREFS.1). Starting UniPrefs again while it runs
+  brings the running window to the front on the asked page.
+
+* The Modules page (General > Modules) installs, updates and removes modules
+  from the latest releases on GitHub: the program and its own pages come from
+  the UniPrefs repository, every other module from the modules repository
+  entered on that page. "Check online" lists every module with
+  its installed and available versions, its author, the original program it
+  is based on and the system it belongs to. "Show" and "OS" filter the list,
+  "Install selected", "Update all" and "Remove selected" do the rest;
+  "Clean old modules" deletes the .old copies the updates keep. Each
+  file is checked (size and SHA-256) before it replaces the installed one,
+  which is kept as .old. This page needs a TCP/IP stack and AmiSSL 5
+  (on Aminet in util/libs).
+
+* Replace Original Editor... (Project menu) moves the original editor of
+  the page shown to SYS:Prefs/Modules/Originals (no module needs it: they
+  carry their own data) and writes in its place a script that starts
+  UniPrefs on that page alone, with the editor's arguments; the editor's
+  icon then starts the script with IconX. It asks first. Preset icons whose
+  default tool is that editor no longer open it.
+
+* The About page shows the program's version and modules, and the machine:
+  processor (with the Apollo board and core on a 68080), FPU, chipset, chip
+  and fast memory, exec and Workbench versions.
+
+* Catalogs: the pages of the system editors take their texts from the
+  editor's own catalog when the system has one in your language, English
+  otherwise.
+
+
+Installation
+------------
+
+Copy the program and its drawer of modules to SYS:Prefs/:
+
+    UniPrefs, UniPrefs.info to SYS:Prefs/
+    Modules (the drawer)    to SYS:Prefs/
+
+UniPrefs.info is a GlowIcons style icon. Icons/UniPrefs.info is a second
+one, on a metal plate: copy it over SYS:Prefs/UniPrefs.info to use it.
+
+The drawer holds the two pages of the program, About and Modules. The other
+modules are not in this archive: enter the modules repository (owner/repo)
+in the Modules page (General > Modules) and press Save. At the first start,
+when no module of the installed system is there, UniPrefs offers to download
+them (only the editors of your system). The Modules page installs the others
+("Check online", then Show "Not installed" and the OS you want, "Select
+all", "Install selected"), updates them and removes them.
+
+A module file can be added or deleted at any time; UniPrefs reads the
+drawer at start.
+
+
+Upgrading from Preferences
+--------------------------
+
+The Modules page of Preferences 0.20 or older updates to UniPrefs ("Check",
+then "Update all"). At its next start the program renames the drawer
+Preferences-Modules to Modules and its own file Preferences to
+UniPrefs (with its icon), and copies the settings of ENVARC:Preferences/ to
+ENVARC:UniPrefs/. Scripts, menus and icons that start SYS:Prefs/Preferences
+must then start SYS:Prefs/UniPrefs; the ARexx port is now UNIPREFS.1.
+
+UniPrefs keeps its own settings (the two repositories, the categories closed
+in the list) in ENV:UniPrefs.prefs and ENVARC:UniPrefs.prefs, an IFF file;
+version 0.31 takes over the variables of earlier versions at its first start.
+
+
+The modules
+-----------
+
+The Modules page downloads them from the latest release of the modules
+repository entered on that page, and lists each one with its author, the
+program it is based on and a description.
+
+
+Writing a module
+----------------
+
+The SDK to write new modules (GCC 6.5 for m68k-amigaos, libnix), with the
+sources of the About and Modules pages, is on GitHub:
+
+    https://github.com/TuKo1982/UniPrefs
+
+
+Requirements
+------------
+
+* AmigaOS 3.0 or newer (or ApolloOS), 68020 or better
+* MUI 3.8 or newer
+* A TCP/IP stack and AmiSSL 5, to download the modules (Modules page)
+
+Tested on an Apollo A6000 (68080) with MUI 3.8.
+
+
+History
+-------
+
+0.33 (28.11.2026)  buttons Save & Quit, Save, Use (then quits), Reset, Quit
+0.32 (28.11.2026)  Clean old modules (Modules page): deletes the .old
+                   copies kept by updates
+0.31 (28.11.2026)  the modules come from a repository of their own;
+                   settings in UniPrefs.prefs
+0.30 (28.11.2026)  first Aminet release; Preferences renamed UniPrefs
+                   (0.21), modules drawer Modules (0.23), the old
+                   installation is moved over at start; Replace
+                   Original Editor..., Birdie module, Quit button
+0.20 (25.11.2026)  19 ApolloOS editors, ApolloOS recognised, Modules page
+                   with filters, install and removal (GitHub)
+
+
+Credits
+-------
+
+Each module says in the Modules page which program it is based on and who
+wrote that program; the modules are new code that read and write the same
+files.
+
+UniPrefs is freeware. Comments and bug reports are welcome at the
+address above or on GitHub.
