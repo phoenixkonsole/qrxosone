@@ -26,6 +26,11 @@
 #include <fcntl.h>
 #include <sys/file.h>
 #define QW_FILE_LOCKS 1
+#include <sys/socket.h>
+#include <sys/un.h>
+#include <sys/select.h>
+#include <sys/ioctl.h>
+#define QRX_UPIPE 1               /* host: back Win32 named pipes with AF_UNIX sockets */
 #endif
 
 #define FN(name) static uint32_t name(qwin *w, uint32_t *a)
@@ -36,13 +41,16 @@
 
 #define QF_MAX 512
 #define QF_HBASE 0x00006000u                  /* kernel32 file / find handles */
-enum { QF_FREE, QF_FILE, QF_FIND };
+enum { QF_FREE, QF_FILE, QF_FIND, QF_PIPE };
 typedef struct qfile {
     int type;
     FILE *f;
     int text, eof;                            /* msvcrt stream state */
     uint32_t gfile;                           /* guest FILE * (fopen) */
-    int fd;                                   /* msvcrt low-level descriptor (_open), -1 if none */
+    int fd;                                   /* msvcrt low-level descriptor (_open), -1 if none;
+                                                 QF_PIPE: the socket fd (listen fd on a server) */
+    int fd2;                                  /* QF_PIPE server: the accepted connection, -1 until connected */
+    int pserver;                              /* QF_PIPE: 1 if this end created (and owns) the socket path */
     /* FindFirstFile */
     DIR *d;
     char dir[1024], pat[256];
@@ -240,6 +248,17 @@ static void win_rel(const char *in, char *out, size_t max)
     size_t k = 0;
     const char *p = in;
     g_above = 0;
+    /* Strip a Win32 extended-length / device prefix "\\?\" or "\\.\" before
+       normalizing (NSIS and others open files as \\?\C:\dir\file). Without this
+       the leading "\\?\" survived as a literal "?" path component and the file
+       was never found (Machinarium demo: black window). "\\?\UNC\server\share"
+       collapses to "\\server\share" (keep one separator so the share name
+       becomes the first path component). */
+    if ((p[0] == '\\' || p[0] == '/') && (p[1] == '\\' || p[1] == '/') &&
+        (p[2] == '?' || p[2] == '.') && (p[3] == '\\' || p[3] == '/')) {
+        p += 4;
+        if (!strncasecmp(p, "UNC", 3) && (p[3] == '\\' || p[3] == '/')) p += 3; /* -> \server\share */
+    }
     if (isalpha((unsigned char)p[0]) && p[1] == ':') p += 2;                     /* drive letter */
     if (p[0] == '\\' || p[0] == '/') snprintf(tmp, sizeof(tmp), "%s", p + 1);
     else snprintf(tmp, sizeof(tmp), "%s%s%s", g_cwd, g_cwd[0] ? "/" : "", p);
@@ -477,7 +496,7 @@ static void rd_path(qwin *w, uint32_t p, int wide, char *out, int max)
 static int slot_new(int type)
 {
     int i;
-    for (i = 0; i < QF_MAX; i++) if (g_f[i].type == QF_FREE) { memset(&g_f[i], 0, sizeof(g_f[i])); g_f[i].type = type; g_f[i].fd = -1; return i; }
+    for (i = 0; i < QF_MAX; i++) if (g_f[i].type == QF_FREE) { memset(&g_f[i], 0, sizeof(g_f[i])); g_f[i].type = type; g_f[i].fd = -1; g_f[i].fd2 = -1; return i; }
     return -1;
 }
 static qfile *by_handle(uint32_t h, int type)
@@ -509,6 +528,16 @@ int qw_file_close(qwin *w, uint32_t h)
     }
     f = by_handle(h, QF_FIND);
     if (f) { if (f->d) closedir(f->d); f->type = QF_FREE; return 1; }
+    f = by_handle(h, QF_PIPE);
+    if (f) {
+#ifdef QRX_UPIPE
+        if (f->fd2 >= 0) close(f->fd2);
+        if (f->fd >= 0) close(f->fd);
+        if (f->pserver && f->host[0]) unlink(f->host);
+#endif
+        f->type = QF_FREE; f->host[0] = 0; f->fd = f->fd2 = -1; f->pserver = 0;
+        return 1;
+    }
     return 0;
 }
 
@@ -528,6 +557,78 @@ int qw_file_delete_on_close(uint32_t h, int on) { qfile *f = by_handle(h, QF_FIL
 
 /* --------------------------------------------------------------- kernel32 files */
 #define INVALID_HANDLE 0xFFFFFFFFu
+
+/* ------------------------------------------------------------- named pipes
+   Win32 named pipes (\\.\pipe\NAME) are a system-wide namespace: a server
+   process creates one with CreateNamedPipe and a client reaches the same
+   NAME with CreateFile. ReactOS' msi.dll uses them for MSI custom actions
+   (it runs "msiexec -Embedding <id>" and talks over \\.\pipe\msica_%x_%d).
+   Here parent and child are separate host processes, so we back each pipe
+   with an AF_UNIX stream socket at a path derived only from NAME, which both
+   processes compute identically. Host only; on AROS the stubs below fail the
+   call exactly as before (no pipe), so nothing regresses there. */
+#ifdef QRX_UPIPE
+/* "\\.\pipe\msica_1a2b_3" (any case, / or \ separators) -> a bound socket path
+   both processes agree on. Returns 1 on a pipe name, 0 otherwise. */
+static int pipe_sock_path(const char *win, char *out, size_t max)
+{
+    const char *p = win, *name;
+    char san[256];
+    size_t i = 0;
+    const char *tmp = getenv("TMPDIR");
+    if (!tmp || !tmp[0]) tmp = "/tmp";
+    if ((p[0] != '\\' && p[0] != '/') || (p[1] != '\\' && p[1] != '/')) return 0;
+    p += 2;
+    if ((p[0] != '.' && p[0] != '?') || (p[1] != '\\' && p[1] != '/')) return 0;
+    p += 2;
+    if (strncasecmp(p, "pipe", 4) || (p[4] != '\\' && p[4] != '/')) return 0;
+    name = p + 5;
+    while (name[i] && i < sizeof(san) - 1) {
+        unsigned char c = (unsigned char)name[i];
+        san[i] = (isalnum(c) || c == '.' || c == '-' || c == '_') ? (char)c : '_';
+        i++;
+    }
+    san[i] = 0;
+    snprintf(out, max, "%s/qrxnp.%s", tmp, san);
+    return 1;
+}
+static int pipe_set_path(qfile *pf, const char *path)
+{
+    snprintf(pf->host, sizeof(pf->host), "%s", path);
+    return 1;
+}
+#endif
+
+/* Open the client end of \\.\pipe\NAME. Returns a QF_PIPE handle, or
+   INVALID_HANDLE (with last_error set) if no server is listening. */
+static uint32_t pipe_open_client(qwin *w, const char *win)
+{
+#ifdef QRX_UPIPE
+    char path[1100];
+    struct sockaddr_un sa;
+    int fd, i;
+    if (!pipe_sock_path(win, path, sizeof(path))) { w->last_error = 2; return INVALID_HANDLE; }
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) { w->last_error = 2; return INVALID_HANDLE; }
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path);
+    if (connect(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0) {
+        close(fd);
+        w->last_error = (errno == ENOENT) ? 2 : 231;     /* 2 FILE_NOT_FOUND / 231 PIPE_BUSY */
+        if (w->verbose) qw_log(w, "CreateFile(%s): no pipe server", win);
+        return INVALID_HANDLE;
+    }
+    if ((i = slot_new(QF_PIPE)) < 0) { close(fd); w->last_error = 4; return INVALID_HANDLE; }
+    g_f[i].fd = fd; g_f[i].fd2 = -1; g_f[i].pserver = 0;
+    w->last_error = 0;
+    if (w->verbose) qw_log(w, "CreateFile(%s): connected to pipe %s", win, path);
+    return handle_of(i);
+#else
+    (void)win; w->last_error = 2; return INVALID_HANDLE;
+#endif
+}
+
 static uint32_t create_file(qwin *w, uint32_t *a, int wide)
 {
     char win[600], host[1200];
@@ -537,6 +638,7 @@ static uint32_t create_file(qwin *w, uint32_t *a, int wide)
     int exists, i;
     FILE *fp;
     rd_path(w, a[0], wide, win, sizeof(win));
+    if (!strncasecmp(win, "\\\\.\\pipe\\", 9) || !strncasecmp(win, "\\\\?\\pipe\\", 9)) return pipe_open_client(w, win);
     if (!strncmp(win, "\\\\.\\", 4) || ieq(win, "CON") || ieq(win, "NUL")) { w->last_error = 2; return INVALID_HANDLE; }
     map_path(w, win, host, sizeof(host));
     exists = stat(host, &st) == 0;
@@ -581,6 +683,23 @@ FN(f_ReadFile) {
     qfile *f = by_handle(a[0], QF_FILE);
     uint32_t n = 0, chunk;
     uint8_t buf[4096];
+#ifdef QRX_UPIPE
+    {
+        qfile *pp = by_handle(a[0], QF_PIPE);
+        if (pp) {
+            int pfd = pp->fd2 >= 0 ? pp->fd2 : pp->fd;
+            ssize_t got = 0;
+            if (pfd >= 0 && a[2]) {
+                chunk = a[2] < sizeof(buf) ? a[2] : (uint32_t)sizeof(buf);
+                got = recv(pfd, buf, chunk, 0);
+            }
+            if (got > 0) x86_write_mem(C, a[1], buf, (uint32_t)got);
+            if (a[3]) WR32(a[3], got > 0 ? (uint32_t)got : 0);
+            if (got <= 0) { w->last_error = 109; return 0; }   /* ERROR_BROKEN_PIPE */
+            return 1;
+        }
+    }
+#endif
     if (!f) { if (a[3]) WR32(a[3], 0); return 0; }
     /* an OVERLAPPED gives the position (Offset +8, OffsetHigh +12); stdio wants a seek between writing and reading anyway */
     if (a[4]) fseek(f->f, (long)((uint64_t)RD32(a[4] + 8) | (uint64_t)RD32(a[4] + 12) << 32), SEEK_SET); else fseek(f->f, 0, SEEK_CUR);
@@ -598,6 +717,26 @@ FN(f_ReadFile) {
 FN(f_WriteFile) {
     qfile *f = by_handle(a[0], QF_FILE);
     uint32_t i;
+#ifdef QRX_UPIPE
+    {
+        qfile *pp = by_handle(a[0], QF_PIPE);
+        if (pp) {
+            int pfd = pp->fd2 >= 0 ? pp->fd2 : pp->fd;
+            uint32_t done = 0;
+            while (done < a[2]) {
+                uint8_t buf[4096];
+                uint32_t k = a[2] - done < sizeof(buf) ? a[2] - done : (uint32_t)sizeof(buf);
+                ssize_t wr;
+                x86_read_mem(C, a[1] + done, buf, k);
+                wr = pfd >= 0 ? send(pfd, buf, k, 0) : -1;
+                if (wr <= 0) { w->last_error = 109; if (a[3]) WR32(a[3], done); return 0; }   /* ERROR_BROKEN_PIPE */
+                done += (uint32_t)wr;
+            }
+            if (a[3]) WR32(a[3], done);
+            return 1;
+        }
+    }
+#endif
     if (!f) {                                  /* console handles from GetStdHandle */
         for (i = 0; i < a[2]; i++) fputc(x86_rd8(C, a[1] + i), a[0] == 0x10 + 0xF4 ? stderr : stdout);
         if (a[3]) WR32(a[3], a[2]);
@@ -614,6 +753,119 @@ FN(f_WriteFile) {
     if (a[3]) WR32(a[3], a[2]);
     return 1;
 }
+
+/* ---- named pipe server side ----
+   CreateNamedPipe(name, openMode, pipeMode, maxInst, outBuf, inBuf, timeout, sec) */
+static uint32_t pipe_create_server(qwin *w, const char *win)
+{
+#ifdef QRX_UPIPE
+    char path[1100];
+    struct sockaddr_un sa;
+    int fd, i;
+    if (!pipe_sock_path(win, path, sizeof(path))) { w->last_error = 87; return INVALID_HANDLE; }
+    fd = socket(AF_UNIX, SOCK_STREAM, 0);
+    if (fd < 0) { w->last_error = 5; return INVALID_HANDLE; }
+    memset(&sa, 0, sizeof(sa));
+    sa.sun_family = AF_UNIX;
+    snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path);
+    unlink(path);
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(fd, 8) != 0) {
+        close(fd); w->last_error = 5;
+        if (w->verbose) qw_log(w, "CreateNamedPipe(%s): bind/listen failed", win);
+        return INVALID_HANDLE;
+    }
+    if ((i = slot_new(QF_PIPE)) < 0) { close(fd); unlink(path); w->last_error = 4; return INVALID_HANDLE; }
+    g_f[i].fd = fd; g_f[i].fd2 = -1; g_f[i].pserver = 1;
+    pipe_set_path(&g_f[i], path);
+    w->last_error = 0;
+    if (w->verbose) qw_log(w, "CreateNamedPipe(%s) -> %s", win, path);
+    return handle_of(i);
+#else
+    (void)win; w->last_error = 1;  /* ERROR_INVALID_FUNCTION: no pipe support */
+    return INVALID_HANDLE;
+#endif
+}
+FN(f_CreateNamedPipeW) { char win[600]; rd_path(w, a[0], 1, win, sizeof(win)); return pipe_create_server(w, win); }
+FN(f_CreateNamedPipeA) { char win[600]; rd_path(w, a[0], 0, win, sizeof(win)); return pipe_create_server(w, win); }
+FN(f_ConnectNamedPipe) {
+#ifdef QRX_UPIPE
+    qfile *pp = by_handle(a[0], QF_PIPE);
+    if (!pp || !pp->pserver || pp->fd < 0) { w->last_error = 6; return 0; }
+    if (pp->fd2 >= 0) { w->last_error = 535; return 0; }   /* ERROR_PIPE_CONNECTED: already up */
+    {
+        fd_set rs; struct timeval tv; int c;
+        FD_ZERO(&rs); FD_SET(pp->fd, &rs);
+        tv.tv_sec = 60; tv.tv_usec = 0;                    /* bound the wait so a stray server can't hang forever */
+        c = select(pp->fd + 1, &rs, NULL, NULL, &tv);
+        if (c <= 0) { w->last_error = 121; return 0; }      /* ERROR_SEM_TIMEOUT */
+        pp->fd2 = accept(pp->fd, NULL, NULL);
+        if (pp->fd2 < 0) { w->last_error = 5; return 0; }
+    }
+    w->last_error = 0;
+    return 1;
+#else
+    (void)a; w->last_error = 6; return 0;
+#endif
+}
+FN(f_DisconnectNamedPipe) {
+#ifdef QRX_UPIPE
+    qfile *pp = by_handle(a[0], QF_PIPE);
+    if (!pp) { w->last_error = 6; return 0; }
+    if (pp->fd2 >= 0) { close(pp->fd2); pp->fd2 = -1; }
+    return 1;
+#else
+    (void)a; return 0;
+#endif
+}
+FN(f_WaitNamedPipeW) {
+#ifdef QRX_UPIPE
+    char win[600], path[1100];
+    rd_path(w, a[0], 1, win, sizeof(win));
+    if (pipe_sock_path(win, path, sizeof(path)) && access(path, F_OK) == 0) return 1;
+    w->last_error = 2; return 0;                            /* ERROR_FILE_NOT_FOUND */
+#else
+    (void)a; w->last_error = 2; return 0;
+#endif
+}
+FN(f_WaitNamedPipeA) {
+#ifdef QRX_UPIPE
+    char win[600], path[1100];
+    rd_path(w, a[0], 0, win, sizeof(win));
+    if (pipe_sock_path(win, path, sizeof(path)) && access(path, F_OK) == 0) return 1;
+    w->last_error = 2; return 0;
+#else
+    (void)a; w->last_error = 2; return 0;
+#endif
+}
+/* PeekNamedPipe(h, buf, bufSize, *read, *avail, *left) */
+FN(f_PeekNamedPipe) {
+#ifdef QRX_UPIPE
+    qfile *pp = by_handle(a[0], QF_PIPE);
+    int pfd, avail = 0;
+    uint8_t buf[4096];
+    ssize_t got = 0;
+    if (!pp) { w->last_error = 6; return 0; }
+    pfd = pp->fd2 >= 0 ? pp->fd2 : pp->fd;
+    if (pfd >= 0) {
+        uint32_t want = a[2] && a[2] < sizeof(buf) ? a[2] : (a[1] ? (uint32_t)sizeof(buf) : 0);
+        if (a[1] && want) got = recv(pfd, buf, want, MSG_PEEK | MSG_DONTWAIT);
+        if (got > 0 && a[1]) x86_write_mem(C, a[1], buf, (uint32_t)got);
+#ifdef FIONREAD
+        if (ioctl(pfd, FIONREAD, &avail) != 0) avail = (int)(got > 0 ? got : 0);
+#else
+        avail = (int)(got > 0 ? got : 0);
+#endif
+    }
+    if (a[3]) WR32(a[3], got > 0 ? (uint32_t)got : 0);
+    if (a[4]) WR32(a[4], (uint32_t)(avail > 0 ? avail : 0));
+    if (a[5]) WR32(a[5], (uint32_t)(avail > 0 ? avail : 0));
+    return 1;
+#else
+    (void)a; w->last_error = 6; return 0;
+#endif
+}
+FN(f_SetNamedPipeHandleState) { (void)a; return 1; }   /* mode/blocking changes: accept, no-op */
+
 FN(f_SetFilePointer) {
     qfile *f = by_handle(a[0], QF_FILE);
     int64_t off = (int32_t)a[1];
@@ -1329,6 +1581,10 @@ const qhle qw_files[] = {
     K("GetDiskFreeSpaceA", f_GetDiskFreeSpaceA, 5), K("GetTempPathA", f_GetTempPathA, 2),
     K("FindFirstFileA", f_FindFirstFileA, 2), K("FindFirstFileW", f_FindFirstFileW, 2), K("FindNextFileA", f_FindNextFileA, 2),
     K("FindNextFileW", f_FindNextFileA, 2), K("FindClose", f_FindClose, 1),
+    K("CreateNamedPipeW", f_CreateNamedPipeW, 8), K("CreateNamedPipeA", f_CreateNamedPipeA, 8),
+    K("ConnectNamedPipe", f_ConnectNamedPipe, 2), K("DisconnectNamedPipe", f_DisconnectNamedPipe, 1),
+    K("WaitNamedPipeW", f_WaitNamedPipeW, 2), K("WaitNamedPipeA", f_WaitNamedPipeA, 2),
+    K("PeekNamedPipe", f_PeekNamedPipe, 6), K("SetNamedPipeHandleState", f_SetNamedPipeHandleState, 4),
     M("fopen", f_fopen), M("_wfopen", f_wfopen), M("fclose", f_fclose), M("fread", f_fread), M("fseek", f_fseek), M("ftell", f_ftell),
     M("rewind", f_rewind), M("feof", f_feof), M("ferror", f_ferror), M("clearerr", f_clearerr), M("fgetc", f_fgetc), M("getc", f_fgetc),
     M("ungetc", f_ungetc), M("fgets", f_fgets), M("fputs", f_fputs), M("setvbuf", f_setvbuf), M("_fileno", f_fileno),
