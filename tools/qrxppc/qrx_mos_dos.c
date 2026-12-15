@@ -361,6 +361,17 @@ static int host_path_vol(qrx_mos_t *m, const char *amiga, const char *colon, cha
         return 1;
     }
 #ifdef __AROS__
+    /* the RAM: handler starts on first use, and only then is there a volume "Ram Disk"
+     * (Image2PDF's tool types name "Ram Disk:") */
+    {
+        static int ram_up;
+        if (!ram_up && strcmp(vol, "RAM DISK") == 0) {
+            BPTR ram = Lock((CONST_STRPTR)"RAM:", SHARED_LOCK);
+            if (ram)
+                UnLock(ram);
+            ram_up = 1;
+        }
+    }
     /* AmigaOS 4 and MorphOS keep TrueType fonts in FONTS:_TrueType and FONTS:_ttf, AROS in
      * FONTS:TrueType (Odyssey's fontconfig finds no "serif" otherwise and aborts): when the
      * drawer is not there, it is FONTS:TrueType (a system with FONTS:_ttf keeps its own) */
@@ -1272,6 +1283,86 @@ static void dl_add(qrx_mos_t *m, uint32_t *prev, const char *name, uint32_t type
     WR32(e + 40, b >> 2);
     WR32(*prev, e >> 2);
     *prev = e;
+}
+
+/* LoadSeg(name D1) of a MorphOS ELF object (Hollywood's plugins, *.hwp): loaded and relocated as
+ * the program is, its sections linked as a seglist (qrx_mos_load puts each section's size and the
+ * BPTR to the next one in the 8 bytes before it); the BPTR of the first section. Hollywood looks
+ * through the segments for its plugin header. Small-data objects (r13) would get the program's
+ * r13, as native libraries do. */
+static uint32_t d_loadseg(qrx_mos_t *m)
+{
+    char name[QRX_MOS_PATH], host[QRX_MOS_PATH * 2];
+    qrx_mos_section_t *saved, *mine;
+    uint32_t snsec, sentry, ssda, sabox, nsec, k, first = 0;
+    uint8_t *data;
+    long size;
+    FILE *f;
+    qrx_mos_status_t st;
+
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    if (!host_path(m, name, host, sizeof(host)) || !(f = fopen(host, "rb")))
+        return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size < 52 || size > 256L * 1024 * 1024 || !(data = (uint8_t *)malloc((size_t)size))) {
+        fclose(f);
+        return set_err(m, size < 52 ? ERROR_OBJECT_WRONG_TYPE : ERROR_NO_FREE_STORE), 0;
+    }
+    if (fread(data, 1, (size_t)size, f) != (size_t)size) {
+        fclose(f);
+        free(data);
+        return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    }
+    fclose(f);
+    if (memcmp(data, "\177ELF", 4) != 0) {
+        free(data);
+        qrx_mos_log(m, "LoadSeg(\"%s\"): not a MorphOS ELF object", name);
+        return set_err(m, ERROR_OBJECT_WRONG_TYPE), 0;
+    }
+    saved = (qrx_mos_section_t *)malloc(sizeof(m->sec));
+    mine = (qrx_mos_section_t *)malloc(sizeof(m->sec));
+    if (!saved || !mine) {
+        free(saved);
+        free(mine);
+        free(data);
+        return set_err(m, ERROR_NO_FREE_STORE), 0;
+    }
+    memcpy(saved, m->sec, sizeof(m->sec));
+    snsec = m->nsec; sentry = m->entry; ssda = m->sda_base; sabox = (uint32_t)m->has_abox;
+    memset(m->sec, 0, sizeof(m->sec));
+    st = qrx_mos_load(m, data, (uint32_t)size);
+    memcpy(mine, m->sec, sizeof(m->sec));
+    nsec = m->nsec;
+    memcpy(m->sec, saved, sizeof(m->sec));
+    m->nsec = snsec; m->entry = sentry; m->sda_base = ssda; m->has_abox = (int)sabox;
+    free(saved);
+    free(data);
+    if (st != QRX_MOS_OK) {
+        qrx_mos_log(m, "LoadSeg(\"%s\"): %s (%s)", name, qrx_mos_status_string(st), m->error);
+        free(mine);
+        return set_err(m, ERROR_OBJECT_WRONG_TYPE), 0;
+    }
+    for (k = 0; k < nsec; k++)
+        if (mine[k].base) {
+            if (!first)
+                first = mine[k].base;
+            if (m->trace)
+                qrx_mos_log(m, "LoadSeg(\"%s\"): %s at 0x%08x, %u bytes", name, mine[k].name,
+                            mine[k].base, mine[k].size);
+        }
+    free(mine);
+    qrx_mos_jit_flush(m);    /* new PPC code, maybe where translated code was */
+    return first ? (first - 4u) >> 2 : 0;
+}
+
+/* UnLoadSeg(seglist D1): the sections stay (they came from qrx_mos_load's allocations, which
+ * keep no record of their start) */
+static uint32_t d_unloadseg(qrx_mos_t *m)
+{
+    (void)m;
+    return 1;
 }
 
 /* StartNotify(NotifyRequest D1): accepted, but no notification is ever sent (Directory Opus
@@ -3954,6 +4045,8 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -654, "LockDosList", d_lockdoslist, 0 },
     { -660, "UnLockDosList", d_unlockdoslist, 0 },
     { -666, "AttemptLockDosList", d_lockdoslist, 0 },   /* never busy here: as LockDosList */
+    { -150, "LoadSeg", d_loadseg, 0 },
+    { -156, "UnLoadSeg", d_unloadseg, 0 },
     { -888, "StartNotify", d_startnotify, 0 },
     { -894, "EndNotify", d_endnotify, 0 },
     { -684, "FindDosEntry", d_finddosentry, 0 },

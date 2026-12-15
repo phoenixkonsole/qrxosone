@@ -1273,3 +1273,18 @@ in the OS3 version.
 
 `--log FILE` (qrx-mos.c) sends the diagnostics and `--trace` to a file. In the guest the
 console keeps only the start of a long trace.
+
+## Image2PDF (MorphOS, Hollywood/RapaGUI) (2026-12-15)
+
+- dos `LoadSeg`/`UnLoadSeg` (-150/-156, qrx_mos_dos.c): a MorphOS ELF object (Hollywood
+  plugins, `*.hwp`) is loaded and relocated with `qrx_mos_load`, like the program. Its sections
+  form a seglist (size and next BPTR in the 8 bytes before each section), and the BPTR of the
+  first section is returned. Hollywood searches the segments for its plugin header. `UnLoadSeg`
+  keeps the sections.
+- PNG icons (qrx_mos_icon.c): a `.info` with no DiskObject header is read as a MorphOS/OS4 PNG
+  icon. Its `icOn` chunk gives DefaultTool, ToolTypes, ToolWindow, StackSize, position and type.
+  Width and height come from IHDR. There is no icon image.
+- On AROS the volume "Ram Disk" only exists after RAM: has been used once. A path on
+  "Ram Disk:" first locks RAM:. Image2PDF's tool types name "Ram Disk:", and without the
+  volume it stopped with "A tooltype setting is not valid".
+- Result: complete main window, the same as the OS3 version. Converting was not tested.
