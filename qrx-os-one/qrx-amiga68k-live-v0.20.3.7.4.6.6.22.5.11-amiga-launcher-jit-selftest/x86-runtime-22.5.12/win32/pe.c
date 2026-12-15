@@ -76,6 +76,29 @@ static void apply_relocs(qwin *w, uint32_t base, uint32_t rva, uint32_t size, ui
 /* A program that brings its own MSVCRT.DLL runs on that one: the built-in table covers only a
  * part of it, and heap and exceptions cannot be split between the two. */
 static int g_native_crt;
+/* OLE Automation (oleaut32, olepro32) from ReactOS, whole, instead of the built-in one: for Visual
+   Basic 5/6 programs, whose runtime needs all of it (typelibs, IFont, IPicture, DispCallFunc,
+   variants), when QRX_REACTOS_DIR names the ReactOS DLLs. QRX_NATIVE_OLEAUT=1 or 0 decides it for
+   any program. */
+static int g_native_oleaut = -1;
+int qw_native_oleaut(void)
+{
+    const char *e = getenv("QRX_NATIVE_OLEAUT");
+    if (e && *e) return *e == '1';
+    return g_native_oleaut > 0;
+}
+static void native_oleaut_for(const uint8_t *b, size_t n)
+{
+    size_t i;
+    const char *ros = getenv("QRX_REACTOS_DIR");
+#ifdef __AROS__
+    if (!ros) ros = "SYS:WINDOWS/ReactOS";
+#endif
+    g_native_oleaut = 0;
+    if (!ros || !*ros) return;
+    for (i = 0; i + 12 <= n; i++)
+        if ((b[i] == 'M' || b[i] == 'm') && !strncasecmp((const char *)b + i, "msvbvm", 6) && (b[i + 6] == '5' || b[i + 6] == '6') && b[i + 7] == '0' && !strncasecmp((const char *)b + i + 8, ".dll", 4)) { g_native_oleaut = 1; return; }
+}
 
 int qw_is_hle_dll(const char *dll)
 {
@@ -87,6 +110,7 @@ int qw_is_hle_dll(const char *dll)
     for (k = 0; dll[k] && dll[k] != '.' && k < 63; k++) n[k] = (char)tolower((unsigned char)dll[k]);
     n[k] = 0;
     if (g_native_crt && !strcmp(n, "msvcrt")) return 0;
+    if ((!strcmp(n, "oleaut32") || !strcmp(n, "olepro32")) && qw_native_oleaut()) return 0;
     for (i = 0; hle[i]; i++) if (!strcmp(n, hle[i])) return 1;
     return 0;
 }
@@ -254,7 +278,7 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
         if (!ros) ros = "SYS:WINDOWS/ReactOS";
 #endif
         extern int qw_known_dll(const char *dll);
-        if (ros && *ros && !qw_is_hle_dll(want) && !qw_known_dll(want)) { snprintf(dir, sizeof(dir), "%s", ros); continue; }
+        if (ros && *ros && !qw_is_hle_dll(want) && (!qw_known_dll(want) || ((!strncasecmp(want, "oleaut32", 8) || !strncasecmp(want, "olepro32", 8)) && qw_native_oleaut()))) { snprintf(dir, sizeof(dir), "%s", ros); continue; }
     }
     return 0;
     }
@@ -508,6 +532,7 @@ int pe_load(qwin *w, const uint8_t *b, size_t n)
             }
         }
         if (g_native_crt) qw_log(w, "running on the program's own MSVCRT.DLL");
+        if (g_native_oleaut < 0) { native_oleaut_for(b, (size_t)n); if (g_native_oleaut > 0) qw_log(w, "Visual Basic program: OLE Automation from ReactOS"); }
     }
     m = pe_map(w, b, n, name, 0);
     if (!m) return 0;
@@ -589,6 +614,39 @@ int res_find_in(qwin *w, uint32_t hmod, uint32_t type, uint32_t name, uint32_t *
     *data = mbase + x86_rd32(c, pick);
     *size = x86_rd32(c, pick + 4);
     return 1;
+}
+
+/* EnumResourceNames(module, type, callback, lparam): the callback gets each name of the type, an
+   ID or a string (wide or ANSI copy, as the caller asked); it stops when the callback returns 0.
+   The type is an ID, "#nnn", or a wide string (an ANSI caller converts first). Wine's DLL
+   registration finds its "WINE_REGISTRY" scripts this way. */
+uint32_t qw_enum_res_names(qwin *w, uint32_t hmod, uint32_t type, uint32_t cb_type, uint32_t proc, uint32_t lp, int wide)
+{
+    x86cpu *c = &w->cpu;
+    uint32_t root, t, dir, nn, i, mbase = w->image_base, mres = w->res_rva, n = 0;
+    qmod *m = hmod ? pe_find_module(w, hmod) : NULL;
+    if (m) { mbase = m->base; mres = m->res_rva; }
+    if (!mres || !proc) return 0;
+    root = mbase + mres;
+    t = find_entry(w, root, root, type);
+    if (t == 0xFFFFFFFFu || !(t & 0x80000000u)) return 0;
+    dir = root + (t & 0x7FFFFFFFu);
+    nn = (uint32_t)x86_rd16(c, dir + 12) + x86_rd16(c, dir + 14);
+    for (i = 0; i < nn; i++) {
+        uint32_t id = x86_rd32(c, dir + 16 + i * 8), name = id & 0xFFFF, buf = 0, r;
+        if (id & 0x80000000u) {
+            uint32_t sp = root + (id & 0x7FFFFFFFu), len = x86_rd16(c, sp), k;
+            buf = qw_alloc(w, (len + 1) * 2);
+            for (k = 0; k < len; k++) { uint16_t ch = x86_rd16(c, sp + 2 + k * 2); if (wide) x86_wr16(c, buf + k * 2, ch); else x86_wr8(c, buf + k, (uint8_t)(ch < 256 ? ch : '?')); }
+            if (wide) x86_wr16(c, buf + len * 2, 0); else x86_wr8(c, buf + len, 0);
+            name = buf;
+        }
+        r = qw_call(w, proc, 4, hmod ? hmod : mbase, cb_type, name, lp);
+        if (buf) qw_free(w, buf);
+        n++;
+        if (!r) break;
+    }
+    return n ? 1 : 0;
 }
 
 int res_find_id(qwin *w, int type, int id, uint32_t *data, uint32_t *size)

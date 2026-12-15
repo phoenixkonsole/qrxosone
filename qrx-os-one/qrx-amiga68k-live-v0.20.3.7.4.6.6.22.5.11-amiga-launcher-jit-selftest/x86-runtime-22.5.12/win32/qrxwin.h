@@ -334,6 +334,7 @@ int  qw_wr_wstr(qwin *w, uint32_t a, const wchar16 *s, int max);   /* returns ch
 int  wlen16(const wchar16 *s);
 void wcpy16(wchar16 *d, const wchar16 *s, int max);
 void a2w(wchar16 *d, const char *s, int max);
+uint8_t qw_to1252(uint16_t ch);
 void w2a(char *d, const wchar16 *s, int max);
 int  wicmp16(const wchar16 *a, const wchar16 *b);
 uint32_t qw_call(qwin *w, uint32_t fn, int n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3);

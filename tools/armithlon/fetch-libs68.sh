@@ -1,10 +1,10 @@
 #!/bin/sh
 # 68k libraries for AmigaOS 3.x programs (QRXOS3), from Aminet, into a drawer for build-qrxos64.sh
 # (QRX_LIBS68=<drawer>): <drawer>/Libs68k goes to SYS:Libs68k, <drawer>/Charsets to LIBS:Charsets,
-# <drawer>/Certs to AmiSSL:Certs. These are the libraries Aminet programs ask for that QRXOS3 has no
-# HLE of, so that users of QRX OS One need not look for them; each one's licence text (or readme)
-# goes along to SYS:Libs68k/Licenses. All of them may be passed on as they are (XPK: for
-# non-commercial use).
+# <drawer>/Certs to AmiSSL:Certs, <drawer>/Classes68k to SYS:Classes68k. These are the libraries
+# Aminet programs ask for that QRXOS3 has no HLE of, so that users of QRX OS One need not look
+# for them; each one's licence text (or readme) goes along to SYS:Libs68k/Licenses. All of them
+# may be passed on as they are (XPK: for non-commercial use).
 # Usage: fetch-libs68.sh <drawer>   (needs curl, and lha or python3 with lhafile)
 set -e
 D=${1:?usage: fetch-libs68.sh <drawer>}
@@ -80,10 +80,19 @@ done
 get comm/www/OpenURL-7.18.lha
 cp "$D/.dl/OpenURL-7.18/OpenURL/Libs/AmigaOS3/openurl.library" "$D/Libs68k/"
 readme comm/www/OpenURL-7.18 openurl
-# libcryptossh.library 1.50 (GPL): bebbossh, bebboscp, bebbosshd (the 68000 build; the archive
-# also has 020 and 060 ones)
+# libcryptossh.library 1.50 / libbebbocrypt.library (GPL): bebbossh, bebboscp, bebbosshd (the
+# 68000 build; the archive also has 020 and 060 ones)
 get comm/net/bebbossh.lha
-cp "$D/.dl/bebbossh/bebbossh/libcryptossh.library" "$D/Libs68k/"
+for f in libcryptossh.library libbebbocrypt.library; do   # (renamed to libbebbocrypt in later releases)
+    if [ -f "$D/.dl/bebbossh/bebbossh/$f" ]; then cp "$D/.dl/bebbossh/bebbossh/$f" "$D/Libs68k/"; fi
+done
 lic bebbossh "$D/.dl/bebbossh/bebbossh/COPYING"
+# html.gadget 1.2 (MIT): Kickdown's preview; a 68k ReAction class, so it goes to
+# <drawer>/Classes68k/Gadgets (SYS:Classes68k/Gadgets, where QRXOS3 finds "gadgets/html.gadget")
+get dev/gui/html_gadget.lha
+mkdir -p "$D/Classes68k/Gadgets"
+cp "$D/.dl/html_gadget/html_gadget/Classes/Gadgets/html.gadget" "$D/Classes68k/Gadgets/"
+readme dev/gui/html_gadget html_gadget
 chmod -R a+rX "$D/Libs68k" "$D/Certs"
+[ -d "$D/Classes68k" ] && chmod -R a+rX "$D/Classes68k"
 echo "68k libraries in $D:"; ls -R "$D/Libs68k"

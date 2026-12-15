@@ -47,6 +47,8 @@ static uint8_t to1252(uint16_t ch)
     for (i = 0x80; i < 0xA0; i++) if (cp1252((uint8_t)i) == ch) return (uint8_t)i;
     return '?';
 }
+/* UTF-16 character -> code page 1252 byte, for the rest of qrx-win32 */
+uint8_t qw_to1252(uint16_t ch) { return ch < 256 ? (uint8_t)ch : to1252(ch); }
 /* UTF-16 guest buffer -> ANSI guest buffer (max bytes incl. NUL); returns chars written */
 static uint32_t w2a_guest(qwin *w, uint32_t dst, uint32_t src, uint32_t max)
 {
@@ -154,6 +156,12 @@ static uint32_t text_msg(qwin *w, const char *fn, uint32_t *a, int nargs_before)
         callw(w, "user32", fn, b);
         g_wide_buf = outer;
         r = w2a_guest(w, a[nargs_before + 3], g, max);
+        if (getenv("QRX_TEXT_HEX")) {
+            uint32_t s = a[nargs_before + 3]; char hx[200]; int k;
+            for (k = 0; k < 60 && k < (int)r; k++) snprintf(hx + k * 3, 4, "%02x ", x86_rd8(C, s + (uint32_t)k));
+            hx[k * 3] = 0;
+            qw_log(w, "%s(%x, WM_GETTEXT) -> %u: %s", fn, a[nargs_before], r, hx);
+        }
         qw_free(w, g);
     } else r = callw(w, "user32", fn, b);
     tfree(w, &t);
