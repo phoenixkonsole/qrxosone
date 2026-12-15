@@ -326,9 +326,9 @@ static uint32_t create_window(qwin *w, uint32_t exstyle, qclass *cls, const wcha
             /* an ANSI window procedure gets CREATESTRUCTA: InstallShield's setup.exe takes the
                name of its GIF resource from the text of a control in its dialog */
             int i;
-            for (i = 0; n->text[i]; i++) x86_wr8(C, tp + (uint32_t)i, n->text[i] < 256 ? (uint8_t)n->text[i] : '?');
+            for (i = 0; n->text[i]; i++) x86_wr8(C, tp + (uint32_t)i, qw_to1252(n->text[i]));
             x86_wr8(C, tp + (uint32_t)i, 0);
-            for (i = 0; i < 63 && cls->name[i]; i++) x86_wr8(C, cp + (uint32_t)i, cls->name[i] < 256 ? (uint8_t)cls->name[i] : '?');
+            for (i = 0; i < 63 && cls->name[i]; i++) x86_wr8(C, cp + (uint32_t)i, qw_to1252(cls->name[i]));
             x86_wr8(C, cp + (uint32_t)i, 0);
         } else {
             qw_wr_wstr(w, tp, n->text, wlen16(n->text) + 1);

@@ -378,6 +378,7 @@ static int sig_try(qwin *w, uint32_t h, int take)
     s = sync_of(h);
     if (!s) return 1;
     { extern int qw_di_event_pending(qwin *w, uint32_t h); if (s->type == S_EVENT && qw_di_event_pending(w, h)) return 1; }
+    { extern int qw_ds_notify_pending(qwin *w, uint32_t h); if (s->type == S_EVENT && qw_ds_notify_pending(w, h)) return 1; }
     timer_due(s);
     if (s->type == S_MUTEX) {
         uint32_t me = me_id();
@@ -3372,6 +3373,34 @@ FN(ole_LoadRegTypeLib) {
     if (qw_com_typelib(w, a[0], NULL, a[4])) return 0;
     return ole_LoadTypeLib(w, b);
 }
+/* VarI4FromStr(str, lcid, flags, LONG *), VarR8FromStr(str, lcid, flags, double *): the
+ * Windows Media Player 6 control registers itself with them (Distorted's installer) */
+static int ole_wstr(qwin *w, uint32_t p, char *out, int max)
+{
+    int i = 0;
+    if (!p) return 0;
+    for (; i < max - 1; i++) { uint16_t c = x86_rd16(C, p + 2u * (uint32_t)i); if (!c) break; out[i] = c < 128 ? (char)c : '?'; }
+    out[i] = 0;
+    return 1;
+}
+FN(ole_VarI4FromStr) {
+    char t[128], *e; long v;
+    if (!ole_wstr(w, a[0], t, sizeof(t)) || !a[3]) return 0x80070057u;      /* E_INVALIDARG */
+    v = strtol(t, &e, 0);
+    while (*e == ' ') e++;
+    if (e == t || *e) return 0x80020005u;                                   /* DISP_E_TYPEMISMATCH */
+    WR32(a[3], (uint32_t)v);
+    return 0;
+}
+FN(ole_VarR8FromStr) {
+    char t[128], *e; double v; uint64_t u;
+    if (!ole_wstr(w, a[0], t, sizeof(t)) || !a[3]) return 0x80070057u;
+    v = strtod(t, &e);
+    while (*e == ' ') e++;
+    if (e == t || *e) return 0x80020005u;
+    memcpy(&u, &v, 8); WR32(a[3], (uint32_t)u); WR32(a[3] + 4, (uint32_t)(u >> 32));
+    return 0;
+}
 FN(ole_SysAllocString) {
     uint32_t n = 0;
     if (!a[0]) return 0;
@@ -4544,8 +4573,41 @@ FN(c_acmStreamConvert) {
 }
 FN(c_acmStreamPrepareHeader) { UNUSED; if (!acm_of(a[0])) return 5; WR32(a[1] + 4, RD32(a[1] + 4) | 0x20000u); return 0; }
 FN(c_acmStreamUnprepareHeader) { UNUSED; if (!acm_of(a[0])) return 5; WR32(a[1] + 4, RD32(a[1] + 4) & ~0x20000u); return 0; }
-/* acmFormatTagDetails / acmDriverEnum: a single built-in driver, nothing to enumerate */
-FN(c_acmDriverEnum) { UNUSED; return 0; }
+/* acmDriverEnum: the built-in converter shows itself as Microsoft's ADPCM codec. Tomb Raider IV
+ * looks for the driver named "MS-ADPCM" and opens it before its streams; without it the game
+ * loads no samples and crashes on its first sound. */
+#define ACM_DRVID 0x4D530001u
+#define ACM_DRVH  0x4D530002u
+FN(c_acmDriverEnum) {                                   /* (callback, instance, flags) */
+    uint32_t args[3]; int ok;
+    if (!a[0]) return 11;                               /* MMSYSERR_INVALPARAM */
+    args[0] = ACM_DRVID; args[1] = a[1]; args[2] = 1;  /* ACMDRIVERDETAILS_SUPPORTF_CODEC */
+    x86_call(C, a[0], 3, args, &ok);
+    return 0;
+}
+static void acm_wrs(qwin *w, uint32_t p, uint32_t room, const char *t)
+{
+    uint32_t i;
+    for (i = 0; i + 1 < room && t[i]; i++) WR8(p + i, (uint8_t)t[i]);
+    WR8(p + i, 0);
+}
+FN(c_acmDriverDetailsA) {                               /* (hadid, ACMDRIVERDETAILSA *, flags) */
+    uint32_t p = a[1], cb, i;
+    if (!p || (a[0] != ACM_DRVID && a[0] != ACM_DRVH)) return 11;
+    cb = RD32(p);
+    if (cb < 40) return 11;
+    if (cb > 920) cb = 920;
+    for (i = 4; i < cb; i++) WR8(p + i, 0);
+    WR32(p + 4, 0x63647561u);                           /* fccType 'audc' */
+    WR16(p + 12, 1); WR16(p + 14, 33);                  /* MM_MICROSOFT, MM_MSFT_ACM_MSADPCM */
+    WR32(p + 16, 0x03320000u); WR32(p + 20, 0x04000000u);
+    WR32(p + 24, 1); WR32(p + 28, 2);                   /* CODEC; PCM and MS ADPCM */
+    if (cb >= 72) acm_wrs(w, p + 40, 32, "MS-ADPCM");
+    if (cb >= 200) acm_wrs(w, p + 72, 128, "Microsoft ADPCM");
+    return 0;
+}
+FN(c_acmDriverOpen) { UNUSED; if (!a[0] || (a[1] != ACM_DRVID && a[1] != ACM_DRVH)) return 11; WR32(a[0], ACM_DRVH); return 0; }
+FN(c_acmDriverClose) { UNUSED; return a[0] == ACM_DRVH ? 0 : 5; }
 
 FN(c_FileVersionNone) { UNUSED; return 0; }
 FN(c_GetCharWidthA) { uint32_t i; for (i = a[1]; i <= a[2] && i - a[1] < 256; i++) WR32(a[3] + (i - a[1]) * 4, 8); return 1; }
@@ -4929,7 +4991,7 @@ const qhle qw_compat[] = {
     { "oleaut32", "ITypeLib::GetLibAttr", 2, tl_GetLibAttr }, { "oleaut32", "ITypeLib::GetTypeComp", 2, tl_notimpl },
     { "oleaut32", "ITypeLib::GetDocumentation", 6, tl_GetDocumentation }, { "oleaut32", "ITypeLib::IsName", 4, tl_notimpl },
     { "oleaut32", "ITypeLib::FindName", 6, tl_notimpl }, { "oleaut32", "ITypeLib::ReleaseTLibAttr", 2, tl_ReleaseTLibAttr },
-    { "oleaut32", "SysAllocString", 1, ole_SysAllocString }, { "oleaut32", "#2", 1, ole_SysAllocString }, { "oleaut32", "SysAllocStringLen", 2, ole_SysAllocStringLen }, { "oleaut32", "#4", 2, ole_SysAllocStringLen },
+    { "oleaut32", "SysAllocString", 1, ole_SysAllocString }, { "oleaut32", "VarI4FromStr", 4, ole_VarI4FromStr }, { "oleaut32", "#64", 4, ole_VarI4FromStr }, { "oleaut32", "VarR8FromStr", 4, ole_VarR8FromStr }, { "oleaut32", "#84", 4, ole_VarR8FromStr }, { "oleaut32", "#2", 1, ole_SysAllocString }, { "oleaut32", "SysAllocStringLen", 2, ole_SysAllocStringLen }, { "oleaut32", "#4", 2, ole_SysAllocStringLen },
     { "oleaut32", "SysReAllocStringLen", 3, ole_SysReAllocStringLen }, { "oleaut32", "#5", 3, ole_SysReAllocStringLen }, { "oleaut32", "SysFreeString", 1, ole_SysFreeString }, { "oleaut32", "#6", 1, ole_SysFreeString },
     { "oleaut32", "SysStringLen", 1, ole_SysStringLen }, { "oleaut32", "#7", 1, ole_SysStringLen }, { "oleaut32", "VariantInit", 1, ole_VariantInit }, { "oleaut32", "#8", 1, ole_VariantInit },
     { "oleaut32", "VariantClear", 1, ole_VariantClear }, { "oleaut32", "#9", 1, ole_VariantClear }, { "oleaut32", "VariantCopy", 2, ole_VariantCopy }, { "oleaut32", "#10", 2, ole_VariantCopy },
@@ -4974,7 +5036,7 @@ const qhle qw_compat[] = {
     { "user32", "CountClipboardFormats", 0, c_ok0 },
     { "advapi32", "InitializeAcl", 3, c_ok1 }, { "advapi32", "AddAccessAllowedAce", 4, c_ok1 }, { "advapi32", "AccessCheck", 8, c_AccessCheck },
     { "version", "GetFileVersionInfoSizeA", 2, c_GetFileVersionInfoSizeA }, { "version", "GetFileVersionInfoA", 4, c_GetFileVersionInfoA }, { "version", "VerQueryValueA", 4, c_VerQueryValueA }, { "version", "VerQueryValueW", 4, c_VerQueryValueW },
-    { "msacm32", "acmMetrics", 3, c_acmMetrics }, { "msacm32", "acmGetVersion", 0, c_acmGetVersion }, { "msacm32", "acmStreamOpen", 8, c_acmStreamOpen }, { "msacm32", "acmStreamClose", 2, c_acmStreamClose }, { "msacm32", "acmStreamReset", 2, c_acmStreamReset }, { "msacm32", "acmDriverEnum", 3, c_acmDriverEnum }, { "msacm32", "acmStreamSize", 4, c_acmStreamSize },
+    { "msacm32", "acmMetrics", 3, c_acmMetrics }, { "msacm32", "acmGetVersion", 0, c_acmGetVersion }, { "msacm32", "acmStreamOpen", 8, c_acmStreamOpen }, { "msacm32", "acmStreamClose", 2, c_acmStreamClose }, { "msacm32", "acmStreamReset", 2, c_acmStreamReset }, { "msacm32", "acmDriverEnum", 3, c_acmDriverEnum }, { "msacm32", "acmDriverDetailsA", 3, c_acmDriverDetailsA }, { "msacm32", "acmDriverOpen", 3, c_acmDriverOpen }, { "msacm32", "acmDriverClose", 2, c_acmDriverClose }, { "msacm32", "acmStreamSize", 4, c_acmStreamSize },
     { "msacm32", "acmStreamPrepareHeader", 3, c_acmStreamPrepareHeader }, { "msacm32", "acmStreamUnprepareHeader", 3, c_acmStreamUnprepareHeader }, { "msacm32", "acmStreamConvert", 3, c_acmStreamConvert },
     { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },
     { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA }, { "user32", "RegisterClipboardFormatW", 1, c_RegisterClipboardFormatA },
