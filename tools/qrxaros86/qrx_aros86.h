@@ -239,6 +239,7 @@ uint64_t qa_d_opendevice(qa_ctx *q); uint64_t qa_d_closedevice(qa_ctx *q); uint6
 uint64_t qa_d_sendio(qa_ctx *q); uint64_t qa_d_checkio(qa_ctx *q); uint64_t qa_d_waitio(qa_ctx *q);
 uint64_t qa_d_abortio(qa_ctx *q); uint64_t qa_d_createiorequest(qa_ctx *q); uint64_t qa_d_deleteiorequest(qa_ctx *q);
 extern const qa_libdef qa_timer_dev;
+extern const qa_libdef qa_input_dev;
 /* qrx_aros86_net.c: bsdsocket.library (phase 4) */
 extern const qa_libdef qa_bsdsocket_lib;
 extern const qa_libdef qa_iffparse_lib;          /* qrx_aros86_iff.c */
