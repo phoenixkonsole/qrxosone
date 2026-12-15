@@ -93,6 +93,16 @@ if [ "$Q" != /qrx ] && [ -f "$Q/USERDATA" ]; then
         mkdir -p "$t" && mount --bind "$d" "$t"
     done
 fi
+# the programs shipped with this version (System64/AppsShipped/<platform>) into the user's
+# APPS:, one platform drawer each, on top of the user's Apps64 (respin.py moved them there)
+if [ "$Q" != /qrx ] && [ -d "$Q/System64/AppsShipped" ]; then
+    for d in "$Q/System64/AppsShipped"/*/; do
+        [ -d "$d" ] || continue
+        n=$(basename "$d"); t="$Q/System64/Apps/$n"
+        [ -d "$t" ] && [ "$(stat -c %d:%i "$t")" = "$(stat -c %d:%i "$d")" ] && continue   # mounted already
+        mkdir -p "$t" && mount --bind "$d" "$t"
+    done
+fi
 if [ "$Q" = /qrx ]; then BIN=/qrx/bin K=/boot/qrx64 SYS64=/data/qrx64
 else BIN=$Q/bin K=$Q/qrx64 SYS64=$Q/System64; [ -s $K/core.elf ] || K=/boot/qrx64; fi
 export QRX_SLOT=$Q
