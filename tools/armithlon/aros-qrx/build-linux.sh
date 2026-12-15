@@ -258,6 +258,8 @@ mk classes-zune-nlist-class-quick classes-zune-nlistview-class-quick \
    classes-zune-nlisttree-class-quick classes-zune-nbitmap-class-quick
 # Listtree.mcc and Busy.mcc (RapaGUI, Hollywood's MUI plugins: Vault, Video Vortex)
 for c in listtree busy; do mk workbench-classes-zune-$c; done
+# Lamp.mcc (LumiSMB's status lamps)
+mk workbench-classes-zune-lamp-quick
 # Calltips, Aboutbox, Lamp, TextEditor and BetterString.mcc: Odyssey and Vault (OS4) ask for them
 for c in calltips aboutbox lamp; do mk workbench-classes-zune-$c-quick; done
 mk workbench-classes-zune-texteditor-class-quick workbench-classes-zune-betterstring-class-quick
