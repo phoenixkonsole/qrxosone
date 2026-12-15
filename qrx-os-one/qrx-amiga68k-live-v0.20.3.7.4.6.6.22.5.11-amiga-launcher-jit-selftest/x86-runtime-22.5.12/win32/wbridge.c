@@ -647,7 +647,8 @@ const qhle qw_wbridge[] = {
     K("GetTickCount64", w_GetTickCount64, 0), { "kernel32_vista", "GetTickCount64", 0, w_GetTickCount64 },
     K("TzSpecificLocalTimeToSystemTime", w_TzSpecificLocalTimeToSystemTime, 3), K("EnumResourceNamesW", w_EnumResourceNamesW, 4), K("EnumResourceNamesA", w_EnumResourceNamesA, 4),
     K("FindActCtxSectionGuid", w_fail0, 5), K("QueryActCtxW", w_fail0, 7), K("ReleaseActCtx", w_ok1, 1),
-    K("CreateNamedPipeW", w_invalid, 8), K("ConnectNamedPipe", w_fail0, 2),
+    /* CreateNamedPipeW / ConnectNamedPipe: real implementations live in files.c
+       (AF_UNIX-backed named pipes, with the handle + ReadFile/WriteFile plumbing). */
     { "ntdll", "RtlGetVersion", 1, w_RtlGetVersion }, { "ntdll", "RtlFreeHeap", 3, w_RtlFreeHeap },
     { "ntdll", "RtlQueryEnvironmentVariable_U", 3, w_RtlQueryEnvironmentVariable_U }, { "ntdll", "RtlSetEnvironmentVariable", 3, w_RtlSetEnvironmentVariable },
     { "ntdll", "RtlEqualUnicodeString", 3, w_RtlEqualUnicodeString }, { "ntdll", "RtlPrefixUnicodeString", 3, w_RtlPrefixUnicodeString },

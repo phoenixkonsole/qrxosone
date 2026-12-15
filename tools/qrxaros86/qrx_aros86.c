@@ -381,7 +381,7 @@ static int trace_skip(const char *name)
 
 /* --------------------------------------------------------------- libraries */
 static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib,
-                                          &qa_autoinit_lib, &qa_timer_dev, &qa_bsdsocket_lib, &qa_iffparse_lib,
+                                          &qa_autoinit_lib, &qa_timer_dev, &qa_input_dev, &qa_amigaguide_lib, &qa_bsdsocket_lib, &qa_iffparse_lib,
                                           &qa_rexxsyslib_lib, &qa_z1_lib };
 
 static uint64_t make_lib(qa_ctx *q, const qa_libdef *def);
@@ -827,6 +827,91 @@ static void arm32_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff
 #undef SYM_NAME
 }
 
+/* the old arosc.library's vectors, read from the named stubs of other old-SDK programs (i386 and
+ * arm-aros: scan of the AROS Archives' uploads) plus a few that follow from their neighbours and
+ * the name's length: for programs whose symbol names are made unreadable ("xxxxxxx") */
+static const struct { unsigned short vec; const char *name; } old_arosc[] = {
+    { 5, "fopen" },
+    { 6, "fdopen" },
+    { 7, "fclose" },
+    { 8, "printf" },
+    { 9, "vprintf" },
+    { 10, "fprintf" },
+    { 11, "vfprintf" },
+    { 12, "fputc" },
+    { 12, "putc" },
+    { 13, "fputs" },
+    { 14, "puts" },
+    { 15, "fflush" },
+    { 16, "fgetc" },
+    { 16, "getc" },
+    { 17, "ungetc" },
+    { 18, "fgets" },
+    { 19, "feof" },
+    { 20, "ferror" },
+    { 21, "fileno" },
+    { 23, "clearerr" },
+    { 24, "fread" },
+    { 25, "fwrite" },
+    { 26, "rename" },
+    { 27, "sprintf" },
+    { 29, "snprintf" },
+    { 30, "vsnprintf" },
+    { 35, "sscanf" },
+    { 37, "fseek" },
+    { 38, "ftell" },
+    { 39, "rewind" },
+    { 42, "remove" },
+    { 45, "setvbuf" },
+    { 48, "access" },
+    { 49, "close" },
+    { 52, "getcwd" },
+    { 53, "isatty" },
+    { 55, "read" },
+    { 59, "open" },
+    { 65, "atoi" },
+    { 67, "strtol" },
+    { 68, "strtoul" },
+    { 87, "malloc" },
+    { 88, "calloc" },
+    { 89, "realloc" },
+    { 90, "free" },
+    { 91, "getenv" },
+    { 97, "mkdir" },
+    { 98, "stat" },
+    { 99, "fstat" },
+    { 100, "opendir" },
+    { 101, "readdir" },
+    { 102, "rewinddir" },
+    { 103, "closedir" },
+    { 106, "gettimeofday" },
+    { 108, "arosc_internalinit" },
+    { 109, "arosc_internalexit" },
+    { 112, "exit" },
+    { 113, "abort" },
+    { 114, "chmod" },
+    { 115, "localtime" },
+    { 116, "time" },
+    { 124, "strftime" },
+    { 130, "chdir" },
+    { 167, "mkstemp" },
+    { 169, "rmdir" },
+    { 172, "__get_arosc_userdata" },
+    { 244, "putc" },
+    { 245, "getc" },
+    { 270, "__arosc_program_startup" },
+    { 271, "__arosc_program_end" },
+    { 284, "__get_arosc_ctype" },
+};
+static const char *old_arosc_name(unsigned vec, size_t len)
+{
+    size_t i;
+    for (i = 0; i < sizeof(old_arosc) / sizeof(old_arosc[0]); i++)
+        if (old_arosc[i].vec == vec && strlen(old_arosc[i].name) == len) return old_arosc[i].name;
+    return NULL;
+}
+static int all_x(const char *s) { if (!*s) return 0; while (*s == 'x') s++; return !*s; }
+
 /* i386 programs of the old SDK call arosc.library through named stubs, "printf: movl ArosCBase,%eax;
  * jmp *-vec*4(%eax)": its vector numbers come from them (no .conf of that library is at hand) */
 static void i386_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff, uint32_t shentsz,
@@ -849,6 +934,23 @@ static void i386_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff,
             else if (qa_rd8(q, a) == 0xA1) arosc = qa_rd32(q, a + 1);
         }
     }
+    if (!arosc) {   /* names made unreadable: the base the most stubs load */
+        uint32_t cand[16] = { 0 }, cnt[16] = { 0 }, best = 0;
+        int nc = 0, c;
+        for (k = 1; k < n; k++) {
+            const uint8_t *sy = e + off + k * 16;
+            uint64_t a = SYM_ADDR(sy);
+            uint32_t b;
+            if (!a || qa_rd8(q, a) != 0xA1 || qa_rd8(q, a + 5) != 0xFF || (qa_rd8(q, a + 6) != 0xA0 && qa_rd8(q, a + 6) != 0x60)) continue;
+            b = qa_rd32(q, a + 1);
+            for (c = 0; c < nc && cand[c] != b; c++) ;
+            if (c == nc) { if (nc == 16) continue; cand[nc++] = b; }
+            cnt[c]++;
+        }
+        for (c = 0; c < nc; c++) if (cnt[c] > best) { best = cnt[c]; arosc = cand[c]; }
+        if (best < 5) arosc = 0;
+        if (arosc && q->trace) qa_log(q, "old arosc stubs without names: base variable at %llx (%u stubs)", (unsigned long long)arosc, best);
+    }
     if (!arosc) return;
     for (k = 1; k < n; k++) {
         const uint8_t *sy = e + off + k * 16;
@@ -868,6 +970,11 @@ static void i386_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff,
         t += q->narmstub++;
         strcpy(t->lib, "arosc.library");
         t->v.vec = (unsigned short)((-disp) / 4);
+        if (all_x(nm)) {
+            const char *real = old_arosc_name(t->v.vec, strlen(nm));
+            if (!real) { if (q->trace) qa_log(q, "old arosc vector %u (a name of %u letters): not known", t->v.vec, (unsigned)strlen(nm)); q->narmstub--; continue; }
+            nm = real;
+        }
         t->v.name = strdup(nm);
     }
 #undef SYM_ADDR

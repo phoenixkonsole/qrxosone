@@ -110,6 +110,12 @@ struct qec64_cpu {
     /* With amiga_chips: the time in microseconds of the chips' beam (0 at the start of a frame
      * 50 times a second): VPOSR and VHPOSR ($DFF004-$DFF007) are read from it. NULL: from RAM. */
     uint64_t (*amiga_clock)(qec64_cpu *self);
+    /* Data reads past the RAM below 4 GB (not instruction fetches, not writes) give 0 instead of
+     * a bus fault, as unmapped addresses on an Amiga (QRXOS3; off by default). open_bus_reads
+     * counts them, open_bus_first is the first address. */
+    bool open_bus;
+    uint64_t open_bus_reads;
+    uint64_t open_bus_first;
 };
 #define QEC64_CODE_SHIFT 8
 /* code_gen[0] is the generation. After it (in uint32 units): at QEC64_GEN_HEAD a 64-bit count of the

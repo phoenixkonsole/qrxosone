@@ -279,7 +279,7 @@ def main():
             shutil.copy2(f, kd / 'overlays')
         shutil.copy2(boot / 'start4.elf', fw); shutil.copy2(boot / 'fixup4.dat', fw)
         run('bash', HERE / 'mkimage.sh', root, kd, fw, out, boot / 'qrx64', '-',
-            boot / 'qrx-version.txt')
+            boot / 'qrx-version.txt', env=dict(os.environ, QRX_MKIMAGE_FREE_ROOT='1'))
     finally:
         shutil.rmtree(W, ignore_errors=True)
 
