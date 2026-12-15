@@ -381,7 +381,7 @@ static int trace_skip(const char *name)
 
 /* --------------------------------------------------------------- libraries */
 static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib,
-                                          &qa_autoinit_lib, &qa_timer_dev, &qa_input_dev, &qa_bsdsocket_lib, &qa_iffparse_lib,
+                                          &qa_autoinit_lib, &qa_timer_dev, &qa_input_dev, &qa_amigaguide_lib, &qa_bsdsocket_lib, &qa_iffparse_lib,
                                           &qa_rexxsyslib_lib, &qa_z1_lib };
 
 static uint64_t make_lib(qa_ctx *q, const qa_libdef *def);

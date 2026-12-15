@@ -240,6 +240,7 @@ uint64_t qa_d_sendio(qa_ctx *q); uint64_t qa_d_checkio(qa_ctx *q); uint64_t qa_d
 uint64_t qa_d_abortio(qa_ctx *q); uint64_t qa_d_createiorequest(qa_ctx *q); uint64_t qa_d_deleteiorequest(qa_ctx *q);
 extern const qa_libdef qa_timer_dev;
 extern const qa_libdef qa_input_dev;
+extern const qa_libdef qa_amigaguide_lib;
 /* qrx_aros86_net.c: bsdsocket.library (phase 4) */
 extern const qa_libdef qa_bsdsocket_lib;
 extern const qa_libdef qa_iffparse_lib;          /* qrx_aros86_iff.c */

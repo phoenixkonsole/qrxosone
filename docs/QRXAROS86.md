@@ -348,9 +348,17 @@ unreadable: every name is a row of `x`. That broke three things, now fixed:
 - **input.device:** it opens now. Every command succeeds without doing anything, and
   PeekQualifier returns 0.
 
-Sandra's Game now gets past its start-up and the Hollywood player's initialisation: libraries,
-reading its applet from the program file, input.device, the screen. It then ends without a
-message after `pointerclass` and `amigaguide.library` (not open yet).
+Two more fixes followed:
+
+- **pointerclass:** NewObjectA("pointerclass") used to reach the host class. Its tags carry the
+  guest's BitMap, so QRXAROS86 itself crashed (Software Failure). A guest block now stands in
+  for the object.
+- **amigaguide.library:** it opens now. OpenAmigaGuide fails, so no help window opens.
+
+Sandra's Game now gets through its start-up and the Hollywood player's initialisation:
+libraries, reading its applet from the program file, input.device and the mouse pointer. It
+stops with "Error loading plugin oggvorbis.hwp": the player loads the plugin embedded in the
+applet with dos InternalLoadSeg and its own read functions. QRXAROS86 has no LoadSeg yet.
 
 ## Roadmap
 
