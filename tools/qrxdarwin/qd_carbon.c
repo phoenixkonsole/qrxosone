@@ -397,6 +397,55 @@ static void f_FSGetCatalogInfo(qd_t *q)
     RET(noErr);
 }
 
+/* directory iterators: FSOpenIterator(container, options, FSIterator *), FSGetCatalogInfoBulk(iter, max,
+ * ItemCount *actual, Boolean *changed, whichInfo, FSCatalogInfo[] (144 bytes), FSRef[] (80), FSSpec[] (70),
+ * HFSUniStr255[] (512)), FSCloseIterator(iter); subtree iteration lists the first level only */
+#define MAX_ITERS 64
+static struct { DIR *d; char path[4096]; } iters[MAX_ITERS];
+static void f_FSOpenIterator(qd_t *q)
+{
+    const char *p = ref_path(q, A(0));
+    if (!p || !A(2)) { RET(paramErr); return; }
+    for (int i = 0; i < MAX_ITERS; i++)
+        if (!iters[i].d) {
+            if (!(iters[i].d = opendir(p))) { RET(oserr(errno)); return; }
+            snprintf(iters[i].path, sizeof iters[i].path, "%s", p);
+            qd_w32(q, A(2), 0x49540000u + (uint32_t)i);
+            RET(noErr);
+            return;
+        }
+    RET((uint32_t)-108);                                       /* memFullErr */
+}
+static int iter_index(uint32_t it) { int i = (int)(it - 0x49540000u); return i >= 0 && i < MAX_ITERS && iters[i].d ? i : -1; }
+static void f_FSCloseIterator(qd_t *q)
+{
+    int i = iter_index(A(0));
+    if (i < 0) { RET(paramErr); return; }
+    closedir(iters[i].d);
+    iters[i].d = NULL;
+    RET(noErr);
+}
+static void f_FSGetCatalogInfoBulk(qd_t *q)
+{
+    int i = iter_index(A(0));
+    uint32_t max = A(1), n = 0, ci = A(5), refs = A(6), specs = A(7), names = qd_arg(q, 8);
+    if (A(3)) *qd_ptr(q, A(3)) = 0;
+    if (i < 0) { RET(paramErr); return; }
+    struct dirent *de;
+    while (n < max && (de = readdir(iters[i].d))) {
+        if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
+        char path[4096];
+        snprintf(path, sizeof path, "%s/%s", iters[i].path, de->d_name);
+        if (ci) put_catinfo(q, path, ci + 144 * n);
+        if (refs) make_ref(q, refs + 80 * n, path);
+        if (specs) put_spec(q, specs + 70 * n, path);
+        if (names) put_unistr(q, names + 512 * n, de->d_name);
+        n++;
+    }
+    if (A(2)) qd_w32(q, A(2), n);
+    RET(n ? noErr : (uint32_t)-1417);                          /* errFSNoMoreItems */
+}
+
 /* FSCreateFileUnicode(parent, nameLength, name, whichInfo, catalogInfo, FSRef *newRef, FSSpec *newSpec) */
 static void f_FSCreateFileUnicode(qd_t *q)
 {
@@ -1578,7 +1627,7 @@ const qd_export_t qd_carbon_files[] = {
     { "_HandToHand", f_HandToHand },
     { "_FSFindFolder", f_FSFindFolder }, { "_FSPathMakeRef", f_FSPathMakeRef }, { "_FSRefMakePath", f_FSRefMakePath },
     { "_FSCompareFSRefs", f_FSCompareFSRefs }, { "_FSMakeFSRefUnicode", f_FSMakeFSRefUnicode },
-    { "_FSGetCatalogInfo", f_FSGetCatalogInfo }, { "_FSCreateFileUnicode", f_FSCreateFileUnicode },
+    { "_FSGetCatalogInfo", f_FSGetCatalogInfo }, { "_FSOpenIterator", f_FSOpenIterator }, { "_FSCloseIterator", f_FSCloseIterator }, { "_FSGetCatalogInfoBulk", f_FSGetCatalogInfoBulk }, { "_FSCreateFileUnicode", f_FSCreateFileUnicode },
     { "_FSCreateDirectoryUnicode", f_FSCreateDirectoryUnicode }, { "_FSDeleteObject", f_FSDeleteObject },
     { "_FSResolveAlias", f_FSResolveAlias },
 #define P(n) { "_" #n, f_##n }

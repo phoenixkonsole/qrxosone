@@ -997,7 +997,11 @@ static uint32_t gdevice(qd_t *q)
         uint32_t gd = qd_malloc(q, 64);
         memset(qd_ptr(q, gd), 0, 64);
         qd_w16(q, gd + 4, 2);                                  /* directType */
-        qd_w32(q, gd + 22, new_pixmap(q, 0, 0, 32, 0x20, 0, (uint32_t)w * 4));
+        uint32_t pm = new_pixmap(q, 0, 0, 32, 0x20, 0, (uint32_t)w * 4);
+        put_rect(q, pm + 6, 0, 0, h, w);    /* the screen's size, no pixels: Opera sizes windows from it */
+        uint32_t pmh = qd_malloc(q, 4);
+        qd_w32(q, pmh, pm);
+        qd_w32(q, gd + 22, pmh);
         put_rect(q, gd + 34, 0, 0, h, w);
         main_gdev = qd_malloc(q, 4);
         qd_w32(q, main_gdev, gd);
@@ -1690,7 +1694,7 @@ static void select_window(qd_t *q, uint32_t w)
 }
 static void f_SelectWindow(qd_t *q)
 {
-    front_window = 0;                             /* no kEventWindowDeactivated for the old one: Opera crashes on it (open) */
+    if (getenv("QRX_DARWIN_NO_DEACTIVATE")) front_window = 0;
     select_window(q, A(0));
 }
 /* the topmost visible window at a global point; part: inContent 3, inDrag (title bar) 4 */

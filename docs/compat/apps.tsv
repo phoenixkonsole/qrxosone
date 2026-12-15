@@ -433,7 +433,7 @@ Acrobat Reader (PPC)	4.0	Anwendung	Mac OS Classic	QRXAppRun	startet, nicht nutzb
 StuffIt Expander (UnStuffEnginePPC)	5.5	Werkzeug	Mac OS Classic	QRXAppRun	startet, nicht nutzbar	PPC-Engine-Fragment läuft (Exit 0); App selbst 68k, abgelehnt	docs/QRXPPC_ROADMAP.md (P2.3); docs/QRXPPC_EXPANDER_IMPORTS.md			
 Halo (Demo)	-	Spiel	Mac OS X (PPC)	qrx-darwin	läuft	spielbar ~7 fps llvmpipe; nicht im Repo	docs/MACOS_APPS_CHECKLIST.md (Mac OS X); docs/QRXDARWIN.md			
 VLC	0.8/0.9	Multimedia	Mac OS X (PPC)	qrx-darwin	ungetestet-geplant	-	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)			
-Opera	10.00 Beta 1 / 9.62	Browser	Mac OS X (PPC)	qrx-darwin	läuft mit Einschränkungen	in Arbeit: Browserfenster, Seiten, Eingaben, Menüs; Fensterhöhe beim ersten Start offen; 10.63 (Cocoa) braucht M6	docs/MACOS_APPS_CHECKLIST.md (Mac OS X); docs/QRXDARWIN.md			
+Opera	10.00 Beta 1 / 9.62	Browser	Mac OS X (PPC)	qrx-darwin	läuft mit Einschränkungen	10.00b1 und 9.62: Browserfenster in voller Größe, Seiten, Formulare, Eingaben, Menüs, mehrere Fenster; 10.63 (Cocoa) braucht M6	docs/MACOS_APPS_CHECKLIST.md (Mac OS X); docs/QRXDARWIN.md			
 Adobe Reader	7	Anwendung	Mac OS X (PPC)	qrx-darwin	läuft nicht	Mach-O, geladen	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)			
 QuickTime Player	7.6.9	Multimedia	Mac OS X (PPC)	qrx-darwin	läuft nicht	Cocoa: braucht ObjC-Laufzeit, AppKit, QTKit	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)			
 Internet Explorer (OS X)	5.2	Browser	Mac OS X (PPC)	qrx-darwin	läuft nicht	geladen; Mach-O/Carbon	docs/MACOS_APPS_CHECKLIST.md (Mac OS X)			
