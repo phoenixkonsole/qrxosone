@@ -47,6 +47,7 @@ distfiles/<Runner>/<id>/           e.g. distfiles/QRXOS3/bloboats/
   MorphOSZone and OS4Depot, and Windows shareware and demos, are `weitergabe=ja` whatever their
   readme says; the Lizenz column keeps the original terms and adds
   `Weitergabe vom Nutzer freigegeben`.
+- **Spotify (Windows and Linux) is shipped** at the user's decision (2026-12-15, "Mit rein").
 - **Commercial or unclear (other sources): `weitergabe=nein`.** Commercial programs, installers of vendors
   (Spotify, Steam games ...), abandonware, game demos without a redistribution clause, Mac
   programs for Executor without a free licence: the manifest line only, no file committed.
