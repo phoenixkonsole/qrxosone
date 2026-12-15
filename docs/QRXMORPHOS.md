@@ -1094,3 +1094,11 @@ reports its next due time, so the handler ran only after input. `qrx_mos_timers`
 MUI timer handlers too: a due one signals the application's bit (`qrx_mos_mui_timer_wake`), and the
 next due time counts for the sleep. `qrx_mos_mui_poll` also checks the timers when no Zune signal is
 allocated.
+
+## Reggae: MP3 and FLAC (2026-12-15)
+
+`MediaNewObjectTagList()` on a file or memory stream now also decodes MP3 (an ID3v2 tag or an MPEG
+audio frame header) and FLAC (`fLaC`). The decoders are dr_mp3 and dr_flac from mackron/dr_libs
+(public domain or MIT No Attribution), unchanged in `tools/qrxppc/third_party/dr_libs` and compiled
+into `qrx_mos_reggae.c` (no stdio, no SIMD), so the build lists stay as they are. Amplitude shows
+an MP3 and a FLAC file of Guitare.wav with the same 448055 frames.
