@@ -1,0 +1,73 @@
+name: DesignCraft-OS4
+description: The InDesign clone for OS4.
+version: 0.3
+date: 20261120-12.25
+author: kikems / AmigaWave
+submitter: kikems
+email: kikems/mac com
+donateurl: https://ko-fi.com/kikems
+category: office/dtp
+replaces: office/dtp/designcraft.lha
+requirements: mesa lib and Clib4
+license: APL
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14297
+hend:
+
+
+DesignCraft is an open-source desktop publishing and page layout program:
+spreads and parent pages, threaded text frames, paragraph and character
+styles, tables, text wrap, images, swatches, layers, a paragraph composer
+with hyphenation and justification, and PDF export (including PDF/X-4 and
+PDF/A-2b). It saves its own .designcraft documents, imports and exports IDML,
+imports INDD, and exports EPUB, PPTX, HTML, PNG and JPEG. This is an
+unofficial port of DesignCraft 0.14.0 to AmigaOS 4 (PPC). It is based on
+DesignCraft by the ArtCraft team (https://github.com/storytold/designcraft)
+and is not made, endorsed or supported by the ArtCraft team. DesignCraft is
+not affiliated with Adobe Inc.
+
+Requirements
+- AmigaOS 4.1 on a PowerPC G3 or newer (tested on an AmigaOne X5000)
+- clib4.library 2.5 or newer
+- mesa.library 1.2 or newer (Mesa 3D for AmigaOS 4 by kas1e)
+  (if one is missing or too old, DesignCraft says which version is needed)
+- A Radeon graphics card supported by Mesa, with A-EON's RadeonHD or
+  RadeonRX driver (tested with RadeonRX); Warp3D Nova is not used
+- About 512 MB of free RAM
+
+Installation
+Unpack the archive anywhere writable and double-click the DesignCraft icon.
+Help > Sample Document opens a sample magazine.
+
+Amiga integration
+- Documents are opened, saved, placed and exported with ASL requesters;
+  documents open from their project icons and can be dragged from Workbench
+  onto the window.
+- Shortcuts work with the Amiga key, as the menus show them (Ctrl too).
+- Copy and paste text through the Amiga clipboard (FTXT), in the Locale's
+  character set (Polish, Czech, Russian...); AltGr types.
+- File > Print prints through printer.device, with the printer and driver
+  set in Prefs/Printer.
+- The window remembers its position and size and can be zoomed and
+  iconified; View > Full Screen (Alt+Return) puts it on a screen of its
+  own.
+- Unsaved documents are kept as recovery copies and offered again at the
+  next start.
+- The interface follows the Locale language (English, Spanish, German,
+  French, Italian and more).
+
+Notes
+- The program is about 75 MB; loading it from a network share is slow.
+- Full English and Spanish instructions are in ReadMe and LEEME; all
+  licenses are in the Licenses drawer.
+
+Built with the Rust compiler for AmigaOS 4 by AmigaLabs and clib4.
+Thanks to kas1e for Mesa on AmigaOS 4, and to Andrea Palmate (afxgroup)
+and the clib4 developers for clib4 (based on clib2 by Olaf Barthel).
+Thanks also to Javier Rivas (Javirulo) for testing and help.
+
+Source code: https://github.com/kikems-retro/DesignCraft-amiga
+
+

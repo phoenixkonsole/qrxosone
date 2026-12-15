@@ -1,0 +1,49 @@
+name: AmiCommander V1.2
+description: Dual-panel file manager for AmigaOS 4.1
+version: 1.2
+date: 20261126-08.42
+author: Tommy Olsen / AI
+submitter: Tommy Olsen
+email: tolsen9/gmail com
+category: utility/workbench
+replaces: utility/workbench/amicommander.lha
+license: Other
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14330
+hend:
+
+
+AmiCommander 1.2
+Dual-panel file manager for AmigaOS 4.1 Final Edition / PowerPC.
+
+Browse, copy, move and delete files and folders. Includes FTP/FTPS,
+archive browsing/extraction, filename search, picture viewing/slideshows,
+file-type commands and English/Norwegian AmigaGuide help.
+
+NEW IN 1.2
+Settings stays open alongside the file panels. Choose interface/button
+fonts, color-wheel colors, button placement, custom commands and individual
+AISS icons. Menu/button entries can be reordered or hidden. Browse or drop
+a program/script onto a user-button command. At a drive root, .. lists active
+volumes and assigns. Fifteen drive shortcuts include left/right startup
+choices. Simpler Execute feedback and local Catalogs-first language lookup.
+See CHANGELOG.txt for the complete release summary.
+
+INSTALL / UPGRADE
+The package includes the compiled program. Extract to a writable disk and
+start its icon. For an upgrade, close the program, back up its old drawer,
+and extract this archive elsewhere first. Update the executable, Help,
+Catalogs, Images and documentation; PRESERVE your Settings and Arc tools.
+The bundled Settings are a clean preset for new installations, starting
+at SYS: and RAM:, with menu text following the selected system language.
+No FTP accounts, logs, backups or saved window coordinates are included.
+
+English is built in; Norwegian catalog 1.57 and both AmigaGuides are included.
+AISS and zip/unzip/lha/unrar are optional separate installations. Configure
+external tools in Settings. Missing AISS images retain fallback controls.
+Original AmiCommander code is MIT licensed; external tools have their own
+licenses. See README.txt, LES-MEG.txt and LICENSE.txt.
+
+

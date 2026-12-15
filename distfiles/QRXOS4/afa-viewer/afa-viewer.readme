@@ -1,0 +1,64 @@
+name: AFA-Viewer
+description: Browse AmigaFuture Archive-DVD
+version: 1.35
+date: 20261121-07.40
+author: A. Pankalla
+submitter: Samir Hawamdeh
+url: https://www.amigafuture.de/
+category: utility/archive
+replaces: utility/archive/afa-viewer.lha
+requirements: AmigaOS 4.1
+license: Other
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14302
+hend:
+
+
+AFA-Viewer 1.35
+
+With the AFA-Viewer you can use the AmigaFuture Archive-DVD in a very effective and easy way.
+Find the item which you are searching for very fast and then you must only make a double click on the the right line to read 
+it immediately.
+The AFA-Viewer is easy to use and the help-bubbles show you the correct way to use the tool.
+With this release, the databases for the german and english issues are automatically updated, if you have wget installed.
+See the description of the tooltypes!
+
+You need AmigaOS 4.1 or newer.
+Much fun with it...
+Regards
+Achim Pankalla
+
+ToolTypes:
+DataPath
+The path where the data are saved, for example CD0:
+
+PDFViewer
+The path and the name of the used PDF-viewer, normaly the AmiPDF.
+
+PDFViewerPageOption
+The option of the used pdf-viewer which must set to jump in a pdf-file to a given page.  AmiPDF uses the option "page".
+
+CurlPath
+The path to the curl utility, which you can download from aminet or os4depot. also the Odyssey installation has it in the subdirectory datas.
+The standard setting is C:
+
+UseNet
+With the setting "True" the Amiga Future website  search for reports that are not yet on the DVD  but have already been published (This makes Andreas always when an AF issue is sold out). It a Launch Handler window appears, in which you can then  select the Browser. 
+At the moment it only works with Odyssey  with the Prefs/URL settings/HTTPS and the Command line format "*"https://%s*" "False" turns this function off, or you put a bracket to the entry (UseNET=True).
+
+Left
+This is the setting at which the AFA viewer window is opened  from the position from the left edge. 0 = Far left.
+
+Top
+This is the setting at which the AFA viewer window is opened from the position from the upper edge. 0 = Topmost.
+
+
+
+
+
+
+
+
+

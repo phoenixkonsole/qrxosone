@@ -1,0 +1,112 @@
+name: PdfCraft-OS4
+description: The Acrobat clone for OS4.
+version: 0.4.1
+date: 20261120-12.26
+author: kikems / AmigaWave
+submitter: kikems
+email: kikems/mac com
+donateurl: https://ko-fi.com/kikems
+category: office/misc
+replaces: office/misc/pdfcraft.lha
+requirements: mesa lib and Clib4
+license: APL
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14293
+hend:
+
+
+PdfCraft is an open-source PDF application: view, search and annotate PDF
+files, fill in forms, sign them digitally, and edit pages (insert, delete,
+rotate, reorder, combine, split, extract). This is an unofficial port of
+PdfCraft 0.14.0 to AmigaOS 4 (PPC). It is based on PdfCraft by the ArtCraft
+team (https://github.com/storytold/pdfcraft) and is not made, endorsed or
+supported by the ArtCraft team. PdfCraft is not affiliated with Adobe Inc.
+
+Requirements
+- AmigaOS 4.1 on a PowerPC G3 or newer (tested on an AmigaOne X5000)
+- clib4.library 2.5 or newer
+- mesa.library 1.2 or newer (Mesa 3D for AmigaOS 4 by kas1e)
+  (if one is missing or too old, PdfCraft says which version is needed)
+- A Radeon graphics card supported by Mesa, with A-EON's RadeonHD or
+  RadeonRX driver (tested with RadeonRX); Warp3D Nova is not used
+- Plenty of free RAM; large documents need more
+
+Installation
+Unpack the archive anywhere writable and double-click the PdfCraft icon.
+
+Notes
+- The interface follows the Locale language (English, Spanish, German,
+  French, Italian, Polish, Russian and many more; not Chinese, Japanese,
+  Korean or Vietnamese, which AmigaOS 4 has no locale for).
+- Keyboard, clipboard, file names and the window title use the Locale's
+  character set (ISO-8859-2 for Polish, -5 or Amiga-1251 for Russian...);
+  AltGr types the keymap's letters.
+- Files are opened and saved with ASL requesters, which start in the last
+  drawer used. PDF files can also be dropped on the window or on its icon
+  when it is iconified.
+- Set PdfCraft as the default tool of your PDF files to open them from
+  Workbench.
+- The window remembers its size and position and has zoom and iconify
+  gadgets; View > Full screen mode (Amiga+L) uses a screen of its own.
+- Digital IDs: ECDSA (P-256, P-384) keys sign; RSA signatures can be
+  verified but not created in this port.
+- Known problem: some files on network volumes (smb2-handler) cannot be
+  opened ("Device not configured"); copy them to a local disk first.
+- File > Print uses the printer.device: the printer and driver chosen
+  in Prefs/Printer (Properties... opens it).
+- Full English and Spanish instructions are in ReadMe and LEEME; all
+  licenses are in the Licenses drawer.
+
+Changes in 0.4.1
+- Pages coming into view are drawn first at a quarter of the pixels and
+  then sharp, so scrolling shows them at once on slower machines.
+- Pages are drawn at the interface's priority again, as in 0.1 (Sam460).
+
+Changes in 0.4
+- Pages are drawn on machines slower than an X5000 (Sam460...): since 0.2
+  they could stay blank with the processor at 100%; while they are drawn
+  the interface waits for them, so they appear sooner.
+- Amiga+Q and the other letter shortcuts work with the Greek keymap.
+
+Changes in 0.3
+- Text highlights and transparency (blend) effects show on PowerPC;
+  they were missing or had wrong colours.
+- File > Print prints with the printer.device (Prefs/Printer), each sheet
+  at 300 dpi at its real size; Properties... opens Prefs/Printer. New in
+  this version: please report how it works with your printer.
+- Keyboard, clipboard, file names and window title in the Locale's
+  character set, not always Latin-1; AltGr types letters; Ctrl/Amiga+V
+  pastes once; shortcuts work with Cyrillic and Greek keymaps; saving over
+  an existing file no longer fails.
+- Chinese, Japanese, Korean and Vietnamese are no longer offered.
+
+Changes in 0.2
+- PdfCraft checks clib4.library and mesa.library itself when it starts
+  (also from Workbench) and says in a requester, in the Workbench's
+  language, which version is needed; the launcher script is gone.
+- Files given on Workbench (PdfCraft as their default tool) open.
+- Full screen on a screen of its own.
+- The window title shows the document's name.
+- The mouse pointer follows the tool (crosshair, hand, text, move,
+  resize), with the system's pointers.
+- Started from Workbench or with Run, background tasks (page rendering,
+  recovery copies) start again.
+- An interface scale over 100% no longer offsets the pointer.
+- Leaving no longer leaves the program hanging; closing the window asks
+  to save changes.
+- Faster interface: one page-rendering task below the interface, interface
+  text prepared in idle time, no font hinting.
+
+Built with the Rust compiler for AmigaOS 4 by AmigaLabs and clib4.
+Thanks to kas1e for Mesa on AmigaOS 4, and to Andrea Palmate (afxgroup)
+and the clib4 developers for clib4 (based on clib2 by Olaf Barthel).
+Thanks also to Javier Rivas (Javirulo) for testing and help.
+
+Source code: https://github.com/kikems-retro/PdfCraft-amiga
+
+If you like PdfCraft for AmigaOS 4, you can support the port with a
+donation: https://ko-fi.com/kikems
+
+

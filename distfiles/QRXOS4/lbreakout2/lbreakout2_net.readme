@@ -1,0 +1,43 @@
+description: A breakout-style arcade game for AmigaOS4
+version: 2.5.2
+date: 20050617-05.19
+author: Michael Speck (kulkanie@gmx.net) / Ported by Edgar Schwan
+submitter: Edgar Schwan
+email: eds/rz-online de
+url: http://www.schwan-clan.de
+category: game/action
+requirements: ppc-amigaos >= 4.0.0
+license: GPL
+distribute: yes
+fileid: 837
+hend:
+
+
+A new port of the latest stable version of LBreakout2.
+
+Changes since version 2.2beta5:
+* Latest stable version 2.5.2 (see ChangeLog).
+* Enabled network-support.
+  To start the server double-click on "Start_Server.rexx" and to
+  stop (surprise, surprise) on "Stop_Server.rexx".
+  For more information please refer the docs.
+* Latest level-sets included.
+
+
+To install just click on the "Install_LBreakout2"-icon.
+
+
+The authors homepage: http://lgames.sourceforge.net/
+
+
+Thanks for beta-testing:
+
+- Stefan Juhas
+- Toaks
+
+
+
+
+
+
+

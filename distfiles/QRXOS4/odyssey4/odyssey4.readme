@@ -1,0 +1,90 @@
+name: Odyssey4
+description: WebKit based browser
+version: 4.1.0
+date: 20261116-21.34
+author: Multiple authors
+submitter: George Sokianos
+url: https://github.com/AmigaLabs/OdysseyWebBrowser
+category: network/browser
+replaces: network/browser/odyssey4.lha
+requirements: clib4 2.5+
+license: Other
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14278
+hend:
+
+
+Odyssey Web Browser is a WebKit-based browser originally based on OWB from Sand-Labs/Pleyo. 
+Since then, it has been extensively developed to become a full-blown desktop browser 
+with modern functionality.
+
+Licence
+-------
+
+Copyright (C) 2025 AmigaLabs
+Copyright (C) 2014-2025 Krzysztof Smiechowicz
+Copyright (C) 2020 Jacek Piszczek
+Copyright (C) 2009-2014 Fabien Coeurjoly
+Copyright (C) 2009-2010 Pleyo. All rights reserved.
+
+Redistribution and use in source and binary forms, with or without
+modification, are permitted provided that the following conditions
+are met:
+
+1.  Redistributions of source code must retain the above copyright
+    notice, this list of conditions and the following disclaimer.
+2.  Redistributions in binary form must reproduce the above copyright
+    notice, this list of conditions and the following disclaimer in the
+    documentation and/or other materials provided with the distribution.
+3.  The names of the authors may not be used to endorse or promote products 
+    derived from this software without specific prior written permission.
+
+THIS SOFTWARE IS PROVIDED BY ITS AUTHORS "AS IS" AND ANY EXPRESS OR IMPLIED 
+WARRANTIES, INCLUDING, BUT NOT LIMITED TO, THE IMPLIED WARRANTIES OF 
+MERCHANTABILITY AND FITNESS FOR A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO 
+EVENT SHALL ITS AUTHORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL, 
+SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT LIMITED TO, 
+PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE, DATA,  OR PROFITS; 
+OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY THEORY OF LIABILITY, 
+WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT (INCLUDING NEGLIGENCE 
+OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS SOFTWARE, EVEN IF 
+ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+History
+-------
+
+- 16.11.2026: Odyssey Web Browser 4.1.0
+
+* Fixed opening websites with URLOpen
+* Fixed checkboxes and radio buttons' look and feel
+* Fixed navigating in website history using the back and forward buttons
+* Enhanced the Search Engines window. Now there are buttons for saving or 
+  cancelling the changes, but also for changing the order of the engines
+* Fixed the middle mouse button that didn't respect the action set in
+  preferences
+* Fixed navigation using the 4th and 5th mouse buttons
+* Fixed the mouse pointer types. Now, when the pointer is over fields,
+  links etc change to the respective icon
+* Increased the FontConfig cache that was crashing on some systems
+* Fixed text encodings' conversion between Unicode and ISO. In preferences
+  a new "System default" option is available, which check the encoding the
+  system uses, and make the translation to that. But also the user can
+  choose their preference. The Unicode conversion now works on window
+  titles and tabs.
+
+- 14.11.2026: Odyssey Web Browser 4.0.0
+
+* Updated the webkit engine to 2.48.3
+* All the features from 3.2.2 are available, except the WebInspector
+* Crashed with opening the cookie window are fixed
+* Memory consumption is improved, with memory being freed when a tab is closed
+* WOFF2 fonts are now supported
+* Reverted the catalogs folder structure
+
+
+
+
+
+

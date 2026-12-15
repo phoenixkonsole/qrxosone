@@ -1,0 +1,96 @@
+name: GridCraft-OS4
+description: The Excel clone for OS4.
+version: 0.5
+date: 20261120-12.25
+author: kikems / AmigaWave
+submitter: kikems
+email: kikems/mac com
+donateurl: https://ko-fi.com/kikems
+category: office/spreadsheet
+replaces: office/spreadsheet/gridcraft.lha
+requirements: mesa lib and Clib4
+license: APL
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14296
+hend:
+
+
+GridCraft is an open-source spreadsheet: over 500 worksheet functions,
+formatting, number formats, conditional formatting, tables, sorting and
+filtering, charts, PivotTables, comments, protection, page setup and PDF
+export. It reads and writes Excel workbooks (XLSX/XLSM) and CSV, and imports
+XLS, XLSB and OpenDocument (ODS) data. This is an unofficial port of GridCraft
+0.12.1 to AmigaOS 4 (PPC). It is based on GridCraft by the ArtCraft team
+(https://github.com/storytold/gridcraft) and is not made, endorsed or
+supported by the ArtCraft team. GridCraft is not affiliated with Microsoft
+Corporation.
+
+Requirements
+- AmigaOS 4.1 on a PowerPC G3 or newer (tested on an AmigaOne X5000)
+- clib4.library 2.5 and mesa.library 1.2 (Mesa 3D for AmigaOS 4 by kas1e);
+  a small launcher checks them and says in a requester if one is missing or
+  too old (newer copies in a Libs drawer beside it are used first)
+- A Radeon graphics card supported by Mesa, with A-EON's RadeonHD or
+  RadeonRX driver (tested with RadeonRX); Warp3D Nova is not used
+- About 512 MB of free RAM
+
+Installation
+Unpack the archive anywhere writable and double-click the GridCraft icon.
+
+Amiga integration
+- Workbooks are opened and saved with ASL requesters; workbooks can be
+  dragged from Workbench onto the window.
+- Copy and paste text through the Amiga clipboard (FTXT), to and from other
+  Amiga programs.
+- Keyboard, clipboard, file names and the window title use the Locale's
+  character set (ISO-8859-2 for Polish, Cyrillic, Greek...); AltGr types
+  the letters of your keymap.
+- The mouse pointer changes with what is under it (system pointers).
+- The window shows the workbook's name, remembers its position and size and
+  can be zoomed and iconified.
+- File > Print prints through the printer.device (the printer and driver set
+  in Prefs/Printer), each page drawn at 300 dpi; copies, grayscale and a
+  range of pages.
+- The interface follows the Locale language (English, Czech, Dutch, French,
+  German, Greek, Italian, Polish, Portuguese, Romanian, Russian, Serbian,
+  Spanish, Turkish, Ukrainian); in Spanish the function names too.
+
+Notes
+- One window shows the active workbook; with several open, tabs above the
+  grid switch between them, close them (asking about unsaved changes) and
+  start new ones.
+- Full English and Spanish instructions are in ReadMe and LEEME; all
+  licenses are in the Licenses drawer.
+
+History
+0.5    No more busy loop on slower machines (Sam460, A1222, X1000): the window
+       sleeps until it has something to draw. Faster square root, floor,
+       ceiling, rounding and truncation. Files dropped on the window keep
+       their accented names. Shortcuts by key position only on non-Latin
+       keymaps (Amiga+Q on Greek).
+0.4    National characters: typing, pasting and copying text, file names
+       and the window title in the Locale's character set (Polish, Czech,
+       Russian, Greek...), AltGr letters, paste once with Amiga+V, shortcuts
+       on Cyrillic and Greek keymaps; a workbook whose name has accents can
+       be opened from Workbench or the Shell; the mouse pointer follows what
+       is under it.
+0.3    Started from Workbench, background work (printing, the list of recent
+       workbooks, the font scan) runs on its own threads again: printing no
+       longer holds up the window.
+0.2    Printing through the printer.device; workbook tabs; the window's
+       title follows the shown workbook; formulas over the same range (RANK,
+       COUNTIF, SUMIF...) and running totals calculate many times faster (a
+       5000-row workbook opens in seconds); the interface size option (150%)
+       lays out and points correctly; print a range of pages.
+0.1    First release.
+
+Built with the Rust compiler for AmigaOS 4 by AmigaLabs and clib4.
+Thanks to kas1e for Mesa on AmigaOS 4, and to Andrea Palmate (afxgroup)
+and the clib4 developers for clib4 (based on clib2 by Olaf Barthel).
+Thanks also to Javier Rivas (Javirulo) for testing and help.
+
+Source code: https://github.com/kikems-retro/GridCraft-amiga
+
+
