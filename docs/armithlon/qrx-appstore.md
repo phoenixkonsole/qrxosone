@@ -141,9 +141,9 @@ nur im 64-Bit-Store sichtbar.
 
 | | |
 |---|---|
-| Datei | `thundercat-153.8.0-qrx64-1.tar.xz`, 93.244.780 Bytes, installiert 554,4 MB |
-| SHA-256 | `38e0298492b79ee96a537e249c1bef5ecc0e96950c25d2aa5745ba7098cb11a8` |
-| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thundercat-153.8.0-1/thundercat-153.8.0-qrx64-1.tar.xz` |
+| Datei | `thundercat-153.8.0-qrx64-2.tar.xz` (in `dist/appstore/`), 93.106.792 Bytes, installiert 554,4 MB |
+| SHA-256 | `58010230138237e5284555786714a4da499aaa494248037f8a885300274e22b0` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thundercat-153.8.0-2/thundercat-153.8.0-qrx64-2.tar.xz` |
 | Inhalt | `thundercat/`: Programm `ThunderCat`, `omni.ja`, `browser/omni.ja`, `Fonts/TrueType`, Startskript `Start` (optional eine Adresse: `Execute APPS:thundercat/Start URL`), `start.html`, `logo.png`, AROS-PNG-Icons, `NOTICE` |
 
 `Start` setzt 2 MB Stack, mountet `PIPE:`, weist `FONTS:` auf die mitgelieferten Schriften, legt das Profil in
@@ -175,10 +175,14 @@ Weil das neue rustc dieselbe Versionskennung trägt, erkennt cargo den Wechsel n
 `obj-browser/m68k64-unknown-aros` vor dem Bau löschen.
 
 Neu bauen: `tools/armithlon/spidermonkey/branding/install-branding.sh <Quellbaum>`, Gecko bauen, dann
-`tools/armithlon/spidermonkey/package-appstore.sh OBJ-BROWSER OUT 1` und
+`tools/armithlon/spidermonkey/package-appstore.sh OBJ-BROWSER OUT 2` und
 `tools/armithlon/appstore/add-to-catalog.sh` (dazu die Spalte `m68k64`).
 
-**Noch zu tun (von Hand):** Release mit dem Tag `appstore-thundercat-153.8.0-1` anlegen und genau diese Datei
+Revision 2 (15.12.2026): derselbe Gecko-Stand wie Revision 1, neu gelinkt gegen das aktuelle AROS-64-SDK. Geprüft auf der
+x86-Engine mit dem aktuellen System, 2 Kerne, 2 GB und 4 GB Gast-RAM, gestartet aus der Shell und wie vom App Store
+(asynchron, Eingabe `NIL:`): Startseite vollständig, kein Guru. Auf der Pi-Engine noch nicht geprüft.
+
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-thundercat-153.8.0-2` anlegen und genau diese Datei
 anhängen. Das frühere Firefox-Archiv (`appstore-firefox-153.8.0-1`) ist durch ThunderCat ersetzt.
 
 Kein Mozilla-Produkt; „Firefox“ ist eine Marke der Mozilla Foundation.
