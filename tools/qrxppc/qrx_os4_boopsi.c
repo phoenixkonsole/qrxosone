@@ -158,6 +158,10 @@ void qrx_os4_boopsi_init(qrx_mos_t *m, qrx_os4_t *o, uint32_t entry0)
      * gadgets themselves stay out of the AROS window (AddGadget is a no-op) */
     new_class(m, "gadgetclass", root, 56, entry0 + 4u * B_GADGET, B_GADGET);
     new_class(m, "buttongclass", classes[B_GADGET].cl, 0, entry0 + 4u * B_BUTTON, B_BUTTON);
+    /* strgclass and propgclass: as buttongclass, so that programs can make their own classes on
+     * them (Directory Opus' dopusstrgclass); the AROS window has the real gadgets */
+    new_class(m, "strgclass", classes[B_GADGET].cl, 0, entry0 + 4u * B_BUTTON, B_BUTTON);
+    new_class(m, "propgclass", classes[B_GADGET].cl, 0, entry0 + 4u * B_BUTTON, B_BUTTON);
     qrx_os4_reaction_init(m);
 }
 
