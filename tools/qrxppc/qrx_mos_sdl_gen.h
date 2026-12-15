@@ -590,6 +590,7 @@ uint32_t S2_SDL_ClearError(qrx_mos_t *m);
 uint32_t S2_SDL_CloseAudio(qrx_mos_t *m);
 uint32_t S2_SDL_CloseAudioDevice(qrx_mos_t *m);
 uint32_t S2_SDL_ConvertAudio(qrx_mos_t *m);
+uint32_t S2_SDL_ConvertSurface(qrx_mos_t *m);
 uint32_t S2_SDL_ConvertSurfaceFormat(qrx_mos_t *m);
 uint32_t S2_SDL_CreateColorCursor(qrx_mos_t *m);
 uint32_t S2_SDL_CreateCursor(qrx_mos_t *m);
@@ -600,12 +601,16 @@ uint32_t S2_SDL_CreateRGBSurfaceWithFormatFrom(qrx_mos_t *m);
 uint32_t S2_SDL_CreateRenderer(qrx_mos_t *m);
 uint32_t S2_SDL_CreateSystemCursor(qrx_mos_t *m);
 uint32_t S2_SDL_CreateTexture(qrx_mos_t *m);
+uint32_t S2_SDL_CreateTextureFromSurface(qrx_mos_t *m);
 uint32_t S2_SDL_CreateWindow(qrx_mos_t *m);
 uint32_t S2_SDL_Delay(qrx_mos_t *m);
 uint32_t S2_SDL_DestroyRenderer(qrx_mos_t *m);
 uint32_t S2_SDL_DestroyTexture(qrx_mos_t *m);
 uint32_t S2_SDL_DestroyWindow(qrx_mos_t *m);
+uint32_t S2_SDL_DuplicateSurface(qrx_mos_t *m);
 uint32_t S2_SDL_EventState(qrx_mos_t *m);
+uint32_t S2_SDL_FillRect(qrx_mos_t *m);
+uint32_t S2_SDL_FillRects(qrx_mos_t *m);
 uint32_t S2_SDL_FlushEvent(qrx_mos_t *m);
 uint32_t S2_SDL_FlushEvents(qrx_mos_t *m);
 uint32_t S2_SDL_FreeCursor(qrx_mos_t *m);
@@ -631,6 +636,8 @@ uint32_t S2_SDL_GetAudioDriver(qrx_mos_t *m);
 uint32_t S2_SDL_GetBasePath(qrx_mos_t *m);
 uint32_t S2_SDL_GetCPUCacheLineSize(qrx_mos_t *m);
 uint32_t S2_SDL_GetCPUCount(qrx_mos_t *m);
+uint32_t S2_SDL_GetClipRect(qrx_mos_t *m);
+uint32_t S2_SDL_GetColorKey(qrx_mos_t *m);
 uint32_t S2_SDL_GetCurrentAudioDriver(qrx_mos_t *m);
 uint32_t S2_SDL_GetCurrentDisplayMode(qrx_mos_t *m);
 uint32_t S2_SDL_GetDesktopDisplayMode(qrx_mos_t *m);
@@ -656,6 +663,7 @@ uint32_t S2_SDL_GetRenderDriverInfo(qrx_mos_t *m);
 uint32_t S2_SDL_GetRenderer(qrx_mos_t *m);
 uint32_t S2_SDL_GetRendererInfo(qrx_mos_t *m);
 uint32_t S2_SDL_GetRendererOutputSize(qrx_mos_t *m);
+uint32_t S2_SDL_GetSurfaceBlendMode(qrx_mos_t *m);
 uint32_t S2_SDL_GetSystemRAM(qrx_mos_t *m);
 uint32_t S2_SDL_GetTicks(qrx_mos_t *m);
 uint32_t S2_SDL_GetTicks64(qrx_mos_t *m);
@@ -684,6 +692,9 @@ uint32_t S2_SDL_LoadWAV_RW(qrx_mos_t *m);
 uint32_t S2_SDL_LockAudio(qrx_mos_t *m);
 uint32_t S2_SDL_LockAudioDevice(qrx_mos_t *m);
 uint32_t S2_SDL_LockSurface(qrx_mos_t *m);
+uint32_t S2_SDL_LockTexture(qrx_mos_t *m);
+uint32_t S2_SDL_LowerBlit(qrx_mos_t *m);
+uint32_t S2_SDL_LowerBlitScaled(qrx_mos_t *m);
 uint32_t S2_SDL_MapRGB(qrx_mos_t *m);
 uint32_t S2_SDL_MapRGBA(qrx_mos_t *m);
 uint32_t S2_SDL_NumJoysticks(qrx_mos_t *m);
@@ -708,10 +719,20 @@ uint32_t S2_SDL_RWwrite(qrx_mos_t *m);
 uint32_t S2_SDL_RaiseWindow(qrx_mos_t *m);
 uint32_t S2_SDL_RenderClear(qrx_mos_t *m);
 uint32_t S2_SDL_RenderCopy(qrx_mos_t *m);
+uint32_t S2_SDL_RenderCopyEx(qrx_mos_t *m);
+uint32_t S2_SDL_RenderDrawLine(qrx_mos_t *m);
+uint32_t S2_SDL_RenderDrawLines(qrx_mos_t *m);
+uint32_t S2_SDL_RenderDrawPoint(qrx_mos_t *m);
+uint32_t S2_SDL_RenderDrawPoints(qrx_mos_t *m);
+uint32_t S2_SDL_RenderDrawRect(qrx_mos_t *m);
+uint32_t S2_SDL_RenderDrawRects(qrx_mos_t *m);
 uint32_t S2_SDL_RenderFillRect(qrx_mos_t *m);
+uint32_t S2_SDL_RenderFillRects(qrx_mos_t *m);
 uint32_t S2_SDL_RenderGetLogicalSize(qrx_mos_t *m);
 uint32_t S2_SDL_RenderPresent(qrx_mos_t *m);
 uint32_t S2_SDL_RenderSetLogicalSize(qrx_mos_t *m);
+uint32_t S2_SDL_SetClipRect(qrx_mos_t *m);
+uint32_t S2_SDL_SetColorKey(qrx_mos_t *m);
 uint32_t S2_SDL_SetCursor(qrx_mos_t *m);
 uint32_t S2_SDL_SetEventFilter(qrx_mos_t *m);
 uint32_t S2_SDL_SetExitPointer(qrx_mos_t *m);
@@ -721,6 +742,10 @@ uint32_t S2_SDL_SetMainReady(qrx_mos_t *m);
 uint32_t S2_SDL_SetRelativeMouseMode(qrx_mos_t *m);
 uint32_t S2_SDL_SetRenderDrawBlendMode(qrx_mos_t *m);
 uint32_t S2_SDL_SetRenderDrawColor(qrx_mos_t *m);
+uint32_t S2_SDL_SetSurfaceAlphaMod(qrx_mos_t *m);
+uint32_t S2_SDL_SetSurfaceBlendMode(qrx_mos_t *m);
+uint32_t S2_SDL_SetSurfaceColorMod(qrx_mos_t *m);
+uint32_t S2_SDL_SetSurfaceRLE(qrx_mos_t *m);
 uint32_t S2_SDL_SetTextureAlphaMod(qrx_mos_t *m);
 uint32_t S2_SDL_SetTextureBlendMode(qrx_mos_t *m);
 uint32_t S2_SDL_SetTextureColorMod(qrx_mos_t *m);
@@ -739,7 +764,10 @@ uint32_t S2_SDL_StopTextInput(qrx_mos_t *m);
 uint32_t S2_SDL_UnlockAudio(qrx_mos_t *m);
 uint32_t S2_SDL_UnlockAudioDevice(qrx_mos_t *m);
 uint32_t S2_SDL_UnlockSurface(qrx_mos_t *m);
+uint32_t S2_SDL_UnlockTexture(qrx_mos_t *m);
 uint32_t S2_SDL_UpdateTexture(qrx_mos_t *m);
+uint32_t S2_SDL_UpperBlit(qrx_mos_t *m);
+uint32_t S2_SDL_UpperBlitScaled(qrx_mos_t *m);
 uint32_t S2_SDL_WaitEvent(qrx_mos_t *m);
 uint32_t S2_SDL_WaitEventTimeout(qrx_mos_t *m);
 uint32_t S2_SDL_WasInit(qrx_mos_t *m);
@@ -1011,7 +1039,7 @@ static const qrx_mos_func_t sdl2_funcs[] = {
     { -1476, "SDL_GetRendererInfo", S2_SDL_GetRendererInfo, 1 },
     { -1482, "SDL_GetRendererOutputSize", S2_SDL_GetRendererOutputSize, 1 },
     { -1488, "SDL_CreateTexture", S2_SDL_CreateTexture, 1 },
-    { -1494, "SDL_CreateTextureFromSurface", 0, 1 },
+    { -1494, "SDL_CreateTextureFromSurface", S2_SDL_CreateTextureFromSurface, 1 },
     { -1500, "SDL_QueryTexture", S2_SDL_QueryTexture, 1 },
     { -1506, "SDL_SetTextureColorMod", S2_SDL_SetTextureColorMod, 1 },
     { -1512, "SDL_GetTextureColorMod", 0, 1 },
@@ -1021,8 +1049,8 @@ static const qrx_mos_func_t sdl2_funcs[] = {
     { -1536, "SDL_GetTextureBlendMode", 0, 1 },
     { -1542, "SDL_UpdateTexture", S2_SDL_UpdateTexture, 1 },
     { -1548, "SDL_UpdateYUVTexture", 0, 1 },
-    { -1554, "SDL_LockTexture", 0, 1 },
-    { -1560, "SDL_UnlockTexture", 0, 1 },
+    { -1554, "SDL_LockTexture", S2_SDL_LockTexture, 1 },
+    { -1560, "SDL_UnlockTexture", S2_SDL_UnlockTexture, 1 },
     { -1566, "SDL_RenderTargetSupported", 0, 1 },
     { -1572, "SDL_SetRenderTarget", 0, 1 },
     { -1578, "SDL_GetRenderTarget", 0, 1 },
@@ -1039,16 +1067,16 @@ static const qrx_mos_func_t sdl2_funcs[] = {
     { -1644, "SDL_SetRenderDrawBlendMode", S2_SDL_SetRenderDrawBlendMode, 1 },
     { -1650, "SDL_GetRenderDrawBlendMode", 0, 1 },
     { -1656, "SDL_RenderClear", S2_SDL_RenderClear, 1 },
-    { -1662, "SDL_RenderDrawPoint", 0, 1 },
-    { -1668, "SDL_RenderDrawPoints", 0, 1 },
-    { -1674, "SDL_RenderDrawLine", 0, 1 },
-    { -1680, "SDL_RenderDrawLines", 0, 1 },
-    { -1686, "SDL_RenderDrawRect", 0, 1 },
-    { -1692, "SDL_RenderDrawRects", 0, 1 },
+    { -1662, "SDL_RenderDrawPoint", S2_SDL_RenderDrawPoint, 1 },
+    { -1668, "SDL_RenderDrawPoints", S2_SDL_RenderDrawPoints, 1 },
+    { -1674, "SDL_RenderDrawLine", S2_SDL_RenderDrawLine, 1 },
+    { -1680, "SDL_RenderDrawLines", S2_SDL_RenderDrawLines, 1 },
+    { -1686, "SDL_RenderDrawRect", S2_SDL_RenderDrawRect, 1 },
+    { -1692, "SDL_RenderDrawRects", S2_SDL_RenderDrawRects, 1 },
     { -1698, "SDL_RenderFillRect", S2_SDL_RenderFillRect, 1 },
-    { -1704, "SDL_RenderFillRects", 0, 1 },
+    { -1704, "SDL_RenderFillRects", S2_SDL_RenderFillRects, 1 },
     { -1710, "SDL_RenderCopy", S2_SDL_RenderCopy, 1 },
-    { -1716, "SDL_RenderCopyEx", 0, 1 },
+    { -1716, "SDL_RenderCopyEx", S2_SDL_RenderCopyEx, 1 },
     { -1722, "SDL_RenderReadPixels", 0, 1 },
     { -1728, "SDL_RenderPresent", S2_SDL_RenderPresent, 1 },
     { -1734, "SDL_DestroyTexture", S2_SDL_DestroyTexture, 1 },
@@ -1174,27 +1202,27 @@ static const qrx_mos_func_t sdl2_funcs[] = {
     { -2454, "SDL_UnlockSurface", S2_SDL_UnlockSurface, 1 },
     { -2460, "SDL_LoadBMP_RW", 0, 1 },
     { -2466, "SDL_SaveBMP_RW", 0, 1 },
-    { -2472, "SDL_SetSurfaceRLE", 0, 1 },
-    { -2478, "SDL_SetColorKey", 0, 1 },
-    { -2484, "SDL_GetColorKey", 0, 1 },
-    { -2490, "SDL_SetSurfaceColorMod", 0, 1 },
+    { -2472, "SDL_SetSurfaceRLE", S2_SDL_SetSurfaceRLE, 1 },
+    { -2478, "SDL_SetColorKey", S2_SDL_SetColorKey, 1 },
+    { -2484, "SDL_GetColorKey", S2_SDL_GetColorKey, 1 },
+    { -2490, "SDL_SetSurfaceColorMod", S2_SDL_SetSurfaceColorMod, 1 },
     { -2496, "SDL_GetSurfaceColorMod", 0, 1 },
-    { -2502, "SDL_SetSurfaceAlphaMod", 0, 1 },
+    { -2502, "SDL_SetSurfaceAlphaMod", S2_SDL_SetSurfaceAlphaMod, 1 },
     { -2508, "SDL_GetSurfaceAlphaMod", 0, 1 },
-    { -2514, "SDL_SetSurfaceBlendMode", 0, 1 },
-    { -2520, "SDL_GetSurfaceBlendMode", 0, 1 },
-    { -2526, "SDL_SetClipRect", 0, 1 },
-    { -2532, "SDL_GetClipRect", 0, 1 },
-    { -2538, "SDL_ConvertSurface", 0, 1 },
+    { -2514, "SDL_SetSurfaceBlendMode", S2_SDL_SetSurfaceBlendMode, 1 },
+    { -2520, "SDL_GetSurfaceBlendMode", S2_SDL_GetSurfaceBlendMode, 1 },
+    { -2526, "SDL_SetClipRect", S2_SDL_SetClipRect, 1 },
+    { -2532, "SDL_GetClipRect", S2_SDL_GetClipRect, 1 },
+    { -2538, "SDL_ConvertSurface", S2_SDL_ConvertSurface, 1 },
     { -2544, "SDL_ConvertSurfaceFormat", S2_SDL_ConvertSurfaceFormat, 1 },
     { -2550, "SDL_ConvertPixels", 0, 1 },
-    { -2556, "SDL_FillRect", 0, 1 },
-    { -2562, "SDL_FillRects", 0, 1 },
-    { -2568, "SDL_UpperBlit", 0, 1 },
-    { -2574, "SDL_LowerBlit", 0, 1 },
+    { -2556, "SDL_FillRect", S2_SDL_FillRect, 1 },
+    { -2562, "SDL_FillRects", S2_SDL_FillRects, 1 },
+    { -2568, "SDL_UpperBlit", S2_SDL_UpperBlit, 1 },
+    { -2574, "SDL_LowerBlit", S2_SDL_LowerBlit, 1 },
     { -2580, "SDL_SoftStretch", 0, 1 },
-    { -2586, "SDL_UpperBlitScaled", 0, 1 },
-    { -2592, "SDL_LowerBlitScaled", 0, 1 },
+    { -2586, "SDL_UpperBlitScaled", S2_SDL_UpperBlitScaled, 1 },
+    { -2592, "SDL_LowerBlitScaled", S2_SDL_LowerBlitScaled, 1 },
     { -2598, "SDL_GetMouseFocus", S2_SDL_GetMouseFocus, 1 },
     { -2604, "SDL_GetMouseState", S2_SDL_GetMouseState, 1 },
     { -2610, "SDL_GetRelativeMouseState", 0, 1 },
@@ -1284,7 +1312,7 @@ static const qrx_mos_func_t sdl2_funcs[] = {
     { -3114, "SDL_SetWindowInputFocus", 0, 1 },
     { -3120, "SDL_CreateRGBSurfaceWithFormat", S2_SDL_CreateRGBSurfaceWithFormat, 1 },
     { -3126, "SDL_CreateRGBSurfaceWithFormatFrom", S2_SDL_CreateRGBSurfaceWithFormatFrom, 1 },
-    { -3132, "SDL_DuplicateSurface", 0, 1 },
+    { -3132, "SDL_DuplicateSurface", S2_SDL_DuplicateSurface, 1 },
     { -3138, "SDL_wcscmp", 0, 1 },
     { -3144, "SDL_utf8strlen", 0, 1 },
     { -3150, "SDL_LoadFile_RW", 0, 1 },

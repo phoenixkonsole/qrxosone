@@ -1509,6 +1509,15 @@ static uint64_t timer_due_(qrx_mos_t *m, uint32_t io)
             ticks = ticks > cur ? ticks - cur : 0;
         }
         d = ticks * 1000u / ECLOCK_HZ;
+    } else if (unit == 5 || unit == 6) {
+        /* MorphOS UNIT_CPUCLOCK / UNIT_WAITCPUCLOCK: ticks of the time base (NewGetSystemAttrs
+         * TBCLOCKFREQUENCY and UPTIMETICKS); MorphUAE waits 33000000 ticks, a second */
+        uint64_t ticks = ((uint64_t)s << 32) | us, cur;
+        if (unit == 6) {
+            cur = qrx_ppc_host_tb();
+            ticks = ticks > cur ? ticks - cur : 0;
+        }
+        d = ticks * 1000u / QRX_PPC_TB_HZ;
     } else {
         d = (uint64_t)s * 1000u + us / 1000u;
     }
@@ -2100,6 +2109,22 @@ static uint32_t t_getsystime(qrx_mos_t *m)
     return 0;
 }
 
+/* GetUpTime(dest): the time since the machine started (MorphOS, AROS); A0 as the stubs set it,
+ * r4 when a program jumps to the vector itself */
+uint32_t qrx_mos_t_getuptime(qrx_mos_t *m)
+{
+    struct timespec ts;
+    uint32_t d = QRX_A(0);
+    if (!qrx_mos_valid(m, d, 8))
+        d = m->ppc.cpu.gpr[4];
+    if (!qrx_mos_valid(m, d, 8))
+        return 0;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    WR32(d, (uint32_t)ts.tv_sec);
+    WR32(d + 4, (uint32_t)(ts.tv_nsec / 1000));
+    return 0;
+}
+
 /* ------------------------------------------------------------ misc */
 
 static uint32_t f_nop(qrx_mos_t *m)
@@ -2565,6 +2590,7 @@ static const qrx_mos_func_t timer_funcs[] = {
     { -54, "CmpTime", t_cmptime, 0 },
     { -60, "ReadEClock", t_readeclock, 0 },
     { -66, "GetSysTime", t_getsystime, 0 },
+    { -72, "GetUpTime", qrx_mos_t_getuptime, 0 },
 };
 
 /* ahi.device's own vectors: BeginIO (as SendIO) and AbortIO */

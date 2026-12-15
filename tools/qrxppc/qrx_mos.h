@@ -440,6 +440,7 @@ void qrx_mos_stop(qrx_mos_t *m, const char *fmt, ...);
 /* Call library libi's LVO with the 68k registers in the EmulHandle. */
 uint32_t qrx_mos_lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo);
 const qrx_mos_func_t *qrx_mos_direct_func(const char *lib, int32_t lvo);
+uint32_t qrx_mos_t_getuptime(qrx_mos_t *m);
 const char *qrx_mos_lvo_name(const char *lib, int32_t lvo);
 
 /* Tasks (qrx_mos.c). */
@@ -516,6 +517,8 @@ extern const qrx_mos_libdef_t qrx_mos_reggae_audio_output_lib;
 extern const qrx_mos_libdef_t qrx_mos_reggae_memory_stream_lib;
 extern const qrx_mos_libdef_t qrx_mos_reggae_file_stream_lib;
 extern const qrx_mos_libdef_t qrx_mos_reggae_rawaudio_lib;
+extern const qrx_mos_libdef_t qrx_mos_reggae_rawvideo_lib;
+extern const qrx_mos_libdef_t qrx_mos_reggae_file_output_lib;
 int qrx_mos_reggae_new(qrx_mos_t *m, const char *cls, uint32_t tags, uint32_t *out);
 int qrx_mos_reggae_owns(uint32_t obj);
 int qrx_mos_reggae_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *ret);
@@ -567,7 +570,9 @@ extern const qrx_mos_libdef_t qrx_mos_bsdsocket_lib;
 int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
 int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);
-void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);   /* QRXOS3: the copper display */
+void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);
+uint32_t qrx_mos_gui_bitmap_argb(qrx_mos_t *m, uint32_t argb, uint32_t w, uint32_t h);   /* QRXOS3: a datatype picture as a graphics bitmap */
+void qrx_mos_gui_bitmap_free(qrx_mos_t *m, uint32_t gbm);   /* QRXOS3: the copper display */
 /* QRXOS3: the next key (RAWKEY code, -1: none; take 0 only looks) and the mouse buttons (bit 0 left,
  * bit 1 right) for a program that reads the chips */
 int qrx_mos_gui_chip_key(qrx_mos_t *m, unsigned *buttons, int take);

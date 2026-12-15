@@ -213,6 +213,59 @@ uint32_t qrx_os3_loadseg(qrx_mos_t *m, const char *name)
     return seg;
 }
 
+/* dos InternalLoadSeg(D0 fh, A0 table, A1 funcarray, A2 stack size): the program's own read
+ * function (funcarray[0]: D1 fh, D2 buffer, D3 length, A6 DOSBase) gives the HUNK file, which
+ * becomes a seglist as LoadSeg's. Hollywood applets (Image2PDF) load their embedded plugins
+ * (graphics.hwl...) from memory so. */
+uint32_t qrx_os3_internalloadseg(qrx_mos_t *m, uint32_t fh, uint32_t funcs, uint32_t dosbase)
+{
+    uint32_t rd = funcs && qrx_mos_valid(m, funcs, 12) ? RD32(funcs) : 0, buf, len = 0, cap = 0, seg = 0;
+    uint32_t entry = m->entry, nsec = m->nsec;
+    qrx_mos_section_t sec[QRX_MOS_MAX_SECTIONS];
+    qrx_mos_status_t st;
+    uint8_t *d = NULL;
+    if (!rd || !(buf = qrx_mos_alloc(m, 65536, 0)))
+        return 0;
+    for (;;) {
+        uint32_t regs[15] = { 0 };
+        int32_t n;
+        regs[1] = fh;
+        regs[2] = buf;
+        regs[3] = 65536;
+        regs[8 + 6] = dosbase;
+        n = (int32_t)qrx_mos_call_68k(m, rd, regs);
+        if (n <= 0 || m->exited)
+            break;
+        if (n > 65536)
+            n = 65536;
+        if (len + (uint32_t)n > cap) {
+            uint8_t *nd;
+            cap = (len + (uint32_t)n) * 2u;
+            if (cap > 64u << 20 || !(nd = realloc(d, cap)))
+                break;
+            d = nd;
+        }
+        memcpy(d + len, m->mem + buf, (size_t)n);
+        len += (uint32_t)n;
+    }
+    qrx_mos_dealloc(m, buf);
+    if (!d || len < 4 || d[0] || d[1] || d[2] != 3 || d[3] != 0xF3) {
+        free(d);
+        return 0;
+    }
+    memcpy(sec, m->sec, sizeof(sec));
+    st = qrx_os3_load(m, d, len, &seg);
+    free(d);
+    m->entry = entry;
+    m->nsec = nsec;
+    memcpy(m->sec, sec, sizeof(sec));
+    if (st != QRX_MOS_OK) {
+        qrx_mos_log(m, "InternalLoadSeg: %s", m->error);
+        return 0;
+    }
+    return seg;
+}
+
 static uint32_t load_lib(qrx_mos_t *m, const char *host, const char *name)
 {
     uint32_t len = 0, seg = 0, a, end, base = 0, h;

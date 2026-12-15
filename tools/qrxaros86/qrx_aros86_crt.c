@@ -35,6 +35,7 @@ typedef struct {
     uint64_t errno_addr;
     uint64_t strtok_last;
     uint32_t rand_state;
+    uint64_t arosc_ud, arosc_ctype;   /* old i386 arosc.library: its userdata (stdin/out/err) and ctype block */
 } crt_t;
 
 static crt_t *crt(qa_ctx *q)
@@ -848,6 +849,25 @@ static uint64_t c_nixmain(qa_ctx *q)
     return r;
 }
 static uint64_t c_zero(qa_ctx *q) { (void)q; return 0; }
+/* arosc.library (old i386 SDK): __get_arosc_userdata()->stdin/stdout/stderr at 0/4/8 */
+static uint64_t c_arosc_userdata(qa_ctx *q)
+{
+    crt_t *c = crt(q);
+    std_files(q);
+    if (!c->arosc_ud && (c->arosc_ud = qa_alloc(q, 256, 1))) {
+        qa_wrptr(q, c->arosc_ud, c->stdin_);
+        qa_wrptr(q, c->arosc_ud + q->psize, c->stdout_);
+        qa_wrptr(q, c->arosc_ud + 2 * q->psize, c->stderr_);
+    }
+    return c->arosc_ud;
+}
+/* __get_arosc_ctype(): the class table and case maps' pointers, read by the program's __ctype_init */
+static uint64_t c_arosc_ctype(qa_ctx *q)
+{
+    crt_t *c = crt(q);
+    if (!c->arosc_ctype && (c->arosc_ctype = qa_alloc(q, 3 * q->psize, 1))) qa_crt_ctype(q, c->arosc_ctype);
+    return c->arosc_ctype;
+}
 static uint64_t c_getuid(qa_ctx *q) { (void)q; return 0; }   /* AROS: one user, root-like ids 0 */
 
 void qa_crt_exit(qa_ctx *q)
@@ -859,11 +879,103 @@ void qa_crt_exit(qa_ctx *q)
     fflush(stdout);
 }
 
+
+/* ------------------------------------------------- m.library (<math.h>) on qmath */
+double qm_sin(double); double qm_cos(double); double qm_tan(double); double qm_atan(double); double qm_atan2(double, double);
+double qm_asin(double); double qm_acos(double); double qm_exp(double); double qm_log(double); double qm_log10(double); double qm_pow(double, double);
+double qm_sinh(double); double qm_cosh(double); double qm_tanh(double); double qm_expm1(double); double qm_log1p(double);
+double qm_floor(double); double qm_ceil(double); double qm_trunc(double); double qm_frexp(double, int *);
+double qm_ldexp(double, int); double qm_fmod(double, double); double qm_remainder(double, double); double qm_remquo(double, double, int *);
+double qm_modf(double, double *); double qm_rint(double); double qm_sqrt(double);
+static uint64_t qm_bits_(double x) { uint64_t u; memcpy(&u, &x, 8); return u; }
+static double qm_dbl_(uint64_t u) { double x; memcpy(&x, &u, 8); return x; }
+static double fabs_(double a) { return qm_dbl_(qm_bits_(a) & ~(1ull << 63)); }
+static double copysign_(double a, double b) { return qm_dbl_((qm_bits_(a) & ~(1ull << 63)) | (qm_bits_(b) & (1ull << 63))); }
+static double qnan_(void) { return qm_dbl_(0x7FF8000000000000ull); }
+static int fpclass_(double a)   /* AROS FP_NAN 0, FP_INFINITE 1, FP_ZERO 2, FP_SUBNORMAL 3, FP_NORMAL 4 */
+{
+    uint64_t u = qm_bits_(a), e = u >> 52 & 0x7FF, m = u & 0xFFFFFFFFFFFFFull;
+    if (e == 0x7FF) return m ? 0 : 1;
+    if (!e) return m ? 3 : 2;
+    return 4;
+}
+static int ilogb_(double a) { int e = 0; if (a == 0) return -2147483647 - 1; qm_frexp(a, &e); return e - 1; }
+static double round_(double a) { double t = qm_trunc(a); if (fabs_(a - t) >= 0.5) t += a < 0 ? -1.0 : 1.0; return t; }
+static double nextafter_(double a, double b)
+{
+    uint64_t u;
+    if (a != a || b != b) return a + b;
+    if (a == b) return b;
+    if (a == 0) return copysign_(qm_dbl_(1), b);
+    u = qm_bits_(a);
+    if ((a < b) == (a > 0)) u++; else u--;
+    return qm_dbl_(u);
+}
+static double erf_(double x)   /* Abramowitz-Stegun 7.1.26 */
+{
+    double t = 1.0 / (1.0 + 0.3275911 * fabs_(x));
+    double y = 1.0 - (((((1.061405429 * t - 1.453152027) * t) + 1.421413741) * t - 0.284496736) * t + 0.254829592) * t * qm_exp(-x * x);
+    return x < 0 ? -y : y;
+}
+static double tgamma_(double x)   /* Lanczos */
+{
+    static const double g[] = { 0.99999999999980993, 676.5203681218851, -1259.1392167224028, 771.32342877765313,
+        -176.61503916999185, 12.507343278686905, -0.13857109526572012, 9.9843695780195716e-6, 1.5056327351493116e-7 };
+    double a, t;
+    int i;
+    if (x < 0.5) return 3.14159265358979323846 / (qm_sin(3.14159265358979323846 * x) * tgamma_(1 - x));
+    x -= 1; a = g[0]; t = x + 7.5;
+    for (i = 1; i < 9; i++) a += g[i] / (x + i);
+    return 2.5066282746310002 * qm_pow(t, x + 0.5) * qm_exp(-t) * a;
+}
+static double va_float(varg *v)
+{
+    qa_ctx *q = v->q;
+    uint32_t b;
+    float f;
+    if (!q->is64) { b = qa_rd32(q, v->stack); v->stack += 4; }
+    else if (q->arm) { if (v->fp < 8) b = (uint32_t)q->ca.vr[v->fp++].d[0]; else { b = qa_rd32(q, v->stack); v->stack += 8; } }
+    else if (v->fp < 8) b = q->c64.xmm[v->fp++][0];
+    else { b = qa_rd32(q, v->stack); v->stack += 8; }
+    memcpy(&f, &b, 4);
+    return f;
+}
+static uint64_t m_ret_d(qa_ctx *q, double d)
+{
+    uint64_t u = qm_bits_(d);
+    if (q->arm) { q->ca.vr[0].d[0] = u; q->ca.vr[0].d[1] = 0; }
+    else if (q->is64) { q->c64.xmm[0][0] = (uint32_t)u; q->c64.xmm[0][1] = (uint32_t)(u >> 32); q->c64.xmm[0][2] = q->c64.xmm[0][3] = 0; }
+    else x86_fpu_push(&q->c32, d);
+    return 0;
+}
+static uint64_t m_ret_f(qa_ctx *q, double d)
+{
+    float f = (float)d;
+    uint32_t u;
+    memcpy(&u, &f, 4);
+    if (q->arm) { q->ca.vr[0].d[0] = u; q->ca.vr[0].d[1] = 0; }
+    else if (q->is64) { q->c64.xmm[0][0] = u; q->c64.xmm[0][1] = q->c64.xmm[0][2] = q->c64.xmm[0][3] = 0; }
+    else x86_fpu_push(&q->c32, (double)f);
+    return 0;
+}
+#define MA varg v; va_direct(q, &v, 0)
+#define M_D() va_double(&v)
+#define M_F() va_float(&v)
+#define M_I() va_int(&v)
+#define M_RD(x) m_ret_d(q, (x))
+#define M_RF(x) m_ret_f(q, (x))
+#define M_STD(p, x) qa_wr64(q, (p), qm_bits_(x))
+#define M_STF(p, x) do { float _f = (float)(x); uint32_t _u; memcpy(&_u, &_f, 4); qa_wr32(q, (p), _u); } while (0)
+#include "qrx_aros86_m.h"
+
 /* ---------------------------------------------------------- the table */
 static const struct { const char *name; qa_fn fn; } impl[] = {
     { "__progonly_program_startup", c_program_startup }, { "__progonly_program_end", c_zero },
     { "__progonly_nixmain", c_nixmain }, { "__progonly_allow_shareable", c_zero },
     { "getuid", c_getuid }, { "geteuid", c_getuid }, { "getgid", c_getuid }, { "getegid", c_getuid },
+    { "__arosc_program_startup", c_program_startup }, { "__arosc_program_end", c_zero },
+    { "__cxa_atexit", c_zero },   /* C++ static destructors: not run at exit */
+    { "__get_arosc_userdata", c_arosc_userdata }, { "__get_arosc_ctype", c_arosc_ctype },
     { "__stdc_program_startup", c_program_startup }, { "__stdc_program_end", c_zero },   /* AArch64 stdc */
     { "__stdc_threaderrnoptr", c_errno }, { "unlink", c_remove }, { "mkdir", c_mkdir },
     { "__modonly_exit", c_exit }, { "__modonly_abort", c_abort },
@@ -893,6 +1005,7 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
     { "sscanf", c_sscanf }, { "vsscanf", c_vsscanf },
     { "abs", c_abs }, { "labs", c_labs }, { "qsort", c_qsort }, { "sleep", c_sleep }, { "usleep", c_usleep },
     { "setjmp", c_setjmp }, { "_setjmp", c_setjmp }, { "longjmp", c_longjmp }, { "_longjmp", c_longjmp },
+    M_IMPL,
 };
 
 /* The C locale's class table and case maps (AROS <aros/stdc/ctype.h> flags), for programs whose
@@ -939,6 +1052,8 @@ static crtlib_t libs[] = {
     { "stdc.library", aros86_vec_stdc_library, AROS86_NVEC_stdc_library },
     { "stdcio.library", aros86_vec_stdcio_library, AROS86_NVEC_stdcio_library },
     { "posixc.library", aros86_vec_posixc_library, AROS86_NVEC_posixc_library },
+    { "m.library", aros86_vec_m_library, AROS86_NVEC_m_library },
+    { "arosc.library", NULL, 0 },   /* old i386 SDK: numbered by the program's stubs only */
 };
 
 /* AArch64: the library as the program's own stubs number it (qa_load read them) */
@@ -947,9 +1062,9 @@ static const qa_libdef *arm_libdef(qa_ctx *q, const char *name)
     uint32_t i, k, j, n = 0, maxv = 0, slot;
     qa_func *f;
     qa_vecname *nm;
-    for (slot = 0; slot < 6 && q->armdef[slot].name; slot++)
+    for (slot = 0; slot < 8 && q->armdef[slot].name; slot++)
         if (!strcmp(q->armdef[slot].name, name)) return &q->armdef[slot];
-    if (slot == 6) return NULL;
+    if (slot == 8) return NULL;
     for (i = 0, k = 0; i < q->narmstub; i++) if (!strcmp(q->armstub[i].lib, name)) k++;
     if (!k) return NULL;
     f = (qa_func *)calloc(k, sizeof(*f));
