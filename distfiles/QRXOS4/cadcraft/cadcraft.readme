@@ -1,0 +1,94 @@
+name: CadCraft-OS4
+description: The AutoCAD clone for OS4.
+version: 0.3.1
+date: 20261120-12.25
+author: kikems / AmigaWave
+submitter: kikems
+email: kikems/mac com
+url: https://youtu.be/tD1RdhzwiP8
+donateurl: https://ko-fi.com/kikems
+category: graphics/vector
+replaces: graphics/vector/cadcraft.lha
+requirements: mesa lib and Clib4
+license: APL
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14295
+hend:
+
+
+CADCraft is an open-source computer-aided design and drafting program in the
+style of AutoCAD: a command line, object snaps, layers, blocks, dimensions,
+hatches, text, layouts and plotting, reading and writing DXF and DWG. This is
+an unofficial port of CADCraft 0.13.0 to AmigaOS 4 (PPC). It is based on
+CADCraft by the ArtCraft team (https://github.com/storytold/cadcraft) and is
+not made, endorsed or supported by the ArtCraft team. CADCraft is not
+affiliated with Autodesk, Inc.
+
+Requirements
+- AmigaOS 4.1 on a PowerPC G3 or newer (tested on an AmigaOne X5000)
+- clib4.library 2.5 or newer
+- mesa.library 1.2 or newer (Mesa 3D for AmigaOS 4 by kas1e)
+  (if one is missing or too old, CADCraft says which version is needed)
+- A Radeon graphics card supported by Mesa, with A-EON's RadeonHD or
+  RadeonRX driver (tested with RadeonRX); Warp3D Nova is not used
+- About 1 GB of free RAM
+
+Installation
+Unpack the archive anywhere writable and double-click the CADCraft icon.
+To try it out, open the drawings in the Examples drawer.
+
+Notes
+- The interface follows the Locale language (English, Spanish, German,
+  French, Italian and more).
+- Files are opened and saved with ASL requesters; text goes through the
+  Amiga clipboard.
+- Start CADCraft (the launcher), not cadcraft-amiga.
+- Iconify and zoom gadgets, and full screen on a screen of its own (View >
+  Full Screen, Amiga+0); the window remembers its position and size, and the
+  file requesters open in the last drawer used.
+- The drawing area is drawn with the GPU; View > Drawing Area switches to
+  the CPU (from the next start).
+- Options (SetEnv): AMIGA_AA 1 for anti-aliased UI edges, CADCRAFT_LOG 1
+  for a log file.
+- Full English and Spanish instructions are in ReadMe and LEEME; all
+  licenses are in the Licenses drawer.
+
+Changes in 0.3.1
+- New shows Ctrl+N in the menu, since left Amiga+N brings Workbench to
+  front.
+- Shortcuts work on Greek and Cyrillic keymaps (Amiga+Q quits there too).
+- Less CPU use while idle on slower machines (Sam460, A1222, X1000).
+
+Changes in 0.3
+- Full screen on a screen of its own (View > Full Screen, Amiga+0).
+- CADCraft is now a small launcher that checks clib4 and Mesa and says which
+  version is needed, uses copies in a Libs drawer, and opens drawings
+  dropped on its icon; then it starts cadcraft-amiga.
+- Interface sizes over 100% no longer offset the pointer.
+- Started from Workbench, background work runs in its own task again.
+- Menus taller than the screen scroll.
+- Interface animations off by default; fewer GPU buffer copies.
+- A clean exit, with nothing left running.
+- Typing, the clipboard and file names follow the Locale's character set
+  (Polish, Czech, Russian...); AltGr types; Ctrl+V pastes once.
+- The system pointer follows the tool: crosshair, hand, text and resize
+  pointers, also on full screen.
+- Menus show shortcuts as Amiga+key (Ctrl+key works too).
+
+Changes in 0.2: GPU drawing area by default, with a menu to choose; iconify
+and zoom gadgets; remembered window geometry and last drawer; no log files or
+output windows by default; more examples; new icon.
+
+Built with the Rust compiler for AmigaOS 4 by AmigaLabs and clib4.
+Thanks to kas1e for Mesa on AmigaOS 4, and to Andrea Palmate (afxgroup)
+and the clib4 developers for clib4 (based on clib2 by Olaf Barthel).
+Thanks also to Javier Rivas (Javirulo) for testing and help.
+
+Source code: https://github.com/kikems-retro/CADCraft-amiga
+
+If you like CADCraft for AmigaOS 4, you can support the port with a
+donation: https://ko-fi.com/kikems
+
+
