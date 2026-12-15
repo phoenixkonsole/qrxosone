@@ -192,8 +192,8 @@ mkdir -p bin/native-m68k64/AROS/Devs/DataTypes bin/native-m68k64/AROS/Storage/Da
 mk workbench-datatypes-picture-quick workbench-datatypes-png-quick workbench-devs-datatypes-quick
 # WebP pictures: AROS' webp.datatype with libwebp 1.5.0 (fetched from storage.googleapis.com);
 # src/webp/config.h first, the libraries' objects include it (QRXMorphOS/QRXOS3 programs, Dtpic)
-mk linklibs-webp-fetch-quick workbench-datatypes-webp-generated-quick
-mk datatypes-webp-linklibs-sharpyuv-quick datatypes-webp-linklibs-webputils-quick datatypes-webp-linklibs-webpdsp-quick \
+mk linklibs-webp-fetch workbench-datatypes-webp-generated
+mk datatypes-webp-linklibs-sharpyuv datatypes-webp-linklibs-webputils-quick datatypes-webp-linklibs-webpdsp-quick \
    datatypes-webp-linklibs-webpdecode-quick datatypes-webp-linklibs-webpencode-quick
 mk workbench-datatypes-webp-quick workbench-devs-datatypes-quick
 mk workbench-c-decoration-quick workbench-c-adddatatypes-quick
