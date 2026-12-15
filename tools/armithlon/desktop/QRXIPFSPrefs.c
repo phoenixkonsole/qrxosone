@@ -15,6 +15,16 @@
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include "../../qrxlocale/qrx_syslocale.h"   /* English, or German with a German system locale */
+
+/* English texts, German ones when the system locale is German (Locale settings, see docs/QRX_LOCALE.md) */
+static int qrx_ipfs_de(void)
+{
+    static int de = -1;
+    if (de < 0) { qrx_syslocale_t l; qrx_syslocale_get(&l); de = !strcmp(l.iso, "de"); }
+    return de;
+}
+#define QRX_TR(en, de) (qrx_ipfs_de() ? (de) : (en))
 
 struct Library *CyberGfxBase;
 
@@ -128,7 +138,7 @@ static void load_status(void)
         Close(f);
     }
     if (!g_bootstrap[0])
-        strcpy(g_bootstrap, "keine Bootstrap-Datei");
+        strcpy(g_bootstrap, QRX_TR("no bootstrap file", "keine Bootstrap-Datei"));
 }
 
 static int save_config(void)
@@ -138,12 +148,12 @@ static int save_config(void)
     CreateDir((STRPTR)PREFS_DIR);
     f = Open((STRPTR)CFG_PATH, MODE_NEWFILE);
     if (!f) {
-        strcpy(g_msg, "Speichern fehlgeschlagen.");
+        strcpy(g_msg, QRX_TR("Saving failed.", "Speichern fehlgeschlagen."));
         return 0;
     }
     FPrintf(f, (STRPTR)"autofetch=%d\n", g_autofetch ? 1 : 0);
     Close(f);
-    strcpy(g_msg, "Gespeichert. Auto-Download gilt beim naechsten Node-Start.");
+    strcpy(g_msg, QRX_TR("Saved. Auto-download applies at the next node start.", "Gespeichert. Auto-Download gilt beim naechsten Node-Start."));
     return 1;
 }
 
@@ -198,7 +208,7 @@ static void draw(struct Window *w)
     box(rp, 0x121826, ox, oy, right, bottom);
     label(rp, 0x37E6C8, ox + 18, oy + 25, "IPFS SETTINGS");
     label(rp, 0xFFFFFF, ox + 18, oy + 42,
-          "Lokaler Node, Gateway und Pinning");
+          QRX_TR("Local node, gateway and pinning", "Lokaler Node, Gateway und Pinning"));
 
     box(rp, 0x1B2537, ox + 16, oy + 54, right - 16, oy + 150);
     colour(rp, 0x37E6C8);
@@ -208,7 +218,7 @@ static void draw(struct Window *w)
 
     label(rp, 0x8FA6C8, ox + 30, oy + 76, "NODE");
     label(rp, g_online ? 0x55E6A5 : 0xFF6B6B, ox + 150, oy + 76,
-          g_online ? "ONLINE / BEREIT" : "OFFLINE / NICHT ERREICHBAR");
+          g_online ? QRX_TR("ONLINE / READY", "ONLINE / BEREIT") : QRX_TR("OFFLINE / NOT REACHABLE", "OFFLINE / NICHT ERREICHBAR"));
     snprintf(buf, sizeof(buf), "P2P-PEERS: %d", g_peers);
     label(rp, 0xFFFFFF, ox + 30, oy + 96, buf);
     snprintf(buf, sizeof(buf), "GATEWAY: http://127.0.0.1:5001");
@@ -221,7 +231,7 @@ static void draw(struct Window *w)
                g_autofetch ? 0x1F6B4A : 0x6B2C3A,
                g_autofetch ? "AN" : "AUS");
     label(rp, 0x8FA6C8, ox + 154, oy + 205,
-          "Fehlende Bloecke automatisch ueber P2P nachladen.");
+          QRX_TR("Fetch missing blocks over P2P automatically.", "Fehlende Bloecke automatisch ueber P2P nachladen."));
 
     label(rp, 0x37E6C8, ox + 18, oy + 240, "BOOTSTRAP");
     snprintf(buf, sizeof(buf), "%.64s", g_bootstrap);
@@ -230,22 +240,22 @@ static void draw(struct Window *w)
         label(rp, 0xFFFFFF, ox + 18, oy + 272,
               g_bootstrap + 64);
 
-    button(rp, ox + 18, oy + 292, ox + 180, oy + 320, "IPFS ANWENDUNG");
+    button(rp, ox + 18, oy + 292, ox + 180, oy + 320, QRX_TR("IPFS APPLICATION", "IPFS ANWENDUNG"));
     button(rp, ox + 192, oy + 292, ox + 340, oy + 320, "AKTUALISIEREN");
     button(rp, ox + 352, oy + 292, ox + 504, oy + 320, "SPEICHERN");
 
     if (g_msg[0])
         label(rp, 0x55E6A5, ox + 18, oy + 344, g_msg);
     label(rp, 0x5E7290, ox + 18, oy + 372,
-          "Auto-Download wird beim naechsten Start von QRXIPFSD aktiv.");
+          QRX_TR("Auto-download takes effect at the next start of QRXIPFSD.", "Auto-Download wird beim naechsten Start von QRXIPFSD aktiv."));
 }
 
 static void open_ipfs(void)
 {
     if (SystemTags((STRPTR)"C:QRXIPFS", SYS_Asynch, TRUE, TAG_DONE) == -1)
-        strcpy(g_msg, "QRXIPFS konnte nicht gestartet werden.");
+        strcpy(g_msg, QRX_TR("QRXIPFS could not be started.", "QRXIPFS konnte nicht gestartet werden."));
     else
-        strcpy(g_msg, "IPFS-Anwendung gestartet.");
+        strcpy(g_msg, QRX_TR("IPFS application started.", "IPFS-Anwendung gestartet."));
 }
 
 int main(void)
@@ -302,7 +312,7 @@ int main(void)
                 } else if (y >= 292 && y <= 320 && x >= 192 && x <= 340) {
                     load_config();
                     load_status();
-                    strcpy(g_msg, "Status aktualisiert.");
+                    strcpy(g_msg, QRX_TR("Status updated.", "Status aktualisiert."));
                 } else if (y >= 292 && y <= 320 && x >= 352 && x <= 504) {
                     save_config();
                 }

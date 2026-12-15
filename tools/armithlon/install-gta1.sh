@@ -12,16 +12,16 @@ APPS="${2:-$(defaults read org.qrxosone.armithlon.aros AppsDirectory 2>/dev/null
 ZIP="${1:-$APPS/windows_games/GTA-1_installer.ZIP}"
 DEST="$APPS/windows_games/gta1"
 for tool in unzip 7zz unshield; do
-    command -v "$tool" >/dev/null || { echo "$tool fehlt: brew install sevenzip unshield" >&2; exit 2; }
+    command -v "$tool" >/dev/null || { echo "$tool is missing: brew install sevenzip unshield" >&2; exit 2; }
 done
-[ -f "$ZIP" ] || { echo "Installer nicht gefunden: $ZIP" >&2; exit 2; }
-[ -e "$DEST" ] && { echo "$DEST existiert bereits" >&2; exit 2; }
+[ -f "$ZIP" ] || { echo "Installer not found: $ZIP" >&2; exit 2; }
+[ -e "$DEST" ] && { echo "$DEST already exists" >&2; exit 2; }
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 unzip -q "$ZIP" -d "$WORK/zip"
 7zz x -y -bso0 -bse0 "-o$WORK/inst" "$WORK/zip/GTAINSTALLER.exe"
 # unshield cannot read one file that spans the two cabinets (Track8.wav): the game runs without it.
-unshield -d "$WORK/out" x "$WORK/inst/GTAINSTALLER/data1.cab" >/dev/null || echo "Hinweis: nicht jede Datei liess sich entpacken" >&2
+unshield -d "$WORK/out" x "$WORK/inst/GTAINSTALLER/data1.cab" >/dev/null || echo "Note: not every file could be unpacked" >&2
 SRC="$WORK/out/Program_Executable_Files"
 mkdir -p "$DEST"
 cp -R "$SRC/WINO" "$SRC/GTADATA" "$SRC/Music" "$SRC/README.TXT" "$DEST/"
@@ -35,4 +35,4 @@ cp -R "$SRC/WINO" "$SRC/GTADATA" "$SRC/Music" "$SRC/README.TXT" "$DEST/"
         i=$((i + 1))
     done
 } > "$DEST/WINO/QRXREG.TXT"
-echo "GTA installiert in $DEST"
+echo "GTA installed in $DEST"

@@ -27,13 +27,13 @@ WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 SETUP="$FROM"
 if [ -z "$SETUP" ]; then
-    echo "Quelle: $URL"
-    echo "Groesse: rund 100 MB. Ziel: $DEST"
-    echo "Es gelten die Lizenzbedingungen von Microsoft fuer die DirectX-Laufzeit."
+    echo "Source: $URL"
+    echo "Size: about 100 MB. Target: $DEST"
+    echo "Microsoft's license terms for the DirectX runtime apply."
     if [ "$YES" != 1 ]; then
-        printf "Herunterladen und installieren? [j/N] "
+        printf "Download and install? [y/N] "
         read -r answer
-        case "$answer" in j|J|y|Y) ;; *) echo "Abgebrochen."; exit 1 ;; esac
+        case "$answer" in j|J|y|Y) ;; *) echo "Cancelled."; exit 1 ;; esac
     fi
     SETUP="$WORK/directx_redist.exe"
     curl -fL --progress-bar -o "$SETUP" "$URL"
@@ -52,5 +52,5 @@ if [ -d "$WORK/dll" ]; then
         count=$((count + 1))
     done
 fi
-[ "$count" -gt 0 ] || { echo "Keine DLLs gefunden: ist das wirklich die DirectX-Laufzeit?" >&2; exit 3; }
-echo "$count DLLs installiert in $DEST"
+[ "$count" -gt 0 ] || { echo "No DLLs found: is this really the DirectX runtime?" >&2; exit 3; }
+echo "$count DLLs installed in $DEST"

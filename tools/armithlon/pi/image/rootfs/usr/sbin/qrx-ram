@@ -21,16 +21,19 @@ ram_value() {
 ram_file=/data/qrx-ram64
 ram_setup() {
     ram_limits
+    command -v t >/dev/null || . /usr/sbin/qrx-lang
     printf '\033[2J\033[H\n  ARMithlon  |  QRX OS One 64\n\n'
-    printf '  Linux erkennt %s MiB. Fuer QRX stehen bis zu %s MiB zur Wahl.\n' "$ram_total" "$ram_max"
-    printf '  1  Automatisch (%s MiB)\n' "$ram_auto"
+    printf "  $(t 'Linux sees %s MiB. QRX can use up to %s MiB.' 'Linux erkennt %s MiB. Fuer QRX stehen bis zu %s MiB zur Wahl.')\n" "$ram_total" "$ram_max"
+    printf "  1  $(t 'Automatic' 'Automatisch') (%s MiB)\n" "$ram_auto"
     [ "$ram_max" -lt 1024 ] || printf '  2  1024 MiB\n'
     [ "$ram_max" -lt 2048 ] || printf '  3  2048 MiB\n'
     [ "$ram_max" -lt 3072 ] || printf '  4  3072 MiB\n'
     [ "$ram_max" -lt 4096 ] || printf '  5  4096 MiB\n'
     [ "$ram_max" -lt 6144 ] || printf '  6  6144 MiB\n'
     [ "$ram_max" -lt 8192 ] || printf '  7  8192 MiB\n'
-    printf '  M  Maximum (%s MiB)\n\n  Enter oder 12 s warten: bisherige Wahl behalten (zuerst Auto).\n' "$ram_max"
+    printf '  M  Maximum (%s MiB)\n\n  %s\n' "$ram_max" \
+        "$(t 'Enter or wait 12 s: keep the current choice (Automatic at first).' \
+              'Enter oder 12 s warten: bisherige Wahl behalten (zuerst Automatisch).')"
     choice=
     read -r -s -n 1 -t 12 choice || :
     case "$choice" in
@@ -44,9 +47,9 @@ ram_setup() {
         value=auto
     fi
     if printf '%s\n' "$value" > "$ram_file.tmp" && mv "$ram_file.tmp" "$ram_file"; then
-        printf '  QRX RAM: %s MiB gespeichert.\n' "$(ram_value "$value")"
+        printf "  QRX RAM: %s MiB $(t 'saved' 'gespeichert').\n" "$(ram_value "$value")"
     else
-        printf '  RAM-Auswahl konnte nicht gespeichert werden.\n'
+        printf '  %s\n' "$(t 'The RAM choice could not be saved.' 'RAM-Auswahl konnte nicht gespeichert werden.')"
     fi
     sleep 1
 }
