@@ -7,7 +7,8 @@ tail -n +2 "$M" | awk -F'\t' 'NF!=14{print "line " NR+1 ": " NF " columns, need 
 tail -n +2 "$M" | while IFS='	' read -r id app ver typ runner orig lic wg file sha fmt ziel url sess; do
     src="$D/$runner/$id"
     case "$wg" in
-    ja)  ls "$src"/LICENSE* "$src"/COPYING* "$src"/*.readme >/dev/null 2>&1 || echo "$id: no licence file in $src"
+    ja)  lf=; for l in "$src"/LICENSE* "$src"/COPYING* "$src"/*.readme; do [ -f "$l" ] && lf=1; done
+         [ -n "$lf" ] || echo "$id: no licence file in $src"   # one of them is enough
          if [ "$fmt" = files ]; then [ -d "$src/files" ] || echo "$id: $src/files missing"
          elif [ ! -f "$src/$file" ]; then echo "$id: $src/$file missing"
          elif [ "$(sha256sum "$src/$file" | cut -d' ' -f1)" != "$sha" ]; then echo "$id: sha256 mismatch"; fi ;;
