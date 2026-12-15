@@ -88,7 +88,12 @@ void qrx_ec64_m68kdoor_call(uint8_t *ram, uint64_t ram_size, uint8_t *q)
         for (i = 0; i < 24; i++)
             c.e[i] = (uint64_t)rd32(q + QRX_M68KD_E + 8 * i) << 32 | rd32(q + QRX_M68KD_E + 8 * i + 4);
     }
+    c.open_bus = rd32(q + QRX_M68KD_OPENBUS) == QRX_M68KD_OPENBUS_ON;   /* unmapped reads give 0 */
     st = qec64_run(&c, rd32(q + QRX_M68KD_MAX));
+    if (c.open_bus) {
+        wr32(q + QRX_M68KD_OBREADS, (uint32_t)(c.open_bus_reads > 0xFFFFFFFFu ? 0xFFFFFFFFu : c.open_bus_reads));
+        wr32(q + QRX_M68KD_OBFIRST, (uint32_t)c.open_bus_first);
+    }
     if (c.ac68080) {
         for (i = 0; i < 8; i++) {
             wr32(q + QRX_M68KD_DHI + 4 * i, c.dhi[i]);

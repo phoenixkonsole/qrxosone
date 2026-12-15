@@ -62,7 +62,12 @@ tail -n +2 "$M" | while IFS='	' read -r id app ver typ runner orig lic wg file s
                [ -n "$(ls -A "$dst")" ] || (cd "$dst" && lhasa xqf "$f" >/dev/null 2>&1 || true) ;;
         zip)   unzip -qo "$f" -d "$dst" || true ;;
         tar)   tar -xf "$f" -C "$dst" ;;
-        files) cp -R "$src/files/." "$dst/" ;;
+        files) cp -R "$src/files/." "$dst/"
+               # a file over GitHub's limit is kept as NAME.part00, NAME.part01 ... (split -b 90M -d):
+               # put it back together
+               find "$dst" -type f -name '*.part00' | while IFS= read -r p; do
+                   b=${p%.part00}; cat "$b".part[0-9][0-9] > "$b" && rm -f "$b".part[0-9][0-9]
+               done ;;
         copy)  cp "$f" "$dst/" ;;
         *)     echo "distfiles: $id: unknown format $fmt"; continue ;;
     esac

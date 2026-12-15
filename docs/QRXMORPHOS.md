@@ -1288,3 +1288,20 @@ console keeps only the start of a long trace.
   "Ram Disk:" first locks RAM:. Image2PDF's tool types name "Ram Disk:", and without the
   volume it stopped with "A tooltype setting is not valid".
 - Result: complete main window, the same as the OS3 version. Converting was not tested.
+
+## QRXOS3: Open Bus (2026-12-16)
+
+On an Amiga a read from an address with nothing behind it returns garbage. It does not raise a
+bus error. The 68k core (`upstream/armithlon/2.6/engine`) now has `qec64_cpu.open_bus`:
+- With it, data reads past the RAM below 4 GB return 0.
+- Instruction fetches and writes still fault.
+- `open_bus_reads` and `open_bus_first` count these reads.
+
+QRXOS3 turns it on together with the chipset (`QRX_OS3_NOOPENBUS=1` turns it off) and logs the
+first such read. In the guest the 68k code runs through the 68100EC64's door, which carries the
+switch: `QRX_M68KD_OPENBUS` = 'OPEN', with the count and first address returned
+(`QRX_M68KD_OBREADS`, `QRX_M68KD_OBFIRST`, door block now 484 bytes). That means rebuilding
+qrx_ec64_run.
+
+EFFECT's Nix Miz Mee #14 and #15 need this. Their overlay loader leaves D2/D3 from decrunching,
+and the demo's main() takes them as argc/argv: 20 "arguments" read through text pointers.
