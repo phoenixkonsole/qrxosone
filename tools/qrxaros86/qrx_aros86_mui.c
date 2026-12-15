@@ -1313,6 +1313,11 @@ static uint64_t i_newobjecta(qa_ctx *q)
         return 0;
     }
     cls = gstr(q, A(1));
+    if (cls && !strcmp((const char *)cls, "pointerclass")) {
+        /* its tags carry the guest's BitMap: no host object (the host would read guest addresses);
+         * a guest block stands for it, and the pointer keeps its look */
+        return qa_alloc(q, 64, 1);
+    }
     t = tags_to_host(q, A(2));
     if (!cls || !t) { free(t); return 0; }
     h = NewObjectA(NULL, (ClassID)cls, t);
