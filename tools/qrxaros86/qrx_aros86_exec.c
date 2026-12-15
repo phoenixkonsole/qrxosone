@@ -283,7 +283,26 @@ static uint64_t e_rawdofmt(qa_ctx *q)
 }
 
 /* --------------------------------------------------------------- semaphores */
-static uint64_t e_initsemaphore(qa_ctx *q) { (void)q; return 0; }
+/* InitSemaphore: the guest's struct SignalSemaphore as exec leaves it (who holds it is kept by
+ * the scheduler). AROS' pthread of older SDKs takes a semaphore whose ln_Type is not
+ * NT_SIGNALSEM, or whose wait queue's mlh_Tail is not NULL, for a static initializer and
+ * initializes it (and a condition's waiter list) again at each lock: CFish's threads then
+ * lost their wake-ups and all waited. */
+static uint64_t e_initsemaphore(qa_ctx *q)
+{
+    uint64_t s = A(0), wq;
+    unsigned ps = q->is64 ? 8u : 4u;
+    if (!s) return 0;
+    wq = s + L->Node_SIZE + ps;                            /* ss_NestCount (WORD), then aligned */
+    qa_wr8(q, s + L->Node_ln_Type, 15);                    /* NT_SIGNALSEM */
+    qa_wr16(q, s + L->Node_SIZE, 0);                       /* ss_NestCount */
+    qa_wrptr(q, wq, wq + ps);                              /* mlh_Head = &mlh_Tail */
+    qa_wrptr(q, wq + ps, 0);                               /* mlh_Tail */
+    qa_wrptr(q, wq + 2 * ps, wq);                          /* mlh_TailPred = &mlh_Head */
+    qa_wrptr(q, wq + 3 * ps + 2 * ps + ps, 0);             /* ss_Owner, after ss_MultipleLink */
+    qa_wr16(q, wq + 3 * ps + 2 * ps + 2 * ps, 0xFFFF);     /* ss_QueueCount */
+    return 0;
+}
 static uint64_t e_attemptsemaphore(qa_ctx *q) { return qa_task_obtain(q, A(0), 1); }
 static uint64_t e_obtainsemaphore(qa_ctx *q) { qa_task_obtain(q, A(0), 0); return 0; }
 static uint64_t e_releasesemaphore(qa_ctx *q) { qa_task_release(q, A(0)); return 0; }
