@@ -15,7 +15,7 @@ Amigram (68020)	-	Kommunikation (Telegram)	AmigaOS 3.x (68k)	QRXOS3	läuft	bis L
 BitSkim	-	Werkzeug (LAN-Dateifreigabe)	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	Hauptfenster, lauscht; Übertragung nicht geprüft	docs/AMINET_2026-11-28.md (comm/tcp)	docs/aminet/bitskim-qrxos3-qrxdesktop.png		
 ACISTerm	0.1beta	Kommunikation (BBS-Terminal)	AmigaOS 3.x (68k)	QRXOS3	läuft	Telnet zu Test-BBS, ANSI	docs/AMINET_2026-11-28.md (comm/term)	docs/aminet/acisterm-qrxos3-qrxdesktop.png		
 DefBrowser	-	Werkzeug	AmigaOS 3.x (68k)	QRXOS3	läuft	setzt AWeb als Standard über openurl.library 7.18	docs/AMINET_2026-11-28.md (comm/www)	docs/aminet/defbrowser-aweb-qrxos3-qrxdesktop.png		
-wla_dx	10.8	Entwicklung (Cross-Assembler)	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nicht geladen (13 MB)	docs/AMINET_2026-11-28.md (dev)			
+WLA DX (wla-6502, wlalink)	10.8	Entwicklung (Cross-Assembler)	AmigaOS 3.x (68k)	QRXOS3	läuft	68020-Binaries; Testquelle assembliert und gelinkt, Ergebnis byte-genau	Aminet dev/cross/wla_dx_v10.8.lha		friendly-newton	2026-12-15
 Another World 20th Anniversary (AGA/RTG)	1.1	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	startet, braucht Original-Spieldaten (nicht im Archiv)	docs/AMINET_2026-11-28.md (game); docs/AMIGANEWS_2026-12-02.md			
 WootWoot	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	braucht OGLES2	docs/AMINET_2026-11-28.md (game)			
 Operation Backstab (Demo)	-	Spiel (Demo, ADF/WHDLoad)	AmigaOS 3.x (68k)	Classic (32-Bit-Instanz)	ungetestet-geplant	braucht Chipsatz/Kickstart, nicht in HLE-Schicht	docs/AMINET_2026-11-28.md (game); docs/AMIGANEWS_2026-12-02.md			
@@ -26,8 +26,8 @@ BlockQuest HAM7	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft mit Einschränkungen	nur
 BlockQuest RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	640x480x24, New game erzeugt Welt	docs/AMINET_2026-11-28.md (game)	docs/aminet/blockquest-qrxos3.png		
 AmiDuke AGA	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Host: startet, braucht kommerzielles duke3d.grp	docs/AMINET_2026-11-28.md (game)			
 AmiDuke RTG	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Host: startet, braucht kommerzielles duke3d.grp	docs/AMINET_2026-11-28.md (game)			
-Doom3-Amiga	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nicht geladen (16 MB)	docs/AMINET_2026-11-28.md (game)			
-G-WARS	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nicht geladen	docs/AMINET_2026-11-28.md (game)			
+Doom 3 (Doom3-Amiga)	1.0-beta6	Spiel (Shooter)	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	braucht PiStorm/Emu68 mit VideoCore-GPU (ogles2.library) und eigene Doom-3-Daten	Aminet game/shoot/Doom3-Amiga.lha		friendly-newton	2026-12-15
+G-WARS	3.0.24	Spiel (Shooter)	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	SDL+P96+NovaMesa: Vollbild findet keinen 640x480x32-Modus; im Fenstermodus bleibt das Fenster nach 8 min schwarz	Aminet game/shoot/G-WARS.lha	docs/compat/screenshots/g-wars-3.0.24-os3-qrxdesktop.png	friendly-newton	2026-12-15
 GLQuake R200	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft	Demo in 3D ~12 fps über minigl auf GL-Tür, Shareware-id1	docs/AMINET_2026-11-28.md (game)	docs/aminet/glquaker200-minigl-qrxos3-qrxdesktop.png		
 RTCW PiStorm	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	blockiert: braucht RTCW-1.41-Daten; Renderer (minigl) läuft	docs/AMINET_2026-11-28.md (game)			
 OpenDUNE AGA	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Host: startet, braucht Dune-2-Daten	docs/AMINET_2026-11-28.md (game)			
@@ -63,7 +63,7 @@ ZodiTV	-	Multimedia (Streaming)	AmigaOS 3.x (68k)	QRXOS3	läuft	MUI-Hauptfenster
 amibench	2.0	Benchmark	AmigaOS 3.x (68k)	QRXOS3	läuft	komplett inkl. FPU-Test	docs/AMINET_2026-11-28.md (util)	docs/aminet/amigram-68k-qrxos3-qrxdesktop.png		
 StoneBench	-	Benchmark	AmigaOS 3.x (68k)	QRXOS3	läuft	37 Tests; Newschool/Oldschool brauchen Custom-Chips	docs/AMINET_2026-11-28.md (util)	docs/aminet/stonebench-qrxos3.png		
 Trasfondo	-	Werkzeug (Monitor)	AmigaOS 3.x (68k)	QRXOS3	läuft	TrasfondoPanel mit Uhr/Kalender	docs/AMINET_2026-11-28.md (util)	docs/aminet/batch2-2026-12-09-qrxos3.png		
-ltx-ccon (CCon)	-	Werkzeug (Konsole)	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (util)			
+CCon (ltx-ccon)	1.3.2	System (Konsolen-Handler)	AmigaOS 3.x (68k)	QRXOS3	läuft nicht	68k-Handler zum Mounten; QRXOS3 führt keine Handler aus	Aminet util/shell/ltx-ccon.lha		friendly-newton	2026-12-15
 Amatrix	-	Kommunikation (Matrix)	AmigaOS 3.x (68k)	QRXOS3	läuft	Haupt- und Login-Fenster; Menüauswahl nicht geprüft	docs/AMINET_2026-11-28.md (Liste bis 21.11.)			
 amiagent	0.15.0	Werkzeug (Fernsteuerung)	AmigaOS 3.x (68k)	QRXOS3	läuft	amimon-mui öffnet Fenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)			
 AmiCloud	-	Werkzeug (Cloud)	AmigaOS 3.x (68k)	QRXOS3	läuft	AmiCloudPrefs-Fenster	docs/AMINET_2026-11-28.md (Liste bis 21.11.)			
