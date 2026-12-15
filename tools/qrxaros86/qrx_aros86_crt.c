@@ -974,6 +974,7 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
     { "__progonly_nixmain", c_nixmain }, { "__progonly_allow_shareable", c_zero },
     { "getuid", c_getuid }, { "geteuid", c_getuid }, { "getgid", c_getuid }, { "getegid", c_getuid },
     { "__arosc_program_startup", c_program_startup }, { "__arosc_program_end", c_zero },
+    { "__cxa_atexit", c_zero },   /* C++ static destructors: not run at exit */
     { "__get_arosc_userdata", c_arosc_userdata }, { "__get_arosc_ctype", c_arosc_ctype },
     { "__stdc_program_startup", c_program_startup }, { "__stdc_program_end", c_zero },   /* AArch64 stdc */
     { "__stdc_threaderrnoptr", c_errno }, { "unlink", c_remove }, { "mkdir", c_mkdir },
