@@ -177,7 +177,7 @@ Installer LG (OS4)	-	Installer	AmigaOS 4 (PPC)	QRXOS4	läuft	Zune-Fenster	docs/Q
 Accord	1.1.3	Kommunikation (Discord)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	bis Login-Fenster; Login braucht DNS	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-accord.png		
 LumiGram (OS4)	0.4	Kommunikation (Telegram)	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	Hauptfenster, verbindet, dann Absturz (NULL-Zeiger)	docs/QRXOS4.md; docs/AMINET_2026-11-28.md (comm/net)	docs/qrxos4-desktop-lumigram.png		
 Vault	1.30	Werkzeug (App-Katalog)	AmigaOS 4 (PPC)	QRXOS4	läuft	Katalog per HTTPS, Kategorien, Logos	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-vault.png		
-Amelinium	1.9.0	Browser/E-Mail	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	HTTPS-Seite ok; JS-Demoseite bringt Fensterrahmen-Zeichnung zu Fall	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-amelinium-about.png		
+Amelinium	1.9.0	Browser/E-Mail	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	JS-Demo-Seite stürzt nicht mehr ab (FreeGadgets/Text()-Fix), 4 Läufe fehlerfrei	OS4Depot	docs/qrxos4-desktop-amelinium-jsdemo.png	QRXOS4	2026-12-15
 PuTTY	1.0	Kommunikation (SSH)	AmigaOS 4 (PPC)	QRXOS4	läuft	SSH-Sitzung, Host-Key, Login, ANSI	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md (second round)	docs/qrxos4-desktop-putty.png		
 Pragtical	3.15.0	Entwicklung (Code-Editor)	AmigaOS 4 (PPC)	QRXOS4	läuft	Welcome-Fenster; 3.12.5 laut amiga-news ebenfalls	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	docs/qrxos4-desktop-pragtical.png		
 V-MPlayer	-	Multimedia	AmigaOS 4 (PPC)	QRXOS4	läuft	spielt Video mit -vo wpa	docs/QRXOS4.md (second round)	docs/qrxos4-desktop-vmplayer.png		
@@ -206,11 +206,11 @@ a1222_audioctrl	-	Werkzeug (Mixer)	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	braucht A
 LumiGram (MorphOS)	0.4	Kommunikation (Telegram)	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	Hauptfenster; Anmeldung nicht prüfbar	docs/AMINET_2026-11-28.md (comm/net)			
 Amigram (MorphOS)	0.7	Kommunikation (Telegram)	MorphOS (PPC)	QRXMorphOS	läuft	bis Login-Seite	docs/AMINET_2026-11-28.md (comm/tcp)	docs/aminet/amigram-mos-0.7-qrxdesktop.png		
 Papio-Design (Folios, Pixelios, Graphos, Momento)	-	Grafik/DTP-Suite	MorphOS (PPC)	QRXMorphOS	läuft	Startleiste und Komponenten laden Demodateien	docs/AMINET_2026-11-28.md (gfx); docs/QRXMORPHOS.md	docs/screenshots/qrxmos-pixelios.png		
-Papio-Music (Amplitude, Arrangio, Composito, Pulsio, Resonance)	-	Musik-Suite	MorphOS (PPC)	QRXMorphOS	läuft	erster Start dekodiert Samples ~2,5 min	docs/AMINET_2026-11-28.md (mus); docs/QRXMORPHOS.md	docs/screenshots/qrxmos-arrangio.png		
+Papio-Music (Amplitude, Arrangio, Composito, Pulsio, Resonance)	2026	Musik-Suite	MorphOS (PPC)	QRXMorphOS	läuft	Amplitude: WAV/AIFF/8SVX/Ogg/MP3/FLAC (Reggae mit dr_mp3/dr_flac), Wiedergabecursor läuft (dcce893f, a264f9ce)	Aminet mus/misc/Papio-Music.lha	docs/screenshots/qrxmos-amplitude.png	Aminet/QRXMorphOS	2026-12-15
 Papio-Office (Cardex, Diapos)	-	Büro-Suite	MorphOS (PPC)	QRXMorphOS	läuft	Cardex mit CSV, Diapos mit PPTX	docs/AMINET_2026-11-28.md (Liste bis 21.11.); docs/QRXMORPHOS.md	docs/screenshots/qrxmos-cardex.png		
 Papio-Files (EasyFiles)	-	Dateimanager	MorphOS (PPC)	QRXMorphOS	läuft	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-easyfiles.png		
 Papio-3D (Forma)	-	3D-Modellierung	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	Requester/Forma mit Vase.obj; multimedia.class, clipboard.library V53 fehlen	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-papio3d.png		
-AmiArcadia (MorphOS)	-	Emulator	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	Need arexx.class (ReAction fehlt)	docs/AMINET_2026-11-28.md (misc)			
+AmiArcadia (MorphOS)	36.82	Emulator	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	ReAction-Hauptfenster + Tip of the Day (9001f837); Arcadia-Stub 62 % Speed, ohne ROM kein Spiel; boingball.image/led.image fehlen	Aminet misc/emu/AmiArcadiaMOS.lha	docs/screenshots/qrxmos-amiarcadia.png	Aminet/QRXMorphOS	2026-12-15
 Easy2Install	-	Werkzeug (Paketmanager)	MorphOS (PPC)	QRXMorphOS	läuft	Paketliste aus dem Netz bleibt im Test leer	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-easy2install.png		
 Abadia Extensum (MorphOS)	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	Titelbild und Musik, sdl2 als HLE	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-abadia.png		
 A7Xpg	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	powersdl/tinygl als HLE, Ton	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-a7xpg-titanion-tumiki.png		
@@ -471,3 +471,5 @@ Mundialito 3	Vollversion	Spiel	AmigaOS 3.x (68k)	Classic (32-Bit-Instanz)	ungete
 ProTracker (AmiGUS)	4.1.2	Musik (Tracker)	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	nicht auf Aminet (dort nur PT4_Beta2); braucht AmiGUS-Karte für Ton	https://www.amiga-news.de (11-00106)		friendly-newton	2026-12-15
 Flashback HD (Update)	Update	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	kommerzielles Update, nicht frei erhältlich; Aminet hat nur alte HD-Installer (game/patch/flashbackhd.lha)	https://www.amiga-news.de (12-00055)		friendly-newton	2026-12-15
 Another World HD (Update)	Update	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	kommerzielles Update, nicht frei erhältlich	https://www.amiga-news.de (12-00055)		friendly-newton	2026-12-15
+Modulo/Stratos (Papio-3D)	-	Grafik/3D	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	clipboard.library V53 fehlt	Aminet	docs/screenshots/qrxmos-stratos.png	Aminet/QRXMorphOS	2026-12-15
+webpdt (MorphOS)	-	Datatype	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	PPC-Klasse wird nicht geladen; WebP-Bilder über das System-webp.datatype (libwebp 1.5.0)	Aminet util/dtype/webpdt.ppc-morphos.lha		Aminet/QRXMorphOS	2026-12-15
