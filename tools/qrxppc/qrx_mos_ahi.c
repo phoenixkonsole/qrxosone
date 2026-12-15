@@ -235,7 +235,7 @@ static int convert(qrx_mos_t *m, uint32_t io, ahi_req_t *r)
     if (ahi_debug) {
         static unsigned shown;
         if (shown++ < 8 || shown % 100 == 0)
-            fprintf(stderr, "[ahi] %llu ms: CMD_WRITE %u, type %u, %u Hz, %u bytes, volume %08x, position %08x, link %08x\n",
+            qrx_mos_log(m, "[ahi] %llu ms: CMD_WRITE %u, type %u, %u Hz, %u bytes, volume %08x, position %08x, link %08x",
                     (unsigned long long)qrx_mos_now_ms() % 1000000u, shown, type, freq, len, (unsigned)vol,
                     (unsigned)pos, RD32(io + 76));
     }
@@ -345,9 +345,16 @@ int qrx_mos_ahi_begin(qrx_mos_t *m, uint32_t io)
     int err;
     qrx_mos_wr8(m, io + 31, 0);
     WR32(io + 32, 0);
+    if (qrx_mos_env_on("QRX_AHI_DEBUG")) {
+        static unsigned said;
+        if (said++ < 16)
+            qrx_mos_log(m, "[ahi] request 0x%08x: command %u, %u bytes", io, cmd, RD32(io + 36));
+    }
     if (cmd == 1 || cmd == 6 || cmd == 7 || cmd == 8)   /* CMD_RESET STOP START FLUSH */
         return 0;
     if (cmd != 3) {                                     /* CMD_WRITE */
+        if (qrx_mos_env_on("QRX_AHI_DEBUG"))
+            qrx_mos_log(m, "[ahi] command %u not known", cmd);
         qrx_mos_wr8(m, io + 31, (uint8_t)-3);           /* IOERR_NOCMD */
         return 0;
     }
@@ -362,6 +369,8 @@ int qrx_mos_ahi_begin(qrx_mos_t *m, uint32_t io)
     r->io = io;
     err = convert(m, io, r);
     if (err) {
+        if (qrx_mos_env_on("QRX_AHI_DEBUG"))
+            qrx_mos_log(m, "[ahi] CMD_WRITE refused: error %d", err);
         qrx_mos_wr8(m, io + 31, (uint8_t)err);
         return 0;
     }

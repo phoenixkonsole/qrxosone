@@ -1,7 +1,7 @@
 /*
  * QRXAROS86 front end: run an AROS i386 or x86_64 program.
  *
- *   QRXAROS86 [--trace] [--stats] [--wb] [--shot FILE] [--assign NAME=dir]... <program> [arguments...]
+ *   QRXAROS86 [--trace] [--stats] [--budget N] [--sample N] [--wb] [--shot FILE] [--assign NAME=dir]... <program> [arguments...]
  *   (--wb or QRX_AROS86_WB=1: started as from the Workbench)
  *
  * The architecture comes from the program's ELF header. See docs/QRXAROS86.md.
@@ -36,12 +36,14 @@ int main(int argc, char **argv)
     char args[4096] = "";
     size_t alen = 0, size = 0;
     uint8_t *elf;
-    uint64_t entry;
+    uint64_t entry, budget = 0, sample = 0;
     const char *path, *slash, *shot = NULL;
     for (i = 1; i < argc && !strncmp(argv[i], "--", 2); i++) {
         if (!strcmp(argv[i], "--trace")) trace = 1;
         else if (!strcmp(argv[i], "--stats")) stats = 1;
         else if (!strcmp(argv[i], "--wb")) wb = 1;
+        else if (!strcmp(argv[i], "--budget") && i + 1 < argc) budget = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--sample") && i + 1 < argc) sample = budget = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--assign") && i + 1 < argc && nassign < 16) assign[nassign++] = argv[++i];
         else if (!strcmp(argv[i], "--")) { i++; break; }
@@ -65,6 +67,7 @@ int main(int argc, char **argv)
     }
     if (qa_init(&q, elf[4] != 2 ? ((size > 20 && elf[18] == 40) ? QA_ARM : QA_I386) : (size > 20 && elf[18] == 183) ? (qa_arm_short_task(elf, size) ? QA_AARCH64_SHORTTASK : QA_AARCH64) : QA_X86_64)) { fprintf(stderr, "QRXAROS86: no memory for the guest\n"); return 20; }
     q.trace = trace;
+    q.sample = sample;
     if (elf[4] != 2) {   /* i386 of an older SDK: pr_CLI where its startup reads it, too */
         uint32_t co = q.arm32 ? qa_arm32_cli_offset(elf, size) : qa_i386_cli_offset(elf, size);
         if (co && co != q.L->Process_pr_CLI) {
@@ -101,6 +104,9 @@ int main(int argc, char **argv)
     }
     if (qa_load(&q, elf, size, &entry)) { fprintf(stderr, "QRXAROS86: %s: %s\n", path, q.error); return 20; }
     free(elf);
+    if (budget) {   /* --budget N (x86): the run stops after N instructions and says where (a program that hangs) */
+        if (q.arm || q.arm32) ; else if (q.is64) q.c64.budget = budget; else q.c32.budget = budget;
+    }
     rc = qa_run(&q, entry, args);
     if (rc < 0 && q.error[0]) {
 #ifdef __AROS__

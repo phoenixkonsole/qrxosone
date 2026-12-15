@@ -17,13 +17,18 @@ QRX_CFLAGS="-O3 -fomit-frame-pointer -fno-stack-protector -fno-semantic-interpos
 QRX_DEFS="-DBSDSOCKET_NOLIBDEFINES -D__BSDSOCKET_NOLIBBASE__"
 
 # the prebuilt LLVM's archive stores its links relative to the wrong directory, and collect-aros
-# has /opt/qrx-os-one/aros64/tc/bin built in as the linker path (as in tools/vlc/env.sh)
+# has a fixed linker path built in (as in tools/vlc/env.sh)
 qrx_fix_llvm() {
     (cd "$LLVM" && for l in clang clang++ clang-cpp; do ln -sf clang-22 $l; done && ln -sf lld ld.lld &&
         ln -sf llvm-ar llvm-ranlib && ln -sf llvm-readobj llvm-readelf && ln -sf llvm-objcopy llvm-strip)
-    if [ ! -e /opt/qrx-os-one/aros64/tc/bin/ld.lld ]; then
-        mkdir -p /opt/qrx-os-one/aros64/tc && ln -sfn "$LLVM" /opt/qrx-os-one/aros64/tc/bin
-    fi
+    # the linker directory collect-aros has built in differs between AROS 64 builds
+    # (/opt/qrx-os-one/aros64/tc/bin, /opt/qrx-build/work/tc/bin): read it from the program
+    local d
+    for d in $(strings "$QRX_OPT/linux-x86_64/tools/collect-aros" | grep -oE '^/[^ ]*/tc/bin' | sort -u); do
+        if [ ! -e "$d/ld.lld" ]; then
+            mkdir -p "$(dirname "$d")" && ln -sfn "$LLVM" "$d"
+        fi
+    done
     export PATH="$QRX_OPT/linux-x86_64/tools:$PATH"
 }
 QRX_CC="$LLVM/clang --target=m68k64-unknown-aros --sysroot=$SDK"
