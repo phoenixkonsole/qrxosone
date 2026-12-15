@@ -1,0 +1,882 @@
+@database Spectra.guide
+@author Rene Engel
+@(c) 2026
+@$VER: Spectra.guide 1.2 (20.10.2026)
+@wordwrap
+
+@node Main "V-MPlayer / Spectra"
+@{b}V-MPlayer 1.6.6 + Spectra 1.2@{ub}
+
+Native player for AmigaOS 4.1. Two programs, one folder:
+
+  @{b}Spectra@{ub}     ReAction GUI (window, lists, stage, radio)
+  @{b}V-MPlayer@{ub}   engine (decode, video, audio, ARexx)
+
+V-MPlayer (engine) is GPL and works fully standalone, without Spectra.
+A donation helps further development. See @{"Donations" link Register}.
+
+@{"What is what" link What}
+@{"What's new" link Changes}
+@{"Install" link Install}
+@{"Start" link Start}
+@{"Language" link Locale}
+@{"Donations" link Register}
+@{"Features" link Demo}
+@{"Window and stage" link Window}
+@{"Media" link Media}
+@{"Radio" link Radio}
+@{"Favorites" link Fav}
+@{"Playback" link Play}
+@{"Keys and menus" link Keys}
+@{"Picture (Pic)" link Pic}
+@{"Audio (EQ)" link EQ}
+@{"Visualizer" link Viz}
+@{"Skins and plugins" link Skins}
+@{"V-MPlayer engine" link Engine}
+@{"Video output" link VO}
+@{"YouTube / standalone" link YT}
+@{"Overlay menu" link Overlay}
+@{"ARexx" link ARexx}
+@{"Files" link Files}
+@{"Hardware" link HW}
+@{"Problems" link Trouble}
+
+Open this file with MultiView. German text: Spectra.de.guide
+(ASCII only, no umlauts).
+
+@endnode
+
+
+@node What "What is what"
+@{b}What is what@{ub}  @{"Contents" link Main}
+
+@{b}Spectra@{ub} is the shell you double-click. It is not the decoder.
+It opens a ReAction window, builds the playlist, talks to the engine
+on ARexx port VMPLAYER.1, and paints the stage well (video / viz / art).
+
+@{b}V-MPlayer@{ub} is the engine binary next to Spectra. It is based on
+MPlayer + FFmpeg 9.0.1. Screen title:
+
+  V-MPlayer 1.6.6 (20.10.2026) (vo)
+
+(vo) is the active video output: vaapi, comp_yuv2, comp, sdl, wpa, ...
+
+You can run @{b}V-MPlayer alone@{ub} for any file or stream. Own window,
+full engine, no GUI:
+
+  PROGDIR:V-MPlayer "RAM:clip.avi"
+
+YouTube in the YT tool is @{b}not@{ub} Spectra. YT starts V-MPlayer
+@{b}standalone@{ub} (own window). Do not start or quit Spectra for that.
+See @{"YouTube / standalone" link YT}.
+
+@endnode
+
+
+@node Changes "What's new"
+@{b}What's new@{ub}  @{"Contents" link Main}
+
+This pack: Spectra 1.2 / V-MPlayer 1.6.6 (20.10.2026).
+Last OS4Depot pack: Spectra 1.1 / V-MPlayer 1.6.4 (18.09.2026).
+
+@{b}Since 20.10.2026 (1.6.6)@{ub}
+
+@{b}OSD menu@{ub}  The Play menu OSD item is on/off. It no longer
+opens the file requester. Unchecking OSD in the menu also turns
+the toolbar OSD button off. The OSD button and key O still cycle
+off -> seek -> timer -> time -> off.
+
+@{b}VA-API display@{ub}  V-MPlayer opened two VA displays per
+playback (vaInitialize twice) and called vaTerminate on only one,
+so va.library never closed the other driver. One display, one
+close. X5000, X1000 and A1222 extras.
+
+@{b}A1222 playlists@{ub}  Next clip rebinds VA for same-size H.264
+and drains leftover SIGF_CHILD before the yuv2 window Wait.
+File 2 no longer plays audio only or leaves a stuck picture.
+Same as X1000 / X5000.
+
+@{b}Since 03.10.2026@{ub}
+
+@{b}Language@{ub}  Spectra GUI and standalone V-MPlayer menus
+follow @{b}SYS:Prefs/Locale@{ub}. Shipped catalogs: deutsch,
+francais, italiano, polski, russian, espanol (aliases german,
+french, italian, polish, spanish). English is built-in; there
+is no english catalog file. Only the first Prefs language is
+used. If that language has no catalog, text stays English.
+Deutsch as #2 is not loaded when #1 is English. All four
+engines open V-MPlayer.catalog the same way. See
+@{"Language" link Locale}.
+
+@{b}GUI spacing@{ub}  Gaps around lists, tabs, buttons and
+sliders were corrected so the controls line up.
+
+@{b}CPU detect@{ub}  On first start Spectra reads the CPU and
+starts the matching engine. Same requester for X5000, X1000,
+G3 and A1222: you do not pick a machine. Leave those binaries
+in the folder. G3 extra is still untested.
+
+@{b}AHI audio@{ub}  V-MPlayer plays through AHI (ahi_dev2), not
+SDL. Timing was tightened so video, MP3 and Mesa viz on the
+Spectra stage do not crackle. On PatchWaitTOF machines the GUI
+no longer busy-spins on MP3.
+
+@{b}A1222 extra@{ub}  V-MPlayer.a1222. H.264 uses VA-API (same
+RX as X5000). MPEG-4 / Xvid is software + yuv2 (window and
+fullscreen). Do not run the X5000 V-MPlayer on A1222 (no SPE).
+
+@{b}Picture FX@{ub}  Fixed: scrolling Media or Radio lists no longer
+flashes the on/off switch. The switch sits on the left of the stage,
+away from the playlist. The Space hook does not redraw it.
+
+@{b}Iconify@{ub}  The Workbench AppIcon is labelled V-MPlayer,
+without the version number (window title and icon name).
+
+@{b}Since 18.09.2026@{ub}
+
+@{b}Extra stereo@{ub} on/off is @{b}live@{ub} (takes effect at once).
+@{b}Karaoke@{ub} still applies from the @{b}next play@{ub}.
+
+@{b}List titles@{ub} are shortened with "..." when the Name column
+is narrow. Rest the mouse on a row: the same bubble help as the
+Play button shows the @{b}full name@{ub}. On the playing row that
+is the Now Playing / ICY title.
+
+@{b}Resize / shrink@{ub} on X5000 and X1000 no longer crashes while
+the size gadget is held (RadeonRX). Spectra paints after you
+release the gadget.
+
+@{b}A1222@{ub}  Spectra starts V-MPlayer.a1222. Do not start
+the X5000 engine on A1222.
+
+@{b}Start in front@{ub} (menu V-MPlayer, key T): check to always
+open the GUI in front. Spectra stores it for the next start.
+
+@{b}Radio Record@{ub}  While a take runs, Now Playing, the clock,
+and the window title show REC plus elapsed time, so you can
+see the recording. After Rec off, REC drops off those three.
+Rec stays in the toolbar until you stop (also on Media /
+Favorites).
+
+@{b}Still from 18.09.2026@{ub}
+
+@{b}Spectra GUI@{ub}
+AmiDock miniplayer (EQ tile) when AmiDock and application.library
+are present. Closing that tile in AmiDock brings the Spectra window
+back. Spectra itself keeps running (Beenden on the docky does not
+quit the player).
+Native ReAction GUI, stage embed, radio, EQ, Pic, Viz, skins.
+
+@{b}Video overlay (standalone)@{ub}
+Bottom overlay in V-MPlayer's own window (YT, CLI, double-click):
+Play, seek, clock, mute, volume, size 640x480 / 800x600 / 1024x768,
+letterbox or fill, fullscreen.
+Same overlay for local video and for streaming (VA-API and yuv2).
+Not on the Spectra stage (transport is in the GUI).
+See @{"Overlay menu" link Overlay}.
+
+@{b}Streaming@{ub}
+Start a new stream while one is playing: the running engine is
+stopped, the new stream starts. YT DualPlay and other standalone
+starts. All video outputs. All four engine binaries.
+DualPlay googlevideo stays HTTPS (OpenSSL/AmiSSL). No MPlayer -cache.
+See @{"YouTube / standalone" link YT}.
+
+@{b}ARexx@{ub}
+Engine port is VMPLAYER.1 (was MPLAYER.1). GUI port SPECTRA is unchanged.
+ADDRESS V-MPLAYER is not valid ARexx (hyphen = minus).
+
+@{b}G3 extra@{ub}
+V-MPlayer.g3 is the X5000 stand built for 750 (Pegasos2 G3 / Sam460).
+Spectra starts it on those CPUs. Untested. Leave all engine files
+in the folder. Do not copy one over another.
+
+@endnode
+
+
+@node Install "Install"
+@{b}Install@{ub}  @{"Contents" link Main}
+
+Copy the whole folder. Keep this layout:
+
+  Spectra             GUI
+  V-MPlayer           engine for AmigaOne X5000
+  V-MPlayer.x1000     engine for AmigaOne X1000 / G4 + AltiVec
+  V-MPlayer.g3        engine for Pegasos2 G3 / Sam460 (untested)
+  conf/config         engine defaults
+  conf/subfont.ttf    OSD / ASS font
+  Gui/                banner, stage stills, buttons
+  Skins/              Neon, Studio, Ice
+  Plugins/            optional .library plugins
+  Records/            radio recordings
+  Catalogs/           Spectra.catalog and V-MPlayer.catalog
+  Spectra.guide       this English guide
+  Spectra.de.guide    German guide
+  COPYING             GNU GPL v2 (V-MPlayer engine)
+  Copyright-MPlayer   MPlayer team
+  Licence-V-MPlayer   engine GPL notes
+  Licence-Spectra     GUI licence
+
+mesa.library is not in this folder. Use SYS:Libs/mesa.library (Viz).
+
+@{b}X5000:@{ub} leave V-MPlayer as it is. Do not start the extras.
+
+@{b}X1000 / Pegasos2 / Sam460:@{ub} leave the shipped engine files
+in the folder. Spectra detects the CPU and starts the matching
+binary. Do not copy V-MPlayer.x1000, V-MPlayer.g3 or
+V-MPlayer.a1222 over V-MPlayer.
+
+You do not need MPLAYERSVN, yt.rexx, or a second mplayer.conf.
+
+Needs: AmigaOS 4.1, ReAction, compositor (real AmigaOne), curl for
+radio search, internet for streams.
+
+@endnode
+
+
+@node Start "Start"
+@{b}Start@{ub}  @{"Contents" link Main}
+
+Double-click @{b}Spectra@{ub}. On first start it reads the CPU and
+shows which engine it will use:
+
+  X5000 (e5500)     V-MPlayer
+  X1000 (G4)        V-MPlayer.x1000
+  G3 / Sam460       V-MPlayer.g3
+  A1222 (SPE)       V-MPlayer.a1222
+
+You do not pick a machine. After that, Play starts that binary.
+Files dropped on the icon, or given on the CLI, go into the
+playlist. Leave those engine files in the folder.
+
+A second Spectra does not open another window. It sends the file to
+the running GUI (port SPECTRA).
+
+If you see:
+
+  Spectra needs the graphics compositor (AmigaOne X5000/X1000).
+
+the screen has no compositor (QEMU / uaegfx / some old RTG). Then
+start the engine alone:
+
+  PROGDIR:V-MPlayer "RAM:clip.avi"
+
+Window title of the GUI: "V-MPlayer".
+
+If AmiDock is present, Spectra can add a miniplayer tile. Closing
+that tile restores the window. It does not quit Spectra.
+
+@endnode
+
+
+@node Locale "Language"
+@{b}Language@{ub}  @{"Contents" link Main}
+
+Menus and catalogs follow @{b}SYS:Prefs/Locale@{ub}. That assign is
+fixed on AmigaOS 4.1. Do not use a partition name such as Workbench.
+
+Spectra and standalone V-MPlayer each open their own catalog in the
+same drawer:
+
+  PROGDIR:Catalogs/<language>/Spectra.catalog
+  PROGDIR:Catalogs/<language>/V-MPlayer.catalog
+
+Languages shipped: deutsch, francais, italiano, polski, russian,
+espanol (plus OS4 aliases german, french, italian, polish, spanish).
+english = built-in text, no catalog file.
+
+Only the @{b}first@{ub} language in Prefs/Locale is used. If that
+language is English, or has no catalog, menus stay English.
+A second Prefs entry (for example deutsch after english) is
+not loaded. Folder names deutsch/german (and the other aliases)
+are the same language, not a fallback.
+
+Change SYS:Prefs/Locale, then start Spectra / V-MPlayer again.
+There is no language item in the program menu.
+
+Standalone menus (YT, CLI, own window) use V-MPlayer.catalog
+in the same Catalogs/ drawer. Without that folder, engine
+menus stay English. X5000, X1000 and G3 do this.
+
+@endnode
+
+
+@node Register "Donations"
+@{b}Donations (further development)@{ub}  @{"Contents" link Main}
+
+V-MPlayer needs @{b}no@{ub} Spectra window. Double-click the engine or:
+
+  PROGDIR:V-MPlayer "RAM:clip.avi"
+
+YouTube / standalone V-MPlayer does @{b}not@{ub} need Spectra.
+
+A donation helps @{b}further development@{ub} on AmigaOS 4.1.
+Any amount is welcome. You decide.
+
+  PayPal  https://www.paypal.com/paypalme/Maijetsro
+  Email   ReneEngel80@@emailn.de
+
+In Spectra: menu V-MPlayer -> Donate...
+
+See also PROGDIR:Licence-Spectra and PROGDIR:Licence-V-MPlayer.
+The GNU GPL v2 full text is PROGDIR:COPYING (engine only).
+
+@endnode
+
+
+@node Demo "Features"
+@{b}What is included@{ub}  @{"Contents" link Main}
+
+  Play / Pause / Stop / Seek / Volume / Mute
+  Open files, Open URL, drag and drop
+  Media playlist (saved)
+  Radio search, listen, Record (REC in Now Playing / clock / title)
+  Fullscreen, OSD, cycle subtitles
+  Repeat, Shuffle, Prev / Next
+  Iconify, Fix position / saved window size
+  Start in front (menu, remembered)
+  Favorites
+  Resume last
+  Visualizer (Viz) and Mesa GLES stage
+  Animated PNG / picture FX on the stage
+  Plugins (PROGDIR:Plugins/#?.library)
+  Picture window (Pic: brightness, filters)
+  Audio window (EQ, karaoke, extra stereo)
+  AmiDock miniplayer (EQ tile; closing it does not quit Spectra)
+  List bubble help: rest the mouse on a row for the full title
+
+Viz still needs @{b}SYS:Libs/mesa.library@{ub} (free Mesa on OS4Depot).
+Radio search still needs curl + internet.
+
+@endnode
+
+
+@node Window "Window and stage"
+@{b}Window and stage@{ub}  @{"Contents" link Main}
+
+Top: brand banner (Gui/banner.png or a skin).
+Left: tabs @{b}Media@{ub} | @{b}Radio@{ub} | @{b}Favorites@{ub} and the list.
+Right: the @{b}stage well@{ub} (black). Video, visualizer or still art
+go here on real hardware.
+
+Bottom: transport (Prev Play Pause Stop Next), volume, seek, Mute,
+Repeat, Shuffle, Fullscreen, OSD, Viz, Pic, EQ.
+
+@{b}Fix position@{ub} (menu, key L) stores size and place.
+@{b}Start in front@{ub} (menu, key T) brings the window to the
+front at launch. Spectra remembers the check.
+
+Now Playing shows the title. Radio ICY titles appear there.
+Info menu: Now playing, Video..., Audio...
+
+Click the stage (when not in video) to toggle picture FX.
+
+Fullscreen in Spectra keeps the aspect ratio (black bars, like VLC).
+No stretch button in the GUI.
+
+If AmiDock and application.library are present, Spectra can show a
+docky (EQ tile / miniplayer). Closing that tile in AmiDock brings
+the Spectra window back. It does not quit Spectra.
+
+The on-picture overlay menu is for @{b}standalone V-MPlayer@{ub}
+only, not the Spectra stage. See @{"Overlay menu" link Overlay}.
+
+@endnode
+
+
+@node Media "Media"
+@{b}Media tab@{ub}  @{"Contents" link Main}
+
+Open... (O) adds files. Open URL / Go (U) plays a path or http(s)
+address. Drag files onto the window. Del removes the selected row.
+Clear list empties the Media list.
+Open remembers the last drawer (ENVARC:Spectra/lastdir.txt) and
+starts ASL there next time. Drag and drop updates it too.
+
+Long titles in the Name column are clipped with "...". Rest the
+mouse on a row: bubble help (same as Play) shows the full name.
+On the playing title that is Now Playing / ICY.
+
+Playlist save to ENVARC:Spectra/playlist.txt.
+
+Cover stills: if the folder has cover.jpg, folder.jpg, cover.png or
+folder.png, that picture can show on the audio stage.
+
+Types the engine can play depend on FFmpeg 9.0.1 (video, audio,
+modules, playlists). MPEG-1/2 on X5000 uses comp_yuv2 first, not
+VA-API. See @{"Video output" link VO}.
+
+@endnode
+
+
+@node Radio "Radio"
+@{b}Radio tab@{ub}  @{"Contents" link Main}
+
+Needs @{b}curl@{ub} and internet. Search uses radio-browser.info.
+Type a genre (e.g. techno) and Search, or press Return in the
+genre field.
+
+Play starts the stream in V-MPlayer (audio, no video window).
+ICY titles go to Now Playing. Picture FX on the stage stays
+put while you scroll the station list (the switch does not
+flash).
+
+@{b}Record@{ub} writes into PROGDIR:Records. While it runs, Now
+Playing, the clock, and the window title show REC plus
+elapsed time. After Rec off, REC drops off. Rec stays in
+the toolbar until you stop.
+
+Do not enable MPlayer -cache. Streams use the FFmpeg lavfdopts
+cache in PROGDIR:conf/config.
+
+@endnode
+
+
+@node Fav "Favorites"
+@{b}Favorites@{ub}  @{"Contents" link Main}
+
+Menu Favorites -> Add current (A), or the Add button.
+
+Stored in ENVARC:Spectra/favorites.txt. Del / Clear list work on
+this tab the same way as Media.
+
+@endnode
+
+
+@node Play "Playback"
+@{b}Playback@{ub}  @{"Contents" link Main}
+
+Play starts or resumes PROGDIR:V-MPlayer with the current item.
+Pause / Stop / Prev / Next as labelled.
+
+Seek: slider, or cursor left/right (10 seconds, Shift = 30).
+
+Volume slider. Mute (M). Repeat this title. Shuffle.
+
+OSD cycles: off -> seek -> timer -> time -> off. Button and key O
+cycle those levels. Play menu OSD is on/off only (no file requester).
+Unchecking it also turns the toolbar OSD button off.
+
+Cycle subtitles (J) is for video only.
+
+Fullscreen (F) uses a borderless host. The engine stays in the well
+(no second tiny engine window). Esc leaves fullscreen; Esc in a
+normal window quits.
+
+Resume last (E) restores URL, position, volume, viz scene and OSD.
+It does not auto-play on Workbench start.
+
+Video turns the visualizer off so the picture stays clear.
+
+@endnode
+
+
+@node Keys "Keys and menus"
+@{b}Keys and menus@{ub}  @{"Contents" link Main}
+
+When a string gadget (URL / genre) is active, keys go to that field.
+
+  Enter     Play
+  Space     Pause
+  Q / Esc   Quit (Esc = leave fullscreen first)
+  M         Mute
+  F         Fullscreen
+  O         OSD (next, then off)
+  J         Cycle subtitles
+  V         Visual on/off / next scene
+  E         Resume last
+  I         Iconify
+  Left/Right  seek 10 s  (Shift: 30 s)
+
+Menu V-MPlayer: Open, Open URL, Resume last, Remove, Clear list,
+About, Donate..., Iconify, Fix position, Start in front, Quit.
+
+Menu Play: Play, Pause, Stop, Mute, Repeat, Shuffle, Fullscreen,
+OSD, Cycle subtitles.
+
+Menu Radio: Search, Record.
+Menu Favorites: Add current.
+Menu Stage: Video filters..., Audio filters..., Visual on/off.
+Menu Info: Now playing..., Video..., Audio...
+
+@endnode
+
+
+@node Pic "Picture (Pic)"
+@{b}Picture / video filters@{ub}  @{"Contents" link Main}
+
+Stage menu "Video filters..." or the Pic button.
+
+  Brightness, Contrast, Saturation, Hue, Gamma
+  Flip, Mirror, Deinterlace
+  Reset
+
+Settings go to ENVARC:Spectra/vfilter.txt. Some geometry filters
+apply from the next play.
+
+@endnode
+
+
+@node EQ "Audio (EQ)"
+@{b}Audio / EQ@{ub}  @{"Contents" link Main}
+
+Stage menu "Audio filters..." or the EQ button.
+
+Live 10-band equalizer via ARexx AF_CMDLINE (Bass, Low, Mid, High,
+Treble sliders). Saved in ENVARC:Spectra/afilter.txt.
+Plus on a band does not raise overall volume (that was clipping).
+Use the volume slider if you want it louder.
+
+@{b}Extra stereo@{ub} is live (on/off while the title plays).
+@{b}Karaoke@{ub} applies from the @{b}next play@{ub}.
+
+@endnode
+
+
+@node Viz "Visualizer"
+@{b}Visualizer and Mesa@{ub}  @{"Contents" link Main}
+
+Needs @{b}SYS:Libs/mesa.library@{ub} and GLES 3.2.
+Audio only. Video disables Viz.
+
+Button / key V cycles the built-in scenes, then off:
+
+  Equalizer 3D
+  Beat Strobe
+  Spectrum Ring
+  PCM Scope
+  Orbit Halo
+
+PCM comes from named memory Spectra/vis (T:mplayer_vis.raw only if
+that Alloc fails). Stop turns the stage off. AHI timing is set so
+MP3 plus Mesa viz does not crackle.
+
+If Mesa is missing, status: "Viz needs mesa.library."
+
+Idle / radio still art (Ken Burns PNG) also needs compositor.
+
+@endnode
+
+
+@node Skins "Skins and plugins"
+@{b}Skins and plugins@{ub}  @{"Contents" link Main}
+
+@{b}Skins@{ub}  PROGDIR:Skins/<Name>/
+
+  banner.png   keep around 720 x 88 (wider banners blow up the window)
+  bg.png
+  name.txt     optional display name
+
+Built-in: Neon, Studio, Ice. Current skin: ENVARC:Spectra/skin.txt.
+
+@{b}Plugins@{ub}  PROGDIR:Plugins/#?.library
+
+Optional GLES visualizer libraries, ABI 1 (Spectra_Plugin).
+Video playback does not run plugin visuals over the picture.
+
+See Plugins/ReadMe.
+
+@endnode
+
+
+@node Engine "V-MPlayer engine"
+@{b}V-MPlayer engine@{ub}  @{"Contents" link Main}
+
+File: PROGDIR:V-MPlayer
+Version: 1.6.6 (20.10.2026)
+FFmpeg 9.0.1, OpenSSL/AmiSSL (HTTPS), VA-API on supported cards.
+ARexx port: VMPLAYER.1
+Config: PROGDIR:conf/config
+OSD font: PROGDIR:conf/subfont.ttf
+
+The engine is a complete player by itself. You do not need Spectra
+to watch files, radio HTTP, or YouTube (YT launches V-MPlayer).
+
+About / Properties in the engine window use the same version string.
+Workbench screen title shows the VO name in brackets.
+
+Audio output: AHI (ahi_dev2), not SDL. Same path for video, MP3
+and Mesa viz PCM on the Spectra stage.
+
+Do not set MPlayer cache= (cache2). Leave lavfdopts=cache=... as in
+conf/config.
+
+The X5000 binary is built without AltiVec (-mcpu=e5500). The X1000
+extra is G4 + AltiVec. V-MPlayer.g3 is the same stand as X5000
+for 750 / Sam460. V-MPlayer.a1222 is the A1222 SPE extra
+(H.264 VA-API, MPEG-4 CPU). G3 extra is @{b}untested@{ub}. See
+@{"Install" link Install} and
+@{"Hardware" link HW}.
+
+Standalone window: overlay menu at the bottom (play, seek, clock,
+volume, size, stretch, fullscreen). See @{"Overlay menu" link Overlay}.
+
+@endnode
+
+
+@node VO "Video output"
+@{b}Video output@{ub}  @{"Contents" link Main}
+
+Spectra picks -vo. conf/config is the default if you start the
+engine alone.
+
+@{b}X5000 (Radeon HD/RX, compositor)@{ub}
+
+  H.264 / similar:  vaapi,comp_yuv2,comp,sdl,cgx_wpa
+  MPEG-1/2:         comp_yuv2,comp,sdl,cgx_wpa
+  MPEG-4 / Xvid:    software (RX VA-API has no MPEG-4 profile)
+
+@{b}X1000 (G4)@{ub}
+
+  Same, then amiga, p96_pip (old RTG). Alias -vo pip = p96_pip.
+
+@{b}A1222 (SPE)@{ub}
+
+  H.264 / similar:  vaapi,comp_yuv2,comp,sdl,cgx_wpa
+  MPEG-4 / Xvid:    software + yuv2 (window and fullscreen)
+
+@{b}Pegasos2 G3 / Sam460@{ub}
+
+  H.264 / similar:  vaapi,comp_yuv2,comp,sdl,sdl_sm502,cgx_wpa,amiga,p96_pip
+  MPEG-1/2:         comp_yuv2,comp,sdl,sdl_sm502,cgx_wpa,amiga,p96_pip
+
+  SM502 boards typically land on sdl_sm502. Spectra stage still
+  needs compositor.
+
+@{b}What the names mean@{ub}
+
+  vaapi       GPU decode + present (needs va.library / HD)
+  comp_yuv2   compositor YUV (Radeon HD + compositor). MPEG-1 on X5000
+  comp        compositor RGB
+  sdl         software SDL window
+  cgx_wpa     CyberGraphX window (good fallback, no HD overlay)
+  sdl_sm502   SM502 (standalone / QEMU config, not the X5000 GUI chain)
+  amiga       old Amiga VO
+  p96_pip     Picasso96 overlay (can trash Workbench on some cards)
+
+On real hardware Spectra puts the picture in the stage well.
+Standalone YT opens the engine's own window.
+
+QEMU / no compositor: use standalone V-MPlayer, vo=sdl,sdl_sm502,comp,cgx_wpa.
+
+@endnode
+
+
+@node YT "YouTube / standalone"
+@{b}YouTube / standalone@{ub}  @{"Contents" link Main}
+
+The YT tool starts @{b}V-MPlayer standalone@{ub}. Own window. Not
+embedded in Spectra.
+
+  Path: the V-MPlayer binary (X5000 standard)
+  Do not enable MPlayer -cache
+  DualPlay googlevideo is HTTPS: engine must keep OpenSSL/AmiSSL
+
+Do not start, quit, or restart Spectra for YouTube.
+
+Spectra Radio is plain HTTP and does not need TLS. YT DualPlay does.
+
+Standalone (YT and CLI) has a bottom overlay: play, seek, clock,
+mute, volume, window size, stretch, fullscreen. See
+@{"Overlay menu" link Overlay}.
+
+Start a new YT/CLI stream while one is already playing: the running
+V-MPlayer is stopped, then the new stream starts in a new window.
+Works for DualPlay and for other video outputs (vaapi, yuv2, sdl, ...).
+All four engine binaries (X5000, X1000, A1222, G3) do this.
+
+@endnode
+
+
+@node Overlay "Overlay menu"
+@{b}Overlay menu (standalone)@{ub}  @{"Contents" link Main}
+
+The overlay lives in @{b}V-MPlayer's own window@{ub}: YT, CLI, or
+double-click the engine. Not on the Spectra stage.
+
+Bottom chrome:
+
+  Play / Pause
+  Seek bar (click / drag)
+  Clock (time / length)
+  Mute and volume
+  Window size 640x480, 800x600, 1024x768 (windowed only)
+  Stretch: letterbox (keep aspect, black bars)
+           or fill (picture fills the window, 16:9)
+  Fullscreen
+
+@{b}Letterbox@{ub}  Overlay stays up. The clock keeps running.
+
+@{b}Fill (16:9)@{ub}  Overlay only while the mouse is on the bottom
+strip, then it hides. Same idea as a modern player chrome.
+
+@{b}Fullscreen@{ub} uses the same rules. The seek bar grows so the
+strip is not empty.
+
+VA-API (H.264 / DualPlay) and -vo comp_yuv2 (MPEG-1, normal video)
+share this bar. Streaming (YT DualPlay) uses the same overlay.
+
+Size and stretch are remembered (ENV: V-MPlayer.SizeStep and
+V-MPlayer.Stretch).
+
+@{b}Spectra GUI@{ub} has transport in the ReAction window.
+Fullscreen in Spectra keeps aspect (black bars). No stretch button
+in the GUI. The engine overlay is standalone only.
+
+OSD key O (seek / timer) is separate from this overlay.
+
+@endnode
+
+
+@node ARexx "ARexx"
+@{b}ARexx@{ub}  @{"Contents" link Main}
+
+@{b}Engine@{ub}  port VMPLAYER.1  (while V-MPlayer runs)
+
+  PAUSE
+  MUTE
+  QUIT
+  VOLUME VALUE n ABS
+  SEEK FVALUE seconds TYPE 2
+  AF_CMDLINE FILTER=equalizer ARGS=...
+
+@{b}GUI@{ub}  port SPECTRA
+
+A second Spectra sends files here instead of opening a new window.
+
+From the shell you can talk to the engine with C:RX, ADDRESS VMPLAYER.1.
+Do not use V-MPLAYER: ARexx treats the hyphen as minus.
+
+@endnode
+
+
+@node Files "Files"
+@{b}Files and folders@{ub}  @{"Contents" link Main}
+
+PROGDIR (next to Spectra):
+
+  conf/config          engine
+  conf/subfont.ttf     OSD
+  Gui/                 chrome
+  Skins/               skins
+  Plugins/             optional
+  Records/             radio takes
+  Catalogs/            Spectra.catalog, V-MPlayer.catalog
+  mesa.library is @{b}not@{ub} in this folder. Use SYS:Libs/mesa.library.
+  Spectra.guide       English
+  Spectra.de.guide    German
+  COPYING             GNU GPL v2 (engine)
+  Copyright-MPlayer   MPlayer team
+  Licence-V-MPlayer   engine GPL notes
+  Licence-Spectra     GUI licence
+
+ENVARC:Spectra/
+
+  playlist.txt
+  favorites.txt
+  session.txt          resume
+  window.txt           size / Fix position
+  front.txt            Start in front
+  lastdir.txt          last Open drawer
+  vfilter.txt          Pic
+  afilter.txt          EQ
+  skin.txt
+  art.txt              picture FX
+
+T: files while playing (internal): spectra_stage, spectra_pos.txt,
+spectra_len.txt, VMPLAYER.1, vis PCM.
+
+@endnode
+
+
+@node HW "Hardware"
+@{b}Hardware@{ub}  @{"Contents" link Main}
+
+@{b}AmigaOne X5000@{ub}  live product. Radeon HD/RX + compositor.
+V-MPlayer without AltiVec. VA-API when va.library is there.
+
+@{b}AmigaOne X1000@{ub}  Spectra starts V-MPlayer.x1000 (AltiVec).
+Extra old VOs: amiga / p96_pip.
+
+@{b}AmigaOne A1222@{ub}  Spectra starts V-MPlayer.a1222 (SPE).
+H.264 via VA-API, MPEG-4 + yuv2. Do not start the X5000 or
+X1000 engine on this CPU (no SPE).
+
+@{b}Pegasos2 G3 / Sam440 / Sam460@{ub}  Spectra starts V-MPlayer.g3
+(same stand as X5000, -mcpu=750, no AltiVec). Untested. Pegasos2
+with a G4 CPU starts V-MPlayer.x1000 instead.
+
+@{b}QEMU / uaegfx / Picasso96-only@{ub}  no compositor. Spectra GUI
+stays closed. Use standalone V-MPlayer.
+
+Mesa is the Spectra stage (viz / idle art), never a video VO.
+
+@endnode
+
+
+@node Trouble "Problems"
+@{b}Problems@{ub}  @{"Contents" link Main}
+
+@{b}Menu still English@{ub}
+Set the @{b}first@{ub} language in @{b}SYS:Prefs/Locale@{ub}
+(AmigaOS 4.1 assign SYS:, not a partition name). Keep
+PROGDIR:Catalogs/. Restart Spectra. English as #1 stays English
+even if deutsch is #2. Standalone V-MPlayer uses
+V-MPlayer.catalog in the same folders. All four engines do.
+
+@{b}Compositor requester on a real X5000@{ub}
+Use the current Spectra (1.2). Old builds treated Picasso96API.library
+as QEMU even on X5000. That library is normal on OS4.
+
+@{b}Viz needs mesa.library@{ub}
+Install the free Mesa from OS4Depot into SYS:Libs/mesa.library
+(kas1e, hardware GL/GLES). It is not shipped in this packet.
+
+https://os4depot.net/?function=showfile&file=development/library/graphics/mesa.lha
+
+@{b}V-MPlayer missing@{ub}
+Keep the shipped engine files in the same drawer. Spectra picks
+V-MPlayer, V-MPlayer.x1000, V-MPlayer.g3 or V-MPlayer.a1222
+from the CPU.
+
+@{b}A1222 SPE extra@{ub}
+Spectra starts V-MPlayer.a1222. H.264 uses VA-API. MPEG-4 / Xvid
+is software + yuv2. X5000 / X1000 binary on A1222: crash
+(no SPE). Xvid / MPEG-4 is not VA-API on Polaris RX; that is
+software on every engine.
+
+@{b}Wrong engine on this CPU@{ub}
+X1000 binary on X5000: crash (AltiVec).
+X5000 / X1000 binary on A1222: crash (no SPE).
+X5000 binary (e5500) on G3 / Sam460: crash.
+Leave the files as shipped. Do not copy one over another.
+
+@{b}Video beside the window, not in the well@{ub}
+Needs compositor + real hardware. QEMU cannot embed.
+
+@{b}HTTPS YouTube 403@{ub}
+Do not rewrite googlevideo to HTTP. Engine must keep OpenSSL.
+
+@{b}Workbench garbage with pip@{ub}
+Do not force -vo p96_pip on HD cards. Prefer vaapi / yuv2 / wpa.
+
+@{b}Overlay only in the engine's own window@{ub}
+YT / CLI / double-click V-MPlayer. The Spectra stage does not show
+this overlay (transport sits in the GUI).
+
+@{b}Picture FX switch flashes on Radio scroll@{ub}
+Fixed: with FX on, scrolling the Radio list no longer blits the
+stage over the on/off switch. The picture stays; only the list
+moves.
+
+@{b}Resize / shrink crash (X5000, X1000)@{ub}
+Fixed: while the size gadget is held, Spectra does not walk layers
+or composite. Intuition still sizes the window. Paint after you
+release. Older GUI builds could crash on RadeonRX while shrinking.
+
+@{b}Resize freezes the screen@{ub}
+Spectra paints after you release the size gadget. Heavy GUI skins
+(not the stock OS4 theme) used to lock the compositor during the
+drag. If it still hitches, set Prefs/GUI back to the OS4 default.
+
+@endnode
