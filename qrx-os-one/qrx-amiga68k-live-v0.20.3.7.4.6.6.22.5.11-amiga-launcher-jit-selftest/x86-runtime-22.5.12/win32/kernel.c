@@ -2049,19 +2049,22 @@ const qhle qw_kernel32[] = {
 #define AD(n, f, c) { "advapi32", n, c, f }
 static uint32_t c_InitCommonControls(qwin *w, uint32_t *a) { UNUSED; return 0; }
 static uint32_t c_InitCommonControlsEx(qwin *w, uint32_t *a) { UNUSED; return 1; }
-/* status bar: a STATIC child along the bottom of the parent (SB_* messages are not interpreted) */
+/* status bar: a comctl32 status-bar child along the bottom of the parent. Created through the real
+ * msctls_statusbar32 class so our status-bar window proc paints it (grey face + part text) and the
+ * SB_* messages (SETPARTS / SETTEXT) are interpreted, rather than a plain STATIC whose low style
+ * bits (here 0x03) would be read as SS_ICON and leave the strip unpainted (a black bar). */
 static uint32_t status_window(qwin *w, uint32_t style, uint32_t wtext, uint32_t parent, uint32_t id)
 {
     const qhle *cw = qw_find_hle("user32", "CreateWindowExW"), *gr = qw_find_hle("user32", "GetClientRect");
-    uint32_t cls = qw_alloc(w, 16), rc = qw_alloc(w, 16), b[16], h;
-    static const wchar16 st[] = { 'S', 'T', 'A', 'T', 'I', 'C', 0 };
+    uint32_t cls = qw_alloc(w, 48), rc = qw_alloc(w, 16), b[16], h;
+    static const wchar16 st[] = { 'm','s','c','t','l','s','_','s','t','a','t','u','s','b','a','r','3','2', 0 };
     int pw = 300, ph = 200;
     memset(b, 0, sizeof(b));
-    qw_wr_wstr(w, cls, st, 8);
+    qw_wr_wstr(w, cls, st, 20);
     b[0] = parent; b[1] = rc;
     if (gr && gr->fn(w, b)) { pw = (int32_t)RD32(rc + 8); ph = (int32_t)RD32(rc + 12); }
     memset(b, 0, sizeof(b));
-    b[0] = 0x00020000u;                               /* WS_EX_STATICEDGE */
+    b[0] = 0;                                         /* the status bar draws its own edges */
     b[1] = cls; b[2] = wtext; b[3] = (style | 0x40000000u | 0x10000000u) & ~0x00C00000u;   /* WS_CHILD|WS_VISIBLE */
     b[4] = 0; b[5] = (uint32_t)(ph - 20); b[6] = (uint32_t)pw; b[7] = 20; b[8] = parent; b[9] = id; b[10] = w->image_base;
     h = cw ? cw->fn(w, b) : 0;

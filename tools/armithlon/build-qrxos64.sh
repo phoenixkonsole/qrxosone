@@ -137,6 +137,12 @@ if [ -n "${QRX_LIBS68:-}" ] && [ -d "$QRX_LIBS68/Libs68k" ]; then
     fi
 fi
 [ "$QW" != - ] && cp "$QW" "$T/C/qrx-win32"
+# tested third-party software (apps, games, demos, libraries) the compatibility sessions keep in
+# the repository's distfiles/ drawer: every manifest entry with weitergabe=ja goes to its Ziel under
+# SYS: (docs/compat/DISTFILES.md); QRX_DISTFILES=- leaves them out
+QRX_DISTFILES=${QRX_DISTFILES:-$(cd "$(dirname "$0")/../.." && pwd)/distfiles}
+[ "$QRX_DISTFILES" != - ] && [ -f "$QRX_DISTFILES/manifest.tsv" ] && \
+    sh "$(cd "$(dirname "$0")/.." && pwd)/compat/install-distfiles.sh" "$QRX_DISTFILES" "$T"
 # TrueType fonts for ttengine.library (QRXMorphOS: Diapos finds them as SYS:Fonts/_ttf/#?.ttf):
 # the DejaVu fonts (free licence, copied with it) from QRX_TTF_DIR, default the build host's
 QRX_TTF_DIR=${QRX_TTF_DIR:-/usr/share/fonts/truetype/dejavu}
