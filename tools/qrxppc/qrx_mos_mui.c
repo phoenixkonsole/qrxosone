@@ -1980,6 +1980,29 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
     memset(a, 0, sizeof(a));
     a[0] = id;
     switch (id) {
+    case 0x105u:   /* OM_ADDTAIL(opat_List): the guest list takes the proxy's MinNode, as
+                    * rootclass links an object's own node (DOpus 5 keeps its images so) */
+    case 0x106u: { /* OM_REMOVE */
+        uint32_t node = proxy(m, o), list = RD32(msg + 4), succ, pred;
+        if (!node)
+            return 0;
+        node -= 12u;
+        if (id == 0x105u) {
+            if (!qrx_mos_valid(m, list, 12))
+                return 0;
+            pred = RD32(list + 8);
+            WR32(node, list + 4);
+            WR32(node + 4, pred);
+            WR32(pred, node);
+            WR32(list + 8, node);
+        } else if ((succ = RD32(node)) != 0 && (pred = RD32(node + 4)) != 0) {
+            WR32(pred, succ);
+            WR32(succ + 4, pred);
+            WR32(node, 0);
+            WR32(node + 4, 0);
+        }
+        return 0;
+    }
     case OM_NEW:
     case OM_SET:
     case OM_UPDATE: {

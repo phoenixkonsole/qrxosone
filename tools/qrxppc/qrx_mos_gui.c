@@ -5474,6 +5474,17 @@ static uint32_t g_clearrectregion(qrx_mos_t *m)
     return ok;
 }
 
+static uint32_t g_xorrectregion(qrx_mos_t *m)
+{
+    struct Region *r = host_reg(m, QRX_A(0));
+    BOOL ok;
+    if (!r || !QRX_A(1))
+        return 0;
+    ok = XorRectRegion(r, (struct Rectangle *)G(QRX_A(1)));
+    sync_reg(m, QRX_A(0), r);
+    return ok;
+}
+
 static uint32_t g_andregionregion(qrx_mos_t *m)
 {
     struct Region *a = host_reg(m, QRX_A(0)), *b = host_reg(m, QRX_A(1));
@@ -5789,6 +5800,7 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_orrectregion g_true
 #define g_andrectregion i_nop
 #define g_clearrectregion g_true
+#define g_xorrectregion g_true
 #define g_andregionregion g_true
 #define g_orregionregion g_true
 #define g_bitmapscale i_nop
@@ -6572,6 +6584,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -510, "OrRectRegion", g_orrectregion, 0 },
     { -516, "NewRegion", g_newregion, 0 },
     { -522, "ClearRectRegion", g_clearrectregion, 0 },
+    { -558, "XorRectRegion", g_xorrectregion, 0 },
     { -528, "ClearRegion", g_clearregion, 0 },
     { -534, "DisposeRegion", g_disposeregion, 0 },
     { -612, "OrRegionRegion", g_orregionregion, 0 },
