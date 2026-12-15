@@ -2,7 +2,7 @@
 
 Installiert ein Windows-Installer (NSIS, Inno Setup, MSI …) ein Programm und legt dabei
 einen Eintrag im Windows-Startmenü an, dann erscheint dieses Programm im QRX-Startmenü
-unter **Windows Software**. Von dort lässt es sich starten. Entfernt der Deinstaller
+im Reiter **All Apps** unter der Überschrift **Windows**. Von dort lässt es sich starten. Entfernt der Deinstaller
 den Eintrag wieder, verschwindet das Programm auch aus dem QRX-Startmenü.
 
 ![QRX-Startmenü, Reiter Windows Software](screenshots/startmenu-windows-software.png)
@@ -22,12 +22,14 @@ den Eintrag wieder, verschwindet das Programm auch aus dem QRX-Startmenü.
   sind echte MS-SHLLINK-Dateien in Little-Endian und damit auch unter Windows lesbar.
 - Beim Öffnen durchsucht das QRX-Startmenü (`QRXDesktop`) beide Ordner bis zu drei Ebenen tief.
   Die Gruppe ist der Unterordner, `Startup` wird übersprungen. Die Einträge erscheinen
-  nach Gruppe und Name sortiert im Reiter „Windows Software (N)“.
+  im Reiter „All Apps (N)“ unter der Überschrift „Windows“, nach Name sortiert; die Gruppe steht
+  rechts daneben. Im selben Reiter stehen die mit dem System ausgelieferten Programme, je
+  Plattform unter einer eigenen Überschrift (`docs/compat/DISTFILES.md`).
   - Reiter umschalten: Klick auf den Reiter oder die Tab-Taste.
   - Blättern: Mausrad.
   - Starten: Enter startet den ersten Eintrag.
 - Ein Klick führt `C:qrx-win32 --lnk "<Pfad der .lnk>"` aus, in einem eigenen Prozess mit
-  1 MB Stack. Meldungen landen in `T:qrx-win32.log`. qrx-win32 liest aus der Verknüpfung
+  1 MB Stack. Meldungen landen in `T:qrx-apps.log`. qrx-win32 liest aus der Verknüpfung
   Ziel, Argumente und Arbeitsordner und löst `C:\…` gegen `SYS:Home/Windows` auf.
   64-Bit-Programme (PE32+) startet es über `qrx-win64`.
 - Deinstallieren: Den Deinstaller wie unter Windows starten, etwa
@@ -48,7 +50,7 @@ den Eintrag wieder, verschwindet das Programm auch aus dem QRX-Startmenü.
   Nötig sind `makensis` (Paket nsis) und `i686-w64-mingw32-gcc`.
 - In QRX OS One 64 (emuliert) wurden drei Installer ausgeführt: pro Benutzer, für alle
   Benutzer und ein 64-Bit-Programm.
-  - Das Startmenü zeigt „Windows Software (3)“.
+  - Das Startmenü zeigt „All Apps (3)“ (vor 2026-12-16: „Windows Software (3)“).
   - Ein Klick startet das 32- und das 64-Bit-Programm mit ihren Argumenten.
   - Nach den Deinstallern sind Verknüpfungen und Programmordner wieder weg.
 
