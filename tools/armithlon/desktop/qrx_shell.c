@@ -1127,7 +1127,7 @@ static const char *const sh_wroots[] = {
     SH_WIN_C "/users/qrx/AppData/Roaming/Microsoft/Windows/Start Menu/Programs",
 };
 static const char *const sh_plats[] = {
-    "AmigaOS 3", "AmigaOS 4", "MorphOS", "AROS", "Windows", "Linux", "Mac OS Classic", "Mac OS X",
+    "QRX OS One", "AmigaOS 3", "AmigaOS 4", "MorphOS", "AROS", "Windows", "Linux", "Mac OS Classic", "Mac OS X",
 };
 static int sh_plat_rank(const char *p)
 {
@@ -1260,8 +1260,13 @@ static void sh_wrun(int i)
        default of a SystemTags() process is a few KB), messages into T:qrx-apps.log */
     out = Open((STRPTR)"T:qrx-apps.log", MODE_NEWFILE);
     if (!out) out = Open((STRPTR)"NIL:", MODE_NEWFILE);
+    /* in its own drawer, as the App Store starts its ports (their Start scripts expect it) */
+    BPTR cd = a->dir[0] ? Lock((STRPTR)a->dir, ACCESS_READ) : 0;
     if (SystemTags((STRPTR)cmd, SYS_Asynch, TRUE, SYS_Input, 0, SYS_Output, out,
-                   NP_StackSize, 1024 * 1024, TAG_DONE) == -1 && out) Close(out);
+                   NP_StackSize, 1024 * 1024, cd ? NP_CurrentDir : TAG_IGNORE, cd, TAG_DONE) == -1) {
+        if (out) Close(out);
+        if (cd) UnLock(cd);
+    }
 }
 
 /* ---------------------------------------------------------------- home menu */
