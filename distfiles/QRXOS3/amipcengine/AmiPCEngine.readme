@@ -1,0 +1,234 @@
+Short:        PC Engine/TurboGrafx-16 emulator
+Author:       Juan Antonio Gomez Galvez (GUS Entertainment), z00p
+Uploader:     Zoopster (JCEC_1 yahoo co uk)
+Type:         misc/emu
+Version:      3.2
+Replaces:     misc/emu/AmiPCEngine.lha
+Requires:     AGA or RTG, a fast CPU (PiStorm, fast 68060 or similar)
+Architecture: m68k-amigaos
+Distribution: Aminet
+Kurz:         PC-Engine/TurboGrafx-16-Emulator
+
+AmiPCEngine is a PC Engine / TurboGrafx-16 emulator for AGA Amigas, by
+Juan Antonio Gomez Galvez and z00p, in 68020+ assembly. It plays HuCard
+games (.pce files) and CD-ROM games (.cue with BIN or ISO).
+It takes over the machine while a game runs and drives the Amiga's
+custom chips directly, or a Picasso96 (RTG) screen.
+
+History
+-------
+Juan began AmiPC-Engine about 1997; a first version was "abandoned due
+the Amiga AGA limitations". Version 0.1 followed in 2011, and the
+preview 0.3 on Aminet on 30 June 2020 (misc/emu/amipc-engine.lha, 4 of
+6 sound channels, one sprite palette). His later version 0.5 (June
+2021) was never released. In 2026 Juan sent his sources. This community
+update, released with his permission, is built from them and finishes
+what he started: all 6 sound channels with DDA samples, every sprite palette
+on an RTG screen, and full speed on an A1200 with a PiStorm. His
+v0.3 stays on Aminet as it is.
+
+New in 3.2
+----------
+AHI sound is now an option in the Sound menu of the AGA and RTG
+programs: Output: Paula (the default) or Output: AHI, with AHI mode...
+to pick the mode. Save Prefs remembers your choice. The separate RTG
+AHI program has gone; if you unpack 3.2 over 3.1, delete its icon
+yourself. AHI on the AGA screen hasn't been tested: over a PiStorm's
+HDMI you only hear it if the AGA picture goes out there too. Picking
+one of AHI's own Paula modes no longer hangs the game. Fixed: the
+States menu showed the wrong slots for games with long file names, and
+the Backup RAM line could forget a save when you went back to the
+menu. See CHANGES.txt.
+
+New in 3.1
+----------
+Save states for CD games and Arcade Card games too, in all three
+programs: the same States menu and four slots per disc. A CD state is
+about 450 KB, about 1 MB for a game that fills the Arcade Card. The
+Arcade Card is out of beta. See CHANGES.txt.
+
+New in 3.0
+----------
+RTG AHI, a new program: on the RTG display the sound plays through
+AHI instead of Paula, HuCards and CD games alike, so on a PiStorm
+A1200 it comes out of the HDMI with the picture. HuCards get all six
+channels in stereo at 48 kHz with each channel's balance and the full
+LFO range (within 1 dB of the Mesen emulator in our tests); CD music
+plays at the disc's 44.1 kHz; Tone > Warm works over HDMI. AHIMODE=
+picks the AHI mode, AHIMODE=OFF plays on Paula. Save states for
+HuCards: a States menu with four slots per game, kept in a States
+drawer. The AGA and RTG programs sound as in 2.7. See CHANGES.txt.
+
+New in 2.7
+----------
+A Colours menu, kept separately for RTG and AGA: Console (mixed the
+way the console's video output does it, a little less saturated, blue
+a little weaker) or Straight RGB (as 2.6). Defaults: RTG Console, AGA
+Straight RGB. RTG sprites are drawn faster (about a fifth less time in
+the busiest games). Exit and Quit ask "Are you sure to Quit?" first.
+The big RTG menu has full-size title bar gadgets. A file that is not
+a HuCard gives "Invalid Cartridge!", and the ROM line shows the
+card's real size. See CHANGES.txt.
+
+New in 2.6
+----------
+Sound: with five or six channels playing on a HuCard, the notes mixed
+onto the shared Amiga voice played slightly flat since 2.4 and sounded
+sour; they are in tune now. A new Sound menu tick, "Centred in both
+speakers" (on by default), plays a centred channel in both speakers
+when a voice is free; untick it for 2.5.1's one-speaker placement.
+Vibrato (the LFO) is played. The Full channel mix for HuCards is gone;
+CD games still use the mix. RTG menu: on a 1920x1080 or 1280x720
+Picasso96 mode the menu opens at that size with a large font. Blended
+scanlines are a shade darker. See CHANGES.txt.
+
+New in 2.5.1
+------------
+AGA on an NTSC screen with a CD32 pad: the lower part of the picture
+could be garbled, with streaks past its edges (Soldier Blade from the
+cloud descent on); fixed. A file that is not a HuCard picked as one
+no longer ends the emulator or upsets a network share: it gets
+"Invalid Cartridge!". See CHANGES.txt.
+
+New in 2.5
+----------
+Six-button pad: a CD32 pad is an Avenue Pad 6 for the games made for
+one (Street Fighter II', Art of Fighting), with green, yellow and the
+shoulders as III to VI, and a two-button pad for every other game,
+picked by how the game reads the pad: no switch to set. Joy-Control
+has four pad types: None, Joystick, CD32 pad and CD32 (KTRL+); saved
+settings carry over. PadCheck, a small Amiga program in the drawer,
+shows what each joystick port sends as the emulator reads it and which
+setting to use. PadTest6.pce, a six-button pad test. cdshrink, a
+Python script for a PC, Mac or Linux in the PC Tools drawer, makes a
+small copy of a CD game without its CD music (Gate of Thunder: 533 MB
+to 26 MB). A CD music tick in the Sound menu. Art of Fighting's far
+view is drawn at its own width, so the picture no longer jumps. See
+CHANGES.txt.
+
+New in 2.4
+----------
+Arcade Card (beta): CD games get an Arcade Card with its 2 MB, so Art
+of Fighting (Ryuuko no Ken), Strider Hiryuu and the other Arcade Card
+games run. Two players: with a pad set on both ports the game sees a
+multitap with two pads (port 2 is player 1, port 1 player 2). Original
+stereo no longer drops notes when five or six channels play: the
+loudest three keep a voice and the rest are mixed onto the fourth. The
+window title shows the build number. See CHANGES.txt.
+
+New in 2.3
+----------
+A Sound menu: Original stereo (the six channels on Paula's four
+voices, now losing far fewer notes) or Full channel mix (all six in a
+software mix, centred, with an automatic level), and a Tone menu:
+Bright, Soft (the default, a 4.5 kHz treble cut on the mix) or Warm
+(the Amiga's own audio filter). Kept by Save Prefs; SOUNDMIX starts on
+the mix. CD games: one save file per disc, louder ADPCM speech. CD32
+pads: a longer latch wait for pads that latch slowly. PadTest.pce, a
+pad test HuCard, in the Homebrew drawer. The Screen setting works on
+AGA again (PAL: 5/6 speed). PLAINNTSC for displays that show black
+with the PC Engine-rate frame. The drawer opens with its icons laid
+out; ReadMe.txt and CHANGES.txt have icons. See CHANGES.txt.
+
+New in 2.2
+----------
+CD-ROM and Super CD-ROM games (beta), on System Card 3.0, with CD
+music and ADPCM speech through a software mix; CDMUSIC=<percent> sets
+the music level. The disc is read into RAM first, each file once
+(Gradius II, 520 MB, about 40 seconds over a network share on a
+PiStorm A1200). Games can be started from a launcher such as Lupa or
+the command line (ONEGAME, return codes). A KTRL CD32+ pad type.
+Without AGA (a PiStorm A500, for example) it runs on RTG. On a PAL
+Amiga games now run at the PC Engine's own rate (59.90 Hz; up to 2.1
+they ran 0.9% slow). See CHANGES.txt.
+
+New in 2.1
+----------
+RTG: a choice of screen mode for play. Pick mode... in the menu's
+Display gadget opens a screen mode requester (16-bit Picasso96 modes);
+Automatic goes back to the default. Kept by Save Prefs; the ToolType
+RTGMODE=800x600 (or a mode ID) does the same. Blazing Lazers' drums
+are clean. See CHANGES.txt.
+
+New in 2.0
+----------
+AGA now shows the PC Engine's own colours and every sprite palette.
+Two programs: AGA and RTG (the menu opens on the RTG screen, no 15 kHz
+screen needed). A fast machine is needed: a PiStorm, a fast 68060 or
+similar; 68030 and 68020 machines are no longer supported. A new
+launcher: Screen and Scanlines in the window, a pad type for each
+port, the backup RAM state. Blazing Lazers' drums no longer click.
+The Debug versions are available on request. See CHANGES.txt.
+
+New in 1.4
+----------
+Controls answer a frame sooner: each emulated frame starts at the PC
+Engine's vertical blank, so a press shows on screen 20 ms earlier. On RTG
+the pad is read again just before a late frame start, a further 11 to 14
+ms on an A1200 with a PiStorm. Parodius Da! no longer slows down on AGA
+after a screen flash. See CHANGES.txt.
+
+New in 1.3
+----------
+More games run or look right: TaleSpin, Cyber Cross, Lode Runner: Lost
+Labyrinth, Momotarou Densetsu Gaiden and II, Power Tennis, Bikkuriman
+World, Benkei Gaiden and Dragon Egg!. Sprites keep in step with a
+scrolling background, and sounds change speaker less often. See
+CHANGES.txt.
+
+New in 1.2
+----------
+Backup RAM saves: games that save (high scores, progress) keep them in a
+Saves drawer, one file per game. More games run or look right, from a
+test of the whole HuCard library against Mesen: Order of the Griffon,
+Coryoon, Cyber Core, Download, Battle Royale, Night Creatures, Energy,
+World Circuit, Fighting Run and others. See CHANGES.txt.
+
+Requirements
+------------
+- An AGA Amiga with AmigaOS 3.0 or later and a fast CPU: an A1200
+  with a PiStorm, a fast 68060 or similar. Tested on a PiStorm A1200.
+- RTG icon: Picasso96 and a 16-bit screen mode. Without them it falls
+  back to the AGA screen.
+- RTG AHI icon: as RTG, and AHI 4.x or later with a driver (Emu68's
+  HDMI audio on a PiStorm, for example). Without AHI it plays on Paula.
+- Without AGA (an A500 or A2000 with a PiStorm, for example): RTG only,
+  Picasso96 and a 16-bit screen mode.
+
+Installation
+------------
+Unpack the archive anywhere. In the AmiPCEngine drawer start AGA
+(AGA video output) or RTG (Picasso96 screen, ToolType RTG). Choose
+Insert, pick a .pce file in the Homebrew drawer or anywhere else, then
+Power ON. Esc returns to the menu. See ReadMe.txt in the drawer for
+the keys and pads (keyboard, Amiga joystick, CD32 pad).
+
+No games are included. You need HuCard images of your own, copies you
+may legally have.
+
+Limits
+------
+Not all games work. A CD game's disc goes into RAM, so plenty of Fast
+RAM is needed. Not supported: SuperGrafx.
+Sound: 6 PSG channels on the Amiga's 4, the loudest three and a mix
+of the rest (the RTG AHI program: all six in stereo through AHI).
+Save states: HuCards only. Tested by us on an A1200 with a PiStorm
+(RTG, RTG AHI over HDMI, and AGA) and in WinUAE. Not tested on a real
+68060 card, ECS, or AHI drivers other than Emu68's HDMI.
+The full list is in ReadMe.txt.
+
+Credits
+-------
+AmiPC-Engine by Juan Antonio Gomez Galvez (GUS Entertainment). Versions
+1.0 to 3.1 by z00p. Web and menu graphics: Multivac. CD32 pad reading:
+Afrotechmods / FAmiga. Thanks to Zener
+and Sandman, and to reassembler for his guidance and direction.
+
+PC Engine is a trademark of NEC and Hudson Soft, TurboGrafx-16 of NEC.
+This program is not affiliated with or endorsed by them.
+
+Reporting problems
+------------------
+Please report a game that misbehaves
+with its name, the icon you used and your machine, at
+https://github.com/z00p/AmiPCEngine/issues
