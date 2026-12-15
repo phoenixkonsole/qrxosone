@@ -2441,7 +2441,19 @@ FN(u_GetClassInfoExW) {
 FN(u_CreateWindowExW) {
     qclass *c = find_class(w, a[1], NULL);
     static wchar16 t[QW_WTEXT];
-    if (!c) { wchar16 n[64]; char an[64]; if (a[1] >= 0x10000) { qw_rd_wstr(w, a[1], n, 64); w2a(an, n, 64); } else snprintf(an, sizeof(an), "#%u", a[1]); qw_log(w, "CreateWindowEx: unknown class %s", an); return 0; }
+    if (!c) {
+        wchar16 n[64]; char an[64];
+        if (a[1] >= 0x10000) { qw_rd_wstr(w, a[1], n, 64); w2a(an, n, 64); } else snprintf(an, sizeof(an), "#%u", a[1]);
+        /* An unknown class on a child window is a comctl32 common control we do not realise
+           (ReBarWindow32, ToolbarWindow32, msctls_trackbar32, ...). Rather than fail the call -
+           which makes apps like WordPad/Paint abandon their whole main window - give the child a
+           plain placeholder so the parent keeps building and shows, just without that control. */
+        if (a[3] & 0x40000000u) {   /* WS_CHILD */
+            static wchar16 sn[8]; a2w(sn, "Static", 8); c = find_class(w, 0, sn);
+            if (c) qw_log(w, "CreateWindowEx: unknown class %s - placeholder (child)", an);
+        }
+        if (!c) { qw_log(w, "CreateWindowEx: unknown class %s", an); return 0; }
+    }
     if (a[2] >= 0x10000u) qw_rd_wstr(w, a[2], t, QW_WTEXT); else t[0] = 0;
     return create_window(w, a[0], c, t, a[3], (int32_t)a[4], (int32_t)a[5], (int32_t)a[6], (int32_t)a[7], a[8], a[9], a[10], a[11]);
 }

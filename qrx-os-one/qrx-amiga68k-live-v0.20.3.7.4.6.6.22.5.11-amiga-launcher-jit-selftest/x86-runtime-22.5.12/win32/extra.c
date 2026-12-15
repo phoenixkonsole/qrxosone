@@ -666,6 +666,29 @@ FN(x_RegNotFound) { UNUSED; return REG_NOT_FOUND; }
 FN(x_RegCreateKeyA) { if (a[2]) x86_wr32(C, a[2], 0x7E000001u); return 0; }
 FN(x_MidiFail) { UNUSED; return 2u; /* MMSYSERR_BADDEVICEID */ }
 FN(x_DeviceIoControl) { UNUSED; return 0; }
+/* comdlg32 GetFileTitle: the file-name part of a path (after the last \ / :). ReactOS Notepad
+   calls GetFileTitleW to build its window caption. Returns 0 on success, the needed size
+   (characters incl. NUL) if the buffer is too small, or a negative value on a bad path. */
+static uint32_t get_file_title(qwin *w, uint32_t path, uint32_t out, int cb, int wide)
+{
+    uint32_t p, last; int len, i, cs = wide ? 2 : 1;
+    if (!path) return 0xFFFFFFFFu;                                  /* invalid parameter */
+    last = path;
+    for (p = path;; p += cs) {
+        uint32_t ch = wide ? x86_rd16(C, p) : x86_rd8(C, p);
+        if (!ch) break;
+        if (ch == '\\' || ch == '/' || ch == ':') last = p + cs;
+    }
+    for (len = 0, p = last; (wide ? x86_rd16(C, p) : x86_rd8(C, p)); p += cs) len++;
+    if (!out || cb <= len) return (uint32_t)(len + 1);             /* size needed incl. NUL */
+    for (i = 0; i <= len; i++) {
+        uint32_t ch = wide ? x86_rd16(C, last + (uint32_t)i * 2) : x86_rd8(C, last + (uint32_t)i);
+        if (wide) x86_wr16(C, out + (uint32_t)i * 2, (uint16_t)ch); else x86_wr8(C, out + (uint32_t)i, (uint8_t)ch);
+    }
+    return 0;
+}
+FN(x_GetFileTitleW) { return get_file_title(w, a[0], a[1], (int)(a[2] & 0xFFFF), 1); }
+FN(x_GetFileTitleA) { return get_file_title(w, a[0], a[1], (int)(a[2] & 0xFFFF), 0); }
 #define K(n, f, c) { "kernel32", n, c, f }
 #define U(n, f, c) { "user32", n, c, f }
 #define G(n, f, c) { "gdi32", n, c, f }
@@ -685,6 +708,8 @@ const qhle qw_extra[] = {
     ADV("GetUserNameA", x_GetUserNameA, 2), ADV("RegDeleteKeyA", x_ok0, 2), ADV("RegEnumKeyExA", x_RegNotFound, 8),
     U("WinHelpA", x_ok1, 4), U("SetWindowPlacement", x_ok1, 2),
     { "comdlg32", "GetOpenFileNameA", 1, x_ok0 }, { "comdlg32", "GetSaveFileNameA", 1, x_ok0 }, { "comdlg32", "CommDlgExtendedError", 0, x_ok0 },
+    { "comdlg32", "GetFileTitleW", 3, x_GetFileTitleW }, { "comdlg32", "GetFileTitleA", 3, x_GetFileTitleA },
+    { "comdlg32", "PrintDlgW", 1, x_ok0 }, { "comdlg32", "PrintDlgA", 1, x_ok0 },  /* no printer: the dialog is cancelled (FALSE) */
     K("GetEnvironmentStrings", x_GetEnvironmentStrings, 0), K("GetEnvironmentStringsA", x_GetEnvironmentStrings, 0), K("SetStdHandle", x_ok1, 2), K("GetConsoleMode", x_ok0, 2),
     K("SetConsoleMode", x_ok1, 2), K("WriteConsoleA", x_WriteConsoleA, 5), K("ReadConsoleInputA", x_ok0, 4),
     K("DosDateTimeToFileTime", x_DosDateTimeToFileTime, 3), K("FileTimeToDosDateTime", x_FileTimeToDosDateTime, 3),
