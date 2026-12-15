@@ -184,6 +184,8 @@ uint64_t qa_dos_lock_path(qa_ctx *q, const char *name);
 #define QA_I386 0
 #define QA_X86_64 1
 #define QA_AARCH64 2
+#define QA_AARCH64_SHORTTASK 3   /* AArch64 built against a struct Task of x86_64's size (176) */
+int      qa_arm_short_task(const uint8_t *elf, size_t size);
 int      qa_init(qa_ctx *q, int arch);
 int      qa_load(qa_ctx *q, const uint8_t *elf, size_t size, uint64_t *entry);
 int      qa_run(qa_ctx *q, uint64_t entry, const char *args);

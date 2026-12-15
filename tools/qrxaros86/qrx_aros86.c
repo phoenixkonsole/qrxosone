@@ -780,6 +780,7 @@ static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, ui
             const uint8_t *sy = e + SH_OFF(symsec) + (uint64_t)symi * (is64 ? 24 : 16);
             uint16_t shndx = le16(sy + (is64 ? 6 : 14));
             uint64_t value = is64 ? le64(sy + 8) : le32(sy + 4), S, P = sbase[tgt] + off, A;
+            if (type == 0) continue;                                /* R_*_NONE */
             if (shndx == 0xFFF1) S = value;                         /* SHN_ABS */
             else if (shndx == 0xFFF2) {                             /* SHN_COMMON: value is the alignment */
                 uint64_t sz = is64 ? le64(sy + 16) : le32(sy + 8);
@@ -843,15 +844,36 @@ fail:
 }
 
 /* ------------------------------------------------------------ setup and run */
+/* AArch64 programs come from two SDKs: most read pr_CLI at 0x180 (a struct Task of 192 bytes), some
+ * (MilkyTracker) at 0x170 as x86_64 does. The startup code shows which: FindTask(NULL) ("sub xN, xM,
+ * #0x188" for the vector) and within a few instructions "ldr xN, [x0, #0x170]" or "#0x180]". */
+int qa_arm_short_task(const uint8_t *e, size_t size)
+{
+    size_t i, k;
+    for (i = 0; i + 4 <= size; i += 4) {
+        uint32_t w = (uint32_t)e[i] | (uint32_t)e[i + 1] << 8 | (uint32_t)e[i + 2] << 16 | (uint32_t)e[i + 3] << 24;
+        if ((w & 0xFFFFFC00u) != 0xD1062000u) continue;          /* sub xN, xM, #0x188 */
+        for (k = i + 4; k < i + 64 && k + 4 <= size; k += 4) {
+            uint32_t v = (uint32_t)e[k] | (uint32_t)e[k + 1] << 8 | (uint32_t)e[k + 2] << 16 | (uint32_t)e[k + 3] << 24;
+            if ((v & 0xFFFFFFE0u) == 0xF940B800u) return 1;       /* ldr xN, [x0, #0x170] */
+            if ((v & 0xFFFFFFE0u) == 0xF940C000u) return 0;       /* ldr xN, [x0, #0x180] */
+        }
+    }
+    return 0;
+}
+
 int qa_init(qa_ctx *q, int arch)
 {
-    int is64 = arch != QA_I386;
+    int shorttask = arch == QA_AARCH64_SHORTTASK;
+    int is64;
+    if (shorttask) arch = QA_AARCH64;
+    is64 = arch != QA_I386;
     memset(q, 0, sizeof(*q));
     q->is64 = is64;
     q->arm = arch == QA_AARCH64;
     q->psize = is64 ? 8 : 4;
     q->L = is64 ? &aros86_layout_x64 : &aros86_layout_i386;
-    if (arch == QA_AARCH64) {
+    if (arch == QA_AARCH64 && !shorttask) {
         /* AROS AArch64 lays its structures out as x86_64 does (LP64, natural alignment), but its
          * struct Task is 16 bytes longer (192): the released programs' startup code reads
          * pr_MsgPort at 0xC0 and pr_CLI at 0x180, x86_64's at 0xB0 and 0x170. The Task fields

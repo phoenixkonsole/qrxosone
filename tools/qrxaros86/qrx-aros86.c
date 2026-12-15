@@ -63,7 +63,7 @@ int main(int argc, char **argv)
         fprintf(stderr, "QRXAROS86: %s is not an ELF program\n", path);
         return 20;
     }
-    if (qa_init(&q, elf[4] != 2 ? QA_I386 : (size > 20 && elf[18] == 183) ? QA_AARCH64 : QA_X86_64)) { fprintf(stderr, "QRXAROS86: no memory for the guest\n"); return 20; }
+    if (qa_init(&q, elf[4] != 2 ? QA_I386 : (size > 20 && elf[18] == 183) ? (qa_arm_short_task(elf, size) ? QA_AARCH64_SHORTTASK : QA_AARCH64) : QA_X86_64)) { fprintf(stderr, "QRXAROS86: no memory for the guest\n"); return 20; }
     q.trace = trace;
     q.shot = shot ? shot : getenv("QRX_AROS86_SHOT");
     q.wb = wb || getenv("QRX_AROS86_WB") != NULL;
