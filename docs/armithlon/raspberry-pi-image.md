@@ -553,6 +553,11 @@ noch nicht gestartet.
 
 ## WLAN und Bluetooth aus QRX OS One
 
+Ethernet und WLAN starten parallel. Beide DHCP-Clients rufen ausdrücklich
+`/usr/share/udhcpc/default.script` auf. Die Standardroute für Ethernet hat Metrik 10,
+WLAN 20. Die Protokolle stehen unter `/run/network-eth0.log` und `/run/network-wlan0.log`.
+`/qrx/netctl status` zeigt die vergebenen Adressen.
+
 - Im Home-Menü des Desktops: **„Wi-Fi & BT“** (`C:QRXWireless`), und in den Einstellungen
   (QRX Control Center) die Schaltfläche **„WI-FI & BLUETOOTH“**.
   - WLAN: Netze suchen (Signal, gesichert/offen), mit Passwort verbinden, vergessen.
@@ -595,8 +600,15 @@ noch nicht gestartet.
 - **Einschalten:** Auf die FAT-Partition „QRXBOOT“ (am Mac/PC lesbar) aus dem Mac-Paket
   `ARMithlon.app/Contents/Resources/qrx64/` als Ordner `qrx64/` kopieren und `QRXOS64.img`
   daneben legen, dann in `qrx.txt` `system=64` setzen (oder in QRX OS One `C:QRXSystem 64`,
-  das startet den Pi neu). Weitere Schlüssel: `cores64=` (1–4, Standard 2), `ram64=` (MB,
-  Standard die Hälfte des Pi-Speichers, höchstens 2048). Die Partition hat dafür jetzt 512 MiB.
+  das startet den Pi neu). `cores64=` bestimmt die Kernzahl (1–4, Standard 2).
+- **RAM für QRX OS One 64** lässt sich beim ersten Start und später mit **R** im
+  ARMithlon-Bootmenü einstellen. Nach 12 Sekunden bleibt die bisherige Auswahl erhalten.
+  Automatik wählt die Hälfte des von Linux erkannten RAM, abgerundet auf 128 MiB.
+  **M** nutzt das Maximum, wobei ein Viertel für Linux und ARMithlon reserviert bleibt
+  (mindestens 512 MiB). Das Menü speichert die Wahl in `/data/qrx-ram64`.
+  Ein explizites `ram64=` in `qrx.txt` hat Vorrang und wird auf das Maximum begrenzt.
+  Mit `menu=0` entfällt der Dialog. 8192 MiB Gast-RAM erfordern entsprechend mehr Host-RAM.
+  Die FAT-Partition hat 512 MiB.
   Fehlen die Dateien, startet das 32-Bit-System.
 - Gastkerne laufen auf Host-Kern 3, dann 2, 1, 0; Fenster, Ton und Linux auf den übrigen.
 - Nicht geprüft: QRX OS One 64 selbst lief hier nicht (keine Systemdateien), nur sein Fenster

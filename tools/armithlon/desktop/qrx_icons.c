@@ -422,12 +422,17 @@ static void qrx_look_port_close(void) {
     DeleteMsgPort(g_look_port);
     g_look_port = NULL;
 }
-/* Returns 1 when the look changed and the desktop must be drawn again. */
-static int qrx_look_port_handle(void) {
+/* The sender waits before drawing into the preferences window. Keep it
+ * waiting until Intuition has rebound the window frames and we have saved
+ * the new settings. Process every queued request before waiting again. */
+static struct Message *qrx_look_port_handle(void) {
     struct QRXDesktopLook *m;
-    int changed = 0;
-    if (!g_look_port) return 0;
+    if (!g_look_port) return NULL;
     while ((m = (struct QRXDesktopLook *)GetMsg(g_look_port)) != NULL) {
+        if (m->msg.mn_Length < sizeof(struct QRXDesktopLookV1)) {
+            ReplyMsg(&m->msg);
+            continue;
+        }
         strncpy(g_wallpaper, m->wallpaper, sizeof(g_wallpaper) - 1);
         g_wallpaper[sizeof(g_wallpaper) - 1] = 0;
         g_pointer = (int)m->pointer;
@@ -436,10 +441,9 @@ static int qrx_look_port_handle(void) {
             strncpy(g_theme, m->theme, sizeof(g_theme) - 1);
             g_theme[sizeof(g_theme) - 1] = 0;
         }
-        ReplyMsg(&m->msg);
         qrx_wallpaper_forget();
         qrx_pointer_apply();
-        changed = 1;
+        return &m->msg;
     }
-    return changed;
+    return NULL;
 }

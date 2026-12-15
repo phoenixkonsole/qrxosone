@@ -1075,3 +1075,30 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
   notification. LumiSnap's "Screen" button now takes a screenshot.
 - Diagnostics (QRX_MOS_MUILOG): the guest's event handlers, HandleEvent results, NewInput return
   IDs; QRX_MOS_MUITREE also prints each object's input mode.
+
+## Zune Scrollgroup: FreeHoriz/FreeVert (2026-12-10)
+
+- Zune ignored MUIA_Scrollgroup_FreeHoriz/FreeVert. oybED's tab bar, a Scrollgroup that only
+  scrolls sideways around a Virtgroup at most 12 pixels high, took half the window. In a direction
+  that is not free, the Scrollgroup now takes the contents' default size, at most their maximum
+  (plus the other direction's scroller), and never shows a scroller there. Both stay TRUE by
+  default. Patch: tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-scrollgroup-free.patch, applied by
+  build-linux.sh.
+
+## MUI timer input handlers while other timers run (2026-12-15)
+
+Amplitude adds a MUI timer input handler (50 ms) that moves the play cursor. Its wake-up came only
+from the windows' wait (`qrx_mos_gui_wait`) and the scheduler's idle path (`qrx_mos_mui_poll`). While
+Reggae plays, the program's `Wait()` sleeps in `sleep_for_timer` instead, because the Reggae pump
+reports its next due time, so the handler ran only after input. `qrx_mos_timers` now looks at the
+MUI timer handlers too: a due one signals the application's bit (`qrx_mos_mui_timer_wake`), and the
+next due time counts for the sleep. `qrx_mos_mui_poll` also checks the timers when no Zune signal is
+allocated.
+
+## Reggae: MP3 and FLAC (2026-12-15)
+
+`MediaNewObjectTagList()` on a file or memory stream now also decodes MP3 (an ID3v2 tag or an MPEG
+audio frame header) and FLAC (`fLaC`). The decoders are dr_mp3 and dr_flac from mackron/dr_libs
+(public domain or MIT No Attribution), unchanged in `tools/qrxppc/third_party/dr_libs` and compiled
+into `qrx_mos_reggae.c` (no stdio, no SIMD), so the build lists stay as they are. Amplitude shows
+an MP3 and a FLAC file of Guitare.wav with the same 448055 frames.
