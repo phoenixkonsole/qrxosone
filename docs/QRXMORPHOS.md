@@ -1112,3 +1112,25 @@ builds it after png.datatype. `src/webp/config.h` (target `workbench-datatypes-w
 first, because the parallel library builds otherwise compile before it exists. A test program in the
 guest (NewDTObject, PDTA_DestBitMap, ReadPixelArray) reads a 400x300 WebP with the same pixels as the
 PNG made from it, so Zune's Dtpic shows WebP pictures to MorphOS and OS3 programs.
+
+## ReAction for MorphOS programs (2026-12-15)
+
+AmiArcadiaMOS needs the ReAction classes (window.class, layout.gadget, button.gadget, chooser.gadget,
+listbrowser.gadget, texteditor.gadget, arexx.class...). QRXMorphOS now links QRXOS3's bridge
+(`qrx_os3_bridge.c`) and QRXOS4's classes (`qrx_os4_boopsi.c`, `qrx_os4_reaction.c` and the gfx/font
+helpers they use). `qrx-mos.c` adds the class libraries, but not the bridge's datatypes.library and
+Picasso96API.library (`qrx_os3_bridge_reaction_defs`), as extra libraries after QRXMorphOS' own. It
+then calls `qrx_os3_bridge_init` and sets `lib_override` to `qrx_os3_bridge_call`. The intuition
+calls on these objects (NewObjectA of a ReAction class, SetAttrsA, GetAttr, DoGadgetMethodA...) go
+to the bridge; Zune's objects stay with QRXMorphOS.
+
+- A MorphOS program's DoMethod on a ReAction object calls h_Entry in the magic window. The
+  EmulCallDirect68k path already passes that to `m->ext68`; `qrx_mos_call_68k` (CallHookPkt) now
+  does too.
+- The other way round, a class or hook of the program is an EmulLibEntry (TRAP_LIB). For it,
+  `qrx_mos_call_ppc` puts (class, object, message) into A0, A2 and A1 of the EmulHandle instead of
+  r3 to r5.
+- `pr_ReturnAddr` (Process + 176) points to a longword with the stack size, as AmigaOS' CLI start
+  leaves it; AmiArcadia checks it.
+
+Build lists: `build64.sh` (QRXMorphOS) and `test_mos.sh` have the eight files too.

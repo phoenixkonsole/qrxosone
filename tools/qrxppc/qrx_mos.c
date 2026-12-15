@@ -2565,6 +2565,16 @@ static uint32_t call_m68(qrx_mos_t *m, uint32_t code, const uint32_t regs[15]);
 uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
                           unsigned nargs)
 {
+    if (!m->cpu68_run && !m->ext_magic && nargs == 3 && func && qrx_mos_valid(m, func, 8) &&
+        (qrx_mos_rd16(m, func) & 0xFFF0u) == 0xFF00u) {
+        /* QRXMorphOS with ReAction (QRXOS4's classes): a MorphOS program's class dispatcher or hook
+         * is an EmulLibEntry and takes (hook or class, object, message) in A0, A2 and A1 */
+        uint32_t regs[15] = { 0 };
+        regs[8 + 0] = args[0];
+        regs[8 + 2] = args[1];
+        regs[8 + 1] = args[2];
+        return qrx_mos_call_68k(m, func, regs);
+    }
     if (m->cpu68_run) {
         /* QRXOS3: the callers want h_Entry(hook or class, object, message): a 68k hook takes them
          * in A0, A2 and A1 */
@@ -2750,13 +2760,28 @@ static uint32_t call_m68(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
 
 uint32_t qrx_mos_call_68k(qrx_mos_t *m, uint32_t code, const uint32_t regs[15])
 {
-    uint16_t trap = qrx_mos_rd16(m, code);
+    uint16_t trap;
     uint8_t saved[64];
     uint32_t i, r;
 
     if (m->cpu68_run)
         return call_m68(m, code, regs);
 
+    if (code >= QRX_MOS_MAGIC_BASE && code < QRX_MOS_MAGIC_SVC && m->ext68 &&
+        ((code >> 16) & 0x0FFFu) >= QRX_MOS_EXT_LIB_FIRST) {
+        /* a system class' h_Entry in the magic window (QRXMorphOS with ReAction): CallHookPkt or
+         * DoMethod of a MorphOS program on a ReAction object */
+        qrx_mos_copy(saved, m->mem + m->emul, sizeof(saved));
+        for (i = 0; i < 15; i++)
+            qrx_mos_setreg(m, i * 4u, regs[i]);
+        m->depth++;
+        r = m->ext68(m, code);
+        m->depth--;
+        if (!m->exited)
+            qrx_mos_copy(m->mem + m->emul, saved, sizeof(saved));
+        return r;
+    }
+    trap = qrx_mos_rd16(m, code);
     if ((trap & 0xFFF0u) != 0xFF00u) {
         if (m->ext_magic) {
             /* an AmigaOS 4 program (QRXOS4): hooks and class dispatchers are PowerPC
@@ -2856,6 +2881,12 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
 
     sp = (m->stack_hi - 64u) & ~15u;
     qrx_mos_wr32(m, sp, 0);
+    if (!m->cpu68_run) {
+        /* pr_ReturnAddr: a longword with the stack size, as AmigaOS' CLI start leaves it
+         * (AmiArcadiaMOS reads the stack size from there); in the 64 bytes above the first frame */
+        qrx_mos_wr32(m, sp + 8u, m->stack_hi - m->stack_lo);
+        qrx_mos_wr32(m, m->process + 176, sp + 8u);
+    }
     memset(&m->ppc.cpu, 0, sizeof(m->ppc.cpu));
     if (m->cpu68_run) {
         /* QRXOS3: AmigaOS' start of a CLI program: A0 the argument line, D0 its length, the
