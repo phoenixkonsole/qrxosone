@@ -742,6 +742,24 @@ static void chip_key_push(qrx_mos_t *m, unsigned code);   /* (the chips' keyboar
 static void chip_button(unsigned code);
 static int chip_dx, chip_dy;                /* (tentative: defined with the chips' input below) */
 
+/* Intuition's rules for a program that is slow to take its messages: no new INTUITICKS while
+ * one still waits at the port, and no more than WA_MouseQueue (5) MOUSEMOVEs. The host's
+ * Intuition keeps them for its own port, which is answered at once, so they are kept here for
+ * the guest's port (Wesnoth drew its title screen slower than the ticks came, and a click
+ * waited behind thousands of them). */
+static int guest_port_full(qrx_mos_t *m, uint32_t port, uint32_t gwin, uint32_t cls)
+{
+    uint32_t nd, k = 0, same = 0;
+    if (cls != IDCMP_INTUITICKS && cls != IDCMP_MOUSEMOVE)
+        return 0;
+    if (!port)
+        return 0;
+    for (nd = RD32(port + 20); nd && RD32(nd) && k < 100000; nd = RD32(nd), k++)
+        if (RD32(nd + 20) == cls && RD32(nd + 44) == gwin)
+            same++;
+    return cls == IDCMP_INTUITICKS ? same >= 1 : same >= 5;
+}
+
 int qrx_mos_gui_pump(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
@@ -838,8 +856,8 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
                 m->key_qual = im->Qualifier;
                 m->last_key = im->Code;
             }
-            if ((im->Class != IDCMP_RAWKEY && im->Class != IDCMP_MOUSEBUTTONS && im->Class != IDCMP_MOUSEMOVE) ||
-                (RD32(o->guest + 82) & im->Class)) {
+            if (((im->Class != IDCMP_RAWKEY && im->Class != IDCMP_MOUSEBUTTONS && im->Class != IDCMP_MOUSEMOVE) ||
+                 (RD32(o->guest + 82) & im->Class)) && !guest_port_full(m, o->b, o->guest, im->Class)) {
                 deliver(m, o, im);
                 if (gui_debug && im->Class == IDCMP_MOUSEBUTTONS) {
                     /* whether the program takes its messages: how many wait at its port */
