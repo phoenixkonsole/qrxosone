@@ -1,0 +1,52 @@
+Short:        put new CDs to MusicBrainz
+Author:       Bernd Assenmacher
+Uploader:     bernd assenmacher icloud com (Bernd Assenmacher)
+Type:         disk/cdrom
+Version:      1.1
+Requires:     MorphOS 3.21 or higher
+Architecture: ppc-morphos
+Distribution: Aminet
+Kurz:         neue CDs zu MusicBrainz schicken
+
+This is cdscan for MorphOS 
+
+You can download it from Aminet or from my webspace :
+
+http://assenmacher.bplaced.net
+
+cdscan is a shell tool to help put new CDs to MusicBrainz servers.
+
+cdscan is free to use for everyone.
+
+You use this program at your own risk !
+
+This program is provided "as-is" and comes without a warranty of any kind.
+
+The author cannot be held responsible for any damage or loss of data
+caused by using cdscan.
+
+By using it, you personally agree to accept whatever risk you may
+encounter!!!
+
+Programming software is a very time intense process so if you want you
+can support it/me by sending a small donation here :
+
+https://www.paypal.com/donate/?hosted_button_id=T72XXT56G6KFJ
+
+Donations are always gratefully received ... :-)
+
+Thank you .... :-)
+
+********************************************************************
+
+History :
+
+4th December 2026 --- V1.1 
+- initial release
+
+
+********************************************************************
+This readme file was made with Aminetreadmemaker from Thomas Igracki
+********************************************************************
+
+

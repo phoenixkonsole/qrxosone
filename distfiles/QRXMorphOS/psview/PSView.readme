@@ -1,0 +1,60 @@
+Short:        Postscript viewer for MorphOS
+Author:       Bernd Assenmacher
+Uploader:     bernd assenmacher icloud com (Bernd Assenmacher)
+Type:         gfx/show
+Version:      1.1
+Replaces:     gfx/show/PSView.lha
+Architecture: ppc-morphos
+Distribution: Aminet
+Kurz:         Postscript Anzeiger fuer MorphOS
+
+This is PSView V1.1
+
+You can download it from my webspace :
+
+http://assenmacher.bplaced.net
+
+or from Aminet :
+
+http://aminet.net
+
+PSView is a MUI tool to view Postscript files.
+It uses Ghostscript for rendering.
+
+PSView is "Donationware" and free to use for everyone without
+any restrictions !!
+
+You use this program at your own risk !
+
+This program is provided "as-is" and comes without a warranty of any kind.
+
+The author cannot be held responsible for any damage or loss of data
+caused by using PSView.
+
+By using it, you personally agree to accept whatever risk you may
+encounter!!!
+
+Programming software is a very time intense process so if you want you
+can support it/me by sending a small donation here :
+
+https://www.paypal.com/donate/?hosted_button_id=T72XXT56G6KFJ
+
+Donations are always gratefully received ... :-)
+
+Thank you .... :-)
+
+********************************************************************
+
+History :
+
+4th November 2026 --- V1.0
+- initial release
+
+12th November 2026 --- V1.1
+- changed GS path to MOSSYS:data/printers/gs
+  as suggested by Brumiga ;-)
+- updated PDF-Description
+
+********************************************************************
+
+
