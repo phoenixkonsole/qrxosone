@@ -1434,6 +1434,26 @@ static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
     switch (attr_kind(attr)) {
     case MT_OBJ:
         return proxy(m, (Object *)v);
+    case MT_STRARR:
+        /* a host array str_array() made (MUIA_Cycle_Entries...): the guest's dispatcher of a
+         * subclass gets an array of guest strings again, its DoSuperNew() passes it on (RapaGUI's
+         * cycles in Image2PDF had no labels: the host pointer read as an empty array) */
+        if (v && !(p >= m->mem && p < m->mem + m->mem_size)) {
+            const char *const *a = (const char *const *)v;
+            uint32_t n = 0, g, i;
+            mui_t *s = (mui_t *)m->mui;
+            while (n < 1024 && a[n])
+                n++;
+            g = qrx_mos_alloc(m, (n + 1) * 4, MEMF_CLEAR);
+            if (!g)
+                return 0;
+            for (i = 0; i < n; i++)
+                WR32(g + i * 4, value_to_guest(m, QRX_MUIA_Text_Contents, (IPTR)a[i]));
+            if (s && s->npend > 0 && s->ntmp < MAX_TMP)
+                s->tmp[s->ntmp++] = g;   /* inside a dispatch: freed after it */
+            return g;
+        }
+        return v && p >= m->mem && p < m->mem + m->mem_size ? (uint32_t)(p - m->mem) : (uint32_t)v;
     case MT_STR:
     case MT_MIXED:
     case MT_PTR:
@@ -1980,6 +2000,29 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
     memset(a, 0, sizeof(a));
     a[0] = id;
     switch (id) {
+    case 0x105u:   /* OM_ADDTAIL(opat_List): the guest list takes the proxy's MinNode, as
+                    * rootclass links an object's own node (DOpus 5 keeps its images so) */
+    case 0x106u: { /* OM_REMOVE */
+        uint32_t node = proxy(m, o), list = RD32(msg + 4), succ, pred;
+        if (!node)
+            return 0;
+        node -= 12u;
+        if (id == 0x105u) {
+            if (!qrx_mos_valid(m, list, 12))
+                return 0;
+            pred = RD32(list + 8);
+            WR32(node, list + 4);
+            WR32(node + 4, pred);
+            WR32(pred, node);
+            WR32(list + 8, node);
+        } else if ((succ = RD32(node)) != 0 && (pred = RD32(node + 4)) != 0) {
+            WR32(pred, succ);
+            WR32(succ + 4, pred);
+            WR32(node, 0);
+            WR32(node + 4, 0);
+        }
+        return 0;
+    }
     case OM_NEW:
     case OM_SET:
     case OM_UPDATE: {
@@ -2646,7 +2689,11 @@ static void log_new_tags(qrx_mos_t *m, const char *how, const char *cls, Object 
         if ((attr_kind((uint32_t)t[k].ti_Tag) == MT_STR || attr_kind((uint32_t)t[k].ti_Tag) == MT_MIXED) &&
             t[k].ti_Data >= 0x100000u && t[k].ti_Data < (IPTR)-0x100000)
             qrx_mos_log(m, "MUI:   tag %08lx = \"%.60s\"", (unsigned long)t[k].ti_Tag, (const char *)t[k].ti_Data);
-        else
+        else if (attr_kind((uint32_t)t[k].ti_Tag) == MT_STRARR && t[k].ti_Data) {
+            const char *const *a = (const char *const *)t[k].ti_Data;
+            qrx_mos_log(m, "MUI:   tag %08lx = [\"%.30s\", \"%.30s\"%s]", (unsigned long)t[k].ti_Tag,
+                        a[0] ? a[0] : "(null)", a[0] && a[1] ? a[1] : "(null)", a[0] && a[1] && a[2] ? ", ..." : "");
+        } else
             qrx_mos_log(m, "MUI:   tag %08lx = %08lx", (unsigned long)t[k].ti_Tag, (unsigned long)t[k].ti_Data);
     }
 }
