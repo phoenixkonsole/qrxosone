@@ -22,6 +22,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <time.h>
 #include <math.h>
 
 static int testing;                 /* QRX_LIO_TEST: no hardware */
@@ -81,23 +82,24 @@ static void buf_free(Buf *b)
  * the cmdline mode (video=) when there is no EDID, then the monitor's preferred mode up to 1920x1200, else the largest
  * mode up to 1920x1080 near 60 Hz (4K needs four times the memory bandwidth and buys the guest
  * nothing); QRX_MODE=native takes the preferred mode whatever its size. */
-#define LIO_MAX_MODES 64
+#define LIO_MAX_MODES 128
 static struct drm_mode_modeinfo conn_modes[LIO_MAX_MODES];
 static unsigned conn_nmodes;
 static int conn_edid;                             /* the chosen connector has a monitor's EDID */
 
-static int connector_has_edid(int fd, uint32_t id)
+static uint32_t connector_edid_blob(int fd, uint32_t id)
 {
     struct drm_mode_obj_get_properties op = { .obj_id = id, .obj_type = DRM_MODE_OBJECT_CONNECTOR };
     if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op) || !op.count_props || op.count_props > 256) return 0;
-    uint32_t props[op.count_props];
+    unsigned capacity = op.count_props;
+    uint32_t props[capacity];
     uint64_t vals[op.count_props];
     op.props_ptr = (uintptr_t)props; op.prop_values_ptr = (uintptr_t)vals;
-    if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op)) return 0;
+    if (xioctl(fd, DRM_IOCTL_MODE_OBJ_GETPROPERTIES, &op) || op.count_props > capacity) return 0;
     for (unsigned i = 0; i < op.count_props; i++) {
         struct drm_mode_get_property gp = { .prop_id = props[i] };
         if (xioctl(fd, DRM_IOCTL_MODE_GETPROPERTY, &gp)) continue;
-        if (!strcmp(gp.name, "EDID")) return vals[i] != 0;
+        if (!strcmp(gp.name, "EDID")) return (uint32_t)vals[i];
     }
     return 0;
 }
@@ -154,11 +156,12 @@ static int find_output(void)
             fprintf(stderr, "[LIO] %s connector %u: %s, %u mode(s)\n", path, conns[i],
                     c.connection == 1 ? "connected" : c.connection == 2 ? "disconnected" : "unknown", c.count_modes);
             if ((c.connection != 1 && c.connection != 3) || !c.count_modes) continue;
-            struct drm_mode_modeinfo modes[c.count_modes];
+            unsigned capacity = c.count_modes;
+            struct drm_mode_modeinfo modes[capacity];
             uint32_t cencs[c.count_encoders ? c.count_encoders : 1];
             c.modes_ptr = (uintptr_t)modes; c.encoders_ptr = (uintptr_t)cencs;
             c.count_props = 0;
-            if (xioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) || !c.count_modes) continue;
+            if (xioctl(fd, DRM_IOCTL_MODE_GETCONNECTOR, &c) || !c.count_modes || c.count_modes > capacity) continue;
             uint32_t enc_id = c.encoder_id ? c.encoder_id : c.count_encoders ? cencs[0] : 0;
             struct drm_mode_get_encoder e = { .encoder_id = enc_id };
             if (!enc_id || xioctl(fd, DRM_IOCTL_MODE_GETENCODER, &e)) continue;
@@ -166,7 +169,7 @@ static int find_output(void)
             for (unsigned k = 0; k < res.count_crtcs; k++) if (crtcs[k] == e.crtc_id) ci = (int)k;
             for (unsigned k = 0; ci < 0 && k < res.count_crtcs; k++) if (e.possible_crtcs & (1u << k)) ci = (int)k;
             if (ci < 0) continue;
-            int edid = connector_has_edid(fd, conns[i]);
+            int edid = !!connector_edid_blob(fd, conns[i]);
             int score = (c.connection == 1 ? 4 : 0) + (edid ? 2 : 0);
             fprintf(stderr, "[LIO]   usable, EDID %s, score %d\n", edid ? "yes" : "no", score);
             if (score <= best_score) continue;
@@ -445,6 +448,286 @@ static void cursor_apply(int set_image)
     } else c.flags = DRM_MODE_CURSOR_MOVE;
     xioctl(drm, DRM_IOCTL_MODE_CURSOR2, &c);
 }
+/* The display thread owns KMS. Keep both old buffers until the user accepts
+ * the preview, so even a low-memory rollback requires no new scanout buffers. */
+#ifndef DISPLAY_DIR
+#define DISPLAY_DIR "/run/qrx-display/"
+#endif
+static Buf saved_primary[2];
+static struct drm_mode_modeinfo saved_mode;
+static int saved_front, display_control, display_changed;
+
+int qrx_lio_screen_changed(void)
+{
+    int changed = display_changed;
+    display_changed = 0;
+    return changed;
+}
+static int64_t preview_until, next_check;
+
+static int64_t display_ms(void)
+{
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    return (int64_t)t.tv_sec * 1000 + t.tv_nsec / 1000000;
+}
+
+/* Re-probe the active connector. KMS validates EDID timings against the
+ * HDMI hardware. Keep fractional rates distinct, e.g. 59.94 versus 60 Hz. */
+static void display_scan(void)
+{
+    struct drm_mode_get_connector c = { .connector_id = conn_id };
+    conn_nmodes = 0;
+    conn_edid = 0;
+    if (xioctl(drm, DRM_IOCTL_MODE_GETCONNECTOR, &c) || !c.count_modes || c.count_modes > 4096) return;
+    unsigned capacity = c.count_modes;
+    struct drm_mode_modeinfo *list = calloc(capacity, sizeof *list);
+    if (!list) return;
+    c.modes_ptr = (uintptr_t)list;
+    c.count_props = c.count_encoders = 0;
+    if (!xioctl(drm, DRM_IOCTL_MODE_GETCONNECTOR, &c) && c.count_modes <= capacity && c.connection != 2) {
+        conn_edid = !!connector_edid_blob(drm, conn_id);
+        conn_nmodes = c.count_modes < LIO_MAX_MODES ? c.count_modes : LIO_MAX_MODES;
+        memcpy(conn_modes, list, conn_nmodes * sizeof *list);
+    }
+    free(list);
+}
+
+static void display_key(const struct drm_mode_modeinfo *m, char key[32])
+{
+    uint64_t ticks = (uint64_t)m->htotal * m->vtotal;
+    if (m->flags & DRM_MODE_FLAG_DBLSCAN) ticks *= 2;
+    if (m->vscan > 1) ticks *= m->vscan;
+    unsigned hz = ticks && m->clock ? (unsigned)(((uint64_t)m->clock * 100000 + ticks/2) / ticks) : m->vrefresh * 100;
+    snprintf(key, 32, "%ux%u@%u.%02u", m->hdisplay, m->vdisplay, hz/100, hz%100);
+}
+
+static int display_allowed(const struct drm_mode_modeinfo *m)
+{
+    return m->hdisplay && m->vdisplay && !(m->flags & (DRM_MODE_FLAG_INTERLACE | DRM_MODE_FLAG_3D_MASK)) &&
+           !(conn_edid && (m->type & DRM_MODE_TYPE_USERDEF) && !(m->type & DRM_MODE_TYPE_DRIVER));
+}
+
+static int display_index(const char *requested)
+{
+    char key[32];
+    for (unsigned i = 0; i < conn_nmodes; ++i) {
+        if (!display_allowed(&conn_modes[i])) continue;
+        display_key(&conn_modes[i], key);
+        if (!strcmp(key, requested)) return (int)i;
+    }
+    return -1;
+}
+
+#ifndef PROFILE_DIR
+#define PROFILE_DIR "/data/display-profiles"
+#endif
+static uint64_t preview_monitor;
+static int preview_auto;
+
+/* A connector number or a transient KMS blob ID cannot identify a monitor.
+ * Check the EDID header and checksums before using the bytes as a profile key. */
+static uint64_t monitor_id(void)
+{
+    if (!conn_edid) return 0;
+    struct drm_mode_get_blob b = { .blob_id = connector_edid_blob(drm, conn_id) };
+    if (!b.blob_id || xioctl(drm, DRM_IOCTL_MODE_GETPROPBLOB, &b) ||
+        b.length < 128 || b.length > 32768 || b.length % 128) return 0;
+    uint32_t length = b.length;
+    unsigned char *data = malloc(length);
+    if (!data) return 0;
+    b.data = (uintptr_t)data;
+    uint64_t hash = UINT64_C(14695981039346656037);
+    if (xioctl(drm, DRM_IOCTL_MODE_GETPROPBLOB, &b) || b.length != length ||
+        memcmp(data, "\x00\xff\xff\xff\xff\xff\xff\x00", 8) ||
+        length != (1u + data[126]) * 128u) hash = 0;
+    unsigned sum = 0;
+    for (unsigned i = 0; hash && i < length; ++i) {
+        hash = (hash ^ data[i]) * UINT64_C(1099511628211);
+        sum += data[i];
+        if (i % 128 == 127 && (sum & 255)) hash = 0;
+    }
+    free(data);
+    return hash;
+}
+
+static int preferred_index(void)
+{
+    for (unsigned i = 0; i < conn_nmodes; ++i)
+        if (display_allowed(&conn_modes[i]) && (conn_modes[i].type & DRM_MODE_TYPE_PREFERRED)) return (int)i;
+    return -1;
+}
+
+static void profile_path(char path[128], uint64_t id)
+{
+    snprintf(path, 128, PROFILE_DIR "/%016llx", (unsigned long long)id);
+}
+
+static int read_profile(uint64_t id, char key[32])
+{
+    if (!id) return -1;
+    char path[128];
+    profile_path(path, id);
+    FILE *f = fopen(path, "r");
+    if (!f) return -1;
+    int ok = fscanf(f, "%31s", key) == 1;
+    fclose(f);
+    if (!ok) return -1;
+    return !strcmp(key, "auto") ? preferred_index() : display_index(key);
+}
+
+static int save_profile(uint64_t id, int automatic)
+{
+    char path[128], key[32], tmp[] = PROFILE_DIR "/.new-XXXXXX";
+    display_key(&mode, key);
+    if (!id || id != monitor_id() || display_index(key) < 0) return 0;
+    if (automatic) strcpy(key, "auto");
+    if (mkdir(PROFILE_DIR, 0700) && errno != EEXIST) return 0;
+    profile_path(path, id);
+    int fd = mkstemp(tmp);
+    if (fd < 0) return 0;
+    int ok = dprintf(fd, "%s\n", key) == (int)strlen(key) + 1 && !fsync(fd);
+    if (close(fd) || !ok || rename(tmp, path)) { unlink(tmp); return 0; }
+    fd = open(PROFILE_DIR, O_DIRECTORY | O_RDONLY);
+    if (fd < 0) return 0;
+    ok = !fsync(fd);
+    close(fd);
+    return ok;
+}
+
+static void restore_profile(void)
+{
+    char key[32];
+    if (!getenv("QRX_DISPLAY_CTL") || getenv("QRX_NO_PLANE") || getenv("QRX_IGNORE_PROFILE")) return;
+    int i = read_profile(monitor_id(), key);
+    if (i >= 0) mode = conn_modes[i];
+}
+
+static void display_status(const char *state)
+{
+    FILE *f = fopen(DISPLAY_DIR "status.new", "w");
+    if (!f) return;
+    char key[32];
+    display_key(&mode, key);
+    uint64_t id = monitor_id();
+    char profile[32] = {0};
+    int saved = read_profile(id, profile);
+    fprintf(f, "%s %s %s %s%s\n", key, state, id ? "EDID" : "fallback",
+            saved >= 0 ? profile : "none", id && preferred_index() >= 0 ? " native" : "");
+    for (unsigned i = 0; i < conn_nmodes; ++i) {
+        display_key(&conn_modes[i], key);
+        if (display_index(key) == (int)i)
+            fprintf(f, "%s%s\n", key, conn_modes[i].type & DRM_MODE_TYPE_PREFERRED ? " preferred" : "");
+    }
+    if (!fclose(f)) rename(DISPLAY_DIR "status.new", DISPLAY_DIR "status");
+}
+
+static void free_pair(Buf *pair)
+{
+    buf_free(pair);
+    buf_free(pair + 1);
+}
+
+static int activate_display(struct drm_mode_modeinfo target, Buf *pair, int front)
+{
+    struct drm_mode_crtc cr = { .crtc_id = crtc_id, .fb_id = pair[front].fb, .count_connectors = 1,
+        .set_connectors_ptr = (uintptr_t)&conn_id, .mode = target, .mode_valid = 1 };
+    if (use_plane) {
+        struct drm_mode_set_plane off = { .plane_id = plane_id };
+        if (xioctl(drm, DRM_IOCTL_MODE_SETPLANE, &off)) return 0;
+    }
+    if (xioctl(drm, DRM_IOCTL_MODE_SETCRTC, &cr)) {
+        if (use_plane) set_plane(&frame_buf[frame_front]);
+        return 0;
+    }
+    memcpy(primary, pair, sizeof primary);
+    primary_front = front;
+    mode = target;
+    screen_w = mode.hdisplay; screen_h = mode.vdisplay;
+    if (frame_mem) {
+        place_frame();
+        for (int i = 0; i < 2; ++i) memset(primary[i].map, 0, primary[i].size);
+        if (use_plane && !set_plane(&frame_buf[frame_front])) use_plane = 0;
+        if (!use_plane) for (int i = 0; i < 2; ++i) scale_rows(&primary[i], 0, frame_h);
+        prev_y0 = 0; prev_y1 = frame_h;
+        cursor_apply(1);
+    }
+    return 1;
+}
+
+static void display_poll(void)
+{
+    if (!display_control || released) return;
+    int64_t now = display_ms();
+    if (now < next_check) return;
+    next_check = now + 100;
+    char cmd[32] = {0};
+    FILE *f = fopen(DISPLAY_DIR "request", "r");
+    if (f) {
+        unlink(DISPLAY_DIR "request");
+        if (fscanf(f, "%31s", cmd) != 1) cmd[0] = 0;
+        fclose(f);
+    }
+    if (preview_until) {
+        if (now >= preview_until || !strcmp(cmd, "revert")) {
+            Buf discard[2] = { primary[0], primary[1] };
+            if (!activate_display(saved_mode, saved_primary, saved_front)) {
+                preview_until = now;
+                next_check = now + 1000;
+                display_status("retrying");
+                return;
+            }
+            memset(saved_primary, 0, sizeof saved_primary);
+            free_pair(discard);
+        } else if (!strcmp(cmd, "keep") || !strcmp(cmd, "save")) {
+            int ok = 1;
+            if (!strcmp(cmd, "save")) {
+                display_scan();
+                ok = save_profile(preview_monitor, preview_auto);
+            }
+            free_pair(saved_primary);
+            display_changed = 1;
+            if (!ok) { preview_until = 0; display_status("unsaved"); return; }
+        }
+        else return;
+        preview_until = 0;
+        display_status("active");
+        return;
+    }
+    if (!cmd[0]) return;
+    if (!strcmp(cmd, "keep") || !strcmp(cmd, "revert")) return;
+    display_scan();
+    if (!strcmp(cmd, "scan")) { display_status("active"); return; }
+    uint64_t id = monitor_id();
+    if (!strcmp(cmd, "save-current")) {
+        display_status(save_profile(id, 0) ? "active" : "unsaved");
+        return;
+    }
+    if (!strcmp(cmd, "save")) return; /* expired preview */
+    int automatic = !strcmp(cmd, "auto");
+    int i = automatic && id ? preferred_index() : display_index(cmd);
+    if (i < 0) { display_status("failed"); return; }
+    preview_monitor = id;
+    preview_auto = automatic;
+    if (!memcmp(&mode, &conn_modes[i], sizeof mode)) {
+        display_status(automatic && !save_profile(id, 1) ? "unsaved" : "active");
+        return;
+    }
+    Buf fresh[2] = {0};
+    saved_mode = mode; saved_front = primary_front;
+    memcpy(saved_primary, primary, sizeof primary);
+    unsigned w = conn_modes[i].hdisplay, h = conn_modes[i].vdisplay;
+    if (!buf_create(fresh, w, h) || !buf_create(fresh + 1, w, h) ||
+        !activate_display(conn_modes[i], fresh, 0)) {
+        memset(saved_primary, 0, sizeof saved_primary);
+        free_pair(fresh);
+        display_status("failed");
+        return;
+    }
+    preview_until = display_ms() + 15000;
+    display_status("preview");
+}
+
 void qrx_lio_pointer(int shape, int x, int y)
 {
     int moved = x != ptr_x || y != ptr_y;
@@ -631,6 +914,7 @@ static void handle(const Dev *d, const struct input_event *ev)
 
 int qrx_lio_poll(qrx_lio_event *e, int timeout_ms)
 {
+    display_poll();
     if (qhead == qtail) {
         watch_vt();
         struct pollfd p[MAX_DEV + 1];
@@ -702,6 +986,7 @@ int qrx_lio_open(void)
         int found;
         while (!(found = find_output()) && wait_ms > 0) { usleep(500000); wait_ms -= 500; }
         if (!found) { fprintf(stderr, "[LIO] no screen on /dev/dri/card* (no connector connected or unknown with modes)\n"); return 0; }
+        restore_profile();
         if (!set_screen_mode()) {
             fprintf(stderr, "[LIO] cannot set any screen mode: %s\n", strerror(errno));
             return 0;
@@ -724,12 +1009,22 @@ int qrx_lio_open(void)
     if (inotify_fd >= 0 && inotify_add_watch(inotify_fd, input_dir, IN_CREATE | IN_ATTRIB | IN_MOVED_TO) < 0) { close(inotify_fd); inotify_fd = -1; }
     scan_devices();
     input_grab(1);
+    display_control = drm >= 0 && getenv("QRX_DISPLAY_CTL") != NULL;
+    if (display_control) {
+        unlink(DISPLAY_DIR "request");
+        display_status("active");
+    }
     fprintf(stderr, "[LIO] %d input device(s)%s\n", ndev, testing ? " (test)" : "");
     return 1;
 }
 
 void qrx_lio_close(void)
 {
+    if (display_control) {
+        unlink(DISPLAY_DIR "status");
+        free_pair(saved_primary);
+        preview_until = next_check = display_control = display_changed = 0;
+    }
     qrx_lio_audio_close();
     input_grab(0);
     for (int i = 0; i < ndev; i++) close(devs[i].fd);

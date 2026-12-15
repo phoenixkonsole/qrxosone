@@ -241,7 +241,7 @@ the host and in QRX OS One 64 (2 cores):
 | Accord 1.1.3 | MUI, Discord client, libcurl/OpenSSL built in | Runs on the desktop to its login window (`docs/qrxos4-desktop-accord.png`); logging in needs Discord's servers by name (no DNS here) |
 | LumiGram 0.4 | MUI, Telegram client (MTProto) | Runs on the desktop to its splash and main window (`docs/qrxos4-desktop-lumigram.png`); since its network thread works it connects to Telegram (149.154.167.51:443) and sends its first request, which gets no answer in this environment, and then the program crashes on a NULL pointer (open; the same on the Aminet archive) |
 | Vault 1.30 | Hollywood, RapaGUI (MUI), 17 linked plugins | All plugins load (elf.library from memory, 64 images), Zune's Listtree/NListtree/Busy are built; window builds; with network it loads the IntuitionBase.com catalogue over HTTPS and shows the category tree and the app lists with logos (see below) |
-| Amelinium 1.9.0 | browser, AmiSSL | Runs in QRX OS One 64, draws its pages (`docs/qrxos4-desktop-amelinium-about.png`) and loads a page over HTTPS with AmiSSL 6.1 (see below); its JavaScript demo page brings AROS' window border drawing down (open); on the host it stops at the screen mode requester (no asl.library there) |
+| Amelinium 1.9.0 | browser, AmiSSL | Runs in QRX OS One 64, draws its pages (`docs/qrxos4-desktop-amelinium-about.png`) and loads a page over HTTPS with AmiSSL 6.1 (see below); its JavaScript demo page is drawn too (`docs/qrxos4-desktop-amelinium-jsdemo.png`; it brought the system down until FreeGadgets and Text() were fixed, 2026-12-10); on the host it stops at the screen mode requester (no asl.library there) |
 | webp.datatype, ODFileSystem | datatype, file system | Not programs; QRXOS4 loads neither datatypes nor file systems |
 | clib4 2.5, pixman | shared libraries | Used for WebKitty and the tests (`LIBS:`) |
 
@@ -264,15 +264,23 @@ proxy), the page and its favicon request arrive, the tab shows the page's title 
 links and buttons). Amelinium renders the page into a struct BitMap of its own (depth 32, Planes[0]
 its ARGB pixels) and draws its bold and spaced-out headings there with Text(); QRXOS4 now takes
 such a bitmap as one of its soft bitmaps (Text, TextLength, RectFill, pens, fonts draw into it),
-before that the headings were blocks. Clicking "JavaScript demo" loads the local page (`file://PROGDIR:jsdemo.html`); in one of three
-runs it is laid out and drawn completely (`docs/qrxos4-desktop-amelinium-jsdemo.png`, this
-Amelinium_OS4 build has JavaScript off), in two the system stops while it is laid out with a bus
-fault at varying places (intuition's WDM_DRAW_WINBORDER in input.device's task, layers, a disk
-library in QRXOS4's task). The pointers there hold foreign data (`0x3030303030303043`, i.e. the
-text "0000000C", or a pixel colour 0x006688BB): host memory is overwritten. Amelinium's PowerPC
-code cannot do that itself (the interpreter checks every access against the guest memory), so it
-is a host function given bad arguments (open; the last calls before it are ItemAddress,
-ClearMenuStrip and ResetMenuStrip, BltTemplate, SetWindowTitles). Window titles given to
+before that the headings were blocks. Clicking "JavaScript demo" loads the local page (`file://PROGDIR:jsdemo.html`); it is laid out
+and drawn completely (`docs/qrxos4-desktop-amelinium-jsdemo.png`, this Amelinium_OS4 build has
+JavaScript off). Before the fixes of 2026-12-10, two of three runs stopped while it was laid out,
+with a bus fault at varying places (intuition's WDM_DRAW_WINBORDER, gadtools' GT_FilterIMsg,
+layers); a window's gadget list then ran on into foreign data (text "0000000C", pixel colours,
+0/1 bytes). Two causes, found by checking the windows' gadget lists after every OS4 call:
+
+- Amelinium removes its GadTools list from the window and frees it (RemoveGList, FreeGadgets).
+  QRXOS4 answers RemoveGList itself, so the freed gadgets stayed linked in the AROS window, and
+  the next allocation in their memory (a text mask, a raster) became "gadgets". FreeGadgets now
+  takes a list out of any window that still holds it before it frees it.
+- AROS' own Text() builds the glyphs into a raster sized by TextExtent() without bounds checks:
+  italic lines reach before its start, glyphs wider than a fixed font's XSize past its end.
+  The programs' Text() and PrintIText() now go through a bounds-checked copy of it
+  (`qrx_mos_safe_text`, BltTemplate does the clipping).
+
+Retest: four runs in a row with the JavaScript demo, no fault (2026-12-10; before: 2 of 3 crashed). Window titles given to
 SetWindowTitles are now copied, as Intuition draws from them later. What AmiSSL needed:
 
 - the AmigaOS base-relative relocations R_PPC_AMIGAOS_BREL* (210-213): relative to the data

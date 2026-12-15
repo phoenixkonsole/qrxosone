@@ -1684,10 +1684,10 @@ static void tree_dump(qrx_mos_t *m, Object *o, int depth)
         }
     if (is_area(o)) {
         struct MUI_AreaData *ad = muiAreaData(o);
-        qrx_mos_log(m, "MUI tree: %*s%s %p box %d,%d %dx%d min %dx%d max %dx%d flags %08lx", depth * 2, "", name,
+        qrx_mos_log(m, "MUI tree: %*s%s %p box %d,%d %dx%d min %dx%d max %dx%d flags %08lx input %d", depth * 2, "", name,
                     (void *)o, ad->mad_Box.Left, ad->mad_Box.Top, ad->mad_Box.Width, ad->mad_Box.Height,
                     ad->mad_MinMax.MinWidth, ad->mad_MinMax.MinHeight, ad->mad_MinMax.MaxWidth,
-                    ad->mad_MinMax.MaxHeight, (unsigned long)ad->mad_Flags);
+                    ad->mad_MinMax.MaxHeight, (unsigned long)ad->mad_Flags, (int)ad->mad_InputMode);
     } else {
         qrx_mos_log(m, "MUI tree: %*s%s %p", depth * 2, "", name, (void *)o);
     }
@@ -1964,6 +1964,35 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         method_to_host(m, msg + 20, n, a + 5);
         break;
     }
+    case 0xF76B0239u: {        /* MUIM_TheBar_Notify(ID, TrigAttr, TrigVal, DestObj, FollowParams, ...) */
+        /* TheBar does a MUIM_Notify on the button: done here, so the destination and the
+         * method are translated like any other notification (LumiSnap's toolbar did nothing) */
+        uint32_t attr = RD32(msg + 8), val = RD32(msg + 12), dest = RD32(msg + 16), n = RD32(msg + 20);
+        Object *b = (Object *)DoMethod(o, 0xF76B0231u, (IPTR)RD32(msg + 4));   /* GetObject */
+        if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+            qrx_mos_log(m, "MUI: TheBar_Notify button %u -> %p, dest %08x n %u: %08x %08x %08x", RD32(msg + 4),
+                        (void *)b, dest, n, RD32(msg + 24), RD32(msg + 28), RD32(msg + 32));
+        if (!b)
+            return 0;
+        if (n > 16)
+            n = 16;
+        a[0] = QRX_MUIM_Notify;
+        a[1] = attr;
+        a[2] = (val == MUIV_EveryTime) ? (IPTR)MUIV_EveryTime : value_to_host(m, attr, val);
+        a[3] = (dest >= 0x1000u) ? (IPTR)host_obj(m, dest) : (IPTR)(SIPTR)(int32_t)dest;
+        a[4] = n;
+        method_to_host(m, msg + 24, n, a + 5);
+        return DoMethodA(b, (Msg)a);
+    }
+    case 0xF76B023Au: {        /* MUIM_TheBar_KillNotify(ID, TrigAttr, DestObj) */
+        uint32_t dest = RD32(msg + 12);
+        Object *b = (Object *)DoMethod(o, 0xF76B0231u, (IPTR)RD32(msg + 4));
+        if (!b)
+            return 0;
+        if (!dest)
+            return DoMethod(b, 0x8042d240u, (IPTR)RD32(msg + 8));               /* KillNotify */
+        return DoMethod(b, 0x8042b145u, (IPTR)RD32(msg + 8), (IPTR)host_obj(m, dest)); /* KillNotifyObj */
+    }
     case QRX_MUIM_Application_PushMethod: {
         /* DestObj, Count (low 4 bits; MUIV_PushMethod_Delay and flags above), then the
          * method: Zune keeps a copy and sends it later, so it must be all host values */
@@ -2005,6 +2034,8 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
         }
         r = send(o, super, (Msg)a);
         tree_dump_app(m, o);
+        if (r && qrx_mos_env_on("QRX_MOS_MUILOG"))
+            qrx_mos_log(m, "MUI: NewInput returns 0x%08lx", (unsigned long)r);
         if (qrx_mos_env_on("QRX_MOS_MUISIGLOG"))
             qrx_mos_log(m, "MUI: NewInput -> wait for %08lx (task %08lx)", (unsigned long)hs,
                         (unsigned long)FindTask(NULL)->tc_SigRecvd);
@@ -2568,6 +2599,10 @@ static struct MUI_EventHandlerNode *host_ehn(qrx_mos_t *m, uint32_t g, int creat
     c = cls_of_guest(m, RD32(g + 16));
     h->ehn_Class = c ? c->host->mcc_Class : NULL;
     h->ehn_Events = RD32(g + 20);
+    if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: event handler 0x%08x: priority %d flags %04x object 0x%08x class %p events %08lx",
+                    g, h->ehn_Priority, h->ehn_Flags, RD32(g + 12), (void *)h->ehn_Class,
+                    (unsigned long)h->ehn_Events);
     return h;
 }
 
@@ -2732,8 +2767,11 @@ static uint32_t imsg_to_guest(qrx_mos_t *m, struct IntuiMessage *im)
  * after Area had set MADF_DRAWOBJECT). Fields are read as (uint32_t)((IPTR *)msg)[i]. */
 static uint32_t msg_id(Msg msg)
 {
-    uint32_t id = (uint32_t)msg->MethodID;
-    return id ? id : (uint32_t)((IPTR *)msg)[0];
+    /* the low half first: a struct message built field by field (Group's AskMinMax to its
+     * children) leaves stack garbage in the high half (Stratos' view got method 0x000000ff
+     * instead of MUIM_AskMinMax, so Zune gave it 0x0 pixels) */
+    uint32_t id = (uint32_t)((IPTR *)msg)[0];
+    return id ? id : (uint32_t)msg->MethodID;
 }
 
 static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
@@ -2867,6 +2905,8 @@ AROS_UFH3(IPTR, mcc_dispatch,
     s->pend[s->npend - 1].hmsg = msg;
     s->pend[s->npend - 1].super_called = 0;
     r = gmsg ? qrx_mos_call_hook(m, c->guest_cls, gobj, gmsg) : 0;
+    if ((id == QRX_MUIM_HandleEvent || id == QRX_MUIM_HandleInput) && qrx_mos_env_on("QRX_MOS_MUILOG"))
+        qrx_mos_log(m, "MUI: HandleEvent of 0x%08x -> %u", gobj, r);
     super_called = s->pend[s->npend - 1].super_called;
     hr = num(r);
     switch (id) {
