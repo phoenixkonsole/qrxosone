@@ -42,7 +42,12 @@ distfiles/<Runner>/<id>/           e.g. distfiles/QRXOS3/bloboats/
 - **Licence first.** `weitergabe=ja` needs a licence text or readme that allows redistribution;
   it goes into the drawer. Open source, public domain, freeware and Aminet archives whose readme
   allows free distribution qualify, as do demos whose licence allows passing them on.
-- **Commercial or unclear: `weitergabe=nein`.** Commercial programs, installers of vendors
+- **Released by the user (2026-12-15):** "Alles was im aminet oder morphoszone oder os4depot ist
+  darf rein. Windows shareware und Demos ebenso." Programs from Aminet, MorphOS-Storage/
+  MorphOSZone and OS4Depot, and Windows shareware and demos, are `weitergabe=ja` whatever their
+  readme says; the Lizenz column keeps the original terms and adds
+  `Weitergabe vom Nutzer freigegeben`.
+- **Commercial or unclear (other sources): `weitergabe=nein`.** Commercial programs, installers of vendors
   (Spotify, Steam games ...), abandonware, game demos without a redistribution clause, Mac
   programs for Executor without a free licence: the manifest line only, no file committed.
   These are never shipped.
