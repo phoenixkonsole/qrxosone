@@ -1264,6 +1264,12 @@ button bank. What it needed:
 - The guest BOOPSI's strgclass and propgclass (qrx_os4_boopsi.c, shared with QRXOS3) give their
   gadgets a StringInfo or PropInfo in `SpecialInfo`; dopusstrgclass reads it after OM_NEW.
 
-Still open: the lister stays empty ("BUSY"). Its process waits for a signal nobody sends
-("Wait(0x20000000) would block forever") and finds a semaphore held by another task. The
-lister toolbar images have wrong colours, as in the OS3 version.
+The lister reads directories (Examine64/ExNext64 in a "dopus_function" process). An empty
+lister on RAM: in a fresh guest is right: RAM: is empty there. Still open: the lister's status
+stays "BUSY" instead of "SRCE". One process waits for a signal nobody sends ("Wait(0x20000000)
+would block forever"), and one finds a semaphore held by another task while inside a nested
+call. With --trace (slower) neither happens. The lister toolbar images have wrong colours, as
+in the OS3 version.
+
+`--log FILE` (qrx-mos.c) sends the diagnostics and `--trace` to a file. In the guest the
+console keeps only the start of a long trace.

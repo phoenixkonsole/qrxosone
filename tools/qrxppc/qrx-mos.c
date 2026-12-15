@@ -62,7 +62,7 @@ void qrx_bt_anchor(void) {}
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--info] [--trace] [--stats] [--wb] [--mem MiB] [--root dir]\n"
+            "usage: %s [--info] [--trace] [--log file] [--stats] [--wb] [--mem MiB] [--root dir]\n"
             "          [--assign NAME=dir]... <morphos-program> [arguments...]\n",
             argv0);
 }
@@ -224,6 +224,15 @@ int main(int argc, char **argv)
             info = 1;
         else if (strcmp(argv[i], "--trace") == 0)
             trace = 1;
+        else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc) {
+            /* the diagnostics (and --trace) into a file: in a guest whose console keeps only
+             * the start of a long trace */
+            if (!freopen(argv[++i], "w", stderr)) {
+                fprintf(stdout, "QRXMorphOS: cannot write %s\n", argv[i]);
+                return 20;
+            }
+            setvbuf(stderr, NULL, _IOFBF, 1u << 16);   /* (flushed at exit) */
+        }
         else if (strcmp(argv[i], "--wb") == 0)
             wb = 1;
         else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc)
