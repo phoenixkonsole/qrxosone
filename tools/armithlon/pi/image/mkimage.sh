@@ -42,6 +42,9 @@ used=$(du -s --block-size=1M "$ROOT" | cut -f1)
 size=$(( used + used / 4 + 256 ))
 truncate -s $((size * MiB)) "$W/root.img"
 mkfs.ext4 -q -F -L qrxroot -m 1 -d "$ROOT" "$W/root.img"
+# QRX_MKIMAGE_FREE_ROOT=1: the root tree is not needed any more (respin.py's own copy), which
+# keeps the peak disk use at two copies of the system when it ships many programs
+[ "${QRX_MKIMAGE_FREE_ROOT:-0}" = 1 ] && rm -rf "$ROOT"
 
 # the card: MBR, p1 at 4 MiB, p2 right after it
 start1=$((4 * MiB / 512)); n1=$((BOOT_MB * MiB / 512)); start2=$((start1 + n1)); n2=$((size * MiB / 512))
