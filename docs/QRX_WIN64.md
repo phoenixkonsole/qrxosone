@@ -42,6 +42,7 @@ qrx-win64 [-s SCRIPT] [-o OUTDIR] [-L LOGFILE] [-v] [-T] PROGRAMM.EXE [ARGUMENTE
 | QRXClock x64: Fensterklasse, Nachrichtenschleife, WM_PAINT/GDI, Menü, Timer, MessageBox | Snapshots wie die 32-Bit-Version (bis auf die angezeigte Uhrzeit) |
 | x64-SEH (`tests/x64/seh.c`): `__try/__except` (AV, Division, `RaiseException`), `__finally`-Unwind, Cross-Frame, verschachtelt | wie unter Windows |
 | `WaitOnAddress`/`WakeByAddress` (`tests/x64/woa.c`): Sofort-Rückgabe, Timeout (`ERROR_TIMEOUT`), threadübergreifendes Wecken | wie unter Windows |
+| COM-Apartments (`tests/x64/comapt.c`): STA/MTA-Flags im OLE-TLS (`TEB+0x1758`), `RPC_E_CHANGED_MODE`, `CoUninitialize`, `RoInitialize` | wie unter Windows |
 
 ## Was für Spotify noch fehlt
 
@@ -181,45 +182,50 @@ TODO (Leistung von qrx-win64, zurückgestellt):
   ihn zu übersetzen; die HLE-Aufrufe bleiben Übergänge in die Brücke.
 ein JIT würde SwiftShader und V8 am meisten helfen), echte Kindprozesse.
 
-## Spotify: Login-Blocker (Stand 2026-12-15)
+## Spotify: Login-Seite mit den Pflicht-Flags (Stand 2026-12-15, korrigiert)
 
-Spotify (Spotify.exe → Spotify.dll, CEF/libcef.dll) bootet unter qrx-win64 inzwischen weit:
-`chrome_elf.dll` → `Spotify.dll` → CEF-Init → Hauptfenster (1024×740, `ShowWindow`) → öffnet
-`Apps/login.spa` und legt die Browser-Caches/Preferences an. Nach ~8–27 s bricht der Browser-Prozess
-dann ab.
+**Korrektur:** Der früher hier beschriebene „Login-Blocker" (`c0000005` in Spotify.dll bei RVA `0x109753`,
+Spotifys Renderer-Crash-Reporter mit Magic `0x4711`) stammt aus Läufen **ohne** die oben dokumentierten
+Pflicht-Flags. Ohne sie nimmt Chromium den Standard-GPU-Pfad (Graphite/Dawn) und der In-Process-Renderer
+bricht ab — das ist ein Artefakt der falschen Kommandozeile, kein Defekt von qrx-win64.
 
-**Absturzstelle:** `c0000005` in Spotify.dll bei RVA `0x109753` (Basis `0x402e0000`). Die Funktion ist
+Mit der dokumentierten Kommandozeile
 
 ```
-mov rax, [rip+0x276effd]   ; globaler Zeiger 0x182878750  (= NULL)
-mov dword ptr [rax], 0x4711 ; Schreibzugriff auf NULL
-ret
+QRX_W64_TIME_SCALE=0.1 qrx-win64 users/qrx/AppData/Roaming/Spotify/Spotify.exe --no-sandbox --single-process \
+  --use-gl=angle --use-angle=swiftshader --enable-unsafe-swiftshader \
+  --disable-gpu-rasterization --disable-gpu-compositing --ipc-connection-timeout=3600 \
+  --force-device-scale-factor=1 --disable-gpu-process-for-dx12-info-collection
 ```
 
-Das `0x4711` und der Aufrufer, der zuvor die Crashpad-Crash-Keys `main_frame_url` und
-`renderer_crash_other_frame_urls` (RVA `0x1a66f00`) aufbaut, identifizieren die Funktion als Spotifys
-**Renderer-Crash-Handler**: Der Browser-Prozess hat erkannt, dass der CEF-**Renderer** fehlgeschlagen ist,
-protokolliert die Crash-Keys und erzwingt dann über den NULL-Schreibzugriff (Magic `0x4711`) einen
-Crash-Dump. Der NULL-Deref ist also **Folge, nicht Ursache**.
+(headless zusätzlich `QRX_HL_REALTIME=1` und ein Keep-Alive-Script `-s`) rendert der aktuelle Build die
+**vollständige Login-Seite** („Millions of songs. Free on Spotify.", „Log in", QR-Code) und hält sie
+(geprüft bis 150 s).
 
-**Ursache:** das CEF-Mehrprozess-Modell. Die Login-UI (`login.spa`) wird vom CEF-Renderer gerendert. Im
-Log taucht kein `CreateProcess`/`--type=renderer` auf — Spotify läuft im **Single-Process-Modus**, der
-Renderer ist also ein Thread im selben Prozess. Dieser In-Process-Renderer-Thread schlägt fehl (eine
-Exception, die CEF als Renderer-Absturz wertet), was den Handler oben auslöst. Das verweist auf
-**SEH/Unwind im Renderer-Thread** (siehe offener Punkt x64-SEH) bzw. eine noch fehlende Renderer-API.
+**Behoben: Abbruch nach ~80–120 s (`INT3` in libcef, update_client/BITS).** Danach brach Spotify mit
+`80000003` bei libcef VMA `0x18b6ba1b0` ab — ein `IMMEDIATE_CRASH` am Anfang einer Funktion aus
+`components/update_client/background_downloader_win.cc` (BITS-Download des Component-Updaters). Sie prüft
+`base::win::GetComApartmentTypeForThread() == MTA`; Chromium liest dafür **direkt** `TEB+0x1758`
+(`ReservedForOle`) und die Flags bei `+0x14` (`0x80` STA, `0x140` MTA). qrx-win64 hatte `CoInitializeEx`
+nur als No-op und `RoInitialize` als Stub; die ThreadPool-Worker (die über
+`RoInitialize(RO_INIT_MULTITHREADED)` ins MTA gehen) sahen daher „kein Apartment". Der Fehler bestand
+auch schon vor dem WaitOnAddress-Commit (A/B-Lauf: alter Build stürzt an derselben Stelle sogar früher ab).
+
+Umsetzung in `win64/qrx_win64.c`: `CoInitializeEx`/`CoInitialize`/`RoInitialize` legen pro Thread einen
+OLE-TLS-Block im freien Ende des 0x2000-Byte-TEB an (`TEB+0x1F00`, Zeiger in `TEB+0x1758`), setzen die
+Apartment-Flags, zählen Initialisierungen (`S_FALSE` bei Wiederholung, `RPC_E_CHANGED_MODE` bei
+Modus-Wechsel); `CoUninitialize`/`RoUninitialize` zählen herunter und löschen die Flags bei 0;
+`CoGetApartmentType` meldet das gesetzte Apartment (ohne Initialisierung wie bisher). Abgesichert durch
+`tests/x64/comapt.c` (in `run-host-tests.sh`).
+
+**Start→Login-Vergleich (Task #10):** jetzt möglich — beide Varianten (qrx-x64/Linux und qrx-win64)
+erreichen die Login-Seite mit denselben ANGLE/SwiftShader- und Software-Raster-Flags.
 
 **Section-Handle-Modell verifiziert korrekt:** Die `DuplicateHandle`-Verweigerung „denied (read-only)"
-direkt vor dem Abbruch ist **kein** Fehler, sondern Chromiums gewollter Sicherheitstest
-(`CheckPlatformHandlePermissionsCorrespondToMode`): Für eine read-only Shared-Memory-Region prüft
-Chromium bewusst, dass sich aus dem read-only Handle **kein** schreibbares duplizieren lässt. Windows
-begrenzt den `DuplicateHandle`-Zugriff auf das Quell-Handle; unser Modell (Schreibrecht pro Handle, nicht
-pro Objekt) bildet das richtig ab. Ein Versuch, die Verweigerung über die Objekt-Schreibbarkeit zu
-lockern, löst stattdessen Chromiums `IMMEDIATE_CRASH` (`INT3`/`UD2`) aus und ist daher falsch.
-
-**Start→Login-Vergleich (Task #10):** Die Linux-Variante (qrx-x64) erreicht die Login-Seite
-(`docs/qrx-x64-spotify-linux-login.png`). Die Windows-Variante erreicht `login.spa` + Hauptfenster, bricht
-aber vor dem gerenderten Login ab. Ein belastbarer Zeitvergleich ist erst möglich, wenn der
-CEF-Renderer (Single-Process-Thread, SEH/Unwind) trägt.
+ist Chromiums gewollter Sicherheitstest (`CheckPlatformHandlePermissionsCorrespondToMode`): aus einem
+read-only Handle darf sich kein schreibbares duplizieren lassen. Windows bindet die Dup-Rechte ans
+Quell-Handle; unser Modell (`s->ro && !ro` → `ERROR_ACCESS_DENIED`) bildet das richtig ab. Ein Versuch,
+das objektbasiert zu lockern, löst sofort Chromiums `IMMEDIATE_CRASH` aus.
 
 ## x64-SEH: `__C_specific_handler` (Stand 2026-12-15)
 
@@ -243,32 +249,12 @@ Abgesichert durch `tests/x64/seh.c` (in `run-host-tests.sh`): Access Violation, 
 Rahmen ruft die `__finally`-Blöcke in der richtigen Reihenfolge, und ein verschachteltes
 `__except (… CONTINUE_SEARCH)` reicht an den äußeren Block weiter — alles wie unter Windows.
 
-## Spotify-Voll-Boot & Renderer-Crash (Stand 2026-12-15)
+## Spotify: Headless-Keep-Alive & WaitOnAddress (Stand 2026-12-15)
 
-**Früher Abbruch war das Headless-Backend, kein Spotify-Crash.** Ohne Script liefert das Headless-
-Backend (`win32/backend_headless.c`, `hl_wait`) sofort `-1` („Fenstersystem weg"); der Nachrichten-Pump
-(`win32/user.c`) deutet das als „Programm schließen". Ein einfacher `-v`-Lauf endet deshalb nach wenigen
-hundert Zeilen am ersten `MsgWaitForMultipleObjectsEx`, bevor überhaupt ein Top-Fenster existiert. Mit
-einem Keep-Alive-Script (`-s`, `wait …`) bleibt das Fenstersystem am Leben.
-
-**Mit Keep-Alive bootet Spotify durch** bis libcef geladen, **Hauptfenster erstellt**, `Apps/login.spa`
-geöffnet und die **GPU/Dawn-Initialisierung** (`GPUPersistentCache\DawnGraphiteCache\…`) begonnen ist.
-Spotify läuft **single-process** (keine `CreateProcess`/`--type=`-Kindprozesse) — Renderer und GPU sind
-Threads. Dann stürzt es ab: `c0000005` bei Spotify.dll **RVA 0x109753** (`mov [rax],0x4711`, rax=0).
-
-Diese Stelle ist **Spotifys eigener Renderer-Crash-Reporter** (`OnRenderProcessTerminated`-Pfad): die
-aufrufende Funktion sammelt die Frame-URLs für den Crash-Dump (Annotation-Key
-`renderer_crash_other_frame_urls`) und löst dann bewusst den Fault aus. Der Crash ist also die **Folge**
-des Renderer-Abbruchs, nicht die Ursache; der SEH-Fix verdeckt ihn korrekterweise nicht.
-
-**Sackgasse geprüft — `DuplicateHandle`-Deny ist Windows-korrekt.** Der Renderer-Tod korreliert mit einem
-Section-Handle-Dup im GPU-Pfad: Chromium konvertiert eine PAGE_READWRITE-Region zu read-only (schließt das
-beschreibbare Handle) und sondiert später mit einem Schreib-Dup aus dem read-only-Handle. Ein Versuch,
-diesen Dup objektbasiert zuzulassen, ließ zwar den Crash bei 0x109753 verschwinden, erzeugte aber sofort
-ein `IMMEDIATE_CRASH()` (`int3; ud2`) in Chromiums `CheckPlatformHandlePermissionsCorrespondToMode`, das
-genau **erwartet**, dass dieser Schreib-Dup **scheitert**. Damit ist belegt: Windows bindet die Dup-Rechte
-ans Quell-Handle, und die vorhandene Verweigerung (`s->ro && !ro` → `w->last_error = 5`) ist korrekt.
-Die Ursache des Renderer-Abbruchs liegt tiefer im GPU/Dawn-Pfad (SwiftShader/Graphite) — offen.
+**Früher Abbruch ohne Script ist das Headless-Backend, kein Spotify-Crash.** Ohne Script liefert das
+Headless-Backend (`win32/backend_headless.c`, `hl_wait`) sofort `-1` („Fenstersystem weg"); der
+Nachrichten-Pump (`win32/user.c`) deutet das als „Programm schließen". Mit einem Keep-Alive-Script (`-s`,
+`wait …`; `QRX_HL_REALTIME=1` für Echtzeit-`wait`) bleibt das Fenstersystem am Leben.
 
 **`WaitOnAddress`/`WakeByAddress` nachgerüstet.** Diese Futex-artigen Primitive (Win8+) fehlten und waren
 ein Stub, der 0 (Fehler) lieferte — im Spotify-Lauf **~15 000** Aufrufe, d. h. jedes blockierende Warten
@@ -277,5 +263,4 @@ wurde zum Busy-Spin. Umgesetzt in `win64/qrx_win64.c` nach dem kooperativen Bloc
 Byte), bis die Werte sich unterscheiden oder der Timeout abläuft (`ERROR_TIMEOUT`); da alle Threads einen
 Adressraum teilen und den Live-Wert bei jedem Reschedule neu prüfen, sind `WakeByAddressSingle/All`
 No-ops. Abgesichert durch `tests/x64/woa.c` (in `run-host-tests.sh`): Sofort-Rückgabe, Timeout und
-threadübergreifendes Wecken. Behebt den 0x109753-Crash **nicht** (er liegt vor diesem Punkt), schließt aber
-eine echte, stark genutzte Lücke.
+threadübergreifendes Wecken.

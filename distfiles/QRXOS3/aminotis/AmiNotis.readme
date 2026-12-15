@@ -1,0 +1,107 @@
+Short:        Notification service for AmigaOS
+Author:       Tommy Frossman
+Uploader:     frossmant icloud com
+Type:         util/wb
+Version:      0.2
+Requires:     AmigaOS 3.0+, 68000+
+Architecture: m68k-amigaos >= 3.0.0
+Distribution: Aminet
+URL:          https://aminotis.retrocs.org/
+
+AmiNotis is a local notification gateway and inbox for Classic AmigaOS.
+The runtime includes the Workbench Dashboard, Preferences, a Shell logger,
+ARexx examples and an AmigaGuide manual. Clients share notification state.
+
+Extract AmiNotis.lha, open the AmiNotis drawer and run Install.
+Source and developer SDK: https://github.com/retrocs-org/aminotis
+
+Changelog
+
+0.2
+
+- Fix startup crashes on small AmigaDOS stacks by linking the runtime stack
+  switch.
+- Give Workbench toast actions visible borders and size the controls for the
+  screen font.
+- Keep gateway requests safe when a client times out during dispatch.
+- Fixed installer maintenance waiting for an enabled toast daemon to exit.
+- Added persistent Preferences control for the independent Workbench toast
+  daemon.
+
+- Added Open and Dismiss controls to Workbench toasts and grouped bursts
+  from the same source.
+- Added a manager for editing and removing saved Dashboard source rules.
+- Show notification expiry countdowns and filter the Dashboard to expiring
+  entries.
+- Added website troubleshooting and stale-cursor recovery guidance.
+- Report history write failures without an interactive requester and retry
+  sooner after a failure.
+- Added separate burst outcome counts and optional Dashboard redraw timing.
+- Added machine-readable Shell gateway health and exit codes.
+- Added saved Dashboard-only rules for source visibility.
+- Added a developer integration guide to the website.
+- Added a Dashboard warnings-and-errors view that works with the source
+  filter.
+- Added native QA for read and dismiss synchronization after reconnecting.
+- Added a subscriber walkthrough and a copyable Shell quickstart.
+- Added release dates, system requirements, and upgrade guidance to
+  Downloads.
+
+0.1
+
+- Added a standalone AmigaOS service, native dashboard and service
+  controller.
+- Added the local Exec SDK, Shell and ARexx interfaces, and usage examples.
+- Added the AmIRC hook and the optional AmiRocket protocol 2 adapter.
+- Added protocol v2 with compatibility for the initial NovaDock forwarding
+  bridge, plus source filtering for restored history and paged event
+  details.
+- Added quiet mode, a background popup presenter, optional history saves,
+  a native installer and runtime, source and SDK packaging.
+- Added a PHP project site with an interactive inbox and integration
+  examples.
+- Added selective subscription masks, signal-driven presentation, and
+  event-driven history saves with a clean-stop flush.
+- Added source settings, dashboard search and groups, snooze and mute
+  actions,
+  source diagnostics, restart, and backup-recovery status.
+- Added an interactive Workbench Installer and original application icons.
+- Persisted snooze and mute deadlines with history and added early restore.
+- Added a clipboard diagnostics report and a low-memory preset with native
+  QA.
+- Refreshed the Workbench icons and applied the new bell mark to About and
+  the PHP site.
+- Added popup suppression explanations, independently saved source mutes,
+  a muted-source view, a source picker, and Workbench shortcuts.
+- Added native clipboard, window, adapter, and repeat-restart soak fixtures.
+- Added transactional installer staging and service-probe rollback.
+- Added bounded bulk actions and undo, daily quiet hours with critical
+  source
+  exceptions, separate history retention and disk erasure, registered named
+  actions, and adapter diagnostics with an AmIRC hook test.
+- Added interrupted-install recovery and restartable staged upgrades.
+- Added a rules simulator, pinned notifications, quiet-hours catch-up,
+  settings export/import with preview, and action-expiry feedback.
+- Added watch resynchronization hints and a reconnecting SDK subscriber
+  example.
+- Added publisher-controlled groups with persistent occurrence counts.
+- Persisted pending quiet-hours summaries with the inbox snapshot and sized
+  asynchronous history saves to the number of entries present.
+- Added a native notification burst benchmark and restart recovery fixture.
+- Installed Preferences and its bundled Workbench icon in SYS:Prefs.
+- Migrated recognized legacy Preferences copies and carried forward custom
+  icons.
+- Coalesced dashboard refreshes and exposed popup decisions in the detail
+  pane.
+- Added per-app and per-instance pause presets and keyed job progress cards.
+- Fixed the AmIRC highlight hook's ARexx conditional.
+- Added an SDK Retry and Open log example with action lease recovery.
+- Reserved inbox capacity for warnings and errors and exposed capacity
+  drops.
+- Added a configurable Completed jobs view and read-only upgrade preview.
+- Simplified gateway Preferences with startup and presenter checkboxes.
+- Moved quiet controls to the Dashboard and added a gateway-only mode.
+- Made Preferences bridge-only and added Workbench iconify to the Dashboard.
+- Made the Workbench popup client start independently of the gateway.
+- Added AmiNotisLog for posting events from Shell arguments, files, and
+  standard input.

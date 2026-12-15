@@ -1,0 +1,173 @@
+Short:        Defuse bombs on a collapsing grid
+Author:       Ian Wilson
+Uploader:     igc wilson outlook com (Ian Wilson)
+Type:         game/misc
+Version:      1.01
+Requires:     1MB RAM, joystick
+Architecture: m68k-amigaos
+
+============================================================
+                 T I M E B O M B   1 9 9 5
+
+             The Long Overdue Compatibility Update
+
+                       4th December 2026
+============================================================
+
+Well, that took a little longer than expected.
+
+Back in September 1995, I released Timebomb on Aminet.
+
+I wrote the game using AMOS Professional on my Amiga 1200,
+with graphics provided by Calum Metcalfe.
+
+Unfortunately, Timebomb had a slight compatibility problem
+with Amigas equipped with a Motorola 68000 processor.
+
+By "slight compatibility problem", I mean that it crashed.
+
+Spectacularly.
+
+The Guru Meditation was a familiar sight in those days,
+although I hadn't intended it to be part of the game.
+
+Following an exceptionally thorough 31-year development
+cycle, I am delighted to announce that this issue has
+finally been resolved.
+
+WHAT WAS WRONG?
+---------------
+
+Having recently revisited some of my old Amiga programming
+projects, I decided to investigate why Timebomb crashed on
+a 68000 but worked quite happily on a 68020.
+
+The culprit turned out to be the AMOS Professional compiler.
+
+Its bootstrap code attempts to copy the name of an embedded
+Icon bank using two MOVE.L instructions, despite the name
+being stored at an odd memory address.
+
+The 68020 is quite happy to tolerate this sort of nonsense.
+
+The 68000, being a processor of considerable moral integrity,
+quite rightly refuses.
+
+Guru Meditation 80000003.
+
+Eight bytes of the original executable have now been modified
+to correct the alignment problem.
+
+That's approximately one byte every four years.
+
+I never claimed to be a particularly fast programmer.
+
+WHAT'S NEW?
+-----------
+
+- Now runs on a Motorola 68000!
+- No longer requires a 68020 processor.
+- Successfully tested on an emulated Amiga 500 with 512KB
+  Chip RAM, 512KB expansion RAM and Kickstart 1.3.
+- Original graphics, music and gameplay preserved.
+- Now includes a Workbench icon, a feature previously
+  overlooked for 31 years.
+- Significantly fewer opportunities for meditation.
+
+No new levels.
+No DLC.
+No microtransactions.
+No season pass.
+No mandatory 200GB download.
+
+Just eight bytes that should have been different in 1995.
+
+And an icon.
+
+I have also rewritten the documentation, sparing readers
+the quite appalling spelling and grammar of the 1995
+release.
+
+It's amazing what another 31 years of edumacation can do
+for a readme file.
+
+HOW TO PLAY
+-----------
+
+Timebomb was inspired by an old Commodore 64 game called
+Gridtrap.
+
+The objective is to defuse all the bombs on each grid
+before the timer expires.
+
+You score points by defusing bombs, collecting bonus flags
+and clearing the grid quickly.
+
+Your progress is hindered by skulls and crossbones, a
+collapsing floor and an increasingly unforgiving time limit.
+
+Every tile collapses after you leave it, so plan your route
+carefully.
+
+If you find yourself trapped, hold down the joystick fire
+button and move left or right to slide the floor horizontally.
+You will move with the floor.
+
+Bombs, flags and holes in the floor wrap around the edges.
+You, however, do not.
+
+Each level consists of ten grids, and an extra life is
+awarded every 50,000 points.
+
+The mouse button on the title screen toggles between music
+and sound effects, or sound effects only.
+
+Good luck!
+
+INSTALLATION
+------------
+
+Extract the archive and double-click the TimeBomb icon
+from Workbench, or run TimeBomb from the CLI.
+
+If you have been waiting since 1995 to play this game on
+your Amiga 500, I sincerely apologise for the inconvenience.
+
+Your patience is appreciated.
+
+I would offer you a refund, but the game was free.
+
+THE ORIGINAL RELEASE
+--------------------
+
+The original 1995 release remains available on Aminet:
+
+https://aminet.net/package/game/misc/TimeBomb_V1.0
+
+At the time of writing, it has been downloaded 2,153 times.
+
+I have deliberately chosen not to replace the original
+archive in order to preserve its history and download
+statistics.
+
+AND FINALLY...
+--------------
+
+Special thanks to Commodore for building computers that
+people are still enthusiastic about three decades later.
+
+And to the Motorola 68000 for steadfastly refusing to
+compromise its principles.
+
+Suggestions and flames are still welcomed, although my
+Demon Internet email address and FidoNet node have long
+since retired.
+
+Enjoy!
+
+Ian Wilson
+December 2026
+
+============================================================
+       Better late than never. Approximately 31 years.
+============================================================

@@ -1,0 +1,54 @@
+Short:        Bytes of the Art (64KB) by Desire
+Uploader:     Manon Amiga Cafe
+Type:         demo/intro
+Architecture: m68k-amigaos
+
+                  ...../¯¯!¯¯¯¯¯\¯¯¯¯¯¯¯\ |    /¯¯¯\/¯\¯¯¯¯\
+                  |¯¯¯/   |   \  \_   \__\|¯¯¯¯|    ___> \  \
+                  | |     |        \_     |    |    \        >
+                  |       !     ¯¯/      \!    !     \     ¯¯/
+                  !¯¯¯¯¯¯¯ ¯¯¯¯¯¯¯¯¯¯¯¯¯¯¯ ¯¯¯¯ ¯¯¯¯¯¯ ¯¯¯¯¯¯!
+                  |       b y t e s  o f  t h e  a r t       |
+                  |                                          |              
+                  |   64 KB compo entry for  Deadline 2026   |
+                  |                                          |
+                  |   Code: Infant                           |
+                  |   Gfx : Hammerfist                       |
+                  |   Mod : Punnik^Orlingo                   |
+                  |                                          |
+                  |                                          |
+                  |   Some Dutch sceners woke up             |
+                  |   and decided to dust of their skills.   |
+                  |                                          |
+                  |  "We're rusty but we don't give a shit"  |
+                  |                                          |
+                  |      From Cali to Roffa to Fryslån       |
+                  |                                          |
+                  |  --------------------------------------  |
+                  |                                          |
+                  |  Some technical highlights:              |
+                  |                                          |
+                  |    * 11 dancers                          |
+                  |      * 1.320 dancer frames               |
+                  |      * 681 keyframes                     |
+                  |        * Adaptive delta-Rice encoded     |
+                  |      * 639 interpolated frames           |
+                  |      * 176KB dancer data                 |
+                  |      * Used in 34 dancer scenes          |
+                  |                                          |
+                  |    * Full-screen HAM rotozoomer          |
+                  |      * 80x64 chunky -> 320x256 HAM       |
+                  |      * Texture generated during startup  |
+                  |      * Blitter C2P                       |
+                  |                                          |
+                  |    * 102 KB music (AmigaKlang)           |
+                  |      * 76 KB generated samples           |
+                  |      * Original included on disk         |
+                  |                                          |
+                  |  --------------------------------------  |
+                  |                                          |
+                  |  Special thanks to: Gigabates, Megatron, |
+                  |  IKilledHer, Magic, Virgill, Radavi,     |
+                  |  Ramon B5                                |
+                  |                                          |
+                  `------------------------------------------'
