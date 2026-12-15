@@ -591,3 +591,5 @@ The Abbey of Crime (MorphOS)	-	Spiel	MorphOS (PPC)	-	ungetestet-geplant	auf abbe
 Pragtical (MorphOS)	neu	Editor	MorphOS (PPC)	-	ungetestet-geplant	Download nur auf morphos-storage.net (hier gesperrt)	pms.walkero.gr; amiga-news 12-00032		MorphOS PPC	2026-12-15
 YAM (Nightly, MorphOS)	nightly	Kommunikation (E-Mail)	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	GitHub-Release-Seite 403	amiga-news 11-00096		MorphOS PPC	2026-12-15
 Kyvos (QEMU-Frontend)	2.5.0	Werkzeug	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	nur über ko-fi (kostenpflichtig)	amiga-news 12-00024		MorphOS PPC	2026-12-15
+Image2PDF	2.12 (FPU)	Grafik	AmigaOS 3.x (68k, FPU)	QRXOS3	läuft mit Einschränkungen	Hollywood/RapaGUI-Hauptfenster vollständig wie die OS3-Fassung; Cycle-Gadgets ohne Beschriftung, Konvertierung nicht geprüft	Aminet util/conv/Image2PDF_OS3_FPU.lha (AN-2026-12-00046)	docs/compat/screenshots/image2pdf-2.12-os3fpu-qrxdesktop.png	Aminet/QRXMorphOS	2026-12-15
+Image2PDF	2.12 (AK)	Grafik	AmigaOS 3.x (68k)	QRXOS3	startet, nicht nutzbar	Archiv ohne Hollywood-Plugins: Requester „Error loading plugin "pcx.hwp"“	Aminet util/conv/Image2PDF_AK.lha (AN-2026-12-00046)		Aminet/QRXMorphOS	2026-12-15
