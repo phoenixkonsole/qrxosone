@@ -235,8 +235,9 @@ void qrx_mos_log(qrx_mos_t *m, const char *fmt, ...)
         fflush(stderr);      /* every line out before a crash can take the buffer with it */
 }
 
-/* Interpreter access policy: the low page is unmapped like on MorphOS,
- * except AbsExecBase at address 4, which is read-only. */
+/* Interpreter access policy: the low page cannot be written; it reads as zeros, except
+ * AbsExecBase at address 4. MorphOS only logs such reads ("low memory hit") and goes on:
+ * MorphUAE's display class reads _rp(obj) through a NULL _ri(obj) before its window opens. */
 static int mos_access(void *ctx, uint32_t addr, uint32_t size, unsigned access)
 {
 #ifdef QRX_PPC_DEBUG   /* QRX_DBG_WATCH=hex: who writes there */
@@ -250,7 +251,7 @@ static int mos_access(void *ctx, uint32_t addr, uint32_t size, unsigned access)
     (void)ctx;
     if (addr >= LOW_PAGE)
         return 1;
-    if (addr >= 4u && addr + size <= 8u && access == QRX_PPC_ACCESS_READ)
+    if (access == QRX_PPC_ACCESS_READ)
         return 1;
     return 0;
 }

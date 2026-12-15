@@ -1173,7 +1173,7 @@ Im QRXDesktop (QRX OS One 64, 2 EC64-Kerne, 2 GB), Programm über seinen Namen g
 | LumiGram 0.5 (Aminet `comm/net/LumiGram_MOS.lha`) | Hauptfenster („Select a chat“); ohne Konto und Netz keine Anmeldung; `codesets.library` fehlt (Programm läuft weiter) |
 | Amelinium/Emalinium 2.0.0 (Aminet `comm/www/Amelinium.lha`, neuer als die gemeldete 1.7.6) | Sprachwahl, dann Browser mit seiner `amelinium://about`-Seite; Emalinium mit Postfach-Fenster |
 | RodLegacy 0.7.1 (GitHub-Release `rodlegacy-0.7.1-morphos.lha`) | SDL2-Setup-Bildschirm; das Spiel braucht die Street-Rod-Disketten (`sr1amiga.zip` usw., streetrodonline.com) |
-| MorphUAE 2.0 (Aminet `misc/emu/MorphUAE.lha`, neuer als die gemeldete 1.3) | startet bis zum Aufbau der MUI-Oberfläche, dann Speicherfehler in einer eigenen MUI-Klasse bei `SetAttrs` (offen) |
+| MorphUAE 2.0 (Aminet `misc/emu/MorphUAE.lha`, neuer als die gemeldete 1.3) | Fenster „MorphUAE [AGA]“ mit seinem Logo in der Emulatoranzeige; mit dem beiliegenden AROS-Kickstart ist nach 7 Minuten kein Amiga-Bild zu sehen (die 68k-Emulation läuft in der PPC-Emulation, sehr langsam) |
 | Medusa 1.1.0 (medusa4morphos.netlify.app) | Splash mit Logo und Fortschritt, eingebettetes Python 3.14 startet, dann das Fenster „first settings“: die Nutzung braucht einen eigenen YouTube-API-Schlüssel, MorphOS-Ports von MPlayer und ffmpeg und das Netz (`C:QRXHostSocket`) |
 | Iris 1.58 (iris-morphos.com) | läuft nicht: das Programm ist ein verschlüsselter MorphOS-Container wie Wayfarer und verlangt ICU-Dateien von MorphOS |
 
@@ -1202,6 +1202,12 @@ Dafür neu:
   und **zstd.library** als Platzhalter, die sich öffnen lassen (Medusas Python verlangt sie);
   zstd beantwortet die Versionsabfragen -30/-36 von Pythons `_zstd` beim Import. Revisionen von muimaster (6400), cybergraphics (22), iffparse (51.10) und
   weiteren angehoben: Medusa prüft Mindestrevisionen.
+- **Nullseite lesbar**: Lesezugriffe unter 0x1000 liefern Nullen (Adresse 4: ExecBase), wie
+  MorphOS sie nur als „low memory hit“ meldet; Schreibzugriffe bleiben ein Fehler. MorphUAEs
+  Anzeigeklasse liest `_rp(obj)` über ein noch leeres `_ri(obj)`, bevor ihr Fenster offen ist.
+  Der PPC-Door des Boards kennt unter der Grenze nur „Fehler“: dieser eine Befehl läuft dann im
+  Interpreter.
+- **cybergraphics**: `ScalePixelArray` (-90), mit dem MorphUAE seine Anzeige zeichnet.
 - MorphUAE.lha hat leere Verzeichniseinträge, an denen `lha` und `lhasa` aufhören (21 von 75
   Dateien); eintragsweise entpackt ist es vollständig.
 
