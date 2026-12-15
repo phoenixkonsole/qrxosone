@@ -1966,6 +1966,25 @@ static uint64_t cv_wake(uint64_t cv, int all)
 static uint64_t k_WakeConditionVariable(qwin *w, x64cpu *c, uint64_t *a) { return cv_wake(A(0), 0); }
 static uint64_t k_WakeAllConditionVariable(qwin *w, x64cpu *c, uint64_t *a) { return cv_wake(A(0), 1); }
 static uint64_t k_InitializeConditionVariable(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), 0); return 0; }
+/* WaitOnAddress(Address, CompareAddress, AddressSize, ms): blocks while *Address == *CompareAddress (AddressSize
+ * bytes), until a WakeByAddress* or the timeout. Threads here share one address space and re-poll the live value
+ * on every re-schedule, so the wake is implicit (as for SRW locks) and WakeByAddress* need do nothing. */
+static uint64_t woa_read(uint64_t addr, uint64_t sz)
+{
+    switch (sz) { case 1: return rd32(addr) & 0xFFull; case 2: return rd32(addr) & 0xFFFFull; case 4: return (uint32_t)rd32(addr); default: return rd64(addr); }
+}
+static uint64_t k_WaitOnAddress(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t sz = A(2);
+    if (sz != 1 && sz != 2 && sz != 4 && sz != 8) { w->last_error = 87; g_cur->wake_ms = 0; return 0; }   /* ERROR_INVALID_PARAMETER */
+    if (woa_read(A(0), sz) != woa_read(A(1), sz)) { g_cur->wake_ms = 0; return 1; }   /* value already differs: return at once */
+    if (!(uint32_t)A(3) || g_depth) { g_cur->wake_ms = 0; w->last_error = 1460; return 0; }   /* 0 ms or inside a callback: time out */
+    if (!g_cur->wake_ms) g_cur->wake_ms = (uint32_t)A(3) == 0xFFFFFFFFu ? ~0ull : now_ms() + (uint32_t)A(3);
+    else if (g_cur->wake_ms != ~0ull && now_ms() >= g_cur->wake_ms) { g_cur->wake_ms = 0; w->last_error = 1460; return 0; }   /* ERROR_TIMEOUT */
+    return block_again(c);
+}
+static uint64_t k_WakeByAddressSingle(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+static uint64_t k_WakeByAddressAll(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
 /* CreateFile2(name, access, share, disposition, CREATEFILE2_EXTENDED_PARAMETERS*) */
 static uint64_t k_CreateFile2(qwin *w, x64cpu *c, uint64_t *a)
 {
@@ -3885,6 +3904,7 @@ static const w64api x64_api[] = {
     { "kernel32", "InitializeSRWLock", k_InitializeSRWLock },
     { "kernel32", "SleepConditionVariableSRW", k_SleepConditionVariableSRW }, { "kernel32", "SleepConditionVariableCS", k_SleepConditionVariableCS },
     { "kernel32", "WakeConditionVariable", k_WakeConditionVariable }, { "kernel32", "WakeAllConditionVariable", k_WakeAllConditionVariable },
+    { "kernel32", "WaitOnAddress", k_WaitOnAddress }, { "kernel32", "WakeByAddressSingle", k_WakeByAddressSingle }, { "kernel32", "WakeByAddressAll", k_WakeByAddressAll },
     { "kernel32", "InitializeConditionVariable", k_InitializeConditionVariable },
     { "kernel32", "CreateFile2", k_CreateFile2 }, { "kernel32", "CopyFile2", k_CopyFile2 },
     { "kernel32", "GetFileInformationByHandleEx", k_GetFileInformationByHandleEx }, { "kernel32", "SetFileInformationByHandle", k_SetFileInformationByHandle },
