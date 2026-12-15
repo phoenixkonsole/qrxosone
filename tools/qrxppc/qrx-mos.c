@@ -18,6 +18,10 @@
  * fault (the reason is printed on stderr). */
 #include "qrx_mos.h"
 
+unsigned qrx_os3_bridge_reaction_defs(const qrx_mos_libdef_t **out, unsigned max);
+void qrx_os3_bridge_init(qrx_mos_t *m);
+int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r);
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -141,12 +145,17 @@ static uint32_t auto_mem_mb(uint32_t file_size)
         mb = 256;
 #ifdef __AROS__
     {
-        IPTR avail = AvailMem(MEMF_ANY | MEMF_LARGEST), largest = avail / 4u * 3u, half = avail / 2u;
-        /* The guest's memory is only reserved (qrx_mos_init): what the program does not use
-         * costs nothing, so it gets up to a gigabyte, at most half of the largest free block
-         * (Papio-Music keeps 88 decoded piano keys, more than 200 MB) */
-        if ((half >> 20) > mb)
-            mb = (half >> 20) > 1024 ? 1024 : (uint32_t)(half >> 20);
+        IPTR avail = AvailMem(MEMF_ANY | MEMF_LARGEST), largest = avail / 4u * 3u;
+        /* The guest's memory is only reserved (qrx_mos_init), but in AROS the reservation
+         * still leaves the free list: half of the free block for each program starved the
+         * next ones (four MorphOS programs at once in 512 MB hung the machine).  So with
+         * 1.5 GB free or more a third of the free block, up to a gigabyte (QRX OS One 64's
+         * 2 GB: about 570 MB; Resonance needs about 490 MB for its piano samples); with
+         * 1 GB free, 384 MB */
+        if ((avail >> 20) >= 1536 && avail / 3u > ((IPTR)mb << 20))
+            mb = avail / 3u >= (1024u << 20) ? 1024 : (uint32_t)((avail / 3u) >> 20);
+        else if ((avail >> 20) >= 1024 && mb < 384)
+            mb = 384;
         if ((largest >> 20) < mb)
             mb = (uint32_t)(largest >> 20);
         if (mb < QRX_MOS_DEFAULT_MEM >> 20)
@@ -271,11 +280,16 @@ int main(int argc, char **argv)
      * without the volume, instead of waiting for a click */
     ((struct Process *)FindTask(NULL))->pr_WindowPtr = (APTR)-1;
 #endif
+    /* ReAction (window.class, layout.gadget...) for MorphOS programs that use it (AmiArcadiaMOS):
+     * QRXOS3's bridge to QRXOS4's classes, as extra libraries after QRXMorphOS' own */
+    qrx_mos_nextra = qrx_os3_bridge_reaction_defs(qrx_mos_extra_libraries, QRX_MOS_MAX_EXTRA);
     st = qrx_mos_init(&m, mem_mb << 20);
     if (st != QRX_MOS_OK) {
         fprintf(stderr, "QRXMorphOS: %s\n", qrx_mos_status_string(st));
         return 20;
     }
+    qrx_os3_bridge_init(&m);
+    m.lib_override = qrx_os3_bridge_call;
     m.trace = trace;
     m.wb_start = wb || getenv("QRX_MOS_WB") != NULL;
     m.heartbeat_ms = heartbeat * 1000u;

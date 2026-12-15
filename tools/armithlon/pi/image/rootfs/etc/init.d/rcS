@@ -4,12 +4,14 @@ export PATH=/usr/sbin:/usr/bin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
-/usr/sbin/qrx-splash "Linux startet" "Geraete und Dateisysteme werden vorbereitet."
+. /usr/sbin/qrx-lang          # English, or German (lang= in qrx.txt, else QRX OS One's Locale)
+/usr/sbin/qrx-splash "$(t 'Linux is starting' 'Linux startet')" "$(t 'Preparing devices and file systems.' 'Geraete und Dateisysteme werden vorbereitet.')"
 mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts
 for d in /run /tmp /dev/shm; do mount -t tmpfs -o mode=1777 tmpfs $d; done
 mount -o remount,rw,noatime /
 mount -t vfat -o noatime /dev/mmcblk0p1 /boot 2>/dev/null
+QRX_UI_LANG=; . /usr/sbin/qrx-lang   # now with lang= from qrx.txt
 mkdir -p /run/qrx-usb
 mount -t tmpfs -o mode=0755 tmpfs /run/qrx-usb && mount --make-shared /run/qrx-usb
 echo /sbin/mdev > /proc/sys/kernel/hotplug
@@ -24,7 +26,7 @@ echo never > /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null
 
 # First start: the system partition grows, the rest of the card becomes /data with F2FS (one reboot).
 if [ -x /usr/sbin/qrx-grow ] && [ ! -e /etc/qrx/grown ]; then
-    /usr/sbin/qrx-splash "Ersteinrichtung" "Die microSD wird vorbereitet."
+    /usr/sbin/qrx-splash "$(t 'First start' 'Ersteinrichtung')" "$(t 'Preparing the microSD.' 'Die microSD wird vorbereitet.')"
     /usr/sbin/qrx-grow
 fi
 
@@ -34,10 +36,11 @@ if [ -e /etc/qrx/data-f2fs ] && [ -b /dev/mmcblk0p3 ]; then
         fsck.f2fs -a /dev/mmcblk0p3 >/run/fsck-data.log 2>&1; mount -t f2fs -o noatime /dev/mmcblk0p3 /data; }
 fi
 
+QRX_UI_LANG=; . /usr/sbin/qrx-lang   # and QRX OS One's Locale on /data
 [ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
 mkdir -p /run/dbus /run/wpa_supplicant /var/lib/bluetooth /data/Apps
 
-/usr/sbin/qrx-splash "Netzwerk im Hintergrund" "Ethernet und WLAN starten parallel."
+/usr/sbin/qrx-splash "$(t 'Network in the background' 'Netzwerk im Hintergrund')" "$(t 'Ethernet and Wi-Fi start side by side.' 'Ethernet und WLAN starten parallel.')"
 
 # Ethernet and Wi-Fi with DHCP; Wi-Fi networks come from QRX OS One's settings
 [ -s /etc/qrx/wpa_supplicant.conf ] || cat > /etc/qrx/wpa_supplicant.conf <<W
@@ -93,4 +96,4 @@ fi
 # Diagnostics for a card reader: QRXBOOT/qrx-log/ (qrx-log), once the display driver had a moment
 n=$(cat /etc/qrx/boots 2>/dev/null || echo 0); echo $((n + 1)) > /etc/qrx/boots
 (sleep 3; /usr/sbin/qrx-log boot) &
-/usr/sbin/qrx-splash "Linux ist bereit" "Das Startmenue wird geladen."
+/usr/sbin/qrx-splash "$(t 'Linux is ready' 'Linux ist bereit')" "$(t 'Loading the boot menu.' 'Das Startmenue wird geladen.')"

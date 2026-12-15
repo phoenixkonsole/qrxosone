@@ -69,14 +69,7 @@ build QRXMachTest qrx_macho.c qrx_dyld.c test_macho.c qrx_ppc.c qrx_ppc_fpu.c qr
 build QRXPPC $PPC_SRCS $PEF_SRCS $MM_SRCS $APP_SRCS qrx_ppc_test.c
 build QRXAppRun qrx_ppc.c qrx_ppc_fpu.c $PEF_SRCS $MM_SRCS $APP_SRCS qrx-app.c
 
-# MorphOS PPC programs side by side with native ones (HLE, see docs/QRXMORPHOS.md).
-# Built with the 68100EC64 FPU; checked in the EC64 guest with tools/qrxppc/test_mos_guest.sh.
-EXTRA_CFLAGS=-mhard-float EXTRA_LIBS=-l:libz.static.a build QRXMorphOS $MOS_SRCS qrx_ppc.c qrx_ppc_fpu.c qrx-mos.c
-build WBOpen wbopen.c          # test_mos_guest.sh: a Workbench start without Wanderer
-
-# AmigaOS 4 PPC programs (HLE on QRXMorphOS' base, see docs/QRXOS4.md). Needs os4gen/qrx_os4_gen.h
-# from gen_os4.py (generated from the AmigaOS 4.1 SDK, not in the repository).
-# JPEG pictures (the picture datatype of QRXOS4 and QRXOS3) with the IJG libjpeg 9f of the AROS
+# JPEG pictures (the picture datatype of QRXOS4 and QRXOS3, powersdl_image.library of QRXMorphOS) with the IJG libjpeg 9f of the AROS
 # ports (build_jpeg.sh), when its source is there
 JPEG_SRC=${JPEG_SRC:-$AROS_BIN/native-m68k64/Ports/jpeg/jpeg-9f}
 JPEG_CFLAGS= JPEG_LIBS=
@@ -86,6 +79,14 @@ if [ -f "$JPEG_SRC/jdhuff.c" ]; then
     JPEG_CFLAGS="-DQRX_OS4_JPEG -I$JPEG_SRC"
     JPEG_LIBS="$OUT_DIR/libqjpeg.a"
 fi
+
+# MorphOS PPC programs side by side with native ones (HLE, see docs/QRXMORPHOS.md).
+# Built with the 68100EC64 FPU; checked in the EC64 guest with tools/qrxppc/test_mos_guest.sh.
+EXTRA_CFLAGS="-mhard-float $JPEG_CFLAGS" EXTRA_LIBS="$JPEG_LIBS -l:libz.static.a" build QRXMorphOS $MOS_SRCS qrx_os3_bridge.c qrx_os4_boopsi.c qrx_os4_reaction.c qrx_os4_gfx.c qrx_os4_font.c qrx_os4_png.c qrx_os4_jpeg.c qrx_os4_ilbm.c qrx_ppc.c qrx_ppc_fpu.c qrx-mos.c
+build WBOpen wbopen.c          # test_mos_guest.sh: a Workbench start without Wanderer
+
+# AmigaOS 4 PPC programs (HLE on QRXMorphOS' base, see docs/QRXOS4.md). Needs os4gen/qrx_os4_gen.h
+# from gen_os4.py (generated from the AmigaOS 4.1 SDK, not in the repository).
 if [ -f "$BASE/os4gen/qrx_os4_gen.h" ]; then
     OS4_CFLAGS="-mhard-float $JPEG_CFLAGS" OS4_LIBS="$JPEG_LIBS -l:libz.static.a"
     # mesa.library on the board's GL door (qrx_os4_mesa.c), when gen_os4_mesa.py has made its table

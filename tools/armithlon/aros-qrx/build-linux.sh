@@ -74,6 +74,10 @@ grep -q "QRX OS One 64" "$SRC/workbench/libs/muimaster/macros.h" ||
 # (QRXMorphOS, QRXOS4, QRXOS3), so they start by name in a shell and from the Workbench
 grep -q ForeignRunner "$SRC/rom/dos/loadseg.c" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-foreign-programs.patch"
+# ... except Amiga bitmap fonts: diskfont.library loads FONTS:name/size with LoadSeg() as data
+# (a DiskFontHeader in the first hunk); handed to QRXOS3, no bitmap font would ever open
+grep -q "Amiga bitmap font" "$SRC/rom/dos/loadseg.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-foreign-fonts.patch"
 # One look for all windows: ChangeDecoration() rebinds open windows at once, DECORATION_DEFAULT
 # returns to bare Intuition, C:Decoration BUILTIN (the desktop's look switch, themes/make-themes.py)
 grep -q GadgetsOnLeft "$SRC/workbench/c/Decoration/config.h" ||
@@ -181,15 +185,15 @@ sed -i 's|^#ifdef HAVE_UNISTD_H .*|#if 1|; s|^#ifdef HAVE_STDARG_H .*|#if 1|' "$
 mk linklibs-z-static workbench-libs-z-quick
 # PNG pictures for C:Decoration's window themes: png.library, the datatypes and their descriptors,
 # Decoration itself and AddDataTypes (Startup-Sequence registers DEVS:DataTypes with it)
-mk workbench-libs-png-linklib-quick workbench-libs-png-quick workbench-devs-datatypes
+mk workbench-libs-png-linklib workbench-libs-png-quick workbench-devs-datatypes
 # (picture.datatype and png.datatype by name too: Zune's Dtpic.mui loads the PNG toolbar icons of
 # MUI programs through them, Amplitude and Resonance; the descriptors need their target drawers)
 mkdir -p bin/native-m68k64/AROS/Devs/DataTypes bin/native-m68k64/AROS/Storage/DataTypes
 mk workbench-datatypes-picture-quick workbench-datatypes-png-quick workbench-devs-datatypes-quick
 # WebP pictures: AROS' webp.datatype with libwebp 1.5.0 (fetched from storage.googleapis.com);
 # src/webp/config.h first, the libraries' objects include it (QRXMorphOS/QRXOS3 programs, Dtpic)
-mk linklibs-webp-fetch-quick workbench-datatypes-webp-generated-quick
-mk datatypes-webp-linklibs-sharpyuv-quick datatypes-webp-linklibs-webputils-quick datatypes-webp-linklibs-webpdsp-quick \
+mk linklibs-webp-fetch workbench-datatypes-webp-generated
+mk datatypes-webp-linklibs-sharpyuv datatypes-webp-linklibs-webputils-quick datatypes-webp-linklibs-webpdsp-quick \
    datatypes-webp-linklibs-webpdecode-quick datatypes-webp-linklibs-webpencode-quick
 mk workbench-datatypes-webp-quick workbench-devs-datatypes-quick
 mk workbench-c-decoration-quick workbench-c-adddatatypes-quick
@@ -265,6 +269,10 @@ for c in calltips aboutbox lamp; do mk workbench-classes-zune-$c-quick; done
 mk workbench-classes-zune-texteditor-class-quick workbench-classes-zune-betterstring-class-quick
 # HotkeyString.mcc, NBitmap.mcc: AmiScord (MUI Discord client) asks for them
 mk workbench-classes-zune-hotkeystring-class-quick
+# Calendar.mcc, Clock.mcc and Rawimage.mcc (MUI 4's raw images): the rest of AROS' Zune classes
+# that MorphOS programs ask for
+mk workbench-classes-zune-calendar
+mk workbench-classes-zune-clock-quick workbench-classes-zune-rawimage-quick
 # TheBar.mcc, TheBarVirt.mcc, TheButton.mcc, TheBar.mcp (LGPL, github.com/amiga-mui/thebar):
 # MUI toolbars, LumiSnap asks for them. Fetched once into contrib/zune/classes/thebar of the tree;
 # its own mccinit.c predates AROS' three-argument AROS_SLIB_ENTRY, so the one of TextEditor.mcc
