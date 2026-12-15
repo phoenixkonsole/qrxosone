@@ -909,7 +909,16 @@ FN(c_WaitForMultipleObjectsEx) {
 }
 FN(c_GetCurrentThreadId) { UNUSED; return qw_thread_current_id(); }
 /* CRITICAL_SECTION: +8 RecursionCount, +0xC OwningThread */
-FN(c_InitializeCriticalSection) { uint32_t i; for (i = 0; i < 24; i += 4) WR32(a[0] + i, 0); return 1; }
+/* DebugInfo points at a block that is there, as on Windows: Wine/ReactOS code names its critical
+   sections in DebugInfo->Spare[0] (windowscodecs). All of them share one. */
+FN(c_InitializeCriticalSection) {
+    static uint32_t dbg; static qwin *dbg_w;
+    uint32_t i;
+    if (dbg_w != w) { dbg = qw_alloc(w, 64); dbg_w = w; if (dbg) for (i = 0; i < 64; i += 4) WR32(dbg + i, 0); }
+    for (i = 0; i < 24; i += 4) WR32(a[0] + i, 0);
+    WR32(a[0], dbg);
+    return 1;
+}
 FN(c_EnterCriticalSection) {
     uint32_t me = qw_thread_current_id();
     for (;;) {
@@ -969,7 +978,7 @@ static int reg_same_file(const char *a, const char *b)
 #else
 static int reg_same_file(const char *a, const char *b) { (void)a; (void)b; return 0; }
 #endif
-#define REG_KEYS 512
+#define REG_KEYS 8192             /* windowscodecs alone registers some 330 keys */
 typedef struct qval { char key[160], name[64]; uint32_t type, size; uint8_t *data; struct qval *next; } qval;
 static qval *g_vals;
 static struct { int used; char path[160]; } g_hk[64];
@@ -1201,9 +1210,12 @@ static int key_exists(const char *p)
 {
     size_t L = strlen(p);
     int i;
+    qval *v;
     for (i = 0; i < REG_KEYS && g_known[i][0]; i++) {
         if (!strncmp(g_known[i], p, L) && (g_known[i][L] == 0 || g_known[i][L] == '\\')) return 1;
     }
+    /* a key that holds values, or keys below it with values, exists too */
+    for (v = g_vals; v; v = v->next) if (!strncmp(v->key, p, L) && (v->key[L] == 0 || v->key[L] == '\\')) return 1;
     return 0;
 }
 static uint32_t reg_open(qwin *w, uint32_t hk, uint32_t sub, uint32_t out, int create, uint32_t disp)
@@ -1911,6 +1923,30 @@ FN(c_SystemTimeToFileTime) {
 }
 FN(c_FormatDT) { uint32_t cap = a[5]; return cap ? wr_str(w, a[4], cap, "1998-01-01") + 1 : 11; }
 FN(c_CharUpperBuffA) { uint32_t i; for (i = 0; i < a[1]; i++) WR8(a[0] + i, (uint8_t)toupper(RD8(a[0] + i))); return a[1]; }
+/* IsCharAlpha/AlphaNumeric/Upper/Lower: Windows-1252 letters for A, Latin-1 for W */
+static int ch_alpha(uint32_t c) { return (c < 128 && isalpha((int)c)) || (c >= 0xC0 && c <= 0xFF && c != 0xD7 && c != 0xF7) || c == 0x8A || c == 0x8C || c == 0x8E || c == 0x9A || c == 0x9C || c == 0x9E || c == 0x9F; }
+FN(c_IsCharAlpha) { UNUSED; return (uint32_t)ch_alpha(a[0] & 0xFFFF); }
+FN(c_IsCharAlphaNumeric) { UNUSED; return (uint32_t)(ch_alpha(a[0] & 0xFFFF) || ((a[0] & 0xFFFF) >= '0' && (a[0] & 0xFFFF) <= '9')); }
+FN(c_IsCharUpper) { uint32_t c = a[0] & 0xFFFF; UNUSED; return (uint32_t)((c < 128 && isupper((int)c)) || (c >= 0xC0 && c <= 0xDE && c != 0xD7)); }
+FN(c_IsCharLower) { uint32_t c = a[0] & 0xFFFF; UNUSED; return (uint32_t)((c < 128 && islower((int)c)) || (c >= 0xDF && c <= 0xFF && c != 0xF7)); }
+FN(c_CharLowerBuffW) { uint32_t i; for (i = 0; i < a[1]; i++) { uint16_t ch = x86_rd16(C, a[0] + 2 * i); if (ch < 128) x86_wr16(C, a[0] + 2 * i, (uint16_t)tolower(ch)); } return a[1]; }
+FN(c_CharUpperBuffW) { uint32_t i; for (i = 0; i < a[1]; i++) { uint16_t ch = x86_rd16(C, a[0] + 2 * i); if (ch < 128) x86_wr16(C, a[0] + 2 * i, (uint16_t)toupper(ch)); } return a[1]; }
+/* EnumFontFamiliesExW(hdc, LOGFONTW *, proc, lparam, flags): the asked face (Arial without one),
+   once, as a TrueType font with ENUMLOGFONTEXW and NEWTEXTMETRICEXW */
+FN(c_EnumFontFamiliesExW) {
+    uint32_t lf = qw_alloc(w, 92 + 64 * 2 + 32 * 2 + 32 * 2), tm = qw_alloc(w, 120), i, r;
+    if (!lf || !tm) return 0;
+    for (i = 0; i < 348u; i += 4u) WR32(lf + i, 0);
+    for (i = 0; i < 120u; i += 4u) WR32(tm + i, 0);
+    WR32(lf, 16); WR32(lf + 16, 400);
+    if (a[1] && x86_rd16(C, a[1] + 28)) { for (i = 0; i < 31; i++) { uint16_t ch = x86_rd16(C, a[1] + 28 + i * 2); x86_wr16(C, lf + 28 + i * 2, ch); if (!ch) break; } x86_wr8(C, lf + 23, x86_rd8(C, a[1] + 23)); }
+    else { const char *f = "Arial"; for (i = 0; f[i]; i++) x86_wr16(C, lf + 28 + i * 2, (uint8_t)f[i]); }
+    for (i = 0; i < 32; i++) { uint16_t ch = x86_rd16(C, lf + 28 + i * 2); x86_wr16(C, lf + 92 + i * 2, ch); if (!ch) break; }   /* elfFullName */
+    WR32(tm, 16); WR32(tm + 4, 13); WR32(tm + 8, 3); WR32(tm + 20, 7); WR32(tm + 24, 14); WR32(tm + 28, 400);
+    r = qw_call(w, a[2], 4, lf, tm, 4, a[3]);
+    qw_free(w, lf); qw_free(w, tm);
+    return r;
+}
 FN(c_CharLowerBuffA) { uint32_t i; for (i = 0; i < a[1]; i++) WR8(a[0] + i, (uint8_t)tolower(RD8(a[0] + i))); return a[1]; }
 FN(c_CharToOemA) {
     uint32_t i = 0;
@@ -3383,6 +3419,24 @@ static int ole_wstr(qwin *w, uint32_t p, char *out, int max)
     out[i] = 0;
     return 1;
 }
+/* CoRegisterMessageFilter(filter, old): no message filter before (VB6 programs) */
+FN(c_CoRegisterMessageFilter) { (void)w; if (a[1]) WR32(a[1], 0); return 0; }
+/* SetErrorInfo/GetErrorInfo: the thread's IErrorInfo, kept with a reference; GetErrorInfo hands it
+   over and clears it (S_FALSE when there is none). CreateErrorInfo has no object yet. */
+static uint32_t g_errinfo;
+FN(c_sfalse) { UNUSED; return 1; }                              /* S_FALSE */
+FN(c_regdb_notreg) { if (a[2]) WR32(a[2], 0); return 0x80040154u; }   /* OleRegGetMiscStatus/UserType(clsid, x, out) */
+FN(c_SetErrorInfo) {
+    uint32_t old = g_errinfo;
+    if (a[1]) qw_call(w, RD32(RD32(a[1]) + 4), 1, a[1], 0, 0, 0);
+    g_errinfo = a[1];
+    if (old) qw_call(w, RD32(RD32(old) + 8), 1, old, 0, 0, 0);
+    return 0;
+}
+FN(c_GetErrorInfo) { if (!a[1]) return 0x80004003u; WR32(a[1], g_errinfo); g_errinfo = 0; return RD32(a[1]) ? 0 : 1; }
+FN(c_CreateErrorInfo) { if (a[0]) WR32(a[0], 0); return 0x80004001u; }
+/* OaBuildVersion: OLE Automation 2.40 as on Windows 2000 (the VB6 runtime asks) */
+FN(ole_OaBuildVersion) { (void)w; (void)a; return (40u << 16) | 4522u; }
 FN(ole_VarI4FromStr) {
     char t[128], *e; long v;
     if (!ole_wstr(w, a[0], t, sizeof(t)) || !a[3]) return 0x80070057u;      /* E_INVALIDARG */
@@ -3989,7 +4043,37 @@ FN(c_GetShortPathNameA) { char p[300]; rd_str(w, a[0], p, sizeof(p)); return wr_
 FN(c_FatalAppExitA) { char m[200]; rd_str(w, a[1], m, sizeof(m)); qw_log(w, "FatalAppExit: %s", m); w->exiting = 1; C->stop = 1; return 0; }
 FN(c_GetClipBox) { if (a[1]) { WR32(a[1], 0); WR32(a[1] + 4, 0); WR32(a[1] + 8, 640); WR32(a[1] + 12, 480); } return 2; /* SIMPLEREGION */ }
 FN(c_GetProcessVersion) { UNUSED; return 0x00040000u; }
-FN(c_RegQueryValueA) { UNUSED; return 2; }
+/* RegQueryValue(key, subkey, buffer, size): the default value of the subkey, a string */
+static uint32_t reg_query_default(qwin *w, uint32_t hk, uint32_t sub, uint32_t buf, uint32_t pcb, int wide)
+{
+    char p[160];
+    qval *v;
+    uint32_t n, i, cap;
+    reg_load();
+    reg_path(w, hk, sub, p, sizeof(p));
+    v = val_find(p, "");
+    if (!v && !key_exists(p)) return 2;
+    n = v && v->data ? (uint32_t)strnlen((const char *)v->data, v->size) : 0;
+    cap = pcb ? RD32(pcb) : 0;
+    if (pcb) WR32(pcb, (n + 1) * (wide ? 2u : 1u));
+    if (!buf) return 0;
+    if ((n + 1) * (wide ? 2u : 1u) > cap) return 234;                 /* ERROR_MORE_DATA */
+    for (i = 0; i < n; i++) { if (wide) WR16(buf + i * 2, v->data[i]); else WR8(buf + i, v->data[i]); }
+    if (wide) WR16(buf + n * 2, 0); else WR8(buf + n, 0);
+    return 0;
+}
+FN(c_RegQueryValueA) { return reg_query_default(w, a[0], a[1], a[2], a[3], 0); }
+FN(c_RegQueryValueW) {
+    uint32_t sub = 0, r, i;
+    if (a[1]) {
+        sub = qw_alloc(w, 260);
+        for (i = 0; i < 259; i++) { uint16_t c = RD16(a[1] + i * 2); WR8(sub + i, c < 256 ? (uint8_t)c : '?'); if (!c) break; }
+        WR8(sub + 259, 0);
+    }
+    r = reg_query_default(w, a[0], sub, a[2], a[3], 1);
+    if (sub) qw_free(w, sub);
+    return r;
+}
 /* No codecs: only metric asked by games at start, the largest format size, gets an answer. */
 FN(c_LoadLibraryExA) {
     const qhle *e = qw_find_hle("kernel32", "LoadLibraryA");
@@ -4066,13 +4150,45 @@ FN(c_ProgIDFromCLSID) { UNUSED; return 0x80040154u; }          /* REGDB_E_CLASSN
 static uint32_t c_CoCreateInstance(qwin *w, uint32_t *a);
 FN(c_CoTreatAsClass) { UNUSED; return 0; }
 /* CLSIDFromProgID(progid, clsid *): HKCR\progid\CLSID */
+/* Windows' own COM servers that a Windows installation registers itself (script engines, WIC
+   codecs, ATL's registrar): with QRX_REACTOS_DIR, the ReactOS DLL registers itself once, through
+   its DllRegisterServer, the first time a program asks for one of its classes or ProgIDs. */
+static int ros_register(qwin *w, const char *dll)
+{
+    static char done[16][24];
+    uint32_t name, b[2], h, fn, hr;
+    int i;
+    if (!getenv("QRX_REACTOS_DIR")) return 0;
+    for (i = 0; i < 16 && done[i][0]; i++) if (!strcmp(done[i], dll)) return 0;
+    if (i < 16) snprintf(done[i], sizeof(done[i]), "%s", dll);
+    name = qw_alloc(w, 32);
+    wr_str(w, name, 32, dll); b[0] = name;
+    h = call_api(w, "kernel32", "LoadLibraryA", b);
+    wr_str(w, name, 32, "DllRegisterServer"); b[0] = h; b[1] = name;
+    fn = h ? call_api(w, "kernel32", "GetProcAddress", b) : 0;
+    qw_free(w, name);
+    if (!fn) return 0;
+    hr = qw_call(w, fn, 0, 0, 0, 0, 0);
+    qw_log(w, "%s DllRegisterServer: %08x", dll, hr);
+    return 1;
+}
+static const char *ros_server_of_progid(const char *p)
+{
+    if (!strncasecmp(p, "VBScript", 8)) return "vbscript.dll";
+    if (!strncasecmp(p, "JScript", 7) || !strncasecmp(p, "JavaScript", 10) || !strncasecmp(p, "ECMAScript", 10)) return "jscript.dll";
+    if (!strncasecmp(p, "Scripting.", 10)) return "scrrun.dll";
+    return NULL;
+}
 FN(c_CLSIDFromProgID) {
     char p[200], key[260], val[64];
     uint32_t k, ws, b2[2], r;
     for (k = 0; k < sizeof(p) - 1; k++) { uint16_t ch = a[0] ? x86_rd16(C, a[0] + k * 2u) : 0; p[k] = (char)ch; if (!ch) break; }
     p[sizeof(p) - 1] = 0;
     snprintf(key, sizeof(key), "hkcr\\%s\\clsid", p);
-    if (!qw_reg_read_str(key, "", val, sizeof(val))) { qw_log(w, "CLSIDFromProgID(%s): not registered", p); return 0x800401F3u; }   /* CO_E_CLASSSTRING */
+    if (!qw_reg_read_str(key, "", val, sizeof(val))) {
+        const char *srv = ros_server_of_progid(p);
+        if (!srv || !ros_register(w, srv) || !qw_reg_read_str(key, "", val, sizeof(val))) { qw_log(w, "CLSIDFromProgID(%s): not registered", p); return 0x800401F3u; }   /* CO_E_CLASSSTRING */
+    }
     ws = qw_alloc(w, 2u * (uint32_t)strlen(val) + 2u);
     for (k = 0; k <= strlen(val); k++) x86_wr16(C, ws + k * 2u, (uint8_t)val[k]);
     b2[0] = ws; b2[1] = a[1];
@@ -4292,7 +4408,7 @@ static int g_ncfac;
 static uint32_t guid_ptr_alloc(qwin *w, const uint8_t *g) { uint32_t m = qw_alloc(w, 16), i; for (i = 0; i < 16; i++) x86_wr8(C, m + i, g[i]); return m; }
 FN(c_CoGetClassObject) {                                       /* (clsid, context, server info, riid, ppv) */
     char t[40], key[96], dll[1024];
-    int i;
+    int i, fallback = 0;
     if (!a[4]) return 0x80070057u;
     WR32(a[4], 0);
     for (i = 0; i < g_ncfac; i++) {
@@ -4302,7 +4418,32 @@ FN(c_CoGetClassObject) {                                       /* (clsid, contex
     }
     guid_text(w, a[0], t);
     snprintf(key, sizeof(key), "hkcr\\clsid\\%s\\inprocserver32", t);
-    if ((a[1] & 3u) && qw_reg_read_str(key, "", dll, sizeof(dll))) {
+    {   /* Windows' own in-process servers a Windows installation registers itself: served by the
+           ReactOS DLLs (QRX_REACTOS_DIR) when the registry does not name one. The WIC imaging
+           factory decodes JPEG/GIF/PNG pictures for ReactOS' oleaut32 (VB6 forms). */
+        static const struct { const char *clsid, *dll; } sys[] = {
+            { "{CACAF262-9370-4615-A13B-9F5539DA4C0A}", "windowscodecs.dll" },
+            { "{317D06E8-5F24-433D-BDF7-79CE68D8ABC2}", "windowscodecs.dll" },
+            { "{44EC053A-400F-11D0-9DCD-00A0C90391D3}", "atl.dll" },          /* CLSID_Registrar: the .rgs scripts of DllRegisterServer */
+        };
+        static int wic_registered;
+        size_t k;
+        int have = qw_reg_read_str(key, "", dll, sizeof(dll));
+        for (k = 0; !have && k < sizeof(sys) / sizeof(sys[0]); k++)
+            if (!strcasecmp(t, sys[k].clsid) && getenv("QRX_REACTOS_DIR")) { snprintf(dll, sizeof(dll), "%s", sys[k].dll); have = 1; }
+        /* Any other class: once, let windowscodecs.dll register its codecs (decoders, encoders,
+           pixel formats) as Windows setup does, then look again */
+        if (!have && !wic_registered && getenv("QRX_REACTOS_DIR")) {
+            wic_registered = 1;
+            ros_register(w, "windowscodecs.dll");
+            have = qw_reg_read_str(key, "", dll, sizeof(dll));
+        }
+        /* its rgs part (InprocServer32) needs ATL's registrar: ask windowscodecs.dll itself */
+        if (!have && wic_registered && getenv("QRX_REACTOS_DIR")) { snprintf(dll, sizeof(dll), "windowscodecs.dll"); have = 2; }
+        fallback = have == 2;
+        if (!have) dll[0] = 0;
+    }
+    if ((a[1] & 3u) && dll[0]) {
         uint32_t name = qw_alloc(w, (uint32_t)strlen(dll) + 1u), b[2], h, fn, hr;
         wr_str(w, name, (uint32_t)strlen(dll) + 1u, dll);
         b[0] = name;
@@ -4314,6 +4455,7 @@ FN(c_CoGetClassObject) {                                       /* (clsid, contex
         if (!fn) { qw_log(w, "CoGetClassObject(%s, context %x): %s has no DllGetClassObject", t, a[1], dll); return 0x80040154u; }
         hr = qw_call(w, fn, 3, a[0], a[3], a[4], 0);
         qw_log(w, "CoGetClassObject(%s) from %s: %08x", t, dll, hr);
+        if (fallback && hr) { WR32(a[4], 0); return 0x80040154u; }
         return hr;
     }
     qw_log(w, "CoGetClassObject(%s, context %x): class not registered", t, a[1]);
@@ -4906,7 +5048,7 @@ const qhle qw_compat[] = {
     /* user32 */
     U("WaitForInputIdle", c_ok0, 2), U("GetWindowThreadProcessId", c_GetWindowThreadProcessId, 2),
     U("EnumThreadWindows", c_ok1, 3), U("EnumWindows", c_ok1, 2), U("SetSysColors", c_ok1, 3),
-    U("GetKeyNameTextA", c_GetKeyNameTextA, 3), U("CharUpperBuffA", c_CharUpperBuffA, 2), U("CharLowerBuffA", c_CharLowerBuffA, 2), U("CharToOemA", c_CharToOemA, 2), U("OemToCharA", c_CharToOemA, 2), U("OemToCharBuffA", c_CharToOemBuffA, 3), U("SendMessageTimeoutA", c_SendMessageTimeoutA, 7), U("SendMessageTimeoutW", c_SendMessageTimeoutW, 7), U("CharToOemBuffA", c_CharToOemBuffA, 3),
+    U("GetKeyNameTextA", c_GetKeyNameTextA, 3), U("CharUpperBuffA", c_CharUpperBuffA, 2), U("CharLowerBuffA", c_CharLowerBuffA, 2), U("CharLowerBuffW", c_CharLowerBuffW, 2), U("IsCharAlphaA", c_IsCharAlpha, 1), U("IsCharAlphaW", c_IsCharAlpha, 1), U("IsCharAlphaNumericA", c_IsCharAlphaNumeric, 1), U("IsCharAlphaNumericW", c_IsCharAlphaNumeric, 1), U("IsCharUpperA", c_IsCharUpper, 1), U("IsCharUpperW", c_IsCharUpper, 1), U("IsCharLowerA", c_IsCharLower, 1), U("IsCharLowerW", c_IsCharLower, 1), U("CharUpperBuffW", c_CharUpperBuffW, 2), U("CharToOemA", c_CharToOemA, 2), U("OemToCharA", c_CharToOemA, 2), U("OemToCharBuffA", c_CharToOemBuffA, 3), U("SendMessageTimeoutA", c_SendMessageTimeoutA, 7), U("SendMessageTimeoutW", c_SendMessageTimeoutW, 7), U("CharToOemBuffA", c_CharToOemBuffA, 3),
     U("mouse_event", c_ok0, 5), U("keybd_event", c_ok0, 4), U("GetCaretBlinkTime", c_ok1, 0), U("GetDoubleClickTime", c_ok1, 0),
     U("ShowWindowAsync", c_ok1, 2), U("CloseWindow", c_ok1, 1), U("SetScrollPos", c_ok0, 4), U("SetScrollRange", c_ok1, 5), U("GetScrollPos", c_ok0, 2),
     U("ShowScrollBar", c_ok1, 3), U("SetScrollInfo", c_ok0, 4), U("GetKeyboardType", c_ok0, 1), U("GetInputState", c_ok0, 0),
@@ -4960,7 +5102,7 @@ const qhle qw_compat[] = {
     K("GetShortPathNameA", c_GetShortPathNameA, 3), K("GetLongPathNameA", c_GetShortPathNameA, 3), K("FatalAppExitA", c_FatalAppExitA, 2), K("FatalExit", c_FatalAppExitA, 1), K("GlobalFlags", c_ok0, 1),
     K("GlobalAddAtomA", c_atom_add, 1), K("GlobalDeleteAtom", c_atom_delete, 1), K("GlobalGetAtomNameA", c_atom_name, 3), K("GlobalFindAtomA", c_atom_find, 1), K("AddAtomA", c_atom_add, 1), K("DeleteAtom", c_atom_delete, 1), K("GetAtomNameA", c_atom_name, 3), K("FindAtomA", c_atom_find, 1), K("GetPrivateProfileSectionNamesA", c_GetPrivateProfileSectionNamesA, 3), K("GetProcessVersion", c_GetProcessVersion, 1),
     K("GetStringTypeExA", c_ok1, 5), K("LockFile", c_ok1, 5), K("UnlockFile", c_ok1, 5), K("GetProcessAffinityMask", c_ok0, 3), K("IsProcessorFeaturePresent", c_IsProcessorFeaturePresent, 1),
-    ADV("RegQueryValueA", c_RegQueryValueA, 4), ADV("RegSetValueA", c_ok0, 5), ADV("SetFileSecurityA", c_ok1, 3), ADV("GetFileSecurityA", c_ok0, 5),
+    ADV("RegQueryValueA", c_RegQueryValueA, 4), ADV("RegQueryValueW", c_RegQueryValueW, 4), ADV("RegSetValueA", c_ok0, 5), ADV("SetFileSecurityA", c_ok1, 3), ADV("GetFileSecurityA", c_ok0, 5),
     { "shell32", "ShellExecuteA", 6, c_ShellExecuteA }, { "shell32", "ShellExecuteExA", 1, c_ShellExecuteExA }, { "shell32", "DragFinish", 1, c_ok0 },
     /* no icons in a file: a NULL icon, none extracted (Sam & Max asks for its own) */
     { "shell32", "ExtractIconExA", 5, c_ok0 }, { "shell32", "ExtractIconExW", 5, c_ok0 }, { "shell32", "ExtractIconA", 3, c_ok0 }, { "shell32", "ExtractIconW", 3, c_ok0 }, { "shell32", "DragQueryFileA", 4, c_ok0 }, { "shell32", "DragAcceptFiles", 2, c_ok0 },
@@ -4976,7 +5118,7 @@ const qhle qw_compat[] = {
     { "rpcrt4", "NdrDllGetClassObject", 6, c_classna }, { "rpcrt4", "NdrDllCanUnloadNow", 1, c_ok1 },
     { "dsetup", "DirectXSetupSetCallback", 1, c_ok0 }, { "dsetup", "DirectXSetupGetEULAA", 3, c_ok1 }, { "user32", "ExitWindowsEx", 2, c_ok0 },
     { "user32", "DdeDisconnect", 1, c_ok1 }, { "user32", "DdeClientTransaction", 8, c_ok0 }, { "user32", "DdeCreateDataHandle", 7, c_ok0 },
-    { "comctl32", "ImageList_Create", 5, c_ok1 }, { "comctl32", "ImageList_Add", 3, c_ok0 }, { "comctl32", "ImageList_AddMasked", 3, c_ok0 }, { "comctl32", "ImageList_Destroy", 1, c_ok1 },
+    { "comctl32", "ImageList_Create", 5, c_ok1 }, { "comctl32", "ImageList_Add", 3, c_ok0 }, { "comctl32", "ImageList_Remove", 2, c_ok1 }, { "comctl32", "ImageList_AddMasked", 3, c_ok0 }, { "comctl32", "ImageList_Destroy", 1, c_ok1 },
     { "imm32", "ImmGetContext", 1, c_ok0 }, { "imm32", "ImmReleaseContext", 2, c_ok1 }, { "imm32", "ImmSetOpenStatus", 2, c_ok1 }, { "imm32", "ImmGetOpenStatus", 1, c_ok0 },
     { "imm32", "ImmAssociateContext", 2, c_ok0 }, { "imm32", "ImmNotifyIME", 4, c_ok1 }, { "imm32", "ImmGetDefaultIMEWnd", 1, c_ok0 },
     { "oleaut32", "LoadTypeLib", 2, ole_LoadTypeLib }, { "oleaut32", "#161", 2, ole_LoadTypeLib },
@@ -4991,7 +5133,7 @@ const qhle qw_compat[] = {
     { "oleaut32", "ITypeLib::GetLibAttr", 2, tl_GetLibAttr }, { "oleaut32", "ITypeLib::GetTypeComp", 2, tl_notimpl },
     { "oleaut32", "ITypeLib::GetDocumentation", 6, tl_GetDocumentation }, { "oleaut32", "ITypeLib::IsName", 4, tl_notimpl },
     { "oleaut32", "ITypeLib::FindName", 6, tl_notimpl }, { "oleaut32", "ITypeLib::ReleaseTLibAttr", 2, tl_ReleaseTLibAttr },
-    { "oleaut32", "SysAllocString", 1, ole_SysAllocString }, { "oleaut32", "VarI4FromStr", 4, ole_VarI4FromStr }, { "oleaut32", "#64", 4, ole_VarI4FromStr }, { "oleaut32", "VarR8FromStr", 4, ole_VarR8FromStr }, { "oleaut32", "#84", 4, ole_VarR8FromStr }, { "oleaut32", "#2", 1, ole_SysAllocString }, { "oleaut32", "SysAllocStringLen", 2, ole_SysAllocStringLen }, { "oleaut32", "#4", 2, ole_SysAllocStringLen },
+    { "oleaut32", "SysAllocString", 1, ole_SysAllocString }, { "oleaut32", "VarI4FromStr", 4, ole_VarI4FromStr }, { "oleaut32", "#64", 4, ole_VarI4FromStr }, { "oleaut32", "OaBuildVersion", 0, ole_OaBuildVersion }, { "oleaut32", "#170", 0, ole_OaBuildVersion }, { "oleaut32", "VarR8FromStr", 4, ole_VarR8FromStr }, { "oleaut32", "#84", 4, ole_VarR8FromStr }, { "oleaut32", "#2", 1, ole_SysAllocString }, { "oleaut32", "SysAllocStringLen", 2, ole_SysAllocStringLen }, { "oleaut32", "#4", 2, ole_SysAllocStringLen },
     { "oleaut32", "SysReAllocStringLen", 3, ole_SysReAllocStringLen }, { "oleaut32", "#5", 3, ole_SysReAllocStringLen }, { "oleaut32", "SysFreeString", 1, ole_SysFreeString }, { "oleaut32", "#6", 1, ole_SysFreeString },
     { "oleaut32", "SysStringLen", 1, ole_SysStringLen }, { "oleaut32", "#7", 1, ole_SysStringLen }, { "oleaut32", "VariantInit", 1, ole_VariantInit }, { "oleaut32", "#8", 1, ole_VariantInit },
     { "oleaut32", "VariantClear", 1, ole_VariantClear }, { "oleaut32", "#9", 1, ole_VariantClear }, { "oleaut32", "VariantCopy", 2, ole_VariantCopy }, { "oleaut32", "#10", 2, ole_VariantCopy },
@@ -5017,7 +5159,7 @@ const qhle qw_compat[] = {
     { "oleaut32", "SetErrorInfo", 2, ole_SetErrorInfo }, { "oleaut32", "#201", 2, ole_SetErrorInfo },
     { "oleaut32", "GetErrorInfo", 2, ole_GetErrorInfo }, { "oleaut32", "#200", 2, ole_GetErrorInfo },
     { "oleaut32", "CreateErrorInfo", 1, ole_CreateErrorInfo }, { "oleaut32", "#202", 1, ole_CreateErrorInfo },
-    { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExA", 5, c_EnumFontFamiliesExA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, { "advapi32", "SetSecurityDescriptorGroup", 3, c_ok1 }, { "advapi32", "SetSecurityDescriptorSacl", 4, c_ok1 }, { "advapi32", "SetSecurityDescriptorOwner", 3, c_ok1 }, { "iphlpapi", "GetAdaptersInfo", 2, c_no_data }, 
+    { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExW", 5, c_EnumFontFamiliesExW }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExA", 5, c_EnumFontFamiliesExA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, { "advapi32", "SetSecurityDescriptorGroup", 3, c_ok1 }, { "advapi32", "SetSecurityDescriptorSacl", 4, c_ok1 }, { "advapi32", "SetSecurityDescriptorOwner", 3, c_ok1 }, { "iphlpapi", "GetAdaptersInfo", 2, c_no_data }, 
     
     
     /* No service control manager, as on Windows 9x: 3DMark2001's system information then
@@ -5061,6 +5203,9 @@ const qhle qw_compat[] = {
     { "ole32", "CoRevokeClassObject", 1, c_ok0 },
     /* ole32 */
     { "ole32", "CoLoadLibrary", 2, c_CoLoadLibrary }, { "ole32", "CoFreeLibrary", 1, c_CoFreeLibrary },
-    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "RegisterDragDrop", 2, c_ok0 }, { "shlwapi", "PathCanonicalizeA", 2, c_PathCanonicalizeA }, { "shlwapi", "PathStripToRootA", 1, c_PathStripToRootA }, { "shlwapi", "PathIsRootA", 1, c_PathIsRootA }, { "shlwapi", "PathSkipRootA", 1, c_PathSkipRootA }, { "shlwapi", "PathIsUNCA", 1, c_PathIsUNCA }, { "shlwapi", "PathIsFileSpecA", 1, c_PathIsFileSpecA }, { "shlwapi", "PathGetDriveNumberA", 1, c_PathGetDriveNumberA }, { "shlwapi", "PathAddExtensionA", 2, c_PathAddExtensionA }, { "shlwapi", "PathMatchSpecA", 2, c_PathMatchSpecA }, { "shlwapi", "StrStrA", 2, c_StrStrA }, { "shlwapi", "StrStrIA", 2, c_StrStrIA }, { "shlwapi", "StrChrA", 2, c_StrChrA }, { "shlwapi", "StrRChrA", 3, c_StrRChrA }, { "shlwapi", "StrToIntA", 1, c_StrToIntA }, { "shlwapi", "StrCmpNA", 3, c_StrCmpNA }, { "shlwapi", "StrCmpNIA", 3, c_StrCmpNIA }, { "shlwapi", "PathCanonicalizeW", 2, c_PathCanonicalizeW }, { "ole32", "RevokeDragDrop", 1, c_ok0 }, { "ole32", "OleInitialize", 1, c_ok0 }, { "ole32", "OleCreate", 7, c_OleCreate }, { "ole32", "OleSetContainedObject", 2, c_ok0 }, { "ole32", "OleUninitialize", 0, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
+    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "CoRegisterMessageFilter", 2, c_CoRegisterMessageFilter }, { "ole32", "CoDisconnectObject", 2, c_ok0 }, { "ole32", "CoLockObjectExternal", 3, c_ok0 }, { "ole32", "CoIsOle1Class", 1, c_ok0 },
+    { "ole32", "OleIsCurrentClipboard", 1, c_sfalse }, { "ole32", "OleFlushClipboard", 0, c_ok0 }, { "ole32", "IsAccelerator", 4, c_ok0 }, { "ole32", "OleTranslateAccelerator", 3, c_sfalse },
+    { "ole32", "OleSetMenuDescriptor", 5, c_ok0 }, { "ole32", "OleDestroyMenuDescriptor", 1, c_ok0 }, { "ole32", "OleCreateMenuDescriptor", 2, c_ok0 },
+    { "ole32", "OleRegGetMiscStatus", 3, c_regdb_notreg }, { "ole32", "OleRegGetUserType", 3, c_regdb_notreg }, { "ole32", "OleIsRunning", 1, c_ok1 }, { "ole32", "OleLockRunning", 3, c_ok0 }, { "ole32", "OleRun", 1, c_ok0 }, { "ole32", "SetErrorInfo", 2, c_SetErrorInfo }, { "ole32", "GetErrorInfo", 2, c_GetErrorInfo }, { "ole32", "CreateErrorInfo", 1, c_CreateErrorInfo }, { "ole32", "RegisterDragDrop", 2, c_ok0 }, { "shlwapi", "PathCanonicalizeA", 2, c_PathCanonicalizeA }, { "shlwapi", "PathStripToRootA", 1, c_PathStripToRootA }, { "shlwapi", "PathIsRootA", 1, c_PathIsRootA }, { "shlwapi", "PathSkipRootA", 1, c_PathSkipRootA }, { "shlwapi", "PathIsUNCA", 1, c_PathIsUNCA }, { "shlwapi", "PathIsFileSpecA", 1, c_PathIsFileSpecA }, { "shlwapi", "PathGetDriveNumberA", 1, c_PathGetDriveNumberA }, { "shlwapi", "PathAddExtensionA", 2, c_PathAddExtensionA }, { "shlwapi", "PathMatchSpecA", 2, c_PathMatchSpecA }, { "shlwapi", "StrStrA", 2, c_StrStrA }, { "shlwapi", "StrStrIA", 2, c_StrStrIA }, { "shlwapi", "StrChrA", 2, c_StrChrA }, { "shlwapi", "StrRChrA", 3, c_StrRChrA }, { "shlwapi", "StrToIntA", 1, c_StrToIntA }, { "shlwapi", "StrCmpNA", 3, c_StrCmpNA }, { "shlwapi", "StrCmpNIA", 3, c_StrCmpNIA }, { "shlwapi", "PathCanonicalizeW", 2, c_PathCanonicalizeW }, { "ole32", "RevokeDragDrop", 1, c_ok0 }, { "ole32", "OleInitialize", 1, c_ok0 }, { "ole32", "OleCreate", 7, c_OleCreate }, { "ole32", "OleSetContainedObject", 2, c_ok0 }, { "ole32", "OleUninitialize", 0, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
     { NULL, NULL, 0, NULL }
 };

@@ -3565,6 +3565,52 @@ FN(u_CheckMenuRadioItem) {
     menu_changed(w, a[0]);
     return 1;
 }
+/* GetMenuItemInfo/SetMenuItemInfo(menu, item, by position, MENUITEMINFO): state, id, submenu,
+   type and text; item data and check bitmaps are not kept */
+static uint32_t menu_item_info(qwin *w, uint32_t *a, int set, int wide)
+{
+    qmenuitem *it = menu_find(w, a[0], a[1], a[2] != 0, NULL);
+    uint32_t mi = a[3], mask, i;
+    if (!it || !mi) return 0;
+    mask = RD32(mi + 4);
+    if (!set) {
+        if (mask & 1) WR32(mi + 12, (it->flags & 3) | (it->flags & 8) | (it->flags & 0x1000));
+        if (mask & 2) WR32(mi + 16, it->id);
+        if (mask & 4) WR32(mi + 20, (it->flags & 0x10) ? it->sub : 0);
+        if (mask & 8) { WR32(mi + 24, 0); WR32(mi + 28, 0); }
+        if (mask & 0x20) WR32(mi + 32, 0);
+        if (mask & 0x110) WR32(mi + 8, it->flags & 0xB00u);
+        if (mask & 0x50) {
+            uint32_t n = 0, cap = RD32(mi + 40), buf = RD32(mi + 36);
+            while (n < 63 && it->text[n]) n++;
+            if (buf && cap) {
+                uint32_t k = n < cap - 1 ? n : cap - 1;
+                for (i = 0; i < k; i++) { if (wide) x86_wr16(C, buf + i * 2, it->text[i]); else x86_wr8(C, buf + i, (uint8_t)qw_to1252(it->text[i])); }
+                if (wide) x86_wr16(C, buf + k * 2, 0); else x86_wr8(C, buf + k, 0);
+            }
+            WR32(mi + 40, n);
+        }
+        return 1;
+    }
+    if (mask & 1) it->flags = (it->flags & ~0x100Bu) | (RD32(mi + 12) & 0x100Bu);
+    if (mask & 2) it->id = RD32(mi + 16);
+    if (mask & 4) { it->sub = RD32(mi + 20); if (it->sub) it->flags |= 0x10; else it->flags &= ~0x10u; }
+    if (mask & 0x110) it->flags = (it->flags & ~0xB00u) | (RD32(mi + 8) & 0xB00u);
+    if ((mask & 0x40) || ((mask & 0x10) && !(RD32(mi + 8) & 0x904u))) {
+        uint32_t p = RD32(mi + 36);
+        if (p >= 0x10000u) {
+            if (wide) qw_rd_wstr(w, p, it->text, 64);
+            else { char t[64]; qw_rd_str(w, p, t, sizeof(t)); for (i = 0; t[i] && i < 63; i++) it->text[i] = (uint8_t)t[i]; it->text[i] = 0; }
+        }
+    }
+    menu_changed(w, a[0]);
+    return 1;
+}
+FN(u_GetMenuItemInfoA) { return menu_item_info(w, a, 0, 0); }
+FN(u_GetMenuItemInfoW) { return menu_item_info(w, a, 0, 1); }
+FN(u_SetMenuItemInfoA) { return menu_item_info(w, a, 1, 0); }
+FN(u_SetMenuItemInfoW) { return menu_item_info(w, a, 1, 1); }
+FN(u_SetMenuDefaultItem) { qmenuitem *it = menu_find(w, a[0], a[1], a[2] != 0, NULL); if (!it) return 0; it->flags |= 0x1000; return 1; }
 FN(u_GetMenuState) { qmenuitem *it = menu_find(w, a[0], a[1], (a[2] & 0x400) != 0, NULL); return it ? it->flags : 0xFFFFFFFFu; }
 FN(u_AppendMenuW) {
     qmenu *m = M(w, a[0]);
@@ -4174,7 +4220,7 @@ const qhle qw_user32[] = {
     U("LoadMenuW", u_LoadMenuW, 2), U("LoadMenuIndirectW", u_LoadMenuIndirectW, 1), U("LoadMenuIndirectA", u_LoadMenuIndirectW, 1), U("CreateMenu", u_CreateMenu, 0), U("CreatePopupMenu", u_CreateMenu, 0), U("DestroyMenu", u_DestroyMenu, 1),
     U("GetMenu", u_GetMenu, 1), U("SetMenu", u_SetMenu, 2), U("GetSubMenu", u_GetSubMenu, 2), U("GetMenuItemCount", u_GetMenuItemCount, 1),
     U("GetMenuItemID", u_GetMenuItemID, 2), U("CheckMenuItem", u_CheckMenuItem, 3), U("EnableMenuItem", u_EnableMenuItem, 3),
-    U("CheckMenuRadioItem", u_CheckMenuRadioItem, 5), U("GetMenuState", u_GetMenuState, 3), U("AppendMenuW", u_AppendMenuW, 4),
+    U("CheckMenuRadioItem", u_CheckMenuRadioItem, 5), U("GetMenuState", u_GetMenuState, 3), U("GetMenuItemInfoA", u_GetMenuItemInfoA, 4), U("GetMenuItemInfoW", u_GetMenuItemInfoW, 4), U("SetMenuItemInfoA", u_SetMenuItemInfoA, 4), U("SetMenuItemInfoW", u_SetMenuItemInfoW, 4), U("SetMenuDefaultItem", u_SetMenuDefaultItem, 3), U("AppendMenuW", u_AppendMenuW, 4),
     U("InsertMenuItemA", u_InsertMenuItemA, 4), U("InsertMenuItemW", u_InsertMenuItemW, 4), U("ModifyMenuW", u_ModifyMenuW, 5), U("DeleteMenu", u_DeleteMenu, 3), U("RemoveMenu", u_DeleteMenu, 3), U("GetMenuStringW", u_GetMenuStringW, 5),
     U("DrawMenuBar", u_DrawMenuBar, 1), U("TrackPopupMenu", u_TrackPopupMenu, 7), U("TrackPopupMenuEx", u_TrackPopupMenu, 6),
     U("GetSystemMenu", u_GetSystemMenu, 2), U("SetWindowContextHelpId", u_one, 2), U("WinHelpW", u_one, 4),

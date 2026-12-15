@@ -866,6 +866,12 @@ static uint32_t modhandle_for(const char *name)
     if (b && (!strncasecmp(b + 1, "advpack", 7) || !strncasecmp(b + 1, "dsetup", 6))) name = b + 1;
     for (k = 0; name[k] && k < 63; k++) low[k] = (char)tolower((unsigned char)name[k]);
     low[k] = 0;
+    {   /* OLE Automation from ReactOS (pe.c, qw_native_oleaut): the DLL the loader brought in */
+        extern int qw_native_oleaut(void);
+        const char *bb = strrchr(low, '\\');
+        bb = bb ? bb + 1 : low;
+        if ((!strncmp(bb, "oleaut32", 8) || !strncmp(bb, "olepro32", 8)) && qw_native_oleaut()) return 0;
+    }
     for (i = 0; known_dlls[i]; i++) {
         size_t L = strlen(known_dlls[i]);
         if (!strncmp(low, known_dlls[i], L) && (low[L] == 0 || low[L] == '.')) return QW_MODBASE + (uint32_t)i * 0x10000u;
@@ -1996,6 +2002,19 @@ static uint32_t c_CreateStatusWindowA(qwin *w, uint32_t *a)
 static uint32_t s_ShellAboutW(qwin *w, uint32_t *a);
 static uint32_t mm_PlaySound(qwin *w, uint32_t *a) { UNUSED; return 1; }
 static uint32_t nt_DbgPrint(qwin *w, uint32_t *a) { UNUSED; return 0; }
+/* vDbgPrintExWithPrefix(prefix, component, level, format, va_list): what Wine/ReactOS DLLs report
+   (fixme/err), in the log with QRX_DBGPRINT=1; the arguments of a "%s" format are shown */
+static uint32_t nt_vDbgPrintExWithPrefix(qwin *w, uint32_t *a)
+{
+    char pre[64], fmt[256], arg[256];
+    if (!getenv("QRX_DBGPRINT")) return 0;
+    pre[0] = fmt[0] = arg[0] = 0;
+    if (a[0]) qw_rd_str(w, a[0], pre, sizeof(pre));
+    if (a[3]) qw_rd_str(w, a[3], fmt, sizeof(fmt));
+    if (!strcmp(fmt, "%s") && a[4] && RD32(a[4])) qw_rd_str(w, RD32(a[4]), arg, sizeof(arg));
+    qw_log(w, "dbgprint %s%s%s", pre, fmt, arg);
+    return 0;
+}
 uint32_t user_message_box(qwin *w, uint32_t owner, const wchar16 *text, const wchar16 *title, uint32_t type);
 static uint32_t s_ShellAboutW(qwin *w, uint32_t *a)
 {
@@ -2063,7 +2082,7 @@ const qhle qw_misc[] = {
     { "comctl32", "InitCommonControls", 0, c_InitCommonControls }, { "comctl32", "InitCommonControlsEx", 1, c_InitCommonControlsEx },
     { "shell32", "ShellAboutW", 4, s_ShellAboutW },
     { "winmm", "PlaySoundW", 3, mm_PlaySound }, { "winmm", "#2", 3, mm_PlaySound }, { "winmm", "PlaySoundA", 3, mm_PlaySound },
-    { "ntdll", "vDbgPrintExWithPrefix", -1, nt_DbgPrint }, { "ntdll", "DbgPrint", -1, nt_DbgPrint },
+    { "ntdll", "vDbgPrintExWithPrefix", -1, nt_vDbgPrintExWithPrefix }, { "ntdll", "DbgPrint", -1, nt_DbgPrint },
     { NULL, NULL, 0, NULL }
 };
 
