@@ -1404,6 +1404,22 @@ static void dl_add_(qrx_mos_t *m, uint32_t *n, uint32_t type, const char *name, 
     (*n)++;
 }
 
+/* DOSBase->dl_Root (34): a RootNode whose rn_Info (24, BPTR) is a DosInfo; its di_DevInfo (4,
+ * BPTR) the first entry of the list below. PocketLauncher walks the list from there in Forbid. */
+static uint32_t dl_dosinfo;
+static void dl_root(qrx_mos_t *m)
+{
+    uint32_t dos = qrx_mos_find_lib(m, "dos.library", 0), root;
+    if (!dos || dl_dosinfo || qrx_mos_rd32(m, dos + 34u))
+        return;
+    root = qrx_mos_perm(m, 56, 4);
+    dl_dosinfo = qrx_mos_perm(m, 160, 4);
+    if (!root || !dl_dosinfo)
+        return;
+    qrx_mos_wr32(m, root + 24u, dl_dosinfo >> 2);
+    qrx_mos_wr32(m, dos + 34u, root);
+}
+
 static uint32_t dl_build(qrx_mos_t *m)
 {
     uint32_t n = 0, i;
@@ -1465,6 +1481,9 @@ static uint32_t dl_build(qrx_mos_t *m)
     for (i = 0; i < m->nassigns; i++)
         dl_add(m, &n, DLT_DIRECTORY_, m->assigns[i].name);
     dl_add(m, &n, DLT_DIRECTORY_, "PROGDIR");
+    dl_root(m);
+    if (dl_dosinfo)
+        qrx_mos_wr32(m, dl_dosinfo + 4u, qrx_mos_rd32(m, dl_block));
     return dl_block;
 }
 
@@ -1501,11 +1520,17 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
     if ((lvo == -684 || lvo == -240) && !strcmp(m->libs[libi].def->name, "dos.library") &&
         qrx_os3_handler_call(m, lvo, r) && (lvo == -240 || *r))
         return 1;
-    if (!strcmp(m->libs[libi].def->name, "dos.library") && (lvo == -150 || lvo == -156 || lvo == -768)) {
+    if (lvo == -756 && !strcmp(m->libs[libi].def->name, "dos.library")) {
+        *r = qrx_os3_internalloadseg(m, s->gpr[QRX_M68_D(0)], s->gpr[QRX_M68_A(1)], m->libs[libi].base);
+        if (m->trace)
+            qrx_mos_log(m, "InternalLoadSeg(%08x) -> %08x", s->gpr[QRX_M68_D(0)], *r);
+        return 1;
+    }
+    if (!strcmp(m->libs[libi].def->name, "dos.library") && (lvo == -150 || lvo == -156 || lvo == -762 || lvo == -768)) {
         /* LoadSeg(D1 name), NewLoadSeg(D1 name, D2 tags): a HUNK file as a 68k seglist;
          * UnLoadSeg(D1 seglist): the memory stays (a detached process unloads the code it runs) */
         char name[QRX_MOS_PATH];
-        if (lvo == -156) {
+        if (lvo == -156 || lvo == -762) {     /* (InternalUnLoadSeg: D1 seglist, A1 free func) */
             *r = 0xFFFFFFFFu;
             return 1;
         }
@@ -1864,6 +1889,7 @@ int qrx_os3_init(qrx_mos_t *m)
             }
         }
     }
+    dl_build(m);     /* (and DOSBase's RootNode, for programs that read the list without a lock) */
     if (!m->idle_pump)
         m->idle_pump = os3_idle;
     qrx_mos_reqtools_init(m);
@@ -1874,6 +1900,51 @@ int qrx_os3_init(qrx_mos_t *m)
         if (gfx) {
             qrx_mos_wr8(m, gfx + 236u, 0x0F);   /* GFXF_HR_AGNUS | HR_DENISE | AA_ALICE | AA_LISA */
             qrx_mos_wr16(m, gfx + 206u, 4);     /* PAL */
+        }
+        /* DefaultFont (154): topaz 8, the system default text font; SNDHPaula takes it for its
+         * controls and stops without one */
+        if (gfx && !qrx_mos_rd32(m, gfx + 154u)) {
+            uint32_t ta = qrx_mos_perm(m, 20, 4), i, f = 0;
+            if (ta) {
+                qrx_mos_put(m, ta + 8u, "topaz.font", 11);
+                qrx_mos_wr32(m, ta, ta + 8u);
+                qrx_mos_wr16(m, ta + 4u, 8);
+                for (i = 0; i < m->nlibs; i++)
+                    if (m->libs[i].base == gfx) {
+                        qrx_mos_setreg(m, QRX_MOS_EH_A(6), gfx);
+                        qrx_mos_setreg(m, QRX_MOS_EH_A(0), ta);
+                        f = qrx_mos_lib_call(m, i, -72);   /* OpenFont */
+                    }
+                if (f)
+                    qrx_mos_wr32(m, gfx + 154u, f);
+            }
+        }
+    }
+    {   /* SysBase->MemList (322): a chip and a fast MemHeader over the heap (the first 2 MB count as
+         * chip memory, as the board's planar display reads anything). The EFFECT demos (Nix Miz Mee)
+         * walk it and stop with "we need at least 512KB chip-memory" on an empty list. */
+        uint32_t sb = m->sysbase, list = sb + 322u, chip = qrx_mos_perm(m, 64, 4), fast = qrx_mos_perm(m, 64, 4);
+        uint32_t lo = m->heap_lo, mid = m->heap_lo + (2u << 20), hi = m->heap_hi;
+        if (chip && fast && hi > mid && qrx_mos_rd32(m, list + 8u) == list) {
+            uint32_t h[2] = { chip, fast }, i;
+            qrx_mos_put(m, chip + 32u, "chip memory", 12);
+            qrx_mos_put(m, fast + 32u, "expansion memory", 17);
+            for (i = 0; i < 2; i++) {
+                qrx_mos_wr8(m, h[i] + 8u, 10);                               /* NT_MEMORY */
+                qrx_mos_wr8(m, h[i] + 9u, (uint8_t)(i ? 0 : 0xF6));          /* chip -10, fast 0 */
+                qrx_mos_wr32(m, h[i] + 10u, h[i] + 32u);
+                qrx_mos_wr16(m, h[i] + 14u, (uint16_t)(i ? 0x0005u : 0x0003u)); /* PUBLIC|FAST, PUBLIC|CHIP */
+                qrx_mos_wr32(m, h[i] + 20u, i ? mid : lo);                    /* mh_Lower */
+                qrx_mos_wr32(m, h[i] + 24u, i ? hi : mid);                    /* mh_Upper */
+                qrx_mos_wr32(m, h[i] + 28u, i ? hi - mid : mid - lo);         /* mh_Free */
+            }
+            /* (fast first: AmigaOS keeps the list by priority, fast 0 before chip -10) */
+            qrx_mos_wr32(m, fast, chip);
+            qrx_mos_wr32(m, fast + 4u, list);
+            qrx_mos_wr32(m, chip, list + 4u);
+            qrx_mos_wr32(m, chip + 4u, fast);
+            qrx_mos_wr32(m, list, fast);
+            qrx_mos_wr32(m, list + 8u, chip);
         }
     }
     if (o->cpu.fpu68881 && !getenv("QRX_OS3_HLEMATH"))

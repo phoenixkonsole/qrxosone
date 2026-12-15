@@ -3190,8 +3190,25 @@ int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const c
             return 1;
         }
         if (IS("SetPageGadgetAttrsA")) {
+            /* (page gadget, object on one of its pages, window, requester, tags): OM_SET on the
+             * object, then the page again (Plumage, AminetUploadForDummy) */
+            robj_t *g = R(ARG(2)), *pg = R(ARG(1));
+            uint32_t msg;
             *r = 0;
-            return 0;
+            if (!qrx_os4_boopsi_is_obj(ARG(2)))
+                return 1;
+            msg = qrx_mos_alloc(m, 16, MEMF_CLEAR);
+            if (msg) {
+                WR32(msg, OM_SET);
+                WR32(msg + 4, ARG(5));
+                *r = qrx_os4_boopsi_do(m, o, ARG(2), msg);
+                qrx_mos_dealloc(m, msg);
+            }
+            if (g)
+                touch(m, g);
+            else if (pg)
+                touch(m, pg);
+            return 1;
         }
         if (IS("LayoutLimits")) {
             /* (layout, struct LayoutLimits *{ MinWidth, MinHeight, MaxWidth, MaxHeight }, font, screen) */

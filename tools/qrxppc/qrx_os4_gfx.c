@@ -66,6 +66,7 @@ typedef struct {
     uint32_t bmh;       /* guest struct BitMapHeader */
     int alpha;          /* the picture has an alpha channel (PDTA_AlphaChannel) */
     uint32_t bm;        /* bitmap made of it, 0 none */
+    int guibm;          /* bm is QRXOS3's graphics bitmap (qrx_mos_gui_bitmap_argb) */
     uint32_t sample, slen, rate, vhdr;   /* a sound (8SVX): 8-bit signed samples in guest memory */
 } dtpic_t;
 
@@ -725,6 +726,9 @@ static uint32_t dt_get(qrx_mos_t *m, dtpic_t *p, uint32_t tag, uint32_t store)
     if (tag == PDTA_BitMapHeader)
         v = p->bmh;
     else if (tag == PDTA_BitMap || tag == PDTA_DestBitMap) {
+        /* QRXOS3: a bitmap of its graphics.library (AROS), which its blits and ReadPixel know */
+        if (!p->bm && m->cpu68_run)
+            p->guibm = (p->bm = qrx_mos_gui_bitmap_argb(m, p->argb, p->w, p->h)) != 0;
         if (!p->bm && (p->bm = new_bitmap(m, p->w, p->h, 24, RGBFB_A8R8G8B8, 0)) != 0) {
             softbm_t *s = soft(p->bm);
             uint32_t y;
@@ -793,7 +797,9 @@ static int dt_method(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *r)
         return 1;
     }
     if (id == OM_DISPOSE) {
-        if (p->bm)
+        if (p->bm && p->guibm)
+            qrx_mos_gui_bitmap_free(m, p->bm);
+        else if (p->bm)
             free_bitmap(m, p->bm);
         qrx_mos_dealloc(m, p->argb);
         qrx_mos_dealloc(m, p->bmh);
