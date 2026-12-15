@@ -50,8 +50,10 @@ Spotify für Windows ist ein CEF-Programm (Chromium) und braucht weit mehr:
 * **Weitere Strukturen:** Die Umsetzung muss Funktion für Funktion erweitert werden
   (Dateisuche, Registry, Prozesse, Sockets, Shell, Dialoge, Nachrichten mit Zeigern im
   `lParam`).
-* **Ausnahmen:** SEH für x64 (Unwind-Tabellen, `RtlUnwindEx`, `__C_specific_handler`).
-  Chromium und CEF nutzen das.
+* **Ausnahmen:** SEH für x64 (Unwind-Tabellen, `RtlUnwindEx`, `__C_specific_handler`) ist umgesetzt
+  und per Test abgesichert (`tests/x64/seh.c`): `__try/__except` fängt Access Violations, Division
+  durch 0 und `RaiseException`, `__try/__finally` läuft beim Unwind, Cross-Frame-Unwind über mehrere
+  Rahmen und verschachtelte Blöcke stimmen mit Windows überein. Chromium und CEF nutzen das intensiv.
 * **Threads, Netz, Grafik:** Echte Parallelität, Named Pipes für Mojo, Netz über Winsock/TLS
   und Grafik über D3D11 oder ANGLE/SwiftShader.
 
@@ -176,3 +178,65 @@ TODO (Leistung von qrx-win64, zurückgestellt):
 * Auf x86-64-Hosts: x86- und x86-64-Gastcode direkt auf der Host-CPU ausführen (eine x86-64-Door), statt
   ihn zu übersetzen; die HLE-Aufrufe bleiben Übergänge in die Brücke.
 ein JIT würde SwiftShader und V8 am meisten helfen), echte Kindprozesse.
+
+## Spotify: Login-Blocker (Stand 2026-12-15)
+
+Spotify (Spotify.exe → Spotify.dll, CEF/libcef.dll) bootet unter qrx-win64 inzwischen weit:
+`chrome_elf.dll` → `Spotify.dll` → CEF-Init → Hauptfenster (1024×740, `ShowWindow`) → öffnet
+`Apps/login.spa` und legt die Browser-Caches/Preferences an. Nach ~8–27 s bricht der Browser-Prozess
+dann ab.
+
+**Absturzstelle:** `c0000005` in Spotify.dll bei RVA `0x109753` (Basis `0x402e0000`). Die Funktion ist
+
+```
+mov rax, [rip+0x276effd]   ; globaler Zeiger 0x182878750  (= NULL)
+mov dword ptr [rax], 0x4711 ; Schreibzugriff auf NULL
+ret
+```
+
+Das `0x4711` und der Aufrufer, der zuvor die Crashpad-Crash-Keys `main_frame_url` und
+`renderer_crash_other_frame_urls` (RVA `0x1a66f00`) aufbaut, identifizieren die Funktion als Spotifys
+**Renderer-Crash-Handler**: Der Browser-Prozess hat erkannt, dass der CEF-**Renderer** fehlgeschlagen ist,
+protokolliert die Crash-Keys und erzwingt dann über den NULL-Schreibzugriff (Magic `0x4711`) einen
+Crash-Dump. Der NULL-Deref ist also **Folge, nicht Ursache**.
+
+**Ursache:** das CEF-Mehrprozess-Modell. Die Login-UI (`login.spa`) wird vom CEF-Renderer gerendert. Im
+Log taucht kein `CreateProcess`/`--type=renderer` auf — Spotify läuft im **Single-Process-Modus**, der
+Renderer ist also ein Thread im selben Prozess. Dieser In-Process-Renderer-Thread schlägt fehl (eine
+Exception, die CEF als Renderer-Absturz wertet), was den Handler oben auslöst. Das verweist auf
+**SEH/Unwind im Renderer-Thread** (siehe offener Punkt x64-SEH) bzw. eine noch fehlende Renderer-API.
+
+**Section-Handle-Modell verifiziert korrekt:** Die `DuplicateHandle`-Verweigerung „denied (read-only)"
+direkt vor dem Abbruch ist **kein** Fehler, sondern Chromiums gewollter Sicherheitstest
+(`CheckPlatformHandlePermissionsCorrespondToMode`): Für eine read-only Shared-Memory-Region prüft
+Chromium bewusst, dass sich aus dem read-only Handle **kein** schreibbares duplizieren lässt. Windows
+begrenzt den `DuplicateHandle`-Zugriff auf das Quell-Handle; unser Modell (Schreibrecht pro Handle, nicht
+pro Objekt) bildet das richtig ab. Ein Versuch, die Verweigerung über die Objekt-Schreibbarkeit zu
+lockern, löst stattdessen Chromiums `IMMEDIATE_CRASH` (`INT3`/`UD2`) aus und ist daher falsch.
+
+**Start→Login-Vergleich (Task #10):** Die Linux-Variante (qrx-x64) erreicht die Login-Seite
+(`docs/qrx-x64-spotify-linux-login.png`). Die Windows-Variante erreicht `login.spa` + Hauptfenster, bricht
+aber vor dem gerenderten Login ab. Ein belastbarer Zeitvergleich ist erst möglich, wenn der
+CEF-Renderer (Single-Process-Thread, SEH/Unwind) trägt.
+
+## x64-SEH: `__C_specific_handler` (Stand 2026-12-15)
+
+Die SEH-Maschinerie (`.pdata`/UNWIND_INFO, `RtlVirtualUnwind`, `RtlUnwindEx`, Suche über die Rahmen,
+`g_seh_ctx`/`W64_CALLRET`-Brücke zwischen Host-Dispatch und dem auslösenden Rahmen) war vorhanden, aber
+der **Sprach-Handler `__C_specific_handler` war ein No-op-Stub** (`m_one`, liefert
+`ExceptionContinueSearch`). Statisch gelinkte CRTs (wie bei Chromium) tragen ihre eigene Kopie, die als
+Gastcode läuft; Programme, die den Handler aber aus `msvcrt`/`vcruntime*`/`ntdll` **importieren** (mingw,
+viele MSVC-Programme), liefen auf den Stub und fingen damit **kein** `__try/__except` — jede geschützte
+Exception lief unbehandelt durch.
+
+Behoben durch eine echte Umsetzung `k___C_specific_handler` (`win64/qrx_win64.c`): sie liest die Scope-
+Tabelle hinter dem UNWIND_INFO, wertet in der Suchphase den passenden `__except`-Filter aus
+(`EXCEPTION_EXECUTE_HANDLER` → `RtlUnwindEx` zum Handler, `EXCEPTION_CONTINUE_EXECUTION` → Fortsetzen an
+der Fault-Stelle) und ruft in der Unwind-Phase die `__finally`-Blöcke auf dem Weg. Registriert unter
+`msvcrt` und `kernel32` (Letzteres deckt `ntdll`-Importe ab), plus `vcruntime*` → `msvcrt` in
+`find_x64_api`.
+
+Abgesichert durch `tests/x64/seh.c` (in `run-host-tests.sh`): Access Violation, Division durch 0 und
+`RaiseException` werden gefangen, `__try/__finally` läuft beim Unwind, ein Cross-Frame-Unwind über drei
+Rahmen ruft die `__finally`-Blöcke in der richtigen Reihenfolge, und ein verschachteltes
+`__except (… CONTINUE_SEARCH)` reicht an den äußeren Block weiter — alles wie unter Windows.

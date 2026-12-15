@@ -226,6 +226,14 @@ EOC
   x86_64-w64-mingw32-gcc -O2 -o w64net.exe "$HERE/tests/x64/w64net.c" -lws2_32 -lmswsock -lcrypt32
   out="$(QRX_NET_PROXY=0 timeout 60 ./qrx-win64 w64net.exe 2>/dev/null)"; rc=$?
   [[ "$out" == "net=127" && $rc == 0 ]] && ok "qrx-win64: Winsock (host sockets, WSAEventSelect, getaddrinfo, RegisterWaitForSingleObject, AcceptEx/ConnectEx on a completion port, ROOT certificate store)" || ko "qrx-win64 Winsock: '$out' rc=$rc"
+  # x64 SEH (__try/__except/__finally, RaiseException, cross-frame unwind): needs clang for __try
+  if command -v clang >/dev/null; then
+    if clang --target=x86_64-windows-gnu -fms-extensions -fuse-ld=lld -O2 -o seh64.exe "$HERE/tests/x64/seh.c" 2>/dev/null; then
+      out="$(timeout 60 ./qrx-win64 seh64.exe 2>/dev/null)"
+      exp=$'1 av code=c0000005 writeaddr=0\n2 div code=c0000094 r=-1\n3 raise code=e0004242 p0=1234\n4 finally_unwind fin=1 caught=1\n5 deep seq=3,2,1 caught=1\n6 nested seq=1,2,3\nDONE'
+      [[ "$out" == "$exp" ]] && ok "qrx-win64: x64 SEH (__try/__except AV+div0+RaiseException, __finally unwind, deep cross-frame unwind, nested)" || ko "qrx-win64 SEH: '$out'"
+    else sk "qrx-win64 SEH (clang cannot target x86_64-windows-gnu)"; fi
+  else sk "qrx-win64 SEH (no clang)"; fi
 else sk "qrx-win64 (no x86_64-w64-mingw32-gcc)"; fi
 
 echo "QRX-X86-HOST-TESTS pass=$pass fail=$fail skip=$skip"
