@@ -20,6 +20,8 @@
 #include "qrx_mos.h"
 #include "qrx_vorbis.h"
 #include "qrx_mod.h"
+#include "qrx_ttf.h"
+#include <math.h>
 #include <string.h>
 #include <stdio.h>
 #include <stdlib.h>
@@ -1191,6 +1193,7 @@ uint32_t S_SDL_QuitSubSystem(qrx_mos_t *m)
 }
 uint32_t S_SDL_RealQuit(qrx_mos_t *m)
 {
+    S2_SDL_CloseAudioDevice(m);
     close_screen(m);
     S.inited = 0;
     return 0;
@@ -1673,13 +1676,6 @@ uint32_t S_SDL_CondSignal(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_SDL_CondBroadcast(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_SDL_ThreadID(qrx_mos_t *m) { (void)m; return 1; }
 
-/* audio: no device (SDL_mixer below does without one) */
-uint32_t S_SDL_OpenAudio(qrx_mos_t *m) { set_error(m, "No audio device"); return (uint32_t)-1; }
-uint32_t S_SDL_CloseAudio(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_SDL_PauseAudio(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_SDL_LockAudio(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_SDL_UnlockAudio(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_SDL_GetAudioStatus(qrx_mos_t *m) { (void)m; return 0; }
 
 /* CPU features of a G4 */
 uint32_t S_SDL_HasAltiVec(qrx_mos_t *m) { (void)m; return 0; }
@@ -2267,6 +2263,14 @@ uint32_t S_Mix_GroupAvailable(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_Mix_GroupCount(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_Mix_GroupOldest(qrx_mos_t *m) { (void)m; return (uint32_t)-1; }
 uint32_t S_Mix_GroupNewer(qrx_mos_t *m) { (void)m; return (uint32_t)-1; }
+/* Mix_HookMusic(fn, arg): a program's own music generator is not called (NULL takes it back) */
+uint32_t S_Mix_HookMusic(qrx_mos_t *m)
+{
+    static int told;
+    if (R(3) && !told++)
+        qrx_mos_log(m, "powersdl_mixer: Mix_HookMusic with a function: not played");
+    return 0;
+}
 uint32_t S_Mix_HookMusicFinished(qrx_mos_t *m) { MU.hook = R(3); return 0; }
 uint32_t S_Mix_ChannelFinished(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_Mix_SetPanning(qrx_mos_t *m) { (void)m; return 1; }
@@ -3602,6 +3606,59 @@ uint32_t S2_SDL_CloseAudioDevice(qrx_mos_t *m)
 }
 uint32_t S2_SDL_CloseAudio(qrx_mos_t *m) { return S2_SDL_CloseAudioDevice(m); }
 
+static int32_t asample(const uint8_t *p, uint32_t f);
+
+/* powersdl.library's audio (SDL 1.2, base in r3, arguments from r4): the same device as
+ * sdl2.library's, the program's callback fills it; SDL_mixer linked into a program mixes with
+ * SDL_MixAudio. The SDL_AudioSpec has the same layout in both. */
+uint32_t S_SDL_OpenAudio(qrx_mos_t *m)
+{
+    if (!open_audio2(m, R(4), R(5))) {
+        char e[256];
+        qrx_mos_str(m, S2_SDL_GetError(m), e, sizeof(e));
+        set_error(m, e[0] ? e : "No audio device");
+        return (uint32_t)-1;
+    }
+    return 0;
+}
+uint32_t S_SDL_PauseAudio(qrx_mos_t *m) { T.apaused = R(4) != 0; audio2_pump(m); return 0; }
+uint32_t S_SDL_CloseAudio(qrx_mos_t *m) { return S2_SDL_CloseAudioDevice(m); }
+uint32_t S_SDL_LockAudio(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDL_UnlockAudio(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDL_GetAudioStatus(qrx_mos_t *m) { (void)m; return T.aopen ? (T.apaused ? 2 : 1) : 0; }
+uint32_t S_SDL_AudioDriverName(qrx_mos_t *m)
+{
+    if (!R(4) || (int32_t)R(5) < 4)
+        return 0;
+    qrx_mos_put(m, R(4), "ahi", 4);
+    return R(4);
+}
+/* SDL_MixAudio(dst, src, len, volume): src added to dst in the open device's format, volume 0-128 */
+uint32_t S_SDL_MixAudio(qrx_mos_t *m)
+{
+    uint32_t dst = R(4), src = R(5), len = R(6), f = T.aopen ? T.afmt : 0x9010u, i;
+    int vol = (int)R(7), B = (int)(f & 0xFFu) / 8;
+    if (!dst || !src || vol <= 0 || B < 1 || !qrx_mos_valid(m, dst, len) || !qrx_mos_valid(m, src, len))
+        return 0;
+    if (vol > 128)
+        vol = 128;
+    for (i = 0; i + (uint32_t)B <= len; i += (uint32_t)B) {
+        uint8_t *d = m->mem + dst + i;
+        int32_t v = asample(d, f) + asample(m->mem + src + i, f) * vol / 128;
+        v = v > 32767 ? 32767 : v < -32768 ? -32768 : v;
+        switch (f) {
+        case 0x0008u: d[0] = (uint8_t)((v >> 8) + 128); break;
+        case 0x8008u: d[0] = (uint8_t)(int8_t)(v >> 8); break;
+        case 0x8010u: d[0] = (uint8_t)v; d[1] = (uint8_t)(v >> 8); break;
+        case 0x9010u: d[0] = (uint8_t)(v >> 8); d[1] = (uint8_t)v; break;
+        case 0x0010u: v += 32768; d[0] = (uint8_t)v; d[1] = (uint8_t)(v >> 8); break;
+        case 0x1010u: v += 32768; d[0] = (uint8_t)(v >> 8); d[1] = (uint8_t)v; break;
+        default: return 0;              /* (float: not mixed) */
+        }
+    }
+    return 0;
+}
+
 /* one sample of the program's buffer as a signed 16-bit value */
 static int32_t asample(const uint8_t *p, uint32_t f)
 {
@@ -3626,7 +3683,8 @@ static int32_t asample(const uint8_t *p, uint32_t f)
 
 static void audio2_pump(qrx_mos_t *m)
 {
-    static uint32_t out[8192];
+    static uint32_t *out;
+    static size_t cap;
     static int busy;
     int q;
     if (!T.aopen || T.apaused || busy || (q = qrx_mos_ahi_raw_queued()) < 0)
@@ -3635,12 +3693,21 @@ static void audio2_pump(qrx_mos_t *m)
     while ((uint32_t)q < MIX_LEAD && !m->exited) {
         uint32_t args[3], Bps = (T.afmt & 0xFFu) / 8u, fr = Bps * T.ach, n = 0, took;
         double step = (double)T.freq / 48000.0;
+        /* the frames of one buffer at 48 kHz: 22050 Hz with 4096 samples are 8916 */
+        size_t need = (size_t)((double)T.asamples / step) + 2u;
+        if (need > cap) {
+            uint32_t *o = (uint32_t *)realloc(out, need * sizeof(*out));
+            if (!o)
+                break;
+            out = o;
+            cap = need;
+        }
         memset(m->mem + T.abuf, (T.afmt & 0x8000u) ? 0 : 0x80, T.alen);
         args[0] = T.ud;
         args[1] = T.abuf;
         args[2] = T.alen;
         qrx_mos_call_ppc(m, T.cb, args, 3);
-        while (T.aphase < T.asamples && n < 8192) {
+        while (T.aphase < T.asamples && n < cap) {
             const uint8_t *p = m->mem + T.abuf + (uint32_t)T.aphase * fr;
             int32_t l = asample(p, T.afmt), r = T.ach == 2 ? asample(p + Bps, T.afmt) : l;
             l = l > 32767 ? 32767 : l < -32768 ? -32768 : l;
@@ -3893,13 +3960,10 @@ static uint8_t *file_slurp(qrx_mos_t *m, uint32_t name, uint32_t *len)
 /* ------------------------------------------------------------------ WAV, audio conversion */
 
 /* SDL_LoadWAV_RW(src, freesrc, spec, &buf, &len): PCM 8/16 bit as it is (U8, S16LSB) */
-uint32_t S2_SDL_LoadWAV_RW(qrx_mos_t *m)
+/* a WAVE file's PCM samples into a new guest buffer (SDL_FreeWAV), its format into spec */
+static uint32_t load_wav(qrx_mos_t *m, uint8_t *d, uint32_t n, uint32_t spec, uint32_t pbuf, uint32_t plen)
 {
-    uint32_t src = R(3), freesrc = R(4), spec = R(5), pbuf = R(6), plen = R(7), n, p = 12, buf;
-    uint32_t rate = 0, ch = 0, bits = 0, fmt = 0, data = 0, dlen = 0;
-    uint8_t *d = rw2_slurp(m, src, &n);
-    if (freesrc)
-        rw2_close(m, src);
+    uint32_t p = 12, buf, rate = 0, ch = 0, bits = 0, fmt = 0, data = 0, dlen = 0;
     if (!d || n < 12 || memcmp(d, "RIFF", 4) || memcmp(d + 8, "WAVE", 4)) {
         free(d);
         set_error(m, "Not a WAVE file");
@@ -3945,7 +4009,28 @@ uint32_t S2_SDL_LoadWAV_RW(qrx_mos_t *m)
     if (plen) WR32(plen, dlen);
     return spec;
 }
+uint32_t S2_SDL_LoadWAV_RW(qrx_mos_t *m)
+{
+    uint32_t src = R(3), n;
+    uint8_t *d = rw2_slurp(m, src, &n);
+    if (R(4))
+        rw2_close(m, src);
+    return load_wav(m, d, n, R(5), R(6), R(7));
+}
 uint32_t S2_SDL_FreeWAV(qrx_mos_t *m) { if (R(3)) qrx_mos_dealloc(m, R(3)); return 0; }
+
+/* powersdl's (SDL 1.2) SDL_LoadWAV_RW(src, freesrc, spec, &buf, &len): SDL_mixer linked into a
+ * program loads its samples with it */
+static uint8_t *rw12_slurp(qrx_mos_t *m, uint32_t rw, uint32_t *len);
+uint32_t S_SDL_LoadWAV_RW(qrx_mos_t *m)
+{
+    uint32_t src = R(4), n;
+    uint8_t *d = rw12_slurp(m, src, &n);
+    if (R(5) && src)
+        rw_close(m, src);
+    return load_wav(m, d, n, R(6), R(7), R(8));
+}
+uint32_t S_SDL_FreeWAV(qrx_mos_t *m) { if (R(4)) qrx_mos_dealloc(m, R(4)); return 0; }
 
 /* SDL_AudioCVT (packed): needed 0, src_format 4, dst_format 6, rate_incr 8, buf 16, len 20,
  * len_cvt 24, len_mult 28, len_ratio 32, filters 40, filter_index 80; here the channels and
@@ -4038,6 +4123,22 @@ uint32_t S2_SDL_ConvertAudio(qrx_mos_t *m)
     WR32(cvt + 24, outn * dc * dB);
     return 0;
 }
+
+/* powersdl's: the same SDL_AudioCVT, the arguments one register further on (base in r3) */
+static uint32_t shifted(qrx_mos_t *m, uint32_t (*fn)(qrx_mos_t *))
+{
+    uint32_t keep[8], i, r;
+    for (i = 0; i < 8; i++) {
+        keep[i] = R(3 + i);
+        R(3 + i) = R(4 + i);
+    }
+    r = fn(m);
+    for (i = 0; i < 8; i++)
+        R(3 + i) = keep[i];
+    return r;
+}
+uint32_t S_SDL_BuildAudioCVT(qrx_mos_t *m) { return shifted(m, S2_SDL_BuildAudioCVT); }
+uint32_t S_SDL_ConvertAudio(qrx_mos_t *m) { return shifted(m, S2_SDL_ConvertAudio); }
 
 /* ------------------------------------------------------------------- surface conversion */
 
@@ -4314,6 +4415,426 @@ uint32_t S2_TTF_RenderUTF8_Blended(qrx_mos_t *m) { return ttf_render(m, 1); }
 uint32_t S2_TTF_RenderText_Blended(qrx_mos_t *m) { return ttf_render(m, 1); }
 uint32_t S2_TTF_RenderUTF8_Solid(qrx_mos_t *m) { return ttf_render(m, 0); }
 uint32_t S2_TTF_RenderText_Solid(qrx_mos_t *m) { return ttf_render(m, 0); }
+
+/* -------------------------------------------------------------- powersdl_image.library */
+
+/* SDL_image 1.2 for powersdl's surfaces (base in r12, arguments from r3): BMP through
+ * SDL_LoadBMP_RW (palette and all), PNG and JPEG decoded here into 32-bit surfaces (an alpha mask
+ * only when the picture has transparent pixels). */
+#define qrx_os4_jpeg_decode qrx_mos_sdl_jpeg_decode
+#include "qrx_os4_jpeg.c"
+#undef qrx_os4_jpeg_decode
+
+const qrx_mos_libdef_t qrx_mos_powersdl_image_lib = {
+    "powersdl_image.library", 16, 0, 256, img_funcs, sizeof(img_funcs) / sizeof(img_funcs[0])
+};
+
+/* the rest of a powersdl RWops from its position, in host memory */
+static uint8_t *rw12_slurp(qrx_mos_t *m, uint32_t rw, uint32_t *len)
+{
+    int start, end;
+    uint32_t tmp;
+    uint8_t *d = NULL;
+    *len = 0;
+    if (!rw || (start = rw_seek(m, rw, 0, 1)) < 0 || (end = rw_seek(m, rw, 0, 2)) <= start ||
+        end - start > (64 << 20) || rw_seek(m, rw, start, 0) != start)
+        return NULL;
+    if ((tmp = qrx_mos_alloc(m, (uint32_t)(end - start), 0)) != 0) {
+        int got = rw_read(m, rw, tmp, 1, (uint32_t)(end - start));
+        if (got > 0 && (d = (uint8_t *)malloc((size_t)got)) != NULL) {
+            memcpy(d, m->mem + tmp, (size_t)got);
+            *len = (uint32_t)got;
+        }
+        qrx_mos_dealloc(m, tmp);
+    }
+    rw_seek(m, rw, start, 0);
+    return d;
+}
+
+static uint32_t img12_surface(qrx_mos_t *m, uint8_t *d, uint32_t n)
+{
+    uint32_t w = 0, h = 0, s = 0, i;
+    uint8_t *px = NULL;
+    int alpha = 0;
+    if (d && n >= 2 && d[0] == 'B' && d[1] == 'M') {
+        uint32_t mem = qrx_mos_alloc(m, n, 0), rw, r4 = R(4), r5 = R(5);
+        if (mem && (qrx_mos_put(m, mem, d, n), rw = rw_new(m, NULL, mem, n)) != 0) {
+            R(4) = rw;
+            R(5) = 1;
+            s = S_SDL_LoadBMP_RW(m);
+            R(4) = r4;
+            R(5) = r5;
+        }
+        if (mem)
+            qrx_mos_dealloc(m, mem);
+        free(d);
+        if (!s)
+            set_error(m, "Unsupported BMP file");
+        return s;
+    }
+    if (d)
+        px = qrx_mos_sdl_png_decode(d, n, &w, &h);
+    if (!px && d)
+        px = qrx_mos_sdl_jpeg_decode(d, n, &w, &h);
+    free(d);
+    if (!px) {
+        set_error(m, "Unsupported image format");
+        return 0;
+    }
+    for (i = 0; i < w * h && !alpha; i++)
+        alpha = px[4 * i] != 255;
+    s = make_surface(m, 0, (int)w, (int)h, 32, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, alpha ? 0xFF000000u : 0, 0, 0);
+    if (s) {
+        uint32_t y, pitch = RD16(s + 16), p = RD32(s + 20);
+        for (y = 0; y < h; y++)
+            qrx_mos_put(m, p + y * pitch, px + (size_t)y * w * 4u, w * 4u);
+    }
+    free(px);
+    return s;
+}
+static uint32_t img12_rw(qrx_mos_t *m, uint32_t rw, uint32_t freesrc)
+{
+    uint32_t n;
+    uint8_t *d = rw12_slurp(m, rw, &n);
+    if (freesrc && rw)
+        rw_close(m, rw);
+    return img12_surface(m, d, n);
+}
+uint32_t S_IMG_Load(qrx_mos_t *m)
+{
+    uint32_t n;
+    uint8_t *d = file_slurp(m, R(3), &n);
+    if (!d) {
+        char name[256], e[300];
+        qrx_mos_str(m, R(3), name, sizeof(name));
+        snprintf(e, sizeof(e), "Couldn't open %s", name);
+        set_error(m, e);
+        return 0;
+    }
+    return img12_surface(m, d, n);
+}
+uint32_t S_IMG_Load_RW(qrx_mos_t *m) { return img12_rw(m, R(3), R(4)); }
+uint32_t S_IMG_LoadTyped_RW(qrx_mos_t *m) { return img12_rw(m, R(3), R(4)); }
+uint32_t S_IMG_LoadBMP_RW(qrx_mos_t *m) { return img12_rw(m, R(3), 0); }
+uint32_t S_IMG_LoadPNG_RW(qrx_mos_t *m) { return img12_rw(m, R(3), 0); }
+uint32_t S_IMG_LoadJPG_RW(qrx_mos_t *m) { return img12_rw(m, R(3), 0); }
+uint32_t S_IMG_InvertAlpha(qrx_mos_t *m) { (void)m; return 0; }
+
+/* the SDL_version {major, minor, patch} of a library, made once */
+static uint32_t lib_version(qrx_mos_t *m, uint32_t *slot, int a, int b, int c)
+{
+    if (!*slot && (*slot = qrx_mos_perm(m, 4, 4)) != 0) {
+        WR8(*slot, a);
+        WR8(*slot + 1, b);
+        WR8(*slot + 2, c);
+    }
+    return *slot;
+}
+static uint32_t ver_mix, ver_img2, ver_mix2, ver_ttf2;
+uint32_t S_Mix_Linked_Version(qrx_mos_t *m) { return lib_version(m, &ver_mix, 1, 2, 6); }
+uint32_t S2_IMG_Linked_Version(qrx_mos_t *m) { return lib_version(m, &ver_img2, 2, 8, 0); }
+uint32_t S2_Mix_Linked_Version(qrx_mos_t *m) { return lib_version(m, &ver_mix2, 2, 8, 0); }
+uint32_t S2_TTF_Linked_Version(qrx_mos_t *m) { return lib_version(m, &ver_ttf2, 2, 22, 0); }
+/* the first bytes of the RWops, which stays where it was */
+static int img12_magic(qrx_mos_t *m, const uint8_t *magic, unsigned n)
+{
+    uint32_t rw = R(3), tmp;
+    int start, ok = 0;
+    if (!rw || (start = rw_seek(m, rw, 0, 1)) < 0 || !(tmp = qrx_mos_alloc(m, 8, CLEAR)))
+        return 0;
+    if (rw_read(m, rw, tmp, 1, n) == (int)n)
+        ok = !memcmp(m->mem + tmp, magic, n);
+    rw_seek(m, rw, start, 0);
+    qrx_mos_dealloc(m, tmp);
+    return ok;
+}
+uint32_t S_IMG_isBMP(qrx_mos_t *m) { return (uint32_t)img12_magic(m, (const uint8_t *)"BM", 2); }
+uint32_t S_IMG_isPNG(qrx_mos_t *m) { return (uint32_t)img12_magic(m, (const uint8_t *)"\x89PNG", 4); }
+uint32_t S_IMG_isJPG(qrx_mos_t *m) { return (uint32_t)img12_magic(m, (const uint8_t *)"\xFF\xD8", 2); }
+uint32_t S_IMG_isGIF(qrx_mos_t *m) { return (uint32_t)img12_magic(m, (const uint8_t *)"GIF", 3); }
+uint32_t S_IMG_Linked_Version(qrx_mos_t *m)
+{
+    static uint32_t ver;
+    return lib_version(m, &ver, 1, 2, 10);
+}
+
+/* ---------------------------------------------------------------- powersdl_ttf.library */
+
+/* SDL_ttf 2.0 for powersdl's surfaces with qrx_ttf (TrueType and CFF outlines, no hinting): a
+ * TTF_Font is a guest block {host slot, point size, style}; sizes are pixels at 72 dpi, as
+ * SDL_ttf sets them. Blended text is a 32-bit surface with alpha, Solid the same with only
+ * opaque pixels, Shaded an opaque one on the background colour. */
+const qrx_mos_libdef_t qrx_mos_powersdl_ttf_lib = {
+    "powersdl_ttf.library", 16, 0, 256, ttf_funcs, sizeof(ttf_funcs) / sizeof(ttf_funcs[0])
+};
+
+#define TTF12_FONTS 64
+static struct { qrx_ttf_t *f; float scale; int asc, desc, skip; } ttf12[TTF12_FONTS];
+static int ttf12_inited;
+static uint32_t ttf12_style, ttf12_version;      /* the style of the font being drawn */
+
+static int ttf12_slot(qrx_mos_t *m, uint32_t font)
+{
+    uint32_t i = font ? RD32(font) : 0;
+    return i >= 1 && i <= TTF12_FONTS && ttf12[i - 1].f ? (int)i - 1 : -1;
+}
+static uint32_t ttf12_new(qrx_mos_t *m, qrx_ttf_t *f, int pt)
+{
+    uint32_t i, font;
+    int a, d, g, u;
+    if (!f) {
+        set_error(m, "Couldn't load font file");
+        return 0;
+    }
+    for (i = 0; i < TTF12_FONTS && ttf12[i].f; i++)
+        ;
+    if (i == TTF12_FONTS || !(font = qrx_mos_alloc(m, 16, CLEAR))) {
+        qrx_ttf_close(f);
+        set_error(m, "Out of memory");
+        return 0;
+    }
+    if (pt <= 0)
+        pt = 12;
+    u = qrx_ttf_units(f);
+    qrx_ttf_vmetrics(f, &a, &d, &g);
+    ttf12[i].f = f;
+    ttf12[i].scale = (float)pt / (float)(u > 0 ? u : 2048);
+    ttf12[i].asc = (int)ceilf((float)a * ttf12[i].scale);
+    ttf12[i].desc = (int)floorf((float)d * ttf12[i].scale);
+    ttf12[i].skip = (int)ceilf((float)(a - d + g) * ttf12[i].scale);
+    WR32(font, i + 1);
+    WR32(font + 4, (uint32_t)pt);
+    return font;
+}
+uint32_t S_TTF_Init(qrx_mos_t *m) { (void)m; ttf12_inited++; return 0; }
+uint32_t S_TTF_Quit(qrx_mos_t *m) { (void)m; if (ttf12_inited) ttf12_inited--; return 0; }
+uint32_t S_TTF_WasInit(qrx_mos_t *m) { (void)m; return (uint32_t)ttf12_inited; }
+uint32_t S_TTF_Linked_Version(qrx_mos_t *m)
+{
+    return lib_version(m, &ttf12_version, 2, 0, 9);
+}
+uint32_t S_TTF_ByteSwappedUNICODE(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_TTF_OpenFont(qrx_mos_t *m)
+{
+    uint32_t n;
+    uint8_t *d = file_slurp(m, R(3), &n);
+    qrx_ttf_t *f = d ? qrx_ttf_open(d, n) : NULL;
+    free(d);
+    return ttf12_new(m, f, (int)R(4));
+}
+uint32_t S_TTF_OpenFontIndex(qrx_mos_t *m) { return S_TTF_OpenFont(m); }
+uint32_t S_TTF_OpenFontRW(qrx_mos_t *m)
+{
+    uint32_t n, rw = R(3), freesrc = R(4);
+    uint8_t *d = rw12_slurp(m, rw, &n);
+    qrx_ttf_t *f = d ? qrx_ttf_open(d, n) : NULL;
+    free(d);
+    if (freesrc && rw)
+        rw_close(m, rw);
+    return ttf12_new(m, f, (int)R(5));
+}
+uint32_t S_TTF_OpenFontIndexRW(qrx_mos_t *m) { return S_TTF_OpenFontRW(m); }
+uint32_t S_TTF_CloseFont(qrx_mos_t *m)
+{
+    int i = ttf12_slot(m, R(3));
+    if (i >= 0) {
+        qrx_ttf_close(ttf12[i].f);
+        ttf12[i].f = NULL;
+    }
+    if (R(3))
+        qrx_mos_dealloc(m, R(3));
+    return 0;
+}
+uint32_t S_TTF_FontHeight(qrx_mos_t *m) { int i = ttf12_slot(m, R(3)); return i < 0 ? 0 : (uint32_t)(ttf12[i].asc - ttf12[i].desc); }
+uint32_t S_TTF_FontAscent(qrx_mos_t *m) { int i = ttf12_slot(m, R(3)); return i < 0 ? 0 : (uint32_t)ttf12[i].asc; }
+uint32_t S_TTF_FontDescent(qrx_mos_t *m) { int i = ttf12_slot(m, R(3)); return i < 0 ? 0 : (uint32_t)ttf12[i].desc; }
+uint32_t S_TTF_FontLineSkip(qrx_mos_t *m) { int i = ttf12_slot(m, R(3)); return i < 0 ? 0 : (uint32_t)ttf12[i].skip; }
+uint32_t S_TTF_FontFaces(qrx_mos_t *m) { (void)m; return 1; }
+uint32_t S_TTF_FontFaceIsFixedWidth(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_TTF_GetFontStyle(qrx_mos_t *m) { return R(3) ? RD32(R(3) + 8) : 0; }
+uint32_t S_TTF_SetFontStyle(qrx_mos_t *m) { if (R(3)) WR32(R(3) + 8, R(4)); return 0; }
+uint32_t S_TTF_GetFontOutline(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_TTF_SetFontOutline(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_TTF_GetFontHinting(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_TTF_SetFontHinting(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_TTF_GetFontKerning(qrx_mos_t *m) { (void)m; return 1; }
+uint32_t S_TTF_SetFontKerning(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_TTF_GlyphIsProvided(qrx_mos_t *m)
+{
+    int i = ttf12_slot(m, R(3));
+    return i < 0 ? 0 : (uint32_t)qrx_ttf_glyph(ttf12[i].f, R(4) & 0xFFFFu);
+}
+
+/* the text as code points: 0 Latin-1 (TTF_*Text), 1 UTF-8, 2 UCS-2 (TTF_*UNICODE) */
+static unsigned ttf12_text(qrx_mos_t *m, uint32_t s, int kind, uint32_t *out, unsigned max)
+{
+    unsigned n = 0;
+    while (s && n < max) {
+        uint32_t c;
+        if (kind == 2) {
+            c = RD16(s);
+            s += 2;
+            if (c == 0xFEFFu || c == 0xFFFEu)
+                continue;
+        } else {
+            c = RD8(s++);
+            if (kind == 1 && c >= 0x80) {
+                int more = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : c >= 0xC0 ? 1 : 0;
+                c &= 0x3Fu >> more;
+                while (more-- > 0 && (RD8(s) & 0xC0u) == 0x80u)
+                    c = c << 6 | (RD8(s++) & 0x3Fu);
+            }
+        }
+        if (!c)
+            break;
+        out[n++] = c;
+    }
+    return n;
+}
+static int ttf12_width(int i, const uint32_t *t, unsigned n)
+{
+    float pen = 0;
+    int prev = -1;
+    unsigned k;
+    for (k = 0; k < n; k++) {
+        int g = qrx_ttf_glyph(ttf12[i].f, t[k]);
+        if (prev >= 0)
+            pen += (float)qrx_ttf_kern(ttf12[i].f, prev, g) * ttf12[i].scale;
+        pen += (float)qrx_ttf_advance(ttf12[i].f, g) * ttf12[i].scale;
+        prev = g;
+    }
+    return (int)ceilf(pen);
+}
+static uint32_t ttf12_size(qrx_mos_t *m, int kind)
+{
+    uint32_t t[1024];
+    int i = ttf12_slot(m, R(3));
+    unsigned n;
+    if (i < 0)
+        return (uint32_t)-1;
+    n = ttf12_text(m, R(4), kind, t, 1024);
+    if (R(5)) WR32(R(5), (uint32_t)ttf12_width(i, t, n));
+    if (R(6)) WR32(R(6), (uint32_t)(ttf12[i].asc - ttf12[i].desc));
+    return 0;
+}
+uint32_t S_TTF_SizeText(qrx_mos_t *m) { return ttf12_size(m, 0); }
+uint32_t S_TTF_SizeUTF8(qrx_mos_t *m) { return ttf12_size(m, 1); }
+uint32_t S_TTF_SizeUNICODE(qrx_mos_t *m) { return ttf12_size(m, 2); }
+/* TTF_GlyphMetrics(font, ch, &minx, &maxx, &miny, &maxy, &advance) */
+uint32_t S_TTF_GlyphMetrics(qrx_mos_t *m)
+{
+    int i = ttf12_slot(m, R(3)), g, w = 0, h = 0, x0 = 0, y0 = 0;
+    uint8_t *cov;
+    if (i < 0)
+        return (uint32_t)-1;
+    g = qrx_ttf_glyph(ttf12[i].f, R(4) & 0xFFFFu);
+    cov = qrx_ttf_render(ttf12[i].f, g, ttf12[i].scale, 0, 0, &w, &h, &x0, &y0);
+    free(cov);
+    if (R(5)) WR32(R(5), (uint32_t)x0);
+    if (R(6)) WR32(R(6), (uint32_t)(x0 + w));
+    if (R(7)) WR32(R(7), (uint32_t)-(y0 + h));
+    if (R(8)) WR32(R(8), (uint32_t)-y0);
+    if (R(9)) WR32(R(9), (uint32_t)(int)ceilf((float)qrx_ttf_advance(ttf12[i].f, g) * ttf12[i].scale));
+    return 0;
+}
+
+/* mode 0 Solid, 1 Blended, 2 Shaded; fg and bg point at SDL_Colors (r, g, b, unused) */
+static uint32_t ttf12_draw(qrx_mos_t *m, int i, const uint32_t *t, unsigned n, int mode, uint32_t fg, uint32_t bg)
+{
+    uint8_t c[3] = { 255, 255, 255 }, b[3] = { 0, 0, 0 };
+    int w, h = ttf12[i].asc - ttf12[i].desc, style, prev = -1;
+    uint32_t s, px, pitch;
+    float pen = 0, shear, bold;
+    unsigned k;
+    if (fg) { c[0] = RD8(fg); c[1] = RD8(fg + 1); c[2] = RD8(fg + 2); }
+    if (bg) { b[0] = RD8(bg); b[1] = RD8(bg + 1); b[2] = RD8(bg + 2); }
+    style = (int)ttf12_style;
+    shear = (style & 2) ? 0.2f : 0.0f;                          /* TTF_STYLE_ITALIC */
+    bold = (style & 1) ? (float)h / 24.0f + 0.5f : 0.0f;         /* TTF_STYLE_BOLD */
+    w = ttf12_width(i, t, n) + (int)ceilf(bold) + (int)ceilf(shear * (float)ttf12[i].asc);
+    if (w <= 0)
+        w = 1;
+    if (h <= 0)
+        h = 1;
+    s = make_surface(m, 0, w, h, 32, 0x00FF0000u, 0x0000FF00u, 0x000000FFu, mode == 2 ? 0 : 0xFF000000u, 0, 0);
+    if (!s)
+        return 0;
+    px = RD32(s + 20);
+    pitch = RD16(s + 16);
+    if (mode == 2) {
+        int x, y;
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++)
+                WR32(px + (uint32_t)y * pitch + (uint32_t)x * 4u, 0xFF000000u | (uint32_t)b[0] << 16 | (uint32_t)b[1] << 8 | b[2]);
+    }
+    for (k = 0; k < n; k++) {
+        int g = qrx_ttf_glyph(ttf12[i].f, t[k]), gw, gh, gx, gy, x, y;
+        uint8_t *cov;
+        if (prev >= 0)
+            pen += (float)qrx_ttf_kern(ttf12[i].f, prev, g) * ttf12[i].scale;
+        cov = qrx_ttf_render(ttf12[i].f, g, ttf12[i].scale, shear, bold, &gw, &gh, &gx, &gy);
+        for (y = 0; cov && y < gh; y++)
+            for (x = 0; x < gw; x++) {
+                int dx = (int)floorf(pen + 0.5f) + gx + x, dy = ttf12[i].asc + gy + y;
+                unsigned a = cov[y * gw + x];
+                uint32_t o;
+                if (!a || dx < 0 || dy < 0 || dx >= w || dy >= h)
+                    continue;
+                o = px + (uint32_t)dy * pitch + (uint32_t)dx * 4u;
+                if (mode == 0) {
+                    if (a >= 128)
+                        WR32(o, 0xFF000000u | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2]);
+                } else if (mode == 1) {
+                    unsigned old = RD8(o), na = a > old ? a : old;
+                    WR32(o, (uint32_t)na << 24 | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2]);
+                } else {
+                    uint32_t v = RD32(o), r = (v >> 16) & 255, gg = (v >> 8) & 255, bb = v & 255;
+                    r = (r * (255 - a) + c[0] * a) / 255;
+                    gg = (gg * (255 - a) + c[1] * a) / 255;
+                    bb = (bb * (255 - a) + c[2] * a) / 255;
+                    WR32(o, 0xFF000000u | r << 16 | gg << 8 | bb);
+                }
+            }
+        free(cov);
+        pen += (float)qrx_ttf_advance(ttf12[i].f, g) * ttf12[i].scale;
+        prev = g;
+    }
+    if ((style & 4) && h > 2) {                                   /* TTF_STYLE_UNDERLINE */
+        int x, y = ttf12[i].asc + 1 < h ? ttf12[i].asc + 1 : h - 1;
+        for (x = 0; x < w; x++)
+            WR32(px + (uint32_t)y * pitch + (uint32_t)x * 4u, 0xFF000000u | (uint32_t)c[0] << 16 | (uint32_t)c[1] << 8 | c[2]);
+    }
+    return s;
+}
+static uint32_t ttf12_render(qrx_mos_t *m, int kind, int mode)
+{
+    uint32_t t[1024];
+    int i = ttf12_slot(m, R(3));
+    unsigned n;
+    if (i < 0) {
+        set_error(m, "Passed a NULL font");
+        return 0;
+    }
+    ttf12_style = RD32(R(3) + 8);
+    if (kind == 3) {                                              /* a glyph */
+        t[0] = R(4) & 0xFFFFu;
+        n = 1;
+    } else
+        n = ttf12_text(m, R(4), kind, t, 1024);
+    return ttf12_draw(m, i, t, n, mode, R(5), mode == 2 ? R(6) : 0);
+}
+uint32_t S_TTF_RenderText_Solid(qrx_mos_t *m) { return ttf12_render(m, 0, 0); }
+uint32_t S_TTF_RenderUTF8_Solid(qrx_mos_t *m) { return ttf12_render(m, 1, 0); }
+uint32_t S_TTF_RenderUNICODE_Solid(qrx_mos_t *m) { return ttf12_render(m, 2, 0); }
+uint32_t S_TTF_RenderGlyph_Solid(qrx_mos_t *m) { return ttf12_render(m, 3, 0); }
+uint32_t S_TTF_RenderText_Blended(qrx_mos_t *m) { return ttf12_render(m, 0, 1); }
+uint32_t S_TTF_RenderUTF8_Blended(qrx_mos_t *m) { return ttf12_render(m, 1, 1); }
+uint32_t S_TTF_RenderUNICODE_Blended(qrx_mos_t *m) { return ttf12_render(m, 2, 1); }
+uint32_t S_TTF_RenderGlyph_Blended(qrx_mos_t *m) { return ttf12_render(m, 3, 1); }
+uint32_t S_TTF_RenderText_Shaded(qrx_mos_t *m) { return ttf12_render(m, 0, 2); }
+uint32_t S_TTF_RenderUTF8_Shaded(qrx_mos_t *m) { return ttf12_render(m, 1, 2); }
+uint32_t S_TTF_RenderUNICODE_Shaded(qrx_mos_t *m) { return ttf12_render(m, 2, 2); }
+uint32_t S_TTF_RenderGlyph_Shaded(qrx_mos_t *m) { return ttf12_render(m, 3, 2); }
 
 /* TinyGL has no extension functions to hand out: programs take their path without them */
 uint32_t S2_SDL_GL_GetProcAddress(qrx_mos_t *m) { (void)m; return 0; }
