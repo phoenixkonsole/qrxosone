@@ -40,6 +40,8 @@ qrx-win64 [-s SCRIPT] [-o OUTDIR] [-L LOGFILE] [-v] [-T] PROGRAMM.EXE [ARGUMENTE
 | --- | --- |
 | Konsolenprogramm: zwei Threads, kritischer Abschnitt, `GetNativeSystemInfo`, `printf` mit `%f`/`%lld`, Argumente, Rückgabewert | Ausgabe und Exit-Code wie erwartet |
 | QRXClock x64: Fensterklasse, Nachrichtenschleife, WM_PAINT/GDI, Menü, Timer, MessageBox | Snapshots wie die 32-Bit-Version (bis auf die angezeigte Uhrzeit) |
+| x64-SEH (`tests/x64/seh.c`): `__try/__except` (AV, Division, `RaiseException`), `__finally`-Unwind, Cross-Frame, verschachtelt | wie unter Windows |
+| `WaitOnAddress`/`WakeByAddress` (`tests/x64/woa.c`): Sofort-Rückgabe, Timeout (`ERROR_TIMEOUT`), threadübergreifendes Wecken | wie unter Windows |
 
 ## Was für Spotify noch fehlt
 
@@ -240,3 +242,40 @@ Abgesichert durch `tests/x64/seh.c` (in `run-host-tests.sh`): Access Violation, 
 `RaiseException` werden gefangen, `__try/__finally` läuft beim Unwind, ein Cross-Frame-Unwind über drei
 Rahmen ruft die `__finally`-Blöcke in der richtigen Reihenfolge, und ein verschachteltes
 `__except (… CONTINUE_SEARCH)` reicht an den äußeren Block weiter — alles wie unter Windows.
+
+## Spotify-Voll-Boot & Renderer-Crash (Stand 2026-12-15)
+
+**Früher Abbruch war das Headless-Backend, kein Spotify-Crash.** Ohne Script liefert das Headless-
+Backend (`win32/backend_headless.c`, `hl_wait`) sofort `-1` („Fenstersystem weg"); der Nachrichten-Pump
+(`win32/user.c`) deutet das als „Programm schließen". Ein einfacher `-v`-Lauf endet deshalb nach wenigen
+hundert Zeilen am ersten `MsgWaitForMultipleObjectsEx`, bevor überhaupt ein Top-Fenster existiert. Mit
+einem Keep-Alive-Script (`-s`, `wait …`) bleibt das Fenstersystem am Leben.
+
+**Mit Keep-Alive bootet Spotify durch** bis libcef geladen, **Hauptfenster erstellt**, `Apps/login.spa`
+geöffnet und die **GPU/Dawn-Initialisierung** (`GPUPersistentCache\DawnGraphiteCache\…`) begonnen ist.
+Spotify läuft **single-process** (keine `CreateProcess`/`--type=`-Kindprozesse) — Renderer und GPU sind
+Threads. Dann stürzt es ab: `c0000005` bei Spotify.dll **RVA 0x109753** (`mov [rax],0x4711`, rax=0).
+
+Diese Stelle ist **Spotifys eigener Renderer-Crash-Reporter** (`OnRenderProcessTerminated`-Pfad): die
+aufrufende Funktion sammelt die Frame-URLs für den Crash-Dump (Annotation-Key
+`renderer_crash_other_frame_urls`) und löst dann bewusst den Fault aus. Der Crash ist also die **Folge**
+des Renderer-Abbruchs, nicht die Ursache; der SEH-Fix verdeckt ihn korrekterweise nicht.
+
+**Sackgasse geprüft — `DuplicateHandle`-Deny ist Windows-korrekt.** Der Renderer-Tod korreliert mit einem
+Section-Handle-Dup im GPU-Pfad: Chromium konvertiert eine PAGE_READWRITE-Region zu read-only (schließt das
+beschreibbare Handle) und sondiert später mit einem Schreib-Dup aus dem read-only-Handle. Ein Versuch,
+diesen Dup objektbasiert zuzulassen, ließ zwar den Crash bei 0x109753 verschwinden, erzeugte aber sofort
+ein `IMMEDIATE_CRASH()` (`int3; ud2`) in Chromiums `CheckPlatformHandlePermissionsCorrespondToMode`, das
+genau **erwartet**, dass dieser Schreib-Dup **scheitert**. Damit ist belegt: Windows bindet die Dup-Rechte
+ans Quell-Handle, und die vorhandene Verweigerung (`s->ro && !ro` → `w->last_error = 5`) ist korrekt.
+Die Ursache des Renderer-Abbruchs liegt tiefer im GPU/Dawn-Pfad (SwiftShader/Graphite) — offen.
+
+**`WaitOnAddress`/`WakeByAddress` nachgerüstet.** Diese Futex-artigen Primitive (Win8+) fehlten und waren
+ein Stub, der 0 (Fehler) lieferte — im Spotify-Lauf **~15 000** Aufrufe, d. h. jedes blockierende Warten
+wurde zum Busy-Spin. Umgesetzt in `win64/qrx_win64.c` nach dem kooperativen Blockiermodell
+(`block_again` + `wake_ms`): `WaitOnAddress` blockiert, solange `*Address == *CompareAddress` (1/2/4/8
+Byte), bis die Werte sich unterscheiden oder der Timeout abläuft (`ERROR_TIMEOUT`); da alle Threads einen
+Adressraum teilen und den Live-Wert bei jedem Reschedule neu prüfen, sind `WakeByAddressSingle/All`
+No-ops. Abgesichert durch `tests/x64/woa.c` (in `run-host-tests.sh`): Sofort-Rückgabe, Timeout und
+threadübergreifendes Wecken. Behebt den 0x109753-Crash **nicht** (er liegt vor diesem Punkt), schließt aber
+eine echte, stark genutzte Lücke.

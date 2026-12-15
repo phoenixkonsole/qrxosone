@@ -234,6 +234,15 @@ EOC
       [[ "$out" == "$exp" ]] && ok "qrx-win64: x64 SEH (__try/__except AV+div0+RaiseException, __finally unwind, deep cross-frame unwind, nested)" || ko "qrx-win64 SEH: '$out'"
     else sk "qrx-win64 SEH (clang cannot target x86_64-windows-gnu)"; fi
   else sk "qrx-win64 SEH (no clang)"; fi
+
+  # WaitOnAddress / WakeByAddress (futex-style wait): immediate return, timeout, cross-thread wake
+  if command -v clang >/dev/null; then
+    if clang --target=x86_64-windows-gnu -fms-extensions -fuse-ld=lld -O2 -o woa64.exe "$HERE/tests/x64/woa.c" -lsynchronization 2>/dev/null; then
+      out="$(timeout 60 ./qrx-win64 woa64.exe 2>/dev/null)"
+      exp=$'1 immediate r=1\n2 timeout r=0 err=1460\n3 woken r=1 val=1\nDONE'
+      [[ "$out" == "$exp" ]] && ok "qrx-win64: WaitOnAddress/WakeByAddress (immediate, timeout, cross-thread wake)" || ko "qrx-win64 WaitOnAddress: '$out'"
+    else sk "qrx-win64 WaitOnAddress (clang cannot target x86_64-windows-gnu)"; fi
+  else sk "qrx-win64 WaitOnAddress (no clang)"; fi
 else sk "qrx-win64 (no x86_64-w64-mingw32-gcc)"; fi
 
 echo "QRX-X86-HOST-TESTS pass=$pass fail=$fail skip=$skip"
