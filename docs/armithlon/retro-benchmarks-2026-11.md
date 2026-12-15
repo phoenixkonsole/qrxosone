@@ -1177,6 +1177,46 @@ Fehler, die diese Demos aufgedeckt haben:
 Offen: Iconoclasts (Testversion) brauchte `SearchPathA`; das liefert inzwischen die Arbeit an
 `files.c` in der anderen Sitzung, der Test folgt nach deren Merge.
 
+## Windows-Spieledemos 2012 (Stand 2026-12-15)
+
+| Demo (2012) | Setup | Installation | Spiel |
+|---|---|---|---|
+| Wretcher (Adventure Game Studio 3.21) | Zip, `configuration.exe` | Filter „3x nearest“ gespeichert, „Save and Run“ startet das Spiel | spielbar: neues Spiel, erster Raum, die Figur läuft mit den Pfeiltasten. Im Interpreter langsam (etwa 3 Bilder/s): das Spiel skaliert und färbt sein Bild mit eigenen, nicht optimierten Schleifen. Mit dem JIT auf dem Zielgerät läuft es schneller |
+| Freedom Planet (Demo 1.3, Multimedia Fusion 2, Direct3D 9) | Zip, `Settings.exe` | „Window 1x“ gewählt, „Apply“ schreibt das Profil | spielbar: Logo, Titel, Figurenwahl (Lilac), Stufenwahl, Dragon Valley mit Steuerung |
+| Emerald Ties (Multimedia Fusion 2) | Zip ohne Setup; die exe entpackt ihre Laufzeit selbst und startet sie als Kindprozess | – | spielbar: Titel, Spielstandwahl, Sparkling Seaside Zone Act 1 |
+| A Mystery Snowing Valley (Tomb Raider Level Editor, `tomb4.exe`) | Zip, eigener Setup-Dialog des Spiels | Einstellungen gespeichert | startet nicht ganz: Titel-Level wird geladen, danach wartet ein Thread auf ein Signal, das nie kommt; offen |
+| Cloudface (Unity 4.3, Mono) | Zip | – | startet nicht ganz: Fenster, Grafikgerät und Mono-Laufzeit starten, dann `NullReferenceException` im Spielcode und Absturzdialog von Unity; offen |
+
+![Wretcher](screenshots/wretcher-qrxwin32.png)
+![Freedom Planet](screenshots/freedomplanet-qrxwin32.png)
+![Freedom Planet, Einstellungen](screenshots/freedomplanet-settings-qrxwin32.png)
+![Emerald Ties](screenshots/emeraldties-qrxwin32.png)
+
+Fehler, die diese Demos aufgedeckt haben:
+
+- Atome in Unicode: `GlobalAddAtomW`, `GlobalFindAtomW`, `GlobalGetAtomNameW`, `AddAtomW`,
+  `FindAtomW`, `GetAtomNameW` (Freedom Planet `Settings.exe`).
+- `ntdll`: Handle-Tabellen `RtlInitializeHandleTable`, `RtlAllocateHandle`, `RtlFreeHandle`,
+  `RtlIsValidHandle` u. a. Die braucht `uxtheme.dll` aus ReactOS.
+- `InterlockedExchangeAdd`, vektorielle Ausnahmebehandlung (`AddVectoredExceptionHandler`,
+  `RemoveVectoredExceptionHandler`). Die Handler laufen vor den SEH-Rahmen, sowohl bei
+  `RaiseException` als auch bei CPU-Fehlern (Mono).
+- `FormatMessageA/W`: Systemmeldungen für die häufigen Fehlercodes, Formatstrings mit `%1`…`%9`,
+  `%n`, `%%`, `FORMAT_MESSAGE_ALLOCATE_BUFFER`. Mono brach vorher mit einer Assertion in
+  `w32_dlerror` ab.
+- Fenster ohne `WS_CHILD`/`WS_POPUP` bekommen `WM_SIZE` und `WM_MOVE` wie unter Windows erst beim
+  ersten `ShowWindow`, nicht schon in `CreateWindowEx`. Unity stürzte im `WM_SIZE`-Handler ab, weil
+  sein Grafikgerät zu diesem Zeitpunkt noch nicht existiert.
+- `MoveWindow` auf eine Combobox setzt nur die Höhe der Liste; die Box selbst bleibt eine Zeile
+  hoch. Der Einstellungsdialog von Freedom Planet zeigte sonst lauter aufgeklappte Boxen über
+  den Schaltflächen.
+- DirectDraw/Direct3D: Wartefunktionen prüfen nur noch eine Liste der beobachteten Objekte statt
+  aller Objekt-Slots.
+- `QRX_MSG_LOG=1` protokolliert jede gesendete Nachricht, `QRX_THREAD_DUMP` zeigt die Threads.
+
+Hinweis zum Testen: Ein Skript, das endet, schließt das Spiel mit `WM_CLOSE`. Spiele aus dieser
+Zeit brauchen `QRX_HL_REALTIME=1`, sonst läuft ihre Uhr mit dem virtuellen Takt von 10 MIPS.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die

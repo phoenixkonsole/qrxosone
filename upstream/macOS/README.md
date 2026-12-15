@@ -10,20 +10,26 @@ Auspacken in QRX OS One: `QRXUnSit ARCHIV ZIEL MAC` (StuffIt, auch `.sea`), `QRX
 `.bin`, DiskCopy/`.dmg`); auf Linux: `7z x` für `.dmg`. Starten: klassisches Mac OS mit `Executor`,
 Mac OS X (PowerPC) mit `qrx-darwin` ([docs/QRXDARWIN.md](../../docs/QRXDARWIN.md)).
 
+Drei Archive liegen jetzt in `distfiles/` und gehören zur Distribution, weil ihre Lizenz die Weitergabe
+ausdrücklich erlaubt: Escape Velocity, StuffIt Expander und Firefox 2. Lizenztext und Manifest-Zeile liegen
+daneben (`distfiles/manifest.tsv`, `docs/compat/DISTFILES.md`). Für alle anderen Archive hier fand sich in
+Readme und Lizenz keine Weitergabeklausel. Sie stehen im Manifest mit `weitergabe=nein` und werden nicht
+ausgeliefert.
+
 ## Mac OS 8 (klassisch, 68k/PowerPC)
 
 | Ordner | Datei | Art |
 | --- | --- | --- |
 | os8/civ2 | Civ_II_PPC_Demo.sit_.hqx | Civilization II, Demo |
 | os8/diablo | DiabloDemoMac1.08.sit__0.hqx | Diablo, Demo/Spawn (Blizzard) |
-| os8/escape-velocity | Escape_Velocity_1.0.5.sit | Escape Velocity 1.0.5, Shareware (Ambrosia) |
+| ../../distfiles/Executor/escape-velocity | Escape_Velocity_1.0.5.sit | Escape Velocity 1.0.5, Shareware (Ambrosia) |
 | os8/glider-pro | glider_pro_1_1_2.zip | Glider PRO 1.1.2, Freeware |
 | os8/marathon | Marathon_Demo.sit_.hqx | Marathon, Demo (Bungie) |
 | os8/marathon2 | Marathon_2_Demo.sit_.hqx | Marathon 2, Demo (Bungie) |
 | os8/myth | Myth_Demo.sit_.hqx | Myth, Demo (Bungie) |
 | os8/simcity2000 | SimCity2000-Demo.sit | SimCity 2000, Demo |
 | os8/starcraft | StarCraft_Demo.sit_.hqx | StarCraft, Demo (Blizzard) |
-| os8/stuffit-expander | stuffit_expander_4.0.2.sea_.bin | StuffIt Expander 4.0.2, Freeware |
+| ../../distfiles/Executor/stuffit-expander | stuffit_expander_4.0.2.sea_.bin | StuffIt Expander 4.0.2, Freeware |
 | os8/warcraft2 | Mac_Warcraft_II_Demo.sit_.hqx | Warcraft II, Demo (Blizzard) |
 | os8/xmas-lemmings | XmasLemmingsDemo1.4.sit | Xmas Lemmings, Demo |
 
@@ -43,7 +49,7 @@ Mac OS X (PowerPC) mit `qrx-darwin` ([docs/QRXDARWIN.md](../../docs/QRXDARWIN.md
 
 | Ordner | Datei | Art |
 | --- | --- | --- |
-| osx/firefox2 | Firefox_2.0.0.20.dmg | Firefox 2.0.0.20 (Mozilla-Lizenz) |
+| ../../distfiles/qrx-darwin/firefox2 | Firefox_2.0.0.20.dmg | Firefox 2.0.0.20 (Mozilla-Lizenz) |
 | osx/icab3 | iCab305_OSX.sit | iCab 3.0.5 für Mac OS X, Shareware |
 | osx/nanosaur2 | nano2demo.dmg | Nanosaur 2, Demo (Pangea) |
 

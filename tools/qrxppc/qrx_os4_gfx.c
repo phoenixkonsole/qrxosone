@@ -985,9 +985,9 @@ static uint32_t hl_rastport(qrx_mos_t *m, uint32_t bm)
     return rp;
 }
 
-/* Input for tests without a display: QRX_OS4_KEYS="ms:k:rawkey,ms:c:x:y,..." posts IDCMP_RAWKEY
- * (key down, up 80 ms later) and mouse clicks (IDCMP_MOUSEBUTTONS at window position x,y) to the
- * window, ms after it opened. */
+/* Input for tests without a display: QRX_OS4_KEYS="ms:k:rawkey,ms:m:x:y,ms:v:x:y,..." posts IDCMP_RAWKEY
+ * (key down, up 80 ms later), mouse clicks (m: IDCMP_MOUSEBUTTONS at window position x,y) and
+ * pointer moves (v) to the window, ms after it opened. */
 static uint64_t hl_open_ms;
 static struct { uint32_t ms, cls, code, x, y; } hl_ev[256];
 static int hl_nev = -1, hl_next;
@@ -1025,6 +1025,8 @@ static int hl_pump(qrx_mos_t *m)
             if (t == 'k') {
                 hl_ev[hl_nev].ms = ms; hl_ev[hl_nev].cls = 0x400u; hl_ev[hl_nev++].code = a1;
                 hl_ev[hl_nev].ms = ms + 80; hl_ev[hl_nev].cls = 0x400u; hl_ev[hl_nev++].code = a1 | 0x80u;
+            } else if (t == 'v') {      /* the pointer only moves there */
+                hl_ev[hl_nev].ms = ms; hl_ev[hl_nev].cls = 0x10u; hl_ev[hl_nev].x = a1; hl_ev[hl_nev++].y = a2;
             } else {
                 hl_ev[hl_nev].ms = ms; hl_ev[hl_nev].cls = 0x10u; hl_ev[hl_nev].x = a1; hl_ev[hl_nev++].y = a2;
                 hl_ev[hl_nev].ms = ms + 1; hl_ev[hl_nev].cls = 0x8u; hl_ev[hl_nev].code = 0x68;

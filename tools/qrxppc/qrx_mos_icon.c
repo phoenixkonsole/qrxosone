@@ -7,7 +7,8 @@
  * (programs read their settings from them on a Workbench start, LumiGram its PUBSCREEN), the
  * window of a drawer and the stack size. FindToolType and MatchToolValue work on any guest
  * tool-type array. PutDiskObject writes the classic format back (without images it writes none).
- * Without a .info file GetDiskObject gives NULL, GetDiskObjectNew a default icon of the right type.
+ * A PNG icon (MorphOS, AmigaOS 4) gives a DiskObject without images, its tool types and the rest
+ * from the PNG's "icOn" chunk. Without a .info file GetDiskObject gives NULL, GetDiskObjectNew a default icon of the right type.
  *
  * struct DiskObject: do_Magic 0, do_Version 2, do_Gadget 4 (44 bytes: Width 8, Height 10, Flags 12,
  * GadgetRender 18, SelectRender 22, UserData 40), do_Type 48, do_DefaultTool 50, do_ToolTypes 54,
@@ -202,6 +203,83 @@ static uint32_t read_icon(qrx_mos_t *m, const uint8_t *b, size_t n)
     return d;
 }
 
+/* A PNG icon (MorphOS, AmigaOS 4: no classic header at all): the size from IHDR, the rest from
+ * the "icOn" chunk, a list of (tag, value) pairs where a string tag's value is the string itself,
+ * NUL-terminated, in place of the longword. No planar images: GadgetRender stays 0. */
+#define ATTR_(n) (0x80001000u + (n))
+static uint32_t read_png_icon(qrx_mos_t *m, const uint8_t *b, size_t n)
+{
+    struct dobj *o;
+    uint32_t d, types[64], ntypes = 0, type = 0, i;
+    size_t pos = 8;
+    if (n < 33 || memcmp(b, "\x89PNG\r\n\x1a\n", 8) != 0)
+        return 0;
+    d = qrx_mos_alloc(m, DO_SIZE, MEMF_CLEAR);
+    if (!d)
+        return 0;
+    o = track(m, d);
+    WR16(d, 0xE310);                                   /* WB_DISKMAGIC */
+    WR16(d + 2, 1);
+    WR32(d + 58, 0x80000000u);                         /* NO_ICON_POSITION */
+    WR32(d + 62, 0x80000000u);
+    WR32(d + 74, 4096);
+    while (pos + 12 <= n) {
+        uint32_t len = (uint32_t)b[pos] << 24 | (uint32_t)b[pos + 1] << 16 | (uint32_t)b[pos + 2] << 8 | b[pos + 3];
+        const uint8_t *c = b + pos + 8;
+        if (len > n - pos - 12)
+            break;
+        if (!memcmp(b + pos + 4, "IHDR", 4) && len >= 8) {
+            WR16(d + 4 + 8, (c[2] << 8) | c[3]);       /* Width, Height (16 bits of the 32) */
+            WR16(d + 4 + 10, (c[6] << 8) | c[7]);
+        } else if (!memcmp(b + pos + 4, "icOn", 4)) {
+            size_t q = 0;
+            while (q + 8 <= len) {
+                uint32_t tag = (uint32_t)c[q] << 24 | (uint32_t)c[q + 1] << 16 | (uint32_t)c[q + 2] << 8 | c[q + 3];
+                q += 4;
+                /* strings: TOOLWINDOW 8, DEFAULTTOOL 10, TOOLTYPE 11 (once per tool type) */
+                if (tag == ATTR_(8) || tag == ATTR_(10) || tag == ATTR_(11)) {
+                    size_t e = q;
+                    uint32_t str;
+                    while (e < len && c[e])
+                        e++;
+                    str = guest_str(m, o, c + q, (uint32_t)(e - q));
+                    if (tag == ATTR_(8)) WR32(d + 70, str);
+                    else if (tag == ATTR_(10)) WR32(d + 50, str);
+                    else if (ntypes < 63) types[ntypes++] = str;
+                    q = e + 1;
+                    continue;
+                }
+                {
+                    uint32_t v = (uint32_t)c[q] << 24 | (uint32_t)c[q + 1] << 16 | (uint32_t)c[q + 2] << 8 | c[q + 3];
+                    q += 4;
+                    if (tag == ATTR_(9)) WR32(d + 74, v);              /* STACKSIZE */
+                    else if (tag == ATTR_(1)) WR32(d + 58, v);         /* ICONX */
+                    else if (tag == ATTR_(2)) WR32(d + 62, v);         /* ICONY */
+                    else if (tag == ATTR_(15)) type = v;               /* TYPE */
+                }
+            }
+        }
+        if (!memcmp(b + pos + 4, "IEND", 4))
+            break;
+        pos += 12u + len;
+    }
+    if (!type)
+        type = RD32(d + 50) ? 4u : 3u;                 /* WBPROJECT with a default tool, else WBTOOL */
+    WR8(d + 48, (uint8_t)type);
+    if (ntypes) {
+        uint32_t arr = part(m, o, (ntypes + 1) * 4);
+        for (i = 0; arr && i < ntypes; i++)
+            WR32(arr + 4 * i, types[i]);
+        if (arr)
+            WR32(d + 54, arr);
+    }
+    if (!RD16(d + 4 + 8)) {
+        WR16(d + 4 + 8, 32);
+        WR16(d + 4 + 10, 16);
+    }
+    return d;
+}
+
 static uint8_t *slurp(const char *path, size_t *n)
 {
     FILE *f = fopen(path, "rb");
@@ -234,6 +312,8 @@ static uint32_t get_icon(qrx_mos_t *m, uint32_t name)
     b = slurp(host, &n);
     if (b) {
         d = read_icon(m, b, n);
+        if (!d)
+            d = read_png_icon(m, b, n);
         free(b);
     }
     if (m->trace)

@@ -164,6 +164,10 @@ uint32_t win_send(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
     qwnd *x = W(w, h);
     uint32_t me;
     if (!x || w->exiting) return 0;
+    {   static int ml = -1;                          /* QRX_MSG_LOG=1: each message sent to a window */
+        if (ml < 0) ml = getenv("QRX_MSG_LOG") != NULL;
+        if (ml) qw_log(w, "send %x msg %04x wp %x lp %x", h, msg, wp, lp);
+    }
     me = qw_thread_current_id();
     if (x->tid && x->tid != me && qw_thread_guest_alive(me) && qw_thread_guest_alive(x->tid)) {
         int i;
@@ -355,11 +359,19 @@ static uint32_t create_window(qwin *w, uint32_t exstyle, qclass *cls, const wcha
     r = win_send(w, h, WM_CREATE, 0, cs);
     if (!W(w, h)) return 0;
     if (r == 0xFFFFFFFFu) { win_destroy(w, n); return 0; }
-    win_send(w, h, WM_SIZE, 0, ((uint32_t)n->ch << 16) | (uint32_t)n->cw);
+    /* As on Windows, a child or pop-up window hears its size now, an overlapped one when it is
+       first shown (Unity resizes its graphics device on that WM_SIZE, which does not exist yet). */
+    if (style & (WS_CHILD | WS_POPUP)) win_send(w, h, WM_SIZE, 0, ((uint32_t)n->ch << 16) | (uint32_t)n->cw);
+    else n->need_size = 1;
     if (style & WS_VISIBLE) {
         n->visible = 1;
         show_top(w, n);
         win_invalidate(w, n, 1);
+        if ((n = W(w, h)) != NULL && n->need_size) {
+            n->need_size = 0;
+            win_send(w, h, WM_SIZE, 0, ((uint32_t)n->ch << 16) | (uint32_t)n->cw);
+            if ((n = W(w, h)) != NULL) win_send(w, h, WM_MOVE, 0, ((uint32_t)(n->y & 0xFFFF) << 16) | (uint32_t)(n->x & 0xFFFF));
+        }
     }
     return h;
 }
@@ -2481,6 +2493,12 @@ FN(u_ShowWindow) {
         }
     }
     if (was != x->visible) win_send(w, x->h, WM_SHOWWINDOW, (uint32_t)x->visible, 0);
+    if ((x = W(w, a[0])) != NULL && x->visible && x->need_size) {
+        x->need_size = 0;
+        win_send(w, x->h, WM_SIZE, 0, ((uint32_t)x->ch << 16) | (uint32_t)x->cw);
+        if ((x = W(w, a[0])) != NULL) win_send(w, x->h, WM_MOVE, 0, ((uint32_t)(x->y & 0xFFFF) << 16) | (uint32_t)(x->x & 0xFFFF));
+    }
+    if (!(x = W(w, a[0]))) return (uint32_t)was;
     /* Showing a top-level window activates it, except SW_SHOWMINNOACTIVE, SW_SHOWNA and
      * SW_SHOWNOACTIVATE. Freddi Fish runs its game only after WM_ACTIVATEAPP and WM_SETFOCUS. */
     if (W(w, a[0]) && x->visible && !(x->style & WS_CHILD) && a[1] != 4 && a[1] != 7 && a[1] != 8) {
@@ -2913,6 +2931,8 @@ FN(u_MoveWindow) {
     ncw = ow - x->nl - x->nr; nch = oh - x->nt - x->nb;
     if (ncw < 0) ncw = 0;
     if (nch < 0) nch = 0;
+    /* a combo box's height is that of its open list: closed it stays one line high */
+    if (x->cls && x->cls->builtin == B_COMBOBOX && x->ch > 0 && nch > x->ch) nch = x->ch;
     {
     int moved = x->x != (int32_t)a[1] + x->nl || x->y != (int32_t)a[2] + x->nt, sized = ncw != x->cw || nch != x->ch;
     x->x = (int32_t)a[1] + x->nl; x->y = (int32_t)a[2] + x->nt;
@@ -4400,7 +4420,7 @@ FN(h_ToolbarProc) {
 /* comctl32's status bar, as far as MFC's CStatusBar needs it: parts and their widths are
  * kept, the window draws as a plain face-coloured bar. */
 FN(h_StatusProc) {
-    static struct { uint32_t h; int n; int32_t right[16]; } sb[4];
+    static struct { uint32_t h; int n; int32_t right[16]; wchar16 text[16][80]; } sb[4];
     int t = -1, i;
     qwnd *x = W(w, a[0]);
     for (i = 0; i < 4; i++) if (sb[i].h == a[0]) t = i;
@@ -4428,9 +4448,52 @@ FN(h_StatusProc) {
         WR32(a[3], (uint32_t)l); WR32(a[3] + 4, 2); WR32(a[3] + 8, (uint32_t)r); WR32(a[3] + 12, x ? (uint32_t)x->ch : 20u);
         return 1;
     }
-    case 0x0400 + 1: case 0x0400 + 11: case 0x0400 + 8: case 0x0400 + 9: case 0x0400 + 15: case 0x0400 + 16:   /* SETTEXT A/W, SETMINHEIGHT, SIMPLE, SETTIPTEXT */
+    case 0x0400 + 1: case 0x0400 + 11: {                             /* SB_SETTEXT A / W */
+        int part = (int)(a[2] & 0xFF);
+        if (part == 0xFF) part = 0;                                  /* SBT_SIMPLE field 255 -> single field 0 */
+        if (t >= 0 && part >= 0 && part < 16) {
+            if (a[3] && !(a[2] & 0x1000u)) {                         /* not SBT_OWNERDRAW */
+                if (a[1] == 0x0400 + 11) qw_rd_wstr(w, a[3], sb[t].text[part], 80);
+                else { char s[80]; qw_rd_str(w, a[3], s, 80); a2w(sb[t].text[part], s, 80); }
+            } else sb[t].text[part][0] = 0;
+            if (x) win_invalidate(w, x, 1);
+        }
+        return 1;
+    }
+    case 0x0400 + 8: case 0x0400 + 9: case 0x0400 + 15: case 0x0400 + 16:   /* SETMINHEIGHT, SIMPLE, SETTIPTEXT */
         return 1;
     case 0x0400 + 2: case 0x0400 + 3: case 0x0400 + 12: case 0x0400 + 13: return 0;   /* GETTEXT(LENGTH) A/W */
+    case 0x000F: {                                                   /* WM_PAINT: grey face with sunken part fields */
+        uint32_t ps = qw_alloc(w, 64), hdc;
+        qdc *d;
+        hdc = qw_call(w, qw_thunk(w, "user32", "BeginPaint"), 2, x ? x->h : a[0], ps, 0, 0);
+        d = DCP(w, hdc);
+        if (d && x) {
+            int i, np = (t >= 0 && sb[t].n > 0) ? sb[t].n : 1;
+            gdi_fill(d, 0, 0, x->cw, x->ch, sys_color(15));          /* COLOR_3DFACE */
+            gdi_fill(d, 0, 0, x->cw, 1, 0x808080);                   /* top separator from the client above */
+            for (i = 0; i < np && i < 16; i++) {
+                int l = 0, r = x->cw, rc[4];
+                const wchar16 *txt;
+                if (t >= 0 && sb[t].n > 0) {
+                    if (i) l = sb[t].right[i - 1] + 2;
+                    if (sb[t].right[i] >= 0) r = sb[t].right[i];
+                }
+                if (r > x->cw) r = x->cw;
+                if (r - l > 2) gdi_frame3d(d, l + 1, 2, r - 1, x->ch - 1, 1, 0);   /* sunken field box */
+                txt = (t >= 0) ? sb[t].text[i] : (const wchar16 *)0;
+                if ((!txt || !txt[0]) && i == 0 && x->text[0]) txt = x->text;      /* simple bar: window text */
+                if (txt && txt[0]) {
+                    rc[0] = l + 4; rc[1] = 0; rc[2] = r - 3; rc[3] = x->ch;
+                    d->bkmode = 1; d->textcol = 0;
+                    gdi_drawtext(d, txt, wlen16(txt), rc, 0x824u);   /* DT_SINGLELINE|DT_VCENTER|DT_LEFT|DT_NOPREFIX */
+                }
+            }
+        }
+        qw_call(w, qw_thunk(w, "user32", "EndPaint"), 2, x ? x->h : a[0], ps, 0, 0);
+        qw_free(w, ps);
+        return 0;
+    }
     }
     return def_window_proc(w, a[0], a[1], a[2], a[3]);
 }

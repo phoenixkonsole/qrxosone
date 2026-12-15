@@ -640,7 +640,6 @@ const qhle qw_wbridge[] = {
     K("WritePrivateProfileStringW", w_WritePrivateProfileStringW, 4), K("GetShortPathNameW", w_GetShortPathNameW, 3), K("GetLongPathNameW", w_GetShortPathNameW, 3),
     K("GetSystemDirectoryW", w_GetSystemDirectoryW, 2), K("GetWindowsDirectoryW", w_GetWindowsDirectoryW, 2),
     K("GetSystemWindowsDirectoryW", w_GetWindowsDirectoryW, 2), K("GetSystemWindowsDirectoryA", w_GetWindowsDirectoryA_fwd, 2), K("GetNumberFormatW", w_GetNumberFormatW, 6),
-    K("FormatMessageW", w_fail0, 7),
     K("GetTempFileNameW", w_GetTempFileNameW, 4), K("GetVolumeInformationW", w_GetVolumeInformationW, 8), K("SearchPathW", w_SearchPathW, 6),
     K("CreateFileMappingW", w_CreateFileMappingW, 6), K("GetSystemWow64DirectoryW", w_GetSystemWow64DirectoryW, 2),
     K("IsWow64Process", w_IsWow64Process, 2), K("Wow64DisableWow64FsRedirection", w_Wow64Disable, 1), K("Wow64RevertWow64FsRedirection", w_ok1, 1),
