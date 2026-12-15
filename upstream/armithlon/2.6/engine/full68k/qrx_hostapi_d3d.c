@@ -1544,6 +1544,8 @@ DF(L_Scene){NOARGS;return D3D_OK;}
    depth, so the depth buffer is cleared at every Present then (Tomb Raider 2 and Rogue Squadron make
    none; Rogue's missions never clear depth themselves) */
 DF(L_ZBuf){NOARGS;lg_noz=!a[0];return D3D_OK;}
+static float vp_clip[4];    /* D3DVIEWPORT2 clip volume x, y, width, height (width 0: the usual -1..1) */
+DF(L_ViewClip){for(int i=0;i<4;i++)vp_clip[i]=api_float(a[i]);return D3D_OK;}
 DF(L_Viewport){NOARGS;ensure_state();st.vx=(int)a[0];st.vy=(int)a[1];st.vw=(int)a[2];st.vh=(int)a[3];return D3D_OK;}
 DF(L_SetTransform){
     /* D3DTRANSFORMSTATE_WORLD 1, VIEW 2, PROJECTION 3 */
@@ -1553,6 +1555,57 @@ DF(L_SetTransform){
     else if(a[1]==3)m_proj=m;
     else if(a[1]==1||a[1]==256)m_world=m;
     lg_tf[a[1]==2?2:a[1]==3?3:1]=m;
+    return D3D_OK;
+}
+/* IDirect3DVertexBuffer::ProcessVertices(this=dest, op, destIndex, count, srcVB, srcIndex, device,
+   flags): the vertices of srcVB through world, view and projection onto the viewport, written as
+   transformed vertices into this buffer. Tomb Raider IV transforms its rooms so and draws the
+   result itself. The buffers live in the guest: +8 memory, +12 FVF, +16 count, +20 stride.
+   Colours and texture coordinates are copied (lighting of Direct3D 6 lights is not done). */
+DF(L_ProcessVertices){
+    uint32_t dvb=a[0],op=a[1],di=a[2],n=a[3],svb=a[4],si=a[5];
+    if(!dvb||!svb)return D3DERR_INVALIDCALL;
+    uint32_t dmem=x86_rd32(c,dvb+8),dfvf=x86_rd32(c,dvb+12),dn=x86_rd32(c,dvb+16),dst=x86_rd32(c,dvb+20);
+    uint32_t smem=x86_rd32(c,svb+8),sfvf=x86_rd32(c,svb+12),sn=x86_rd32(c,svb+16),sst=x86_rd32(c,svb+20);
+    if(!dmem||!smem||si>=sn||di>=dn)return D3DERR_INVALIDCALL;
+    if(n>sn-si)n=sn-si;
+    if(n>dn-di)n=dn-di;
+    M4 wv,wvp;mul(&wv,&m_world,&m_view);mul(&wvp,&wv,&m_proj);
+    const float *m=wvp.m;
+    float vx=(float)st.vx,vy=(float)st.vy,vw=st.vw>0?(float)st.vw:(float)bb_w,vh=st.vh>0?(float)st.vh:(float)bb_h;
+    unsigned stex=(sfvf>>8)&15u,dtex=(dfvf>>8)&15u,ntex=stex<dtex?stex:dtex;
+    unsigned spos=(sfvf&0xEu)==2?12u:(sfvf&0xEu)==4?16u:12u+4u*(((sfvf&0xEu)-6u)/2u+1u);
+    unsigned dpos=(dfvf&0xEu)==4?16u:(dfvf&0xEu)==2?12u:12u+4u*(((dfvf&0xEu)-6u)/2u+1u);
+    for(uint32_t i=0;i<n;i++){
+        uint32_t p=smem+(si+i)*sst,q=dmem+(di+i)*dst;
+        float x=api_float(x86_rd32(c,p)),y=api_float(x86_rd32(c,p+4)),z=api_float(x86_rd32(c,p+8));
+        float ox=x,oy=y,oz=z,orhw=1.f;
+        if(op&1u){
+            float cx=x*m[0]+y*m[4]+z*m[8]+m[12],cy=x*m[1]+y*m[5]+z*m[9]+m[13];
+            float cz=x*m[2]+y*m[6]+z*m[10]+m[14],cw=x*m[3]+y*m[7]+z*m[11]+m[15];
+            if(cw>-1e-6f&&cw<1e-6f)cw=cw<0?-1e-6f:1e-6f;
+            float r=1.f/cw;
+            if(vp_clip[2]!=0.f&&vp_clip[3]!=0.f){ox=vx+vw*(cx*r-vp_clip[0])/vp_clip[2];oy=vy+vh*(vp_clip[1]-cy*r)/vp_clip[3];}
+            else{ox=vx+(1.f+cx*r)*vw*0.5f;oy=vy+(1.f-cy*r)*vh*0.5f;}
+            oz=cz*r;orhw=r;
+        }
+        float fo[4]={ox,oy,oz,orhw};
+        if(lg_tracing()&&i==0){static unsigned pvn;if(pvn++<40){
+            fprintf(stderr,"[D3DT] PV op %x n %u sfvf %03x/%u dfvf %03x/%u vp %d %d %d %d in %.2f %.2f %.2f out %.2f %.2f %.4f %.6f\n",(unsigned)op,(unsigned)n,(unsigned)sfvf,(unsigned)sst,(unsigned)dfvf,(unsigned)dst,st.vx,st.vy,st.vw,st.vh,x,y,z,ox,oy,oz,orhw);
+            if(pvn<4)for(int r=0;r<4;r++)fprintf(stderr,"[D3DT]   W %.3f %.3f %.3f %.3f  V %.3f %.3f %.3f %.3f  P %.3f %.3f %.3f %.3f\n",m_world.m[r*4],m_world.m[r*4+1],m_world.m[r*4+2],m_world.m[r*4+3],m_view.m[r*4],m_view.m[r*4+1],m_view.m[r*4+2],m_view.m[r*4+3],m_proj.m[r*4],m_proj.m[r*4+1],m_proj.m[r*4+2],m_proj.m[r*4+3]);}}
+        for(unsigned k=0;k<dpos/4u&&k<4u;k++){uint32_t u;memcpy(&u,&fo[k],4);x86_wr32(c,q+4u*k,u);}
+        uint32_t sp=p+spos,dp=q+dpos;
+        if(sfvf&0x10u)sp+=12;
+        if(dfvf&0x10u){if(sfvf&0x10u){for(int k=0;k<3;k++)x86_wr32(c,dp+4u*k,x86_rd32(c,sp-12+4u*k));}dp+=12;}
+        if(sfvf&0x20u)sp+=4;
+        if(dfvf&0x20u)dp+=4;
+        uint32_t dif=0xFFFFFFFFu,spec=0xFF000000u;
+        if(sfvf&0x40u){dif=x86_rd32(c,sp);sp+=4;}
+        if(sfvf&0x80u){spec=x86_rd32(c,sp);sp+=4;}
+        if(dfvf&0x40u){x86_wr32(c,dp,dif);dp+=4;}
+        if(dfvf&0x80u){x86_wr32(c,dp,spec);dp+=4;}
+        for(unsigned t=0;t<ntex;t++){x86_wr32(c,dp+8u*t,x86_rd32(c,sp+8u*t));x86_wr32(c,dp+8u*t+4,x86_rd32(c,sp+8u*t+4));}
+    }
     return D3D_OK;
 }
 DF(L_SetRenderState){
@@ -1721,7 +1774,7 @@ const QRXHostApi qrx_api_d3d[]={
     {"D3DL_Open",2,L_Open},{"D3DL_LockRT",5,L_LockRT},{"D3DL_UnlockRT",5,L_UnlockRT},{"D3DL_Present",1,L_Present},{"D3DL_Scene",1,L_Scene},{"D3DL_ZBuf",1,L_ZBuf},{"D3DL_Viewport",4,L_Viewport},{"D3DL_Clear",7,Clear},
     {"D3DL_SetTransform",3,L_SetTransform},{"D3DL_SetRenderState",3,L_SetRenderState},{"D3DL_GetRenderState",3,L_GetRenderState},{"D3DL_GetTransform",3,L_GetTransform},{"D3DL_SetTexture3",3,L_SetTexture3},{"D3DL_SetTexture7",3,L_SetTexture7},
     {"D3DL_TextureStage",4,L_TextureStage},{"D3DL_Draw2",6,L_Draw2},{"D3DL_DrawIndexed2",8,L_DrawIndexed2},{"D3DL_DrawFVF",6,L_DrawFVF},
-    {"D3DL_DrawIndexedFVF",8,L_DrawIndexedFVF},{"D3DL_DrawVB",6,L_DrawVB},{"D3DL_DrawIndexedVB3",6,L_DrawIndexedVB3},{"D3DL_DrawIndexedVB7",8,L_DrawIndexedVB7},{"D3DL_Material",2,L_Material},{"D3DL_Light",3,L_Light},{"D3DL_LightEnable",3,L_LightEnable},
+    {"D3DL_DrawIndexedFVF",8,L_DrawIndexedFVF},{"D3DL_DrawVB",6,L_DrawVB},{"D3DL_DrawIndexedVB3",6,L_DrawIndexedVB3},{"D3DL_DrawIndexedVB7",8,L_DrawIndexedVB7},{"D3DL_Material",2,L_Material},{"D3DL_Light",3,L_Light},{"D3DL_LightEnable",3,L_LightEnable},{"D3DL_ProcessVertices",8,L_ProcessVertices},{"D3DL_ViewClip",4,L_ViewClip},
     {"Direct3DCreate9",1,Direct3DCreate9},{"Direct3DCreate8",1,Direct3DCreate8},{"DebugSetMute",0,DebugSetMute},
     {NULL,0,NULL}
 };

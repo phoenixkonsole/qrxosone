@@ -67,6 +67,8 @@ typedef struct dxobj {
     uint64_t t0; uint32_t pos0;
     int primbuf;
     int32_t vol, pan; uint32_t freq;
+    uint32_t nn, noff[16], nev[16], nlast;   /* IDirectSoundNotify positions and their events */
+    uint8_t npend[16]; int nplay;
     /* DirectInput device */
     int kind;                        /* 1 keyboard, 2 mouse, 3 the QRX gamepad */
     int32_t jmin, jmax;              /* gamepad: DIPROP_RANGE of its axes */
@@ -100,6 +102,7 @@ enum { VT_DD, VT_DD2, VT_SURF, VT_PAL, VT_CLIP, VT_DS, VT_DSB, VT_DI, VT_DID };
 #define VT_B3D 20
 #define VT_L3D 28
 #define VT_GAMMA 29
+#define VT_DSN 30
 
 static int obj_new(qwin *w, int type, int vt)
 {
@@ -1469,6 +1472,13 @@ FN(b_QueryInterface) {
         WR32(a[2], g);
         return DD_OK;
     }
+    if (o && !o->primbuf && guid_is(w, a[1], 0xB0210783u)) {      /* IDirectSoundNotify (Tomb Raider IV's streams) */
+        uint32_t g = qw_alloc(w, 8);
+        WR32(g, g_vt[VT_DSN]); WR32(g + 4, (uint32_t)idx_of(o));
+        o->refs++;
+        WR32(a[2], g);
+        return DD_OK;
+    }
     if (o && (guid_is(w, a[1], 0x6825A449u) || guid_is(w, a[1], 0x279AFA85u))) {   /* IDirectSoundBuffer8 / itself */
         o->refs++; WR32(a[2], a[0]); return DD_OK;
     }
@@ -1481,6 +1491,41 @@ FN(b_AcquireResources) { UNUSED; if (a[2] && a[3]) { uint32_t i; for (i = 0; i <
 FN(b_GetObjectInPath) { UNUSED; if (a[4]) WR32(a[4], 0); return 0x80004001u; }
 FN(ds_VerifyCertification) { UNUSED; if (a[1]) WR32(a[1], 0); return DD_OK; }
 FN(b3d_Get) { UNUSED; WR32(a[1], 0); return DD_OK; }
+/* IDirectSoundNotify::SetNotificationPositions(this, n, DSBPOSITIONNOTIFY *): offsets and events */
+FN(n_SetNotificationPositions) {
+    dxobj *b = ob(w, a[0], OB_DSB);
+    uint32_t i;
+    if (!b || (a[1] && !a[2])) return DDERR_INVALIDPARAMS;
+    b->nn = a[1] > 16 ? 16 : a[1];
+    for (i = 0; i < b->nn; i++) { b->noff[i] = RD32(a[2] + 8 * i); b->nev[i] = RD32(a[2] + 8 * i + 4); b->npend[i] = 0; }
+    b->nlast = play_pos(w, b); b->nplay = b->playing;
+    return DD_OK;
+}
+/* compat.c's waits: an event of a notification position is signalled once the play cursor has
+   passed its offset (DSBPN_OFFSETSTOP: once the buffer stopped) */
+int qw_ds_notify_pending(qwin *w, uint32_t h)
+{
+    int k;
+    uint32_t i;
+    if (!h) return 0;
+    for (k = 0; k < g_onum; k++) {
+        dxobj *b = &DXO(k);
+        uint32_t cur;
+        if (b->type != OB_DSB || !b->nn) continue;
+        for (i = 0; i < b->nn && b->nev[i] != h; i++) ;
+        if (i == b->nn) continue;
+        cur = play_pos(w, b);
+        for (i = 0; i < b->nn; i++) {
+            uint32_t o = b->noff[i];
+            if (o == 0xFFFFFFFFu) { if (b->nplay && !b->playing) b->npend[i] = 1; continue; }
+            if (!b->playing) continue;
+            if (cur >= b->nlast ? (o >= b->nlast && o < cur) : (o >= b->nlast || o < cur)) b->npend[i] = 1;
+        }
+        b->nlast = cur; b->nplay = b->playing;
+        for (i = 0; i < b->nn; i++) if (b->nev[i] == h && b->npend[i]) { b->npend[i] = 0; return 1; }
+    }
+    return 0;
+}
 FN(b_AddRef) { return addref(ob(w, a[0], OB_DSB)); }
 FN(b_Release) { dxobj *o = ob(w, a[0], OB_DSB); if (!o) return 0; if (--o->refs > 0) return (uint32_t)o->refs; ds_host(w, o, DS_FREE, 0); obj_free(w, o); return 0; }
 FN(b_GetCaps) { dxobj *b = ob(w, a[0], OB_DSB); if (!b) return DDERR_INVALIDPARAMS; WR32(a[1] + 4, b->primbuf ? 1u : 0x20u); WR32(a[1] + 8, b->size); WR32(a[1] + 12, 0); WR32(a[1] + 16, 0); return DD_OK; }
@@ -1604,7 +1649,17 @@ static void kbd_state(qwin *w, uint8_t *k)
     memset(k, 0, 256);
     for (vk = 1; vk < 256; vk++) if (w->keystate[vk] & 0x80) { uint8_t d = vk2dik(vk); if (d) k[d] = 0x80; }
 }
-FN(di_QueryInterface) { UNUSED; WR32(a[2], 0); return E_NOINTERFACE; }
+/* IDirectInputA's vtable already has FindDevice and CreateDeviceEx: it answers for IDirectInput2
+ * and 7 as well (Tomb Raider IV asks for IDirectInput2A) */
+FN(di_QueryInterface) {
+    uint32_t d1 = a[1] ? RD32(a[1]) : 0;
+    dxobj *d = ob(w, a[0], OB_DI);
+    if (a[2] && d && RD32(a[0]) == g_vt[VT_DI] &&
+        (d1 == 0x89521360u || d1 == 0x5944E662u || d1 == 0x9A4CB684u ||
+         (d1 == 0 && RD32(a[1] + 4) == 0 && RD32(a[1] + 8) == 0xC0u))) { addref(d); WR32(a[2], a[0]); return DD_OK; }
+    if (a[2]) WR32(a[2], 0);
+    return E_NOINTERFACE;
+}
 /* IDirectInputDevice2A extends IDirectInputDeviceA: the same object with the longer vtable */
 FN(dv_QueryInterface) {
     dxobj *d = ob(w, a[0], OB_DID);
@@ -1883,7 +1938,7 @@ static uint32_t call_host(qwin *w, const char *name, int n, const uint32_t *args
 static void d3d_host_present(qwin *w) { uint32_t self = 0; rt_close(w); call_host(w, LG("Present"), 1, &self); }
 static uint32_t com_new(qwin *w, int vt, uint32_t data)
 {
-    uint32_t g = qw_alloc(w, 64);                     /* a viewport keeps its rectangle at +32 */
+    uint32_t g = qw_alloc(w, 80);                     /* a viewport keeps its rectangle at +32, a clip volume at +64 */
     WR32(g, g_vt[vt]); WR32(g + 4, 1); WR32(g + 8, data); WR32(g + 12, 0);
     return g;
 }
@@ -1969,6 +2024,20 @@ FN(lg_EnumDevices23) {                     /* (this, callback, ctx) */
     /* IDirect3D2 is DirectX 5: its D3DDEVICEDESC has 204 bytes, and programs copy dwSize of it */
     if (a[0] && RD32(a[0]) == g_vt[9]) { WR32(hal, 204); WR32(hel, 204); }   /* VT_D3D2 */
     if (a[0] && RD32(a[0]) == g_vt[21]) { WR32(hal, 172); WR32(hel, 172); }  /* VT_D3D1: DirectX 3's D3DDEVICEDESC */
+    /* DirectX 6 lists the software "RGB Emulation" device before the HAL: Tomb Raider IV's setup
+       selects entry 1 of its device list as the hardware one (it crashed with only the HAL).
+       Its HAL description is empty, the HEL one has the caps; creating it gives the same device. */
+    {
+        static const uint8_t RGB_GUID[16] = { 0x60,0x5C,0x66,0xA4,0x73,0x26,0xCF,0x11,0xA3,0x1A,0x00,0xAA,0x00,0xB9,0x33,0x56 };
+        uint32_t rguid = qw_alloc(w, 16), rhal = qw_alloc(w, 252), rhel = qw_alloc(w, 252);
+        wr_mem(w, rguid, RGB_GUID, 16);
+        for (i = 0; i < 252; i += 4) { WR32(rhal + i, 0); WR32(rhel + i, RD32(hal + i)); }
+        WR32(rhal, RD32(hal));
+        WR32(rhel + 12, RD32(rhel + 12) & ~0x80u);          /* no D3DDEVCAPS_HWRASTERIZATION */
+        args[0] = rguid; args[1] = guest_str(w, "Microsoft Direct3D RGB Software Emulation"); args[2] = guest_str(w, "RGB Emulation");
+        args[3] = rhal; args[4] = rhel; args[5] = a[2];
+        if (!x86_call(C, a[1], 6, args, &ok) && ok) return DD_OK;   /* D3DENUMRET_CANCEL */
+    }
     args[0] = guid; args[1] = guest_str(w, "QRX host GPU"); args[2] = guest_str(w, "Direct3D HAL");
     args[3] = hal; args[4] = hel; args[5] = a[2];
     x86_call(C, a[1], 6, args, &ok);
@@ -2181,16 +2250,24 @@ static void lg_apply_viewport(qwin *w, uint32_t vp)
     uint32_t args[4], i;
     for (i = 0; i < 4; i++) args[i] = RD32(vp + 16 + 16 + i * 4);
     call_host(w, LG("Viewport"), 4, args);
+    for (i = 0; i < 4; i++) args[i] = RD32(vp + 64 + i * 4);
+    call_host(w, LG("ViewClip"), 4, args);
 }
-FN(lg_VP_SetViewport) {
+/* D3DVIEWPORT and D3DVIEWPORT2 are both 44 bytes: the method tells them apart. D3DVIEWPORT has
+   dvScaleX/Y (kept at +48); D3DVIEWPORT2 has the clip volume dvClipX, dvClipY, dvClipWidth,
+   dvClipHeight (kept at +64), onto which the projected x/w, y/w map the rectangle (Tomb Raider IV:
+   a clip volume of the screen size gives camera space back from ProcessVertices). */
+static uint32_t lg_vp_set(qwin *w, const uint32_t *a, int v2)
+{
     uint32_t i;
     for (i = 0; i < 4; i++) WR32(a[0] + 32 + i * 4, RD32(a[1] + 4 + i * 4));
-    /* D3DVIEWPORT (44 bytes) has dvScaleX/Y; D3DVIEWPORT2 has a clip volume instead */
-    if (RD32(a[1]) == 44) { WR32(a[0] + 48, RD32(a[1] + 20)); WR32(a[0] + 52, RD32(a[1] + 24)); }
-    else { WR32(a[0] + 48, 0); WR32(a[0] + 52, 0); }
+    WR32(a[0] + 48, v2 ? 0 : RD32(a[1] + 20)); WR32(a[0] + 52, v2 ? 0 : RD32(a[1] + 24));
+    for (i = 0; i < 4; i++) WR32(a[0] + 64 + i * 4, v2 ? RD32(a[1] + 20 + i * 4) : 0);
     if (a[0] == g_vp_current) lg_apply_viewport(w, a[0]);
     return DD_OK;
 }
+FN(lg_VP_SetViewport) { return lg_vp_set(w, a, 0); }
+FN(lg_VP_SetViewport2) { return lg_vp_set(w, a, 1); }
 FN(lg_VP_GetViewport) {
     uint32_t i;
     for (i = 0; i < 4; i++) WR32(a[1] + 4 + i * 4, RD32(a[0] + 32 + i * 4));
@@ -2217,6 +2294,8 @@ FN(lg_Dev7_SetViewport) {
     uint32_t args[4], i;
     for (i = 0; i < 4; i++) args[i] = RD32(a[1] + i * 4);
     call_host(w, LG("Viewport"), 4, args);
+    for (i = 0; i < 4; i++) args[i] = 0;
+    call_host(w, LG("ViewClip"), 4, args);
     return DD_OK;
 }
 /* GetDirect3D: the root that made the device (kept at +60), with a reference (MS International Football 2000) */
@@ -2287,6 +2366,10 @@ static const vslot vt_ds[] = {
     V("SetCooperativeLevel", dd_ok, 3), V("Compact", dd_ok, 1), V("GetSpeakerConfig", ds_GetSpeakerConfig, 2),
     V("SetSpeakerConfig", dd_ok, 2), V("Initialize", dd_ok, 2),
     V("VerifyCertification", ds_VerifyCertification, 2), { NULL, NULL, 0, NULL }
+};
+static const vslot vt_dsn[] = {        /* IDirectSoundNotify */
+    V("QueryInterface", ds_QueryInterface, 3), V("AddRef", b_AddRef, 1), V("Release", b_Release, 1),
+    V("SetNotificationPositions", n_SetNotificationPositions, 3), { NULL, NULL, 0, NULL }
 };
 static const vslot vt_b3d[] = {
     V("QueryInterface", ds_QueryInterface, 3), V("AddRef", b_AddRef, 1), V("Release", b_Release, 1), V("GetAllParameters", dd_ok, 2),
@@ -2600,10 +2683,10 @@ static const vslot vt_dev7[] = { LG_COM, VD("GetCaps", 2), VG("EnumTextureFormat
     VD("GetLightEnable", 3), VD("SetClipPlane", 3), VD("GetClipPlane", 3), VD("GetInfo", 4), { NULL, NULL, 0, NULL } };
 static const vslot vt_vp3[] = { LG_COM, VD("Initialize", 2), VG("GetViewport", lg_VP_GetViewport, 2), VG("SetViewport", lg_VP_SetViewport, 2), VD("TransformVertices", 5), VD("LightElements", 3),
     VG("SetBackground", lg_VP_SetBackground, 2), VD("GetBackground", 3), VD("SetBackgroundDepth", 2), VD("GetBackgroundDepth", 3), VG("Clear", lg_VP_Clear, 4), VG("AddLight", lg_VP_AddLight, 2), VG("DeleteLight", lg_VP_DeleteLight, 2),
-    VD("NextLight", 4), VG("GetViewport2", lg_VP_GetViewport, 2), VG("SetViewport2", lg_VP_SetViewport, 2), VD("SetBackgroundDepth2", 2), VD("GetBackgroundDepth2", 3), VG("Clear2", lg_VP_Clear2, 7), { NULL, NULL, 0, NULL } };
+    VD("NextLight", 4), VG("GetViewport2", lg_VP_GetViewport, 2), VG("SetViewport2", lg_VP_SetViewport2, 2), VD("SetBackgroundDepth2", 2), VD("GetBackgroundDepth2", 3), VG("Clear2", lg_VP_Clear2, 7), { NULL, NULL, 0, NULL } };
 static const vslot vt_mat3[] = { LG_COM, VG("SetMaterial", lg_Mat_SetMaterial, 2), VD("GetMaterial", 2), VG("GetHandle", lg_Mat_GetHandle, 3), { NULL, NULL, 0, NULL } };
 static const vslot vt_tex2[] = { LG_COM, VG("GetHandle", lg_Tex_GetHandle, 3), VD("PaletteChanged", 3), VG("Load", lg_Tex_Load, 2), { NULL, NULL, 0, NULL } };
-static const vslot vt_vb7[] = { LG_COM, VG("Lock", lg_VB_Lock, 4), VD("Unlock", 1), VD("ProcessVertices", 8), VG("GetVertexBufferDesc", lg_VB_GetDesc, 2), VD("Optimize", 3), VD("ProcessVerticesStrided", 8), { NULL, NULL, 0, NULL } };
+static const vslot vt_vb7[] = { LG_COM, VG("Lock", lg_VB_Lock, 4), VD("Unlock", 1), VH("ProcessVertices", LG("ProcessVertices"), 8), VG("GetVertexBufferDesc", lg_VB_GetDesc, 2), VD("Optimize", 3), VD("ProcessVerticesStrided", 8), { NULL, NULL, 0, NULL } };
 static const vslot vt_light[] = { LG_COM, VD("Initialize", 2), VG("SetLight", lg_Light_SetLight, 2), VG("GetLight", lg_Light_GetLight, 2), { NULL, NULL, 0, NULL } };
 /* DirectX 3 */
 static const vslot vt_d3d1[] = { LG_COM, VD("Initialize", 2), VG("EnumDevices", lg_EnumDevices23, 3), VG("CreateLight", lg_CreateLight, 3), VG("CreateMaterial", lg_CreateMaterial1, 3),
@@ -2629,7 +2712,7 @@ static const vslot vt_dmusic[] = { VG("QueryInterface", dm_QI, 3), VG("AddRef", 
     DM("SetMasterClock", 2), DM("Activate", 2), DM("GetDefaultPort", 2), DM("SetDirectSound", 3), DM("SetExternalMasterClock", 2),
     { NULL, NULL, 0, NULL } };
 #define VMAX 60
-#define NIFACES 30
+#define NIFACES 31
 static qhle g_slots[NIFACES][VMAX];
 static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACES] = {
     { vt_dd, "ddraw", "IDirectDraw" }, { vt_dd2, "ddraw", "IDirectDraw2" }, { vt_surf, "ddraw", "IDirectDrawSurface" },
@@ -2645,7 +2728,8 @@ static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACE
     { vt_dmusic, "dmusic", "IDirectMusic" },                        /* index VT_DMUSIC */
     { vt_di8, "dinput8", "IDirectInput8A" },                        /* index VT_DI8 */
     { vt_l3d, "dsound", "IDirectSound3DListener" },                 /* index VT_L3D */
-    { vt_gamma, "ddraw", "IDirectDrawGammaControl" }                /* index VT_GAMMA */
+    { vt_gamma, "ddraw", "IDirectDrawGammaControl" },               /* index VT_GAMMA */
+    { vt_dsn, "dsound", "IDirectSoundNotify" }                      /* index VT_DSN */
 };
 static char g_names[NIFACES][VMAX][64];
 extern const char *qw_cur_api;

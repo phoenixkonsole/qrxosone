@@ -576,6 +576,104 @@ static uint64_t tag_get(qa_ctx *q, uint64_t list, uint32_t tag, uint64_t dflt)
     return dflt;
 }
 
+/* --------------------------------------------------------------- asl.library: file requesters
+ * A guest FileRequester (fr_File, fr_Drawer, fr_NumArgs, fr_ArgList, fr_Pattern at the program's
+ * pointer size) remembers the tags of AllocAslRequest; AslRequest opens a native ASL requester in
+ * QRX OS One 64 and copies the choice back; on Linux it is cancelled. Other requester types fail. */
+#ifdef __AROS__
+#include <proto/asl.h>
+#include <libraries/asl.h>
+#endif
+#define FR_FILE(q) ((q)->is64 ? 8u : 4u)
+#define FR_DRAWER(q) ((q)->is64 ? 16u : 8u)
+#define FR_NUMARGS(q) ((q)->is64 ? 44u : 32u)
+#define FR_ARGLIST(q) ((q)->is64 ? 48u : 36u)
+#define FR_PATTERN(q) ((q)->is64 ? 72u : 52u)
+#define FR_SIZE 96u
+#define FR_STR 512u            /* file, drawer, pattern, title buffers after the structure */
+typedef struct { uint64_t g; int save, dirs; } aslreq_t;
+static aslreq_t aslreqs[16];
+static void asl_tags(qa_ctx *q, uint64_t g, uint64_t tags, aslreq_t *r)
+{
+    uint32_t tg;
+    uint64_t d;
+    char s[FR_STR];
+    while (tag_next(q, &tags, &tg, &d)) {
+        switch (tg) {
+        case 0x80080001u: s[0] = 0; if (d) qa_str(q, d, s, sizeof(s)); qa_write(q, g + FR_SIZE + 3 * FR_STR, s, strlen(s) + 1); break;
+        case 0x80080008u: s[0] = 0; if (d) qa_str(q, d, s, sizeof(s)); qa_write(q, g + FR_SIZE, s, strlen(s) + 1); break;
+        case 0x80080009u: s[0] = 0; if (d) qa_str(q, d, s, sizeof(s)); qa_write(q, g + FR_SIZE + FR_STR, s, strlen(s) + 1); break;
+        case 0x8008000Au: s[0] = 0; if (d) qa_str(q, d, s, sizeof(s)); qa_write(q, g + FR_SIZE + 2 * FR_STR, s, strlen(s) + 1); break;
+        case 0x8008002Cu: r->save = d != 0; break;
+        case 0x8008002Fu: r->dirs = d != 0; break;
+        }
+    }
+}
+static aslreq_t *asl_find(uint64_t g)
+{
+    int i;
+    for (i = 0; i < 16; i++) if (aslreqs[i].g == g && g) return &aslreqs[i];
+    return NULL;
+}
+static uint64_t asl_alloc(qa_ctx *q, uint32_t type, uint64_t tags)
+{
+    uint64_t g;
+    aslreq_t *r;
+    int i;
+    if (type != 0) return 0;                       /* ASL_FileRequest only */
+    for (i = 0; i < 16 && aslreqs[i].g; i++) ;
+    if (i == 16) return 0;
+    g = qa_alloc(q, FR_SIZE + 4 * FR_STR, 1);
+    if (!g) return 0;
+    r = &aslreqs[i];
+    r->g = g; r->save = r->dirs = 0;
+    qa_wrptr(q, g + FR_FILE(q), g + FR_SIZE);
+    qa_wrptr(q, g + FR_DRAWER(q), g + FR_SIZE + FR_STR);
+    qa_wrptr(q, g + FR_PATTERN(q), g + FR_SIZE + 2 * FR_STR);
+    asl_tags(q, g, tags, r);
+    return g;
+}
+static uint64_t asl_allocaslrequest(qa_ctx *q) { return asl_alloc(q, (uint32_t)A(0), A(1)); }
+static uint64_t asl_allocfilerequest(qa_ctx *q) { return asl_alloc(q, 0, 0); }
+static uint64_t asl_free(qa_ctx *q) { aslreq_t *r = asl_find(A(0)); (void)q; if (r) r->g = 0; return 0; }
+static uint64_t asl_request(qa_ctx *q, uint64_t g, uint64_t tags)
+{
+    aslreq_t *r = asl_find(g);
+    char file[FR_STR], drawer[FR_STR], pat[FR_STR], title[FR_STR];
+    if (!r) return 0;
+    asl_tags(q, g, tags, r);
+    qa_str(q, g + FR_SIZE, file, sizeof(file));
+    qa_str(q, g + FR_SIZE + FR_STR, drawer, sizeof(drawer));
+    qa_str(q, g + FR_SIZE + 2 * FR_STR, pat, sizeof(pat));
+    qa_str(q, g + FR_SIZE + 3 * FR_STR, title, sizeof(title));
+#ifdef __AROS__
+    {
+        struct Library *AslBase = OpenLibrary((CONST_STRPTR)"asl.library", 37);
+        struct FileRequester *fr;
+        int ok = 0;
+        if (!AslBase) return 0;
+        fr = (struct FileRequester *)AllocAslRequestTags(ASL_FileRequest,
+                ASLFR_TitleText, (IPTR)(title[0] ? title : "QRXAROS86"), ASLFR_InitialFile, (IPTR)file,
+                ASLFR_InitialDrawer, (IPTR)drawer, ASLFR_InitialPattern, (IPTR)(pat[0] ? pat : "#?"),
+                ASLFR_DoSaveMode, (IPTR)r->save, ASLFR_DrawersOnly, (IPTR)r->dirs, TAG_DONE);
+        if (fr && AslRequest(fr, NULL)) {
+            qa_write(q, g + FR_SIZE, fr->fr_File ? (const char *)fr->fr_File : "", strlen(fr->fr_File ? (const char *)fr->fr_File : "") + 1);
+            qa_write(q, g + FR_SIZE + FR_STR, fr->fr_Drawer ? (const char *)fr->fr_Drawer : "", strlen(fr->fr_Drawer ? (const char *)fr->fr_Drawer : "") + 1);
+            qa_wr32(q, g + FR_NUMARGS(q), 0);
+            ok = 1;
+        }
+        if (fr) FreeAslRequest(fr);
+        CloseLibrary(AslBase);
+        return (uint64_t)ok;
+    }
+#else
+    qa_log(q, "file requester \"%s\" (drawer \"%s\", file \"%s\"): cancelled on this host", title, drawer, file);
+    return 0;
+#endif
+}
+static uint64_t asl_aslrequest(qa_ctx *q) { return asl_request(q, A(0), A(1)); }
+static uint64_t asl_requestfile(qa_ctx *q) { return asl_request(q, A(0), 0); }
+
 /* --------------------------------------------------------------- pens and drawing */
 static uint32_t pen_rgb(gui_t *g, uint32_t pen) { return g->pal[pen & 255]; }
 
@@ -2371,6 +2469,10 @@ static const impl_t impl[] = {
     { "ClearMenuStrip", g_zero }, { "SetMenuStrip", g_one }, { "ResetMenuStrip", g_one },
     { "RefreshGList", g_zero }, { "RefreshGadgets", g_zero }, { "AddGList", g_zero }, { "RemoveGList", g_zero },
     { "AddGadget", g_zero }, { "RemoveGadget", g_zero },
+    /* asl */
+    { "AllocAslRequest", asl_allocaslrequest }, { "AllocFileRequest", asl_allocfilerequest },
+    { "FreeAslRequest", asl_free }, { "FreeFileRequest", asl_free }, { "AslRequest", asl_aslrequest },
+    { "RequestFile", asl_requestfile },
     /* graphics */
     { "SetAPen", g_setapen }, { "SetRPAttrsA", g_setrpattrs }, { "GetRPAttrsA", g_getrpattrs }, { "SetBPen", g_setbpen }, { "SetDrMd", g_setdrmd }, { "SetOutlinePen", g_setoutlinepen },
     { "SetABPenDrMd", g_setabpendrmd }, { "GetAPen", g_getapen }, { "GetBPen", g_getbpen }, { "GetDrMd", g_getdrmd },
