@@ -921,3 +921,11 @@ The bridge now translates both methods:
   `MUIA_NList_ConstructHook` already does.
 
 LumiSMB still stops with a bus error in the first list display after these changes (open).
+
+## Verschachteltes Warten, NList-Hook2, neue Funktionen (2026-12-15)
+
+- `Wait`/`WaitPort` innerhalb eines verschachtelten 68k-Aufrufs (Init/Open einer 68k-Disk-Library, Hook, Dispatcher) lassen jetzt die anderen Tasks laufen (`nested_run`, wie in QRXMorphOS). Bisher kehrte `WaitPort` sofort leer zurück. dopus5.library löschte daraufhin seinen Port, und die spätere `ReplyMsg` von DO_LAUNCHER schrieb in freigegebenen Speicher: die AddTail-Abstürze von Directory Opus 5 (OS3).
+- NList: `MUIA_NList_CompareHook2/ConstructHook2/DestructHook2/DisplayHook2` (0x9d5100FB–FE) bekommen ihre `struct NList_*Message` als 32-Bit-Gastkopie; was der Display-Hook schreibt, geht als Host-Strings zurück.
+- Ein Host-Zeiger in den Gastspeicher als Methodenergebnis (z. B. der Eintrag aus NLists Construct-Supermethode) wird als Gastadresse zurückgegeben, nicht auf 32 Bit abgeschnitten. LumiFTP zeigt damit seine lokale Dateiliste.
+- graphics `AskFont` (-474), dos `FindVar` (-918, liest die Umgebungsvariable `QRXMOS_<name>`), `strgclass`/`propgclass` als Superklassen für `MakeClass`.
+- `QRXOS3 --log DATEI` leitet die Meldungen (stderr) in eine Datei um, auch bei `Run >NIL:`.

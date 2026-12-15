@@ -37,7 +37,7 @@ static const qrx_mos_func_t wb_funcs[] = {
     { -168, "", 0, 0 },
 };
 const qrx_mos_libdef_t qrx_mos_workbench_lib = {
-    "workbench.library", 51, 0, 256, wb_funcs, sizeof(wb_funcs) / sizeof(wb_funcs[0])
+    "workbench.library", 51, 10, 256, wb_funcs, sizeof(wb_funcs) / sizeof(wb_funcs[0])
 };
 /* keymap.library: qrx_mos_gui.c (MapRawKey, MapRawKeyUCS4 on the host's keymap) */
 STUB(qrx_mos_clipboard_lib, "clipboard.library", 51, 120);
@@ -89,7 +89,7 @@ static const qrx_mos_func_t random_funcs[] = {
     { -48, "RandomBytes", r_fill, 1 },
     { -120, "", 0, 0 },
 };
-const qrx_mos_libdef_t qrx_mos_random_lib = { "random.library", 51, 0, 256, random_funcs, 2 };
+const qrx_mos_libdef_t qrx_mos_random_lib = { "random.library", 51, 10, 256, random_funcs, 2 };
 STUB(qrx_mos_openurl_lib, "openurl.library", 7, 120);
 STUB(qrx_mos_openssl4_lib, "openssl4.library", 4, 12000);
 /* openssl3.library (Folios, Pixelios: version 4), a placeholder like openssl4.library: no TLS */
@@ -97,6 +97,12 @@ STUB(qrx_mos_openssl3_lib, "openssl3.library", 4, 12000);
 /* multimedia.class (Reggae): qrx_mos_reggae.c.  jfif.library (MorphOS' JPEG codec; Momento):
  * a placeholder, every call answers 0 (no picture) */
 STUB(qrx_mos_jfif_lib, "jfif.library", 51, 600);
+/* lzma.library, bz2.library, zstd.library (MorphOS' compression libraries): placeholders so that
+ * programs with an embedded Python (Medusa: its _lzma, _bz2 and _zstd modules) start; a call
+ * answers 0 */
+STUB(qrx_mos_lzma_lib, "lzma.library", 50, 600);
+STUB(qrx_mos_bz2_lib, "bz2.library", 50, 600);
+STUB(qrx_mos_zstd_lib, "zstd.library", 50, 600);
 STUB(qrx_mos_png_lib, "png.library", 51, 600);
 /* ttengine.library: qrx_mos_ttengine.c (TrueType with qrx_ttf.c) */
 /* charsets.library: conversion between the system charset and UTF-8, which

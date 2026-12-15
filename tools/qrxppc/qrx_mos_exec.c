@@ -2263,6 +2263,22 @@ static uint32_t f_newgettaskattrs(qrx_mos_t *m)
     case 0x26: case 0x28: v = lo; break;                  /* SPLOWER */
     case 0x27: case 0x29: v = hi; break;                  /* SPUPPER */
     case 0x2B: v = RD32(task + 88); break;                /* USERDATA: tc_UserData */
+    case 0x14: {                                          /* TASKMSGPORT: the task's own port */
+        int k = qrx_mos_task_index(m, task);
+        if (k < 0)
+            return 0;
+        if (!m->tasks[k].msgport) {
+            if (k != m->cur)       /* its signal is allocated by the task itself */
+                return 0;
+            uint32_t d0 = QRX_D(0);
+            m->tasks[k].msgport = f_createmsgport(m);
+            qrx_mos_setreg(m, QRX_MOS_EH_D(0), d0);
+        }
+        v = m->tasks[k].msgport;
+        if (!v)
+            return 0;
+        break;
+    }
     case 0x2D: {                                          /* EMULHANDLE */
         int k = qrx_mos_task_index(m, task);
         v = k >= 0 ? m->tasks[k].emul : m->emul;

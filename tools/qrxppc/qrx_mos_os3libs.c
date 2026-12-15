@@ -1896,7 +1896,7 @@ static const qrx_mos_func_t z_funcs[] = {
 };
 
 /* MorphOS' own z.library is also called straight through its vectors, SysV with no base
- * (Papio's Diapos opening .pptx): -90 inflateInit2_(strm, windowBits, version, size),
+ * (Papio's Diapos opening .pptx): -30 zlibVersion(), -90 inflateInit2_(strm, windowBits, version, size),
  * -96 inflate(strm, flush), -102 inflateEnd(strm), -150 crc32(crc, buf, len). These vectors hold other functions for 68k
  * callers (DeflateReset, DeflateParams, InflateInit2), so they are a table of their own. */
 #define ZCALL_SYSV(make, expr)                               \
@@ -1934,10 +1934,26 @@ static uint32_t zd_crc32(qrx_mos_t *m)
     return (uint32_t)crc32(QRX_R(3), m->mem + a, n);
 }
 static const qrx_mos_func_t z_direct[] = {
+    { -30, "zlibVersion", z_version, 1 },   /* Python's zlib module (Medusa) */
     { -90, "inflateInit2_", zd_inflateinit2, 1 },
     { -96, "inflate", zd_inflate, 1 },
     { -102, "inflateEnd", zd_inflateend, 1 },
     { -150, "crc32", zd_crc32, 1 },
+};
+
+/* zstd.library (a placeholder): Python 3.14's _zstd module asks only for the version when it is
+ * imported (Medusa): -30 ZSTD_versionNumber(), -36 ZSTD_versionString() */
+static uint32_t zstd_vnum(qrx_mos_t *m) { (void)m; return 10507; }
+static uint32_t zstd_vstr(qrx_mos_t *m)
+{
+    static uint32_t v;
+    if (!v)
+        v = qrx_mos_perm_str(m, "1.5.7");
+    return v;
+}
+static const qrx_mos_func_t zstd_direct[] = {
+    { -30, "ZSTD_versionNumber", zstd_vnum, 1 },
+    { -36, "ZSTD_versionString", zstd_vstr, 1 },
 };
 
 /* a function for a direct SysV jump through a vector whose library function is a 68k one */
@@ -1947,6 +1963,10 @@ const qrx_mos_func_t *qrx_mos_direct_func(const char *lib, int32_t lvo)
     unsigned k;
     if (strcmp(lib, "timer.device") == 0 && lvo == -72)
         return &uptime;   /* MorphUAE */
+    if (strcmp(lib, "zstd.library") == 0)
+        for (k = 0; k < sizeof(zstd_direct) / sizeof(zstd_direct[0]); k++)
+            if (zstd_direct[k].lvo == lvo)
+                return &zstd_direct[k];
     if (strcmp(lib, "z.library") == 0)
         for (k = 0; k < sizeof(z_direct) / sizeof(z_direct[0]); k++)
             if (z_direct[k].lvo == lvo)

@@ -2659,6 +2659,48 @@ static uint32_t d_setvar(qrx_mos_t *m)
     return setenv(key, val, 1) == 0 ? DOSTRUE : 0;
 }
 
+/* FindVar(name D1, type D2): a struct LocalVar for a set variable (lv_Node with ln_Type LV_VAR and
+ * ln_Name +10, lv_Flags +14, lv_Value +16, lv_Len +20), kept per name; 0 when it is not set */
+static uint32_t d_findvar(qrx_mos_t *m)
+{
+    static struct { char name[128]; uint32_t lv, val, cap; } fv[32];
+    char name[128], key[160];
+    const char *v;
+    uint32_t n;
+    int i, k = -1, fr = -1;
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    if ((QRX_D(2) & 0xFF) != 0)                  /* LV_ALIAS: none here */
+        return 0;
+    snprintf(key, sizeof(key), "QRXMOS_%s", name);
+    if (!(v = getenv(key)))
+        return 0;
+    n = (uint32_t)strlen(v);
+    for (i = 0; i < 32 && k < 0; i++) {
+        if (fv[i].lv && !strcasecmp(fv[i].name, name)) k = i;
+        else if (!fv[i].lv && fr < 0) fr = i;
+    }
+    if (k < 0) {
+        if (fr < 0) return 0;                /* the table is full */
+        k = fr;
+        if (!(fv[k].lv = qrx_mos_alloc(m, 24u + 128u, MEMF_CLEAR)))
+            return 0;
+        snprintf(fv[k].name, sizeof(fv[k].name), "%s", name);
+        qrx_mos_put(m, fv[k].lv + 24u, name, (uint32_t)strlen(name) + 1u);
+        qrx_mos_wr32(m, fv[k].lv + 10u, fv[k].lv + 24u);
+    }
+    if (n + 1u > fv[k].cap) {
+        if (fv[k].val)
+            qrx_mos_dealloc(m, fv[k].val);
+        fv[k].cap = n + 64u;
+        if (!(fv[k].val = qrx_mos_alloc(m, fv[k].cap, MEMF_CLEAR)))
+            return fv[k].cap = 0, 0;
+    }
+    qrx_mos_put(m, fv[k].val, v, n + 1u);
+    qrx_mos_wr32(m, fv[k].lv + 16u, fv[k].val);
+    qrx_mos_wr32(m, fv[k].lv + 20u, n);
+    return fv[k].lv;
+}
+
 static uint32_t d_deletevar(qrx_mos_t *m)
 {
     char name[128], key[160];
@@ -3574,6 +3616,75 @@ static uint32_t d_datetostr(qrx_mos_t *m)
     return (uint32_t)-1;
 }
 
+/* StrToDate(struct DateTime *): dat_StrDate (in dat_Format, or Today/Yesterday/Tomorrow) and
+ * dat_StrTime (hh:mm[:ss]) into dat_Stamp; a NULL string keeps that part. DOSTRUE, or 0 */
+static uint32_t d_strtodate(qrx_mos_t *m)
+{
+    static const char *mon[] = { "jan", "feb", "mar", "apr", "may", "jun",
+                                 "jul", "aug", "sep", "oct", "nov", "dec" };
+    uint32_t dt = QRX_D(1), days, min, tick, sd, st;
+    uint8_t fmt;
+    char b[40];
+    if (!dt)
+        return 0;
+    days = RD32(dt); min = RD32(dt + 4); tick = RD32(dt + 8);
+    fmt = qrx_mos_rd8(m, dt + 12);
+    sd = RD32(dt + 18); st = RD32(dt + 22);
+    if (sd) {
+        int a = 0, c = 0, y = 0, d, mo, yr, k;
+        char ms[8] = "";
+        uint32_t now_min, now_tick, today = amiga_days(time(NULL), &now_min, &now_tick);
+        qrx_mos_str(m, sd, b, sizeof(b));
+        if (!strcasecmp(b, "today")) days = today;
+        else if (!strcasecmp(b, "yesterday")) days = today - 1;
+        else if (!strcasecmp(b, "tomorrow")) days = today + 1;
+        else {
+            struct tm tm;
+            time_t t;
+            if (fmt == 0) {             /* FORMAT_DOS dd-mmm-yy */
+                if (sscanf(b, "%d-%3[A-Za-z]-%d", &a, ms, &y) != 3)
+                    return 0;
+                for (k = 0; k < 12 && strncasecmp(ms, mon[k], 3); k++)
+                    ;
+                if (k == 12)
+                    return 0;
+                d = a; mo = k + 1; yr = y;
+            } else {
+                if (sscanf(b, "%d-%d-%d", &a, &c, &y) != 3)
+                    return 0;
+                if (fmt == 1 || fmt == 4) { yr = a; mo = c; d = y; }        /* INT, ISO */
+                else if (fmt == 2) { mo = a; d = c; yr = y; }               /* USA */
+                else { d = a; mo = c; yr = y; }                             /* CDN */
+            }
+            if (yr < 100)
+                yr += yr < 78 ? 2000 : 1900;
+            if (mo < 1 || mo > 12 || d < 1 || d > 31)
+                return 0;
+            /* days since 1 Jan 1978 (no timegm in AROS' C library): civil-from-days inverse */
+            {
+                int yy = yr - (mo <= 2), era = yy / 400, yoe = yy - era * 400;
+                int doy = (153 * (mo + (mo > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+                long dn = (long)era * 146097 + yoe * 365 + yoe / 4 - yoe / 100 + doy - 719468;
+                (void)tm; (void)t;
+                dn -= 2922;             /* 1970-01-01 -> 1978-01-01 */
+                if (dn < 0)
+                    return 0;
+                days = (uint32_t)dn;
+            }
+        }
+    }
+    if (st) {
+        int h = 0, mi = 0, se = 0;
+        qrx_mos_str(m, st, b, sizeof(b));
+        if (sscanf(b, "%d:%d:%d", &h, &mi, &se) < 2 || h > 23 || mi > 59 || se > 59)
+            return 0;
+        min = (uint32_t)(h * 60 + mi);
+        tick = (uint32_t)se * 50u;
+    }
+    WR32(dt, days); WR32(dt + 4, min); WR32(dt + 8, tick);
+    return DOSTRUE;
+}
+
 static uint32_t d_setprotection(qrx_mos_t *m)
 {
     (void)m;
@@ -3769,6 +3880,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -702, "FreeDosEntry", d_freedosentry, 0 },
     { -738, "CompareDates", d_comparedates, 0 },
     { -744, "DateToStr", d_datetostr, 0 },
+    { -750, "StrToDate", d_strtodate, 0 },
     { -774, "AddSegment", d_nosegment, 0 },
     { -780, "FindSegment", d_nosegment, 0 },
     { -786, "RemSegment", d_nosegment, 0 },
@@ -3792,6 +3904,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -900, "SetVar", d_setvar, 0 },
     { -906, "GetVar", d_getvar, 0 },
     { -912, "DeleteVar", d_deletevar, 0 },
+    { -918, "FindVar", d_findvar, 0 },
     { -942, "WriteChars", d_writechars, 0 },
     { -948, "PutStr", d_putstr, 0 },
     { -954, "VPrintf", d_vprintf, 0 },

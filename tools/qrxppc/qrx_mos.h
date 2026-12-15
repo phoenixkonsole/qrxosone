@@ -153,6 +153,7 @@ typedef struct {
     uint32_t forbid;
     uint32_t io_err, cur_dir;
     uint32_t death_task, death_sigs;   /* signalled when the task ends (NP_NotifyOnDeathSigTask) */
+    uint32_t msgport;    /* MorphOS's TASKINFOTYPE_TASKMSGPORT, made on the first ask */
 } qrx_mos_task_t;
 
 struct qrx_mos;
@@ -528,6 +529,9 @@ void qrx_mos_reggae_dispose(qrx_mos_t *m, uint32_t obj);
 uint64_t qrx_mos_reggae_pump(qrx_mos_t *m);
 void qrx_mos_reggae_cleanup(qrx_mos_t *m);
 extern const qrx_mos_libdef_t qrx_mos_jfif_lib;
+extern const qrx_mos_libdef_t qrx_mos_lzma_lib;
+extern const qrx_mos_libdef_t qrx_mos_bz2_lib;
+extern const qrx_mos_libdef_t qrx_mos_zstd_lib;
 extern const qrx_mos_libdef_t qrx_mos_png_lib;
 extern const qrx_mos_libdef_t qrx_mos_vorbisfile_lib;
 extern const qrx_mos_libdef_t qrx_mos_fluidsynth_lib;
@@ -609,6 +613,11 @@ int qrx_mos_native_call(qrx_mos_t *m, uint32_t base, int32_t lvo, uint32_t *resu
 void qrx_mos_native_free(qrx_mos_t *m);
 int qrx_mos_host_path(qrx_mos_t *m, const char *amiga, char *out, size_t size);
 uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint32_t msg);
+/* qrx_mos_datatypes.c: picture objects of NewDTObjectA */
+int qrx_mos_dtpic_owns(uint32_t obj);
+int qrx_mos_dtpic_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *r);
+uint32_t qrx_mos_dtpic_getattr(qrx_mos_t *m, uint32_t id, uint32_t obj, uint32_t store);
+void qrx_mos_dtpic_dispose(qrx_mos_t *m, uint32_t obj);
 uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m);
 uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m);
 uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m);

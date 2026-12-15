@@ -279,6 +279,351 @@ static uint32_t dt_fail(qrx_mos_t *m)
     return 0;
 }
 
+/* ------------------------------------------------------------ picture objects */
+
+/* NewDTObjectA on a picture (PNG, JPEG, ILBM: the decoders QRXOS4 and the SDL images use): a
+ * BOOPSI object in guest memory whose class's h_Entry is the bridge's gate, so DoMethod reaches
+ * qrx_mos_dtpic_dispatch; the bitmap (24-bit, AROS) is made on the first PDTA_(Dest)BitMap. */
+uint8_t *qrx_mos_sdl_png_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+uint8_t *qrx_mos_sdl_jpeg_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+extern uint8_t *qrx_os4_ilbm_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h) __attribute__((weak));
+uint32_t qrx_mos_gui_argb_bitmap(qrx_mos_t *m, const uint8_t *argb, uint32_t w, uint32_t h);
+
+#define DTA_Dummy 0x80001000u
+#define DTA_TopVert (DTA_Dummy + 11)
+#define DTA_VisibleVert (DTA_Dummy + 12)
+#define DTA_TotalVert (DTA_Dummy + 13)
+#define DTA_TopHoriz (DTA_Dummy + 15)
+#define DTA_VisibleHoriz (DTA_Dummy + 16)
+#define DTA_TotalHoriz (DTA_Dummy + 17)
+#define DTA_GroupID (DTA_Dummy + 31)
+#define DTA_SourceAddr2 (DTA_Dummy + 39)
+#define DTA_SourceSize2 (DTA_Dummy + 40)
+#define DTA_Name (DTA_Dummy + 100)
+#define DTA_SourceType (DTA_Dummy + 101)
+#define DTA_DataType (DTA_Dummy + 103)
+#define DTA_NominalVert (DTA_Dummy + 124)
+#define DTA_NominalHoriz (DTA_Dummy + 125)
+#define PDTA_ModeID (DTA_Dummy + 200)
+#define PDTA_BitMapHeader (DTA_Dummy + 201)
+#define PDTA_BitMap (DTA_Dummy + 202)
+#define PDTA_ColorRegisters (DTA_Dummy + 203)
+#define PDTA_CRegs (DTA_Dummy + 204)
+#define PDTA_GRegs (DTA_Dummy + 205)
+#define PDTA_ColorTable (DTA_Dummy + 206)
+#define PDTA_ColorTable2 (DTA_Dummy + 207)
+#define PDTA_NumColors (DTA_Dummy + 209)
+#define PDTA_NumAlloc (DTA_Dummy + 210)
+#define PDTA_DestBitMap (DTA_Dummy + 215)
+#define PDTA_MaskPlane (DTA_Dummy + 258)
+#define OM_DISPOSE 0x102u
+#define OM_SET 0x103u
+#define OM_GET 0x104u
+#define OM_UPDATE 0x105u
+#define DTM_FRAMEBOX 0x601u
+#define DTM_PROCLAYOUT 0x602u
+#define DTM_ASYNCLAYOUT 0x603u
+#define PDTM_READPIXELARRAY 0x661u
+
+#define MAX_PIC 128
+typedef struct {
+    uint32_t guest;          /* the object (after its 12-byte _Object header) */
+    uint32_t w, h;
+    uint8_t *argb;           /* A,R,G,B bytes */
+    uint32_t bm, bmhd, name;
+    int alpha;
+} dtpic_t;
+static dtpic_t *pics[MAX_PIC];
+static uint32_t pic_class;
+
+static dtpic_t *pic_find(uint32_t obj)
+{
+    int i;
+    for (i = 0; obj && i < MAX_PIC; i++)
+        if (pics[i] && pics[i]->guest == obj)
+            return pics[i];
+    return NULL;
+}
+
+int qrx_mos_dtpic_owns(uint32_t obj) { return pic_find(obj) != NULL; }
+
+static uint8_t *pic_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h)
+{
+    if (n > 8 && d[0] == 0x89 && d[1] == 'P' && d[2] == 'N' && d[3] == 'G')
+        return qrx_mos_sdl_png_decode(d, n, w, h);
+    if (n > 3 && d[0] == 0xFF && d[1] == 0xD8)
+        return qrx_mos_sdl_jpeg_decode(d, n, w, h);
+    if (n > 12 && !memcmp(d, "FORM", 4) && (!memcmp(d + 8, "ILBM", 4) || !memcmp(d + 8, "PBM ", 4)) &&
+        qrx_os4_ilbm_decode)
+        return qrx_os4_ilbm_decode(d, n, w, h);
+    return NULL;
+}
+
+static void pic_free(qrx_mos_t *m, dtpic_t *p)
+{
+    int i;
+    for (i = 0; i < MAX_PIC; i++)
+        if (pics[i] == p)
+            pics[i] = NULL;
+    if (p->bm)
+        qrx_mos_gui_bitmap_free(m, p->bm);
+    if (p->bmhd)
+        qrx_mos_dealloc(m, p->bmhd);
+    if (p->name)
+        qrx_mos_dealloc(m, p->name);
+    qrx_mos_dealloc(m, p->guest - 12);
+    free(p->argb);
+    free(p);
+}
+
+/* NewDTObjectA(name D0, attrs A0) */
+static uint32_t dt_newobject(qrx_mos_t *m)
+{
+    uint32_t name = QRX_D(0), tags = QRX_A(0), b, i, w = 0, h = 0, group, type;
+    uint8_t *d = NULL, *px;
+    size_t n = 0;
+    char gname[512] = "", host[1024];
+    dtpic_t *p = NULL;
+    group = tag_value(m, tags, DTA_GroupID, 0);
+    type = tag_value(m, tags, DTA_SourceType, DTST_FILE);
+    if (group && group != GID_PICTURE)
+        return 0;
+    if (type == DTST_FILE) {
+        FILE *f;
+        long len;
+        if (!name || !qrx_mos_valid(m, name, 1))
+            return 0;
+        qrx_mos_str(m, name, gname, sizeof(gname));
+        if (!qrx_mos_dos_host_path(m, gname, host, sizeof(host)) || !(f = fopen(host, "rb")))
+            goto fail;
+        fseek(f, 0, SEEK_END);
+        len = ftell(f);
+        fseek(f, 0, SEEK_SET);
+        if (len > 0 && len < (64l << 20) && (d = (uint8_t *)malloc((size_t)len)))
+            n = fread(d, 1, (size_t)len, f);
+        fclose(f);
+    } else if (type == DTST_MEMORY) {
+        uint32_t addr = tag_value(m, tags, DTA_SourceAddr2, name);
+        uint32_t size = tag_value(m, tags, DTA_SourceSize2, tag_value(m, tags, DTA_SourceSize, 0));
+        if (addr && size && qrx_mos_valid(m, addr, size) && (d = (uint8_t *)malloc(size))) {
+            memcpy(d, m->mem + addr, size);
+            n = size;
+        }
+    }
+    px = d ? pic_decode(d, n, &w, &h) : NULL;
+    free(d);
+    if (!px || !w || !h || w > 8192 || h > 8192) {
+        free(px);
+        goto fail;
+    }
+    for (i = 0; i < MAX_PIC && pics[i]; i++)
+        ;
+    if (!pic_class) {
+        uint32_t gate = qrx_mos_alloc(m, 16, MEMF_CLEAR);
+        pic_class = qrx_mos_alloc(m, 64, MEMF_CLEAR);
+        if (!gate || !pic_class) {
+            pic_class = 0;
+            free(px);
+            return 0;
+        }
+        WR16(gate, 0xFF00);                                   /* TRAP_LIB */
+        WR32(gate + 4, QRX_MOS_MAGIC_LIB(QRX_MOS_BOOPSI_LIB, 0));
+        WR32(pic_class + 8, gate);                            /* h_Entry */
+        WR32(pic_class + 12, QRX_MOS_MAGIC_LIB(QRX_MOS_BOOPSI_LIB, 0));
+    }
+    if (i == MAX_PIC || !(p = (dtpic_t *)calloc(1, sizeof(*p))) ||
+        !(b = qrx_mos_alloc(m, 12 + 128, MEMF_CLEAR))) {
+        free(p);
+        free(px);
+        return 0;
+    }
+    WR32(b + 8, pic_class);
+    p->guest = b + 12;
+    WR16(p->guest + 12, 0);                                   /* struct Gadget: Width, Height */
+    WR16(p->guest + 8, (uint16_t)w);
+    WR16(p->guest + 10, (uint16_t)h);
+    p->w = w;
+    p->h = h;
+    p->argb = px;
+    for (n = 0; n < (size_t)w * h; n++)
+        if (px[n * 4] != 0xFF) {
+            p->alpha = 1;
+            break;
+        }
+    if (gname[0] && (p->name = qrx_mos_alloc(m, (uint32_t)strlen(gname) + 1, 0)) != 0)
+        put_str(m, p->name, gname);
+    pics[i] = p;
+    if (m->trace)
+        qrx_mos_log(m, "datatypes.library: \"%s\": a picture, %ux%u%s -> 0x%08x", gname, w, h,
+                    p->alpha ? " with alpha" : "", p->guest);
+    return p->guest;
+fail:
+    qrx_mos_log(m, "datatypes.library: NewDTObjectA(\"%s\"): no picture datatype for it", gname);
+    return 0;
+}
+
+static uint32_t pic_bmhd(qrx_mos_t *m, dtpic_t *p)
+{
+    uint32_t b;
+    if (p->bmhd)
+        return p->bmhd;
+    if (!(b = qrx_mos_alloc(m, 20, MEMF_CLEAR)))
+        return 0;
+    /* struct BitMapHeader: Width, Height, Left, Top, Depth, Masking, Compression, Pad1, Transparent,
+     * XAspect, YAspect, PageWidth, PageHeight */
+    WR16(b + 0, p->w);
+    WR16(b + 2, p->h);
+    qrx_mos_wr8(m, b + 8, p->alpha ? 32 : 24);
+    qrx_mos_wr8(m, b + 9, p->alpha ? 4 : 0);   /* mskHasAlpha */
+    qrx_mos_wr8(m, b + 14, 1);
+    qrx_mos_wr8(m, b + 15, 1);
+    WR16(b + 16, p->w);
+    WR16(b + 18, p->h);
+    return p->bmhd = b;
+}
+
+/* one attribute: 1 when it is known (*v the value) */
+static int pic_get(qrx_mos_t *m, dtpic_t *p, uint32_t id, uint32_t *v)
+{
+    switch (id) {
+    case PDTA_BitMapHeader: *v = pic_bmhd(m, p); return 1;
+    case PDTA_BitMap:
+    case PDTA_DestBitMap:
+        if (!p->bm)
+            p->bm = qrx_mos_gui_argb_bitmap(m, p->argb, p->w, p->h);
+        *v = p->bm;
+        return 1;
+    case DTA_NominalHoriz: case DTA_TotalHoriz: case DTA_VisibleHoriz: *v = p->w; return 1;
+    case DTA_NominalVert: case DTA_TotalVert: case DTA_VisibleVert: *v = p->h; return 1;
+    case DTA_TopHoriz: case DTA_TopVert: case PDTA_ModeID: case PDTA_NumColors: case PDTA_NumAlloc:
+    case PDTA_ColorRegisters: case PDTA_CRegs: case PDTA_GRegs: case PDTA_ColorTable:
+    case PDTA_ColorTable2: case PDTA_MaskPlane:
+        *v = 0;
+        return 1;
+    case DTA_Name: *v = p->name; return 1;
+    case DTA_DataType: *v = 0; return 1;
+    }
+    *v = 0;
+    return 0;
+}
+
+/* PDTM_READPIXELARRAY: struct pdtBlitPixelArray { MethodID, PixelData, PixelFormat, PixelArrayMod,
+ * Left, Top, Width, Height } */
+static uint32_t pic_read(qrx_mos_t *m, dtpic_t *p, uint32_t msg)
+{
+    uint32_t dst = RD32(msg + 4), fmt = RD32(msg + 8), mod = RD32(msg + 12);
+    uint32_t l = RD32(msg + 16), t = RD32(msg + 20), w = RD32(msg + 24), h = RD32(msg + 28), x, y;
+    uint32_t bpp = fmt == 0 ? 3 : 4;
+    if (l >= p->w || t >= p->h)
+        return 0;
+    if (w > p->w - l) w = p->w - l;
+    if (h > p->h - t) h = p->h - t;
+    if (!dst || !qrx_mos_valid(m, dst, (h - 1) * mod + w * bpp))
+        return 0;
+    for (y = 0; y < h; y++) {
+        const uint8_t *s = p->argb + ((size_t)(t + y) * p->w + l) * 4;
+        uint8_t *o = m->mem + dst + y * mod;
+        for (x = 0; x < w; x++, s += 4) {
+            if (fmt == 2) { memcpy(o, s, 4); o += 4; }               /* PBPAFMT_ARGB */
+            else if (fmt == 1) { o[0] = s[1]; o[1] = s[2]; o[2] = s[3]; o[3] = s[0]; o += 4; }   /* RGBA */
+            else { o[0] = s[1]; o[1] = s[2]; o[2] = s[3]; o += 3; }  /* RGB */
+        }
+    }
+    return 1;
+}
+
+int qrx_mos_dtpic_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *r)
+{
+    dtpic_t *p = pic_find(obj);
+    uint32_t id, v;
+    if (!p || !msg || !qrx_mos_valid(m, msg, 4))
+        return 0;
+    id = RD32(msg);
+    *r = 0;
+    switch (id) {
+    case OM_GET:
+        if (pic_get(m, p, RD32(msg + 4), &v)) {
+            if (RD32(msg + 8))
+                WR32(RD32(msg + 8), v);
+            *r = 1;
+        }
+        break;
+    case OM_DISPOSE:
+        pic_free(m, p);
+        break;
+    case DTM_FRAMEBOX: case DTM_PROCLAYOUT: case DTM_ASYNCLAYOUT:
+        *r = 1;
+        break;
+    case PDTM_READPIXELARRAY:
+        *r = pic_read(m, p, msg);
+        break;
+    default:
+        if (m->trace)
+            qrx_mos_log(m, "datatypes.library: picture object: method 0x%x ignored", id);
+    }
+    return 1;
+}
+
+uint32_t qrx_mos_dtpic_getattr(qrx_mos_t *m, uint32_t id, uint32_t obj, uint32_t store)
+{
+    dtpic_t *p = pic_find(obj);
+    uint32_t v;
+    if (!p || !pic_get(m, p, id, &v))
+        return 0;
+    if (store)
+        WR32(store, v);
+    return 1;
+}
+
+void qrx_mos_dtpic_dispose(qrx_mos_t *m, uint32_t obj)
+{
+    dtpic_t *p = pic_find(obj);
+    if (p)
+        pic_free(m, p);
+}
+
+/* DisposeDTObject(o A0) */
+static uint32_t dt_disposeobject(qrx_mos_t *m)
+{
+    qrx_mos_dtpic_dispose(m, QRX_A(0));
+    return 0;
+}
+
+/* GetDTAttrsA(o A0, attrs A2): the number of attributes answered */
+static uint32_t dt_getattrs(qrx_mos_t *m)
+{
+    dtpic_t *p = pic_find(QRX_A(0));
+    uint32_t tags = QRX_A(2), n = 0, v, k;
+    if (!p)
+        return 0;
+    for (k = 0; tags && k < 256 && qrx_mos_valid(m, tags, 8); k++, tags += 8) {
+        uint32_t t = RD32(tags), s = RD32(tags + 4);
+        if (t == 0)
+            break;
+        if (t == 1) continue;
+        if (t == 2) { tags = s - 8; continue; }
+        if (t == 3) { tags += 8 * s; continue; }
+        if (pic_get(m, p, t, &v))
+            n++;
+        else if (m->trace)
+            qrx_mos_log(m, "datatypes.library: GetDTAttrs 0x%08x unknown", t);
+        if (s && qrx_mos_valid(m, s, 4))
+            WR32(s, v);
+    }
+    return n;
+}
+
+/* DoDTMethodA(o A0, win A1, req A2, msg A3) */
+static uint32_t dt_domethod(qrx_mos_t *m)
+{
+    uint32_t r = 0;
+    qrx_mos_dtpic_dispatch(m, QRX_A(0), QRX_A(3), &r);
+    return r;
+}
+
+/* SetDTAttrsA / RefreshDTObjectA / AddDTObject: the picture is drawn by the program itself */
+static uint32_t dt_zero(qrx_mos_t *m) { (void)m; return 0; }
+
 /* GetDTString(id D0): DTERROR_* texts (2000...) and the group names (MSG_* 2100...) */
 static uint32_t dt_string(qrx_mos_t *m)
 {
@@ -328,14 +673,14 @@ static uint32_t dt_string(qrx_mos_t *m)
 static const qrx_mos_func_t dt_funcs[] = {
     { -36, "ObtainDataTypeA", dt_obtain, 0 },
     { -42, "ReleaseDataType", dt_release, 0 },
-    { -48, "NewDTObjectA", dt_fail, 0 },
-    { -54, "DisposeDTObject", dt_fail, 0 },
-    { -60, "SetDTAttrsA", dt_fail, 0 },
-    { -66, "GetDTAttrsA", dt_fail, 0 },
+    { -48, "NewDTObjectA", dt_newobject, 0 },
+    { -54, "DisposeDTObject", dt_disposeobject, 0 },
+    { -60, "SetDTAttrsA", dt_zero, 0 },
+    { -66, "GetDTAttrsA", dt_getattrs, 0 },
     { -72, "AddDTObject", dt_fail, 0 },
-    { -78, "RefreshDTObjectA", dt_fail, 0 },
+    { -78, "RefreshDTObjectA", dt_zero, 0 },
     { -84, "DoAsyncLayout", dt_fail, 0 },
-    { -90, "DoDTMethodA", dt_fail, 0 },
+    { -90, "DoDTMethodA", dt_domethod, 0 },
     { -96, "RemoveDTObject", dt_fail, 0 },
     { -102, "GetDTMethods", dt_fail, 0 },
     { -108, "GetDTTriggerMethods", dt_fail, 0 },
@@ -344,7 +689,7 @@ static const qrx_mos_func_t dt_funcs[] = {
     { -300, "", 0, 0 },
 };
 const qrx_mos_libdef_t qrx_mos_datatypes_lib = {
-    "datatypes.library", 45, 0, 256, dt_funcs, sizeof(dt_funcs) / sizeof(dt_funcs[0])
+    "datatypes.library", 51, 10, 256, dt_funcs, sizeof(dt_funcs) / sizeof(dt_funcs[0])
 };
 
 /*

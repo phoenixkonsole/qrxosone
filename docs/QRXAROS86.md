@@ -438,3 +438,34 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
 - Still missing for the uploads: gl.library (Homeworld, TFIY), SDL2.library and png.library for
   AArch64 (OpenTyrian, yquake2, GrafX2; the archive has only an x86_64 SDL2), kernel.resource and
   mbox.resource of the Raspberry Pi (PiAROS MicroPython).
+
+### MUI custom classes that draw, NList hooks, TextEditor (2026-12-15)
+- **MUI_AreaData in the proxy** (`qrx_aros86_mui.c`): a custom class's object now has room for
+  MUI_NotifyData and MUI_AreaData in front of its instance data (256 bytes on 64-bit, 160 on i386;
+  cl_InstOffset is the layer's). Before the program's dispatcher runs, and after each
+  DoSuperMethod, the public part is copied from the Zune object: mad_RenderInfo, mad_Font,
+  mad_MinMax, mad_Box, add/sub offsets, mad_Flags. MUI_AreaData starts at 7 pointers (x86_64 and
+  i386 SDKs) or at 64 (AArch64, CLASS_INSTANCE_ALIGN), as the programs' `_mleft(obj)` reads it.
+- **MUI_RenderInfo** as the program sees it: window object (proxy), screen and DrawInfo of the GUI
+  layer, mri_Pens as pens of the program's palette with the colours of Zune's pens, the window (the
+  mirror of the native one) and a guest RastPort that stands for Zune's.
+- **Drawing on Zune's RastPort** (`qrx_aros86_gui.c`): Draw, PolyDraw, RectFill, EraseRect,
+  WritePixel, ReadPixel, DrawEllipse, Text, TextLength, TextExtent, TextFit, ScrollRaster,
+  BltBitMapRastPort, WritePixelArray, FillPixelArray and WriteRGBPixel on such a RastPort go to a
+  copy of the native one. The guest pens become RPTAG_FgColor/BgColor, and a font Zune gave the
+  object is used natively.
+- **MUIM_AskMinMax** gets a MUI_MinMax in the program's memory. Zune's sizes go in, the
+  super class's after DoSuperMethod, and the program's come back. MUIM_Setup gets the render info,
+  MUIM_HandleEvent/HandleInput a copy of the IntuiMessage. MUI_Redraw, MUI_AddClipping/RemoveClipping,
+  MUI_ObtainPen, MUI_RequestIDCMP/RejectIDCMP and MUI_Layout are added.
+- **List and NList hooks**: construct/destruct hooks get (pool, entry), with a pool of the program
+  for AllocPooled; display hooks get an array in the program's memory, and its strings go back as
+  host copies (NList also the preparse half). Compare hooks get both entries. A list with such a
+  hook keeps the program's entries as they are (InsertSingle, Insert, GetEntry, ReplaceSingle,
+  InsertSingleWrap, InsertWrap); without one, entries are text as before.
+- MUIM_FindUData, MUIM_Family_GetChild: the object as a proxy, also one Zune made. Get/SetUData,
+  TextEditor ExportText/ExportBlock (an AllocVec'ed copy in the program's memory) and BlockInfo are
+  added. stdc gained strspn, strcspn and strpbrk.
+- Results: anzip (gauge with scale), arZip (NList with title, gauge) and FA-BASIC's faedit
+  (TextEditor, volume and procedure lists) open and draw their windows. Image buttons from
+  Dtpic.mui stay empty: QRX OS One 64 has no picture datatypes yet.

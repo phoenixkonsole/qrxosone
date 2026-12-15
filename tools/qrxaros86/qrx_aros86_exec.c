@@ -58,16 +58,17 @@ static uint64_t e_copymem(qa_ctx *q)
 typedef struct pool { uint64_t id; uint32_t flags; uint64_t *blk; uint32_t n, cap; struct pool *next; } pool_t;
 static pool_t *pools;
 static pool_t *pool_of(uint64_t id) { pool_t *p; for (p = pools; p; p = p->next) if (p->id == id) return p; return NULL; }
-static uint64_t e_createpool(qa_ctx *q)
+uint64_t qa_exec_newpool(qa_ctx *q, uint32_t flags)
 {
     pool_t *p = (pool_t *)calloc(1, sizeof(*p));
     if (!p) return 0;
     p->id = qa_alloc(q, 16, 1);
-    p->flags = (uint32_t)A(0);
+    p->flags = flags;
     p->next = pools;
     pools = p;
     return p->id;
 }
+static uint64_t e_createpool(qa_ctx *q) { return qa_exec_newpool(q, (uint32_t)A(0)); }
 static uint64_t e_deletepool(qa_ctx *q)
 {
     pool_t **pp = &pools, *p;
