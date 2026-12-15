@@ -4829,7 +4829,7 @@ const qhle qw_compat[] = {
     K("_lopen", c_lopen, 2), K("_lcreat", c_lcreat, 2), K("_lclose", c_lclose, 1), K("_lread", c_lread, 3), K("_hread", c_lread, 3),
     K("_lwrite", c_lwrite, 3), K("_hwrite", c_lwrite, 3), K("_llseek", c_llseek, 3), K("OpenFile", c_OpenFile, 3),
     K("GetSystemDirectoryA", c_GetSystemDirectoryA, 2), K("GetWindowsDirectoryA", c_GetWindowsDirectoryA, 2),
-    K("GetTempFileNameA", c_GetTempFileNameA, 4), K("CopyFileA", c_CopyFileA, 3), K("SetFileTime", c_ok1, 4),
+    K("GetTempFileNameA", c_GetTempFileNameA, 4), K("CopyFileA", c_CopyFileA, 3),   /* SetFileTime: real impl in files.c */
     /* memory */
     K("GlobalMemoryStatus", c_GlobalMemoryStatus, 1), K("GlobalHandle", c_arg0, 1), K("LocalHandle", c_arg0, 1), K("GlobalReAlloc", c_GlobalReAlloc, 3),
     K("LocalSize", c_LocalSize, 1), K("VirtualLock", c_ok1, 2), K("VirtualUnlock", c_ok1, 2), K("HeapCompact", c_ok0, 2), K("HeapValidate", c_ok1, 3),

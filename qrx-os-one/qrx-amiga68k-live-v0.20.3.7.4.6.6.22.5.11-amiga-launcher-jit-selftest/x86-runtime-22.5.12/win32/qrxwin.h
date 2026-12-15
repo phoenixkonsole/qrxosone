@@ -346,6 +346,7 @@ int  pe_load(qwin *w, const uint8_t *b, size_t n);
 qmod *pe_find_module(qwin *w, uint32_t hmod);            /* by handle (= base) */
 qmod *pe_module_by_name(qwin *w, const char *name);
 qmod *pe_load_dll(qwin *w, const char *name);            /* load or return loaded; NULL if absent */
+int qw_find_dll_file(qwin *w, const char *name, char *out, size_t max);   /* SearchPath: loader search order */
 uint32_t pe_export(qwin *w, qmod *m, const char *name, uint32_t ordinal);   /* 0 if missing */
 void pe_free_dll(qwin *w, qmod *m);                      /* FreeLibrary: DllMain(PROCESS_DETACH) at the last reference */
 void pe_init_dlls(qwin *w);                              /* DllMain(PROCESS_ATTACH) of pending DLLs */

@@ -260,6 +260,10 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
     }
 }
 
+/* Exposed for SearchPath: resolve a bare name through the loader's own search
+   (program dir, cwd, C:\WINDOWS\SYSTEM32, QRX_REACTOS_DIR, ...). */
+int qw_find_dll_file(qwin *w, const char *name, char *out, size_t max) { return find_dll_file(w, name, out, max); }
+
 qmod *pe_load_dll(qwin *w, const char *name)
 {
     char path[1400], low[64];
