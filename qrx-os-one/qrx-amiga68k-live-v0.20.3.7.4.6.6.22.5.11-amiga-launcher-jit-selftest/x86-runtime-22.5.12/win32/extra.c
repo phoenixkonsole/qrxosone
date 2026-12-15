@@ -348,6 +348,7 @@ FN(x_strncat) {
 FN(x_isalnum) { UNUSED; return isalnum((int)(a[0] & 0xFF)) ? 1 : 0; }
 FN(x_isxdigit) { UNUSED; return isxdigit((int)(a[0] & 0xFF)) ? 1 : 0; }
 static uint32_t put_s(qwin *w, uint32_t d, const char *s) { uint32_t i; for (i = 0; ; i++) { x86_wr8(C, d + i, (uint8_t)s[i]); if (!s[i]) break; } return d; }
+static void put_ws(qwin *w, uint32_t d, const char *s) { uint32_t i; for (i = 0; ; i++) { x86_wr16(C, d + i * 2u, (uint16_t)(uint8_t)s[i]); if (!s[i]) break; } }
 static void utoa_r(unsigned long v, int radix, char *b)
 {
     char t[40];
@@ -399,6 +400,69 @@ FN(x_EnumDisplaySettingsA) {
     x86_wr16(C, a[2] + 36, 156);
     WR32(a[2] + 40, 0x00040000u | 0x00080000u | 0x00100000u | 0x00400000u);
     WR32(a[2] + 104, (uint32_t)modes[i][2]); WR32(a[2] + 108, (uint32_t)modes[i][0]); WR32(a[2] + 112, (uint32_t)modes[i][1]); WR32(a[2] + 120, 60);
+    return 1;
+}
+/* EnumDisplaySettingsW: DEVMODEW offsets are 32 bytes higher than DEVMODEA
+   (dmDeviceName is WCHAR[32]): dmSize@68, dmFields@72, dmBitsPerPel@168,
+   dmPelsWidth@172, dmPelsHeight@176, dmDisplayFrequency@184. */
+FN(x_EnumDisplaySettingsW) {
+    static const int modes[][3] = { { 640, 480, 16 }, { 640, 480, 8 }, { 320, 200, 8 }, { 320, 240, 8 }, { 800, 600, 16 }, { 800, 600, 8 } };
+    uint32_t i = a[1] == 0xFFFFFFFFu || a[1] == 0xFFFFFFFEu ? 0 : a[1];
+    if (i >= sizeof(modes) / sizeof(modes[0])) return 0;
+    x86_wr16(C, a[2] + 68, 220);                            /* dmSize = sizeof(DEVMODEW) */
+    WR32(a[2] + 72, 0x00040000u | 0x00080000u | 0x00100000u | 0x00400000u);   /* dmFields: BPP|WIDTH|HEIGHT|FREQ */
+    WR32(a[2] + 168, (uint32_t)modes[i][2]); WR32(a[2] + 172, (uint32_t)modes[i][0]); WR32(a[2] + 176, (uint32_t)modes[i][1]); WR32(a[2] + 184, 60);
+    return 1;
+}
+/* EnumDisplayDevices(lpDevice, iDevNum, DISPLAY_DEVICE*, flags): one virtual
+   adapter with one attached monitor. dxdiag walks this to list the display.
+   DISPLAY_DEVICEW: cb@0, DeviceName WCHAR[32]@4, DeviceString WCHAR[128]@68,
+   StateFlags@324, DeviceID WCHAR[128]@328, DeviceKey WCHAR[128]@584. */
+FN(x_EnumDisplayDevicesW) {
+    int adapter = (a[0] == 0);                 /* NULL lpDevice -> enumerate adapters */
+    if (a[1] != 0) return 0;                    /* only one adapter, one monitor */
+    if (!a[2]) return 0;
+    if (adapter) {
+        put_ws(w, a[2] + 4,   "\\\\.\\DISPLAY1");
+        put_ws(w, a[2] + 68,  "QRX Virtual Display Adapter");
+        WR32(a[2] + 324, 0x00000001u | 0x00000004u);      /* ATTACHED_TO_DESKTOP | PRIMARY_DEVICE */
+        put_ws(w, a[2] + 328, "PCI\\VEN_QRX&DEV_0001");
+        put_ws(w, a[2] + 584, "");
+    } else {
+        put_ws(w, a[2] + 4,   "\\\\.\\DISPLAY1\\Monitor0");
+        put_ws(w, a[2] + 68,  "Generic PnP Monitor");
+        WR32(a[2] + 324, 0x00000001u | 0x00000002u);      /* ACTIVE | ATTACHED */
+        put_ws(w, a[2] + 328, "MONITOR\\QRX0001");
+        put_ws(w, a[2] + 584, "");
+    }
+    return 1;
+}
+/* DISPLAY_DEVICEA: cb@0, DeviceName[32]@4, DeviceString[128]@36, StateFlags@164,
+   DeviceID[128]@168, DeviceKey[128]@296. */
+FN(x_EnumDisplayDevicesA) {
+    int adapter = (a[0] == 0);
+    if (a[1] != 0) return 0;
+    if (!a[2]) return 0;
+    if (adapter) {
+        put_s(w, a[2] + 4,   "\\\\.\\DISPLAY1");
+        put_s(w, a[2] + 36,  "QRX Virtual Display Adapter");
+        WR32(a[2] + 164, 0x00000001u | 0x00000004u);
+        put_s(w, a[2] + 168, "PCI\\VEN_QRX&DEV_0001");
+        put_s(w, a[2] + 296, "");
+    } else {
+        put_s(w, a[2] + 4,   "\\\\.\\DISPLAY1\\Monitor0");
+        put_s(w, a[2] + 36,  "Generic PnP Monitor");
+        WR32(a[2] + 164, 0x00000001u | 0x00000002u);
+        put_s(w, a[2] + 168, "MONITOR\\QRX0001");
+        put_s(w, a[2] + 296, "");
+    }
+    return 1;
+}
+/* SystemTimeToTzSpecificLocalTime(tz, utc, local): no DST model, so local == utc.
+   Copy the 16-byte SYSTEMTIME through. */
+FN(x_SystemTimeToTzSpecificLocalTime) {
+    uint32_t i;
+    if (a[1] && a[2]) for (i = 0; i < 16; i += 2) x86_wr16(C, a[2] + i, x86_rd16(C, a[1] + i));
     return 1;
 }
 FN(x_CreateCursor) { UNUSED; return gdi_new(w, GO_CURSOR); }
@@ -714,7 +778,19 @@ const qhle qw_extra[] = {
     K("SetConsoleMode", x_ok1, 2), K("WriteConsoleA", x_WriteConsoleA, 5), K("ReadConsoleInputA", x_ok0, 4),
     K("DosDateTimeToFileTime", x_DosDateTimeToFileTime, 3), K("FileTimeToDosDateTime", x_FileTimeToDosDateTime, 3),
     K("FileTimeToLocalFileTime", x_FileTimeCopy, 2), K("LocalFileTimeToFileTime", x_FileTimeCopy, 2),
-    K("DeviceIoControl", x_DeviceIoControl, 8), 
+    K("SystemTimeToTzSpecificLocalTime", x_SystemTimeToTzSpecificLocalTime, 3),
+    /* setupapi.dll: no device database. Device/driver enumeration reports "none"
+       so dxdiag (and other PnP walkers) skip it instead of trapping. */
+    { "setupapi", "SetupDiGetClassDevsW", 4, x_fail_m1 }, { "setupapi", "SetupDiGetClassDevsA", 4, x_fail_m1 },
+    { "setupapi", "SetupDiEnumDeviceInfo", 3, x_ok0 }, { "setupapi", "SetupDiEnumDeviceInterfaces", 5, x_ok0 },
+    { "setupapi", "SetupDiGetDeviceRegistryPropertyW", 7, x_ok0 }, { "setupapi", "SetupDiGetDeviceRegistryPropertyA", 7, x_ok0 },
+    { "setupapi", "SetupDiGetDeviceInstanceIdW", 4, x_ok0 }, { "setupapi", "SetupDiGetDeviceInstanceIdA", 4, x_ok0 },
+    { "setupapi", "SetupDiBuildDriverInfoList", 3, x_ok0 }, { "setupapi", "SetupDiEnumDriverInfoW", 4, x_ok0 }, { "setupapi", "SetupDiEnumDriverInfoA", 4, x_ok0 },
+    { "setupapi", "SetupDiGetDeviceInstallParamsW", 2, x_ok1 }, { "setupapi", "SetupDiSetDeviceInstallParamsW", 2, x_ok1 },
+    { "setupapi", "SetupDiSetSelectedDriverW", 2, x_ok0 }, { "setupapi", "SetupDiCallClassInstaller", 3, x_ok0 },
+    { "setupapi", "SetupDiDestroyDeviceInfoList", 1, x_ok1 }, { "setupapi", "SetupDiDestroyDriverInfoList", 3, x_ok1 },
+    { "setupapi", "SetupOpenFileQueue", 0, x_fail_m1 }, { "setupapi", "SetupCloseFileQueue", 1, x_ok1 }, { "setupapi", "SetupScanFileQueueW", 7, x_ok1 },
+    K("DeviceIoControl", x_DeviceIoControl, 8),
     ADV("RegOpenKeyA", x_RegNotFound, 3), ADV("RegCreateKeyA", x_RegCreateKeyA, 3),
     ADV("RegQueryValueExA", x_RegNotFound, 6), ADV("RegSetValueExA", x_ok0, 6),
     W_("joyGetNumDevs", x_ok0, 0), W_("joyGetDevCapsA", x_MidiFail, 3), W_("joyGetPosEx", x_MidiFail, 2),
@@ -738,6 +814,8 @@ const qhle qw_extra[] = {
     M("setlocale", x_setlocale), M("_fdopen", x_ok0), M("_open_osfhandle", x_fail_m1), M("freopen", x_ok0), M("setbuf", x_ok0),
     M("_isatty", x_ok0), M("_fstat", x_fail_m1), M("_mktemp", x_mktemp), M("system", x_fail_m1), M("raise", x_ok0),
     U("ChangeDisplaySettingsA", x_ok0, 2), U("EnumDisplaySettingsA", x_EnumDisplaySettingsA, 3), U("ClipCursor", x_ok1, 1),
+    U("EnumDisplayDevicesW", x_EnumDisplayDevicesW, 4), U("EnumDisplayDevicesA", x_EnumDisplayDevicesA, 4),
+    U("EnumDisplaySettingsW", x_EnumDisplaySettingsW, 3),
     U("CreateCursor", x_CreateCursor, 7), U("CreateIcon", x_CreateCursor, 7), U("CreateIconIndirect", x_CreateIconFromResourceEx, 1), U("CreateIconFromResourceEx", x_CreateIconFromResourceEx, 7), U("GetClassInfoA", x_GetClassInfoA, 3),
     U("GetCursor", x_GetCursor, 0), U("GetKeyboardLayoutNameA", x_GetKeyboardLayoutNameA, 1), U("LoadKeyboardLayoutA", x_LoadKeyboardLayoutA, 2),
     U("MsgWaitForMultipleObjects", x_MsgWaitForMultipleObjects, 5), U("ScrollWindowEx", x_ok0, 8),

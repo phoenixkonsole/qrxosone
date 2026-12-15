@@ -1550,6 +1550,18 @@ FN(x_DirectSoundEnumerateA) {            /* (callback(guid, desc, module, ctx), 
     qw_free(w, d);
     return DD_OK;
 }
+FN(x_DirectSoundEnumerateW) {            /* like ...A, but desc/module are wide (dxdiag uses this) */
+    static const char primary[] = "Primary Sound Driver", desc[] = "QRX DirectSound", module[] = "qrxsnd.drv";
+    uint32_t d = qw_alloc(w, 256), g = d + 192, i;
+    for (i = 0; i < sizeof(primary); i++) x86_wr16(C, d + i * 2u, (uint16_t)(uint8_t)primary[i]);
+    for (i = 0; i < sizeof(desc); i++) x86_wr16(C, d + 64 + i * 2u, (uint16_t)(uint8_t)desc[i]);
+    for (i = 0; i < sizeof(module); i++) x86_wr16(C, d + 128 + i * 2u, (uint16_t)(uint8_t)module[i]);
+    WR32(g, 0x51525831u); WR32(g + 4, 0x534Eu); WR32(g + 8, 0x44D5A0u); WR32(g + 12, 0x01000000u);   /* a fixed device GUID */
+    if (qw_call(w, a[0], 4, 0, d, d + 128, a[1]))               /* primary: NULL guid, module "" */
+        qw_call(w, a[0], 4, g, d + 64, d + 128, a[1]);
+    qw_free(w, d);
+    return DD_OK;
+}
 
 /* ================================================================== DirectInput */
 /* Windows virtual-key -> DirectInput scan code (DIK_*) */
@@ -2765,7 +2777,7 @@ const qhle qw_dx[] = {
     { "ddraw", "DirectDrawCreateClipper", 3, x_DirectDrawCreateClipper_init },
     { "ddraw", "DirectDrawCreate", 3, x_DirectDrawCreate_init }, { "ddraw", "DirectDrawEnumerateA", 2, x_DirectDrawEnumerateA },
     { "ddraw", "DirectDrawEnumerateW", 2, x_DirectDrawEnumerateW },
-    { "dsound", "DirectSoundCreate", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundEnumerateA", 2, x_DirectSoundEnumerateA },
+    { "dsound", "DirectSoundCreate", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundEnumerateA", 2, x_DirectSoundEnumerateA }, { "dsound", "DirectSoundEnumerateW", 2, x_DirectSoundEnumerateW },
     { "dsound", "#1", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundCreate8", 3, x_DirectSoundCreate_init }, { "dsound", "#11", 3, x_DirectSoundCreate_init }, { "dsound", "#2", 2, x_DirectSoundEnumerateA },
     { "dsound", "DirectSoundCaptureCreate", 3, x_DirectSoundCaptureCreate }, { "dsound", "DirectSoundCaptureCreate8", 3, x_DirectSoundCaptureCreate },
     { "dsound", "DirectSoundCaptureEnumerateA", 2, x_DirectSoundCaptureEnumerate }, { "dsound", "DirectSoundCaptureEnumerateW", 2, x_DirectSoundCaptureEnumerate },

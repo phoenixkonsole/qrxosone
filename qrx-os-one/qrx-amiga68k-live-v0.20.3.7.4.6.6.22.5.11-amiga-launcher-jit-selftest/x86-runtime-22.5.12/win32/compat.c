@@ -2565,6 +2565,17 @@ FN(c_waveOutGetDevCapsA) {
     WR32(p + 48, 0x0C);
     return 0;
 }
+FN(c_waveOutGetDevCapsW) {               /* WAVEOUTCAPSW: szPname is WCHAR[32], so fields after it shift +32 */
+    static const char nm[] = "QRX Wave Out";
+    uint32_t p = a[1], k;
+    for (k = 0; k < a[2] && k < 84; k += 4) WR32(p + k, 0);
+    WR16(p, 1); WR16(p + 2, 1); WR32(p + 4, 0x400);
+    for (k = 0; k < sizeof(nm); k++) WR16(p + 8 + k * 2u, (uint16_t)(uint8_t)nm[k]);
+    WR32(p + 72, 0xFFF);                     /* dwFormats */
+    WR16(p + 76, 2);                         /* wChannels */
+    WR32(p + 80, 0x0C);                      /* dwSupport */
+    return 0;
+}
 FN(c_waveOutGetID) { WR32(a[1], 0); (void)w; return 0; }
 
 /* ================================================================ MCI cdaudio: the CD is a folder of track files
@@ -4871,7 +4882,7 @@ const qhle qw_compat[] = {
     WM("waveOutGetNumDevs", c_ok1, 0), WM("waveOutOpen", c_waveOutOpen, 6), WM("waveOutClose", c_waveOutClose, 1),
     WM("waveOutPrepareHeader", c_waveOutPrepareHeader, 3), WM("waveOutUnprepareHeader", c_waveOutUnprepareHeader, 3), WM("waveOutWrite", c_waveOutWrite, 3),
     WM("waveOutReset", c_waveOutReset, 1), WM("waveOutPause", c_waveOutPause, 1), WM("waveOutRestart", c_waveOutRestart, 1),
-    WM("waveOutGetPosition", c_waveOutGetPosition, 3), WM("waveOutGetDevCapsA", c_waveOutGetDevCapsA, 3), WM("waveOutGetID", c_waveOutGetID, 2),
+    WM("waveOutGetPosition", c_waveOutGetPosition, 3), WM("waveOutGetDevCapsA", c_waveOutGetDevCapsA, 3), WM("waveOutGetDevCapsW", c_waveOutGetDevCapsW, 3), WM("waveOutGetID", c_waveOutGetID, 2),
     WM("waveOutSetVolume", c_ok0, 2), WM("waveOutGetVolume", c_ok0, 2),
     K("FindFirstFileA", c_FindFirstFileA, 2), K("FindNextFileA", c_FindNextFileA, 2), K("FindClose", c_FindClose, 1),
     { "comctl32", "#17", 0, c_ok0 }, { "comctl32", "InitCommonControls", 0, c_ok0 },
