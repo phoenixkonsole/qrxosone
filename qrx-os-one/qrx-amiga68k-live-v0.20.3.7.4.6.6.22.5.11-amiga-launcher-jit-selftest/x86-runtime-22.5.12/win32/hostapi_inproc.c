@@ -61,7 +61,7 @@ int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx)
         if (!qrx_hostapi_alloc_request) break;
         size = qrx_hostapi_alloc_request;
         qrx_hostapi_alloc_request = 0;
-        qrx_hostapi_alloc_result(qw_alloc(w, size), size);
+        qrx_hostapi_alloc_result(qw_alloc_video(w, size), size);   /* textures and buffers: video memory, outside the 512 MB heap */
     }
     if (log_on < 0) log_on = getenv("QRX_D3D_LOG") != NULL;
     if (log_on) {

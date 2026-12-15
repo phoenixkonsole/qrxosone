@@ -64,6 +64,10 @@ enum { MT_UINT = 0, MT_SINT, MT_STR, MT_OBJ, MT_STRARR, MT_HOOK, MT_PTR, MT_MIXE
 #define NL_A_ConstructHook 0x9d510051u
 #define NL_A_DestructHook 0x9d510052u
 #define NL_A_DisplayHook 0x9d510053u
+#define NL_A_CompareHook2 0x9d5100fbu   /* the ...Hook2 forms: A1 a struct NList_...Message */
+#define NL_A_ConstructHook2 0x9d5100fcu
+#define NL_A_DestructHook2 0x9d5100fdu
+#define NL_A_DisplayHook2 0x9d5100feu
 #define NL_A_Format 0x9d510058u
 #define NL_M_GetEntry 0x9d510074u
 #define NL_M_Insert 0x9d510075u
@@ -112,6 +116,7 @@ static int __attribute__((unused)) attr_kind(uint32_t id)
     case NLT_A_OpenHook: case NLT_A_CompareHook: case NLT_A_FindNameHook: case NLT_A_MultiTestHook:
     case NLT_A_CopyToClipHook: case NLT_A_FindUserDataHook:
     case NL_A_CompareHook: case NL_A_ConstructHook: case NL_A_DestructHook: case NL_A_DisplayHook:
+    case NL_A_CompareHook2: case NL_A_ConstructHook2: case NL_A_DestructHook2: case NL_A_DisplayHook2:
         return MT_HOOK;
     case LT_A_Format: case NLT_A_Format: case NL_A_Format:
         return MT_STR;
@@ -961,6 +966,69 @@ static IPTR attr_hook(struct ghook *gh, IPTR a2, IPTR a1)
     case NLT_A_OpenHook: case NLT_A_CompareHook: case NLT_A_FindNameHook: case NLT_A_MultiTestHook:
     case NLT_A_CopyToClipHook: case NLT_A_FindUserDataHook:
         return nlt_hook(gh, a2, a1);
+    case NL_A_ConstructHook2:
+    case NL_A_DestructHook2: {
+        /* (object A2, struct NList_ConstructMessage { entry, pool } A1): a guest message with
+         * the program's guest pool; the new entry goes to NList as a host pointer */
+        IPTR *hm = (IPTR *)a1;
+        uint32_t gm = hm ? qrx_mos_alloc(m, 8, MEMF_CLEAR) : 0, r;
+        if (!gm)
+            return 0;
+        if (!gh->pool)
+            gh->pool = qrx_mos_pool_new(m, 0x10000u /* MEMF_CLEAR */, 4096);
+        WR32(gm, hook_arg(m, hm[0]));
+        WR32(gm + 4, gh->pool);
+        r = qrx_mos_call_hook(m, gh->guest, proxy(m, (Object *)a2), gm);
+        qrx_mos_dealloc(m, gm);
+        return gh->attr == NL_A_ConstructHook2 && r ? (IPTR)G(r) : (IPTR)r;
+    }
+    case NL_A_CompareHook2: {
+        /* struct NList_CompareMessage { entry1, entry2, sort_type, sort_type2 } -> LONG */
+        IPTR *hm = (IPTR *)a1;
+        uint32_t gm = hm ? qrx_mos_alloc(m, 16, MEMF_CLEAR) : 0, r;
+        if (!gm)
+            return 0;
+        WR32(gm, hook_arg(m, hm[0]));
+        WR32(gm + 4, hook_arg(m, hm[1]));
+        WR32(gm + 8, (uint32_t)hm[2]);
+        WR32(gm + 12, (uint32_t)hm[3]);
+        r = qrx_mos_call_hook(m, gh->guest, proxy(m, (Object *)a2), gm);
+        qrx_mos_dealloc(m, gm);
+        return (IPTR)(SIPTR)(int32_t)r;
+    }
+    case NL_A_DisplayHook2: {
+        /* struct NList_DisplayMessage { entry, entry_pos, strings[64], preparses[64] }: a guest
+         * copy of 32-bit pointers; what the hook wrote comes back as host strings */
+        enum { N = 64 };
+        IPTR *hm = (IPTR *)a1;
+        uint32_t gm = hm ? qrx_mos_alloc(m, 8u + 2u * N * 4u, MEMF_CLEAR) : 0, before[2 * N], r;
+        int i;
+        if (!gm)
+            return 0;
+        WR32(gm, hook_arg(m, hm[0]));
+        WR32(gm + 4, (uint32_t)hm[1]);
+        for (i = 0; i < 2 * N; i++) {
+            before[i] = hook_arg(m, hm[2 + i]);
+            WR32(gm + 8u + 4u * (uint32_t)i, before[i]);
+        }
+        r = qrx_mos_call_hook(m, gh->guest, proxy(m, (Object *)a2), gm);
+        if (qrx_mos_env_on("QRX_MOS_MUILOG")) {   /* debugging: what the hook wrote */
+            char t0[32] = "", t1[32] = "";
+            if (RD32(gm + 8) && qrx_mos_valid(m, RD32(gm + 8), 1))
+                qrx_mos_str(m, RD32(gm + 8), t0, sizeof(t0));
+            if (RD32(gm + 12) && qrx_mos_valid(m, RD32(gm + 12), 1))
+                qrx_mos_str(m, RD32(gm + 12), t1, sizeof(t1));
+            qrx_mos_log(m, "MUI: display hook2 (position %ld) -> %08x \"%s\" %08x \"%s\"", (long)(SIPTR)hm[1],
+                        RD32(gm + 8), t0, RD32(gm + 12), t1);
+        }
+        for (i = 0; i < 2 * N; i++) {
+            uint32_t v = RD32(gm + 8u + 4u * (uint32_t)i);
+            if (v != before[i])
+                hm[2 + i] = (IPTR)list_str_to_host(m, v);
+        }
+        qrx_mos_dealloc(m, gm);
+        return (IPTR)(SIPTR)(int32_t)r;
+    }
     case QRX_MUIA_List_CompareHook:
     case NL_A_CompareHook:
         /* (entry 2 A2, entry 1 A1) -> LONG */
@@ -1366,6 +1434,26 @@ static uint32_t value_to_guest(qrx_mos_t *m, uint32_t attr, IPTR v)
     switch (attr_kind(attr)) {
     case MT_OBJ:
         return proxy(m, (Object *)v);
+    case MT_STRARR:
+        /* a host array str_array() made (MUIA_Cycle_Entries...): the guest's dispatcher of a
+         * subclass gets an array of guest strings again, its DoSuperNew() passes it on (RapaGUI's
+         * cycles in Image2PDF had no labels: the host pointer read as an empty array) */
+        if (v && !(p >= m->mem && p < m->mem + m->mem_size)) {
+            const char *const *a = (const char *const *)v;
+            uint32_t n = 0, g, i;
+            mui_t *s = (mui_t *)m->mui;
+            while (n < 1024 && a[n])
+                n++;
+            g = qrx_mos_alloc(m, (n + 1) * 4, MEMF_CLEAR);
+            if (!g)
+                return 0;
+            for (i = 0; i < n; i++)
+                WR32(g + i * 4, value_to_guest(m, QRX_MUIA_Text_Contents, (IPTR)a[i]));
+            if (s && s->npend > 0 && s->ntmp < MAX_TMP)
+                s->tmp[s->ntmp++] = g;   /* inside a dispatch: freed after it */
+            return g;
+        }
+        return v && p >= m->mem && p < m->mem + m->mem_size ? (uint32_t)(p - m->mem) : (uint32_t)v;
     case MT_STR:
     case MT_MIXED:
     case MT_PTR:
@@ -1912,6 +2000,29 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
     memset(a, 0, sizeof(a));
     a[0] = id;
     switch (id) {
+    case 0x105u:   /* OM_ADDTAIL(opat_List): the guest list takes the proxy's MinNode, as
+                    * rootclass links an object's own node (DOpus 5 keeps its images so) */
+    case 0x106u: { /* OM_REMOVE */
+        uint32_t node = proxy(m, o), list = RD32(msg + 4), succ, pred;
+        if (!node)
+            return 0;
+        node -= 12u;
+        if (id == 0x105u) {
+            if (!qrx_mos_valid(m, list, 12))
+                return 0;
+            pred = RD32(list + 8);
+            WR32(node, list + 4);
+            WR32(node + 4, pred);
+            WR32(pred, node);
+            WR32(list + 8, node);
+        } else if ((succ = RD32(node)) != 0 && (pred = RD32(node + 4)) != 0) {
+            WR32(pred, succ);
+            WR32(succ + 4, pred);
+            WR32(node, 0);
+            WR32(node + 4, 0);
+        }
+        return 0;
+    }
     case OM_NEW:
     case OM_SET:
     case OM_UPDATE: {
@@ -2172,7 +2283,13 @@ static IPTR do_method(qrx_mos_t *m, Object *o, uint32_t msg, struct IClass *supe
 static uint32_t ret_to_guest(qrx_mos_t *m, IPTR r)
 {
     uint32_t p = proxy_if_known(m, (Object *)r);
-    return p ? p : (uint32_t)r;
+    if (p)
+        return p;
+    /* a host pointer into the guest's memory (an entry NList's Construct passed back, LumiFTP's
+     * lists): its guest address, not the pointer cut to 32 bits */
+    if (r && (uint8_t *)r > m->mem && (uint8_t *)r < m->mem + m->mem_size)
+        return (uint32_t)((uint8_t *)r - m->mem);
+    return (uint32_t)r;
 }
 
 /* ------------------------------------------------------------- Process.mui */
@@ -2572,7 +2689,11 @@ static void log_new_tags(qrx_mos_t *m, const char *how, const char *cls, Object 
         if ((attr_kind((uint32_t)t[k].ti_Tag) == MT_STR || attr_kind((uint32_t)t[k].ti_Tag) == MT_MIXED) &&
             t[k].ti_Data >= 0x100000u && t[k].ti_Data < (IPTR)-0x100000)
             qrx_mos_log(m, "MUI:   tag %08lx = \"%.60s\"", (unsigned long)t[k].ti_Tag, (const char *)t[k].ti_Data);
-        else
+        else if (attr_kind((uint32_t)t[k].ti_Tag) == MT_STRARR && t[k].ti_Data) {
+            const char *const *a = (const char *const *)t[k].ti_Data;
+            qrx_mos_log(m, "MUI:   tag %08lx = [\"%.30s\", \"%.30s\"%s]", (unsigned long)t[k].ti_Tag,
+                        a[0] ? a[0] : "(null)", a[0] && a[1] ? a[1] : "(null)", a[0] && a[1] && a[2] ? ", ..." : "");
+        } else
             qrx_mos_log(m, "MUI:   tag %08lx = %08lx", (unsigned long)t[k].ti_Tag, (unsigned long)t[k].ti_Data);
     }
 }

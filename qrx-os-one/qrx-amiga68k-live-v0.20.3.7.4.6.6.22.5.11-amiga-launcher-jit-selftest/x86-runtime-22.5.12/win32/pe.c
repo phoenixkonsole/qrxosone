@@ -115,6 +115,94 @@ int qw_is_hle_dll(const char *dll)
     return 0;
 }
 
+/* ---- Functions of a loaded DLL that pass through QRX first and then go on to the DLL itself.
+   D3DXCompileShader (D3DX from Wine or Microsoft): the HLSL source loses its sampler_state
+   initializers, which only the effect framework reads; compiling one function ignores them, but
+   Wine's compiler stops at some of them (MinFilter = point: "point" is a keyword). */
+static struct { uint32_t thunk, target; } g_wrap[16];
+static int g_nwrap;
+extern uint32_t qw_cur_thunk;
+void qw_api_jump(void);
+static uint32_t wrap_target(void)
+{
+    int i;
+    for (i = 0; i < g_nwrap; i++) if (g_wrap[i].thunk == QW_THUNK_BASE + qw_cur_thunk) return g_wrap[i].target;
+    return 0;
+}
+/* the source without "= sampler_state { ... }" (comments inside are skipped along) */
+static size_t strip_sampler_state(char *s, size_t n)
+{
+    size_t i = 0, o = 0;
+    while (i < n) {
+        if (s[i] == '=') {
+            size_t j = i + 1;
+            while (j < n && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n')) j++;
+            if (j + 13 <= n && !strncmp(s + j, "sampler_state", 13)) {
+                j += 13;
+                while (j < n && s[j] != '{') j++;
+                while (j < n && s[j] != '}') j++;
+                if (j < n) { i = j + 1; continue; }
+            }
+        }
+        s[o++] = s[i++];
+    }
+    return o;
+}
+static uint32_t wr_D3DXCompileShader(qwin *w, uint32_t *a)
+{
+    x86cpu *c = &w->cpu;
+    uint32_t to = wrap_target(), n = a[1];
+    if (w->verbose) {
+        char fn[64] = "", prof[16] = "";
+        if (a[4]) qw_rd_str(w, a[4], fn, sizeof(fn));
+        if (a[5]) qw_rd_str(w, a[5], prof, sizeof(prof));
+        qw_log(w, "D3DXCompileShader %s %s (%u bytes) defines %08x include %08x flags %08x thread %u", fn, prof, n, a[2], a[3], a[6], qw_thread_current_id());
+    }
+    if (a[0] && n && n < (16u << 20)) {
+        char *src = (char *)malloc(n + 1);
+        if (src) {
+            size_t m;
+            x86_read_mem(c, a[0], src, n);
+            m = strip_sampler_state(src, n);
+            {   /* QRX_SHADER_DUMP=dir: the sources as compiled, numbered */
+                const char *dd = getenv("QRX_SHADER_DUMP");
+                static unsigned nd;
+                if (dd) { char p[600]; FILE *f; snprintf(p, sizeof(p), "%s/shader%03u.hlsl", dd, nd++); if ((f = fopen(p, "wb"))) { fwrite(src, 1, m, f); fclose(f); } }
+            }
+            if (m != n) {
+                uint32_t g = qw_alloc(w, (uint32_t)m + 1u);
+                if (g) {
+                    src[m] = 0;
+                    x86_write_mem(c, g, src, (uint32_t)m + 1u);
+                    x86_wr32(c, c->r[X86_ESP] + 4, g);
+                    x86_wr32(c, c->r[X86_ESP] + 8, (uint32_t)m);
+                }
+            }
+            free(src);
+        }
+    }
+    c->eip = to;
+    qw_api_jump();
+    return 0;
+}
+static const qhle g_wrap_fns[] = { { "d3dx9", "D3DXCompileShader", 10, wr_D3DXCompileShader } };
+static uint32_t wrap_import(qwin *w, const char *dll, const char *fn, uint32_t addr)
+{
+    size_t i;
+    extern uint32_t qw_thunk_dyn(qwin *w, const qhle *e, const char *name);
+    if (!addr || g_nwrap >= 16) return addr;
+    for (i = 0; i < sizeof(g_wrap_fns) / sizeof(g_wrap_fns[0]); i++) {
+        uint32_t th;
+        int k;
+        if (strncasecmp(dll, g_wrap_fns[i].dll, strlen(g_wrap_fns[i].dll)) || strcmp(fn, g_wrap_fns[i].name)) continue;
+        for (k = 0; k < g_nwrap; k++) if (g_wrap[k].target == addr) return g_wrap[k].thunk;
+        if (!(th = qw_thunk_dyn(w, &g_wrap_fns[i], fn))) return addr;
+        g_wrap[g_nwrap].thunk = th; g_wrap[g_nwrap++].target = addr;
+        return th;
+    }
+    return addr;
+}
+
 uint32_t pe_export(qwin *w, qmod *m, const char *name, uint32_t ordinal)
 {
     x86cpu *c = &w->cpu;
@@ -269,11 +357,24 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
     /* Then where tools/armithlon/install-directx.sh puts Microsoft's helper DLLs. */
     if (sys_stage == 1) { sys_stage = 2; strcpy(dir, "SYS:WINDOWS/SYSTEM"); continue; }   /* what installers put there */
     if (sys_stage == 2) { sys_stage = 3; strcpy(dir, "APPS:windows_system"); continue; }
+    /* Then Wine's D3DX 9 and shader compiler (d3dx9_*, d3dcompiler_*, with wined3d.dll that holds
+       vkd3d-shader), for programs that compile HLSL at run time and expect the DirectX runtime
+       installed: tools/armithlon/install-wine-d3dx.sh puts them in QRX_WINE_DIR. Before ReactOS,
+       whose d3dx9_43 and d3dcompiler_43 come from an older Wine and reject parts of today's HLSL
+       (Limbo: "unexpected KW_TEXTURE"). */
+    if (sys_stage == 3) {
+        const char *wd = getenv("QRX_WINE_DIR");
+        sys_stage = 4;
+#ifdef __AROS__
+        if (!wd) wd = "SYS:WINDOWS/Wine";
+#endif
+        if (wd && *wd && !qw_is_hle_dll(want)) { snprintf(dir, sizeof(dir), "%s", wd); continue; }
+    }
     /* Last, the ReactOS system DLLs QRX runs as they are where it has no HLE of its own
        (msi.dll and cabinet.dll for Windows Installer packages) */
-    if (sys_stage == 3) {
+    if (sys_stage == 4) {
         const char *ros = getenv("QRX_REACTOS_DIR");
-        sys_stage = 4;
+        sys_stage = 5;
 #ifdef __AROS__
         if (!ros) ros = "SYS:WINDOWS/ReactOS";
 #endif
@@ -349,6 +450,11 @@ void pe_init_dlls(qwin *w)
         if (m->entry) {
             uint32_t r = qw_call(w, m->base + m->entry, 3, m->base, 1 /* DLL_PROCESS_ATTACH */, 0, 0);
             if (w->verbose) qw_log(w, "DllMain(%s, PROCESS_ATTACH) = %u", m->name, r);
+        }
+        {   /* WIC from ReactOS/Wine finds its codecs in the registry: they register once
+               (D3DX loads it directly, not through CoCreateInstance) */
+            extern void qw_ros_register_loaded(qwin *w, const char *dll);
+            if (!strcasecmp(m->name, "windowscodecs.dll")) qw_ros_register_loaded(w, m->name);
         }
     }
 }
@@ -484,6 +590,7 @@ static qmod *pe_map(qwin *w, const uint8_t *b, size_t n, const char *name, int i
                 if (e & 0x80000000u) snprintf(fn, sizeof(fn), "#%u", e & 0xFFFF);
                 else qw_rd_str(w, base + e + 2, fn, sizeof(fn));
                 if (dm) addr = pe_export(w, dm, (e & 0x80000000u) ? NULL : fn, e & 0xFFFF);
+                if (dm && !(e & 0x80000000u)) addr = wrap_import(w, dll, fn, addr);
                 if (!addr) addr = qw_thunk(w, dll, fn);
                 x86_wr32(c, base + iat + k * 4, addr);
             }

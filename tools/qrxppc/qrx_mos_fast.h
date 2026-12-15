@@ -269,13 +269,17 @@ static inline int qrx_mos_fast_sem(qrx_ppc_t *p, qrx_mos_fast_t *f, uint32_t s, 
     if (!qrx_mos_fast_ok(p, s, 46))
         return 0;
     n = qrx_mos_fast_rd16(p, s + 14);
-    if (!release) {
+    if (release != 1) {                         /* 0 exclusive, 2 shared: ss_Owner NULL */
         uint32_t owner = qrx_mos_fast_rd32(p, s + 40);
-        if (n && owner && owner != f->process)
+        if (n && owner != f->process && !(release == 2 && !owner))
             return 0;                           /* another task has it: the guest waits */
+        if (release == 2 && (!n || !owner))
+            owner = 0;
+        else
+            owner = f->process;
         qrx_mos_fast_wr16(p, s + 14, (uint16_t)(n + 1));
         qrx_mos_fast_wr16(p, s + 44, (uint16_t)(qrx_mos_fast_rd16(p, s + 44) + 1));
-        qrx_mos_fast_wr32(p, s + 40, f->process);
+        qrx_mos_fast_wr32(p, s + 40, owner);
         return 1;
     }
     if (n == 1 && f->semwait)
@@ -306,7 +310,7 @@ static inline int qrx_mos_fast_os4exec(qrx_ppc_t *p, qrx_mos_fast_t *f)
         break;
     case QRX_MOS_FAST_EX_OBTAIN:
     case QRX_MOS_FAST_EX_OBTAINSHARED:
-        if (!qrx_mos_fast_sem(p, f, a, 0))
+        if (!qrx_mos_fast_sem(p, f, a, k == QRX_MOS_FAST_EX_OBTAINSHARED ? 2 : 0))
             return 0;
         break;
     case QRX_MOS_FAST_EX_RELEASE:
@@ -364,8 +368,8 @@ static inline int qrx_mos_fast_call(qrx_ppc_t *p, qrx_mos_fast_t *f)
         break;
     }
     case -564:                                  /* ObtainSemaphore(sem A0) */
-    case -678:                                  /* ObtainSemaphoreShared: the same here */
-        if (!qrx_mos_fast_sem(p, f, FAST_A(0), 0))
+    case -678:                                  /* ObtainSemaphoreShared */
+        if (!qrx_mos_fast_sem(p, f, FAST_A(0), lvo == -678 ? 2 : 0))
             return 0;
         break;
     case -570:                                  /* ReleaseSemaphore(sem A0) */

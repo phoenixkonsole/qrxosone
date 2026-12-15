@@ -148,6 +148,12 @@ typedef struct {
     } planar[4];
 } gui_t;
 
+/* QRXOS4's windows shown scaled down (qrx_os4_gfx.c, scaled_open): a mouse position in window
+ * coordinates as the program sees it; NULL until such a window exists */
+void (*qrx_mos_mouse_map)(qrx_mos_t *m, uint32_t gwin, int *x, int *y);
+/* and its size (Width, Height) as the program sees it */
+void (*qrx_mos_size_map)(qrx_mos_t *m, uint32_t gwin, int *w, int *h);
+
 #if QRX_MOS_HAVE_GUI
 static gui_t *gui(qrx_mos_t *m)
 {
@@ -452,12 +458,24 @@ static uint32_t screen_mirror(qrx_mos_t *m, struct Screen *s)
 
 static void sync_window(qrx_mos_t *m, uint32_t gw, struct Window *w)
 {
+    int mx = w->MouseX, my = w->MouseY, gx = w->GZZMouseX, gy = w->GZZMouseY;
+    int ww = w->Width, wh = w->Height, gzw = w->GZZWidth, gzh = w->GZZHeight;
+    if (qrx_mos_mouse_map) {
+        qrx_mos_mouse_map(m, gw, &mx, &my);
+        gx = mx - w->BorderLeft;
+        gy = my - w->BorderTop;
+    }
+    if (qrx_mos_size_map) {
+        qrx_mos_size_map(m, gw, &ww, &wh);
+        gzw = ww - w->BorderLeft - w->BorderRight;
+        gzh = wh - w->BorderTop - w->BorderBottom;
+    }
     WR16(gw + 4, w->LeftEdge);
     WR16(gw + 6, w->TopEdge);
-    WR16(gw + 8, w->Width);
-    WR16(gw + 10, w->Height);
-    WR16(gw + 12, w->MouseY);
-    WR16(gw + 14, w->MouseX);
+    WR16(gw + 8, ww);
+    WR16(gw + 10, wh);
+    WR16(gw + 12, my);
+    WR16(gw + 14, mx);
     WR16(gw + 16, w->MinWidth);
     WR16(gw + 18, w->MinHeight);
     WR16(gw + 20, w->MaxWidth);
@@ -468,10 +486,33 @@ static void sync_window(qrx_mos_t *m, uint32_t gw, struct Window *w)
     WR8(gw + 56, w->BorderRight);
     WR8(gw + 57, w->BorderBottom);
     WR32(gw + 82, (uint32_t)w->IDCMPFlags);
-    WR16(gw + 108, w->GZZMouseX);
-    WR16(gw + 110, w->GZZMouseY);
-    WR16(gw + 112, w->GZZWidth);
-    WR16(gw + 114, w->GZZHeight);
+    WR16(gw + 108, gx);
+    WR16(gw + 110, gy);
+    WR16(gw + 112, gzw);
+    WR16(gw + 114, gzh);
+}
+
+/* A plane pointer of a guest planar bitmap: NULL is a plane of 0 bits and -1 one of 1 bits, as
+ * the blitter takes them (DOpus 5 gives its images of few colours 8 planes so) */
+static PLANEPTR guest_plane(qrx_mos_t *m, uint32_t p, uint32_t size)
+{
+    static UBYTE *zeros, *ones;
+    static uint32_t have;
+    if (p && p != 0xFFFFFFFFu)
+        return (PLANEPTR)G(p);
+    if (size > have) {
+        UBYTE *z = (UBYTE *)realloc(zeros, size), *o;
+        if (!z)
+            return NULL;
+        zeros = z;
+        if (!(o = (UBYTE *)realloc(ones, size)))
+            return NULL;
+        ones = o;
+        memset(zeros, 0, size);
+        memset(ones, 0xFF, size);
+        have = size;
+    }
+    return (PLANEPTR)(p ? ones : zeros);
 }
 
 /* A guest struct BitMap the host does not know: a planar bitmap the
@@ -491,9 +532,11 @@ static struct BitMap *wrap_planar(qrx_mos_t *m, uint32_t gbm)
     depth = qrx_mos_rd8(m, gbm + 5);
     if (!bpr || !rows || !depth || depth > 8)
         return NULL;
-    for (i = 0; i < depth; i++)
-        if (!qrx_mos_valid(m, RD32(gbm + 8 + i * 4), (uint32_t)bpr * rows))
+    for (i = 0; i < depth; i++) {
+        uint32_t p = RD32(gbm + 8 + i * 4);
+        if (p && p != 0xFFFFFFFFu && !qrx_mos_valid(m, p, (uint32_t)bpr * rows))
             return NULL;
+    }
     o = add_obj(m, K_BM, gbm, NULL);
     if (!o)
         return NULL;
@@ -517,8 +560,10 @@ static struct BitMap *host_bm(qrx_mos_t *m, uint32_t gbm)
         int i;
         bm->BytesPerRow = RD16(gbm);
         bm->Rows = RD16(gbm + 2);
+        if (qrx_mos_rd8(m, gbm + 5) && qrx_mos_rd8(m, gbm + 5) <= 8)
+            bm->Depth = qrx_mos_rd8(m, gbm + 5);   /* InitBitMap() again on the same struct */
         for (i = 0; i < bm->Depth && i < 8; i++)
-            bm->Planes[i] = (PLANEPTR)G(RD32(gbm + 8 + i * 4));
+            bm->Planes[i] = guest_plane(m, RD32(gbm + 8 + i * 4), (uint32_t)bm->BytesPerRow * bm->Rows);
         return bm;
     }
     if (o)
@@ -537,6 +582,8 @@ static void rp_from_guest(qrx_mos_t *m, uint32_t grp, struct RastPort *rp)
         SetFont(rp, (struct TextFont *)f->host);
     Move(rp, (WORD)RD16(grp + 36), (WORD)RD16(grp + 38));
 }
+
+static struct Layer *host_layer(qrx_mos_t *m, uint32_t gl);
 
 /* nobm: a RastPort without a bitmap will do (InitRastPort() and SetFont() only: the text
  * functions measure with it, as AmigaOS 3 programs do) */
@@ -564,6 +611,7 @@ static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
                 if (!bm && !(nobm && !RD32(grp + 4)))
                     return NULL;
                 rp->BitMap = bm;
+                rp->Layer = host_layer(m, RD32(grp));
             }
             return rp;
         }
@@ -574,6 +622,9 @@ static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
         (rp = (struct RastPort *)keep_alloc(o, sizeof(*rp))) != NULL) {
         InitRastPort(rp);
         rp->BitMap = bm;
+        /* a copy of a window's RastPort (DOpus 5's listers draw through one): its rp_Layer is
+         * the window's WLayer token, and the drawing goes into that window's layer */
+        rp->Layer = host_layer(m, RD32(grp));
         rp_from_guest(m, grp, rp);
         o->host = rp;
         o->flags |= OF_OWN;
@@ -665,8 +716,14 @@ static void deliver(qrx_mos_t *m, gobj_t *o, struct IntuiMessage *im)
             sync_gadget(m, ga);
         WR32(msg + 28, ga ? ga->guest : 0);
     }
-    WR16(msg + 32, im->MouseX);
-    WR16(msg + 34, im->MouseY);
+    {
+        int mx = im->MouseX, my = im->MouseY;
+        /* relative mouse moves (DELTAMOVE) stay as they are */
+        if (qrx_mos_mouse_map && !(im->Class == IDCMP_MOUSEMOVE && im->IDCMPWindow && (im->IDCMPWindow->IDCMPFlags & IDCMP_DELTAMOVE)))
+            qrx_mos_mouse_map(m, o->guest, &mx, &my);
+        WR16(msg + 32, mx);
+        WR16(msg + 34, my);
+    }
     WR32(msg + 36, (uint32_t)im->Seconds);
     WR32(msg + 40, (uint32_t)im->Micros);
     WR32(msg + 44, o->guest);
@@ -684,6 +741,24 @@ static int gui_debug = -1;
 static void chip_key_push(qrx_mos_t *m, unsigned code);   /* (the chips' keyboard, below) */
 static void chip_button(unsigned code);
 static int chip_dx, chip_dy;                /* (tentative: defined with the chips' input below) */
+
+/* Intuition's rules for a program that is slow to take its messages: no new INTUITICKS while
+ * one still waits at the port, and no more than WA_MouseQueue (5) MOUSEMOVEs. The host's
+ * Intuition keeps them for its own port, which is answered at once, so they are kept here for
+ * the guest's port (Wesnoth drew its title screen slower than the ticks came, and a click
+ * waited behind thousands of them). */
+static int guest_port_full(qrx_mos_t *m, uint32_t port, uint32_t gwin, uint32_t cls)
+{
+    uint32_t nd, k = 0, same = 0;
+    if (cls != IDCMP_INTUITICKS && cls != IDCMP_MOUSEMOVE)
+        return 0;
+    if (!port)
+        return 0;
+    for (nd = RD32(port + 20); nd && RD32(nd) && k < 100000; nd = RD32(nd), k++)
+        if (RD32(nd + 20) == cls && RD32(nd + 44) == gwin)
+            same++;
+    return cls == IDCMP_INTUITICKS ? same >= 1 : same >= 5;
+}
 
 int qrx_mos_gui_pump(qrx_mos_t *m)
 {
@@ -781,9 +856,17 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
                 m->key_qual = im->Qualifier;
                 m->last_key = im->Code;
             }
-            if ((im->Class != IDCMP_RAWKEY && im->Class != IDCMP_MOUSEBUTTONS && im->Class != IDCMP_MOUSEMOVE) ||
-                (RD32(o->guest + 82) & im->Class))
+            if (((im->Class != IDCMP_RAWKEY && im->Class != IDCMP_MOUSEBUTTONS && im->Class != IDCMP_MOUSEMOVE) ||
+                 (RD32(o->guest + 82) & im->Class)) && !guest_port_full(m, o->b, o->guest, im->Class)) {
                 deliver(m, o, im);
+                if (gui_debug && im->Class == IDCMP_MOUSEBUTTONS) {
+                    /* whether the program takes its messages: how many wait at its port */
+                    uint32_t port = RD32(o->guest + 86), nd = port ? RD32(port + 20) : 0, k = 0;
+                    while (nd && RD32(nd) && k < 100000)
+                        nd = RD32(nd), k++;
+                    qrx_mos_log(m, "gui: %u messages wait at the port of window 0x%08x", (unsigned)k, o->guest);
+                }
+            }
             if (GadToolsBase)
                 GT_ReplyIMsg(im);
             else
@@ -791,8 +874,17 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
             n++;
             sync = 1;
         }
-        if (sync)
+        if (sync) {
             sync_window(m, o->guest, w);
+            if (gui_debug && qrx_mos_mouse_map) {     /* a scaled window (QRXOS4): when it moved */
+                static int lmx = -32768, lmy;
+                if (w->MouseX != lmx || w->MouseY != lmy)
+                    qrx_mos_log(m, "gui: window mouse %d,%d, the program's %d,%d", w->MouseX, w->MouseY,
+                                (int16_t)RD16(o->guest + 14), (int16_t)RD16(o->guest + 12));
+                lmx = w->MouseX;
+                lmy = w->MouseY;
+            }
+        }
     }
     return (int)n;
 }
@@ -5474,6 +5566,17 @@ static uint32_t g_clearrectregion(qrx_mos_t *m)
     return ok;
 }
 
+static uint32_t g_xorrectregion(qrx_mos_t *m)
+{
+    struct Region *r = host_reg(m, QRX_A(0));
+    BOOL ok;
+    if (!r || !QRX_A(1))
+        return 0;
+    ok = XorRectRegion(r, (struct Rectangle *)G(QRX_A(1)));
+    sync_reg(m, QRX_A(0), r);
+    return ok;
+}
+
 static uint32_t g_andregionregion(qrx_mos_t *m)
 {
     struct Region *a = host_reg(m, QRX_A(0)), *b = host_reg(m, QRX_A(1));
@@ -5789,6 +5892,7 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_orrectregion g_true
 #define g_andrectregion i_nop
 #define g_clearrectregion g_true
+#define g_xorrectregion g_true
 #define g_andregionregion g_true
 #define g_orregionregion g_true
 #define g_bitmapscale i_nop
@@ -6572,6 +6676,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -510, "OrRectRegion", g_orrectregion, 0 },
     { -516, "NewRegion", g_newregion, 0 },
     { -522, "ClearRectRegion", g_clearrectregion, 0 },
+    { -558, "XorRectRegion", g_xorrectregion, 0 },
     { -528, "ClearRegion", g_clearregion, 0 },
     { -534, "DisposeRegion", g_disposeregion, 0 },
     { -612, "OrRegionRegion", g_orregionregion, 0 },
@@ -6786,10 +6891,45 @@ static uint32_t k_mapansi(qrx_mos_t *m)
 #endif
 }
 
+/* AskKeyMapDefault(): a KeyMap of eight NULL tables (the keys go through MapRawKey/MapANSI on
+ * the host's keymap); GetKeyMapCodePage(keymap A0): "ISO-8859-1", the code page of AROS'
+ * keymaps. codesets.library for MorphOS asks both while it starts. */
+static qrx_mos_t *km_m;
+static uint32_t km_default, km_codepage;
+static void km_init(qrx_mos_t *m)
+{
+    if (km_m == m && km_default)
+        return;
+    km_m = m;
+    km_default = qrx_mos_perm(m, 32, 4);
+    km_codepage = qrx_mos_perm_str(m, "ISO-8859-1");
+}
+
+static uint32_t k_askkeymapdefault(qrx_mos_t *m)
+{
+    km_init(m);
+    return km_default;
+}
+
+static uint32_t k_getkeymapcodepage(qrx_mos_t *m)
+{
+    km_init(m);
+    return km_codepage;
+}
+
+/* ToUCS4(character A0, keymap A1): the keymaps' code page is ISO-8859-1, so the byte itself */
+static uint32_t k_toucs4(qrx_mos_t *m)
+{
+    return QRX_A(0) & 0xFFu;
+}
+
 static const qrx_mos_func_t keymap_funcs[] = {
+    { -36, "AskKeyMapDefault", k_askkeymapdefault, 0 },
     { -42, "MapRawKey", k_maprawkey, 0 },
     { -48, "MapANSI", k_mapansi, 0 },
     { -54, "MapRawKeyUCS4", k_maprawkeyucs4, 0 },
+    { -72, "ToUCS4", k_toucs4, 0 },
+    { -78, "GetKeyMapCodePage", k_getkeymapcodepage, 0 },
     { -84, "", 0, 0 },
 };
 
