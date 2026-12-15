@@ -1305,3 +1305,25 @@ qrx_ec64_run.
 
 EFFECT's Nix Miz Mee #14 and #15 need this. Their overlay loader leaves D2/D3 from decrunching,
 and the demo's main() takes them as argc/argv: 20 "arguments" read through text pointers.
+
+## QRXOS3: Fenster-Layer, RTG-Bildschirme, audio.device in Echtzeit (2026-12-16)
+
+- **Fenster-Layer.** `Window.WLayer` zeigt auf einen Layer mit `rp` (der RastPort des Fensters),
+  `bounds`, `Window` und einer einzelnen ClipRect ohne `lobs`. Damit gilt der Layer als nicht verdeckt.
+  Xtracker2 prüft das (`LockLayer`, `ClipRect->Next`/`lobs`), bevor es selbst in
+  `rp->BitMap->Planes[]` zeichnet. Ohne ClipRect zeichnete es nie.
+- **Planar-Bildschirme.** Der RastPort eines Fensters oder Bildschirms trägt die BitMap der angezeigten
+  Planes, nicht mehr das Token der Host-BitMap. Text und RectFill des Hosts landen für Fenster in der
+  Bildschirmecke in denselben Planes (`planar_rp`).
+- **RTG-Modi.** Ein Bildschirm auf dem Modus, den `BestCModeIDTagList` geliefert hat, wird kein
+  Planar-Bildschirm. Das Programm zeichnet dort chunky (WWIII: 24 Bit).
+- **audio.device.** `CMD_WRITE` mit `ioa_Cycles` ≥ 1 kommt in eine Warteschlange pro Kanal und wird nach
+  der Spieldauer beantwortet. Die Spieldauer ist Zyklen × Länge × Periode / 3546895 Hz. Danach übernimmt
+  der nächste Auftrag des Kanals. `CheckIO` und `WaitIO` warten darauf; WaitIO blockiert den Task, und
+  die anderen laufen weiter. `ioa_Cycles` 0 (Endlosschleife) bleibt wie bisher. Vorher waren alle
+  Aufträge sofort fertig: Der Sound-Task von WWIII (zwei Puffer je Kanal) lief dann ohne Pause, und der
+  Spiel-Task kam nie dran.
+- **Testeingaben.** `QRX_MOS_TESTKEYS="sekunden:rawkey,..."` schickt zu diesen Zeiten (ab dem ersten
+  Fenster) einen Tastendruck als IDCMP_RAWKEY an das neueste Fenster mit RAWKEY. Das ist für
+  Batch-Tests von Programmen auf eigenen Bildschirmen. `QRX_AHI_DEBUG` schreibt AHI-Aufträge jetzt ins
+  Log statt nach stderr.

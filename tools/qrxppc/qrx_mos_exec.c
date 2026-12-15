@@ -1982,6 +1982,8 @@ static uint32_t f_checkio(qrx_mos_t *m)
     qrx_mos_timers(m);
     if (is_ahi(m, io))
         return qrx_mos_ahi_pending(m, io) ? 0 : io;
+    if (m->audio_io && is_audio(m, io))     /* (a looping sample stays in progress) */
+        return m->audio_io(m, io, 2) || qrx_mos_rd8(m, io + LN_TYPE) == 5 ? 0 : io;
     return timer_pending(m, io) >= 0 ? 0 : io;
 }
 
@@ -2011,12 +2013,32 @@ static uint32_t f_waitio(qrx_mos_t *m)
     }
     int i = timer_pending(m, io);
     if (m->audio_io && is_audio(m, io)) {
-        m->audio_io(m, io, 1);
-        if (qrx_mos_rd8(m, io + LN_TYPE) == 5) {
+        if (m->audio_io(m, io, 2)) {
+            /* a sample that plays for its time: the reply comes then (qrx_os3_audio.c's queue) */
+            if (qrx_mos_can_block(m)) {
+                uint32_t port = RD32(io + 14);
+                m->block = QRX_MOS_BLOCK_SIGNALS;
+                m->block_arg = port ? 1u << (qrx_mos_rd8(m, port + 15) & 31u) : 0;
+                if (m->sig_recvd & m->block_arg) {
+                    m->sig_recvd &= ~m->block_arg;
+                    sync_signals(m);
+                }
+                m->block_until = qrx_mos_now_ms() + 2u;
+                return 0;
+            }
+            while (m->audio_io(m, io, 2)) {
+                struct timespec ts = { 0, 2000000L };
+                nanosleep(&ts, NULL);
+            }
+        } else if (qrx_mos_rd8(m, io + LN_TYPE) == 5) {
+            /* a looping sample never ends by itself: stopped (WaitIO would wait for ever) */
+            m->audio_io(m, io, 1);
             qrx_mos_wr8(m, io + 31, (uint8_t)-2);   /* IOERR_ABORTED */
             qrx_mos_reply_io(m, io);
         }
-        return 0;
+        if (qrx_mos_rd8(m, io + LN_TYPE) == 7 && RD32(io + LN_SUCC) && RD32(io + LN_PRED))
+            node_remove(m, io);                 /* (the reply, off the port) */
+        return (uint32_t)(int32_t)(int8_t)qrx_mos_rd8(m, io + 31);
     }
     if (i >= 0) {
         if (qrx_mos_can_block(m)) {
