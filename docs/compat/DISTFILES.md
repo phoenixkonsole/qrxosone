@@ -72,3 +72,6 @@ look at `/tmp/x/Apps/<platform>/<App>` and `/tmp/x/S/QRXApps.tsv`.
 `tools/armithlon/build-qrxos64.sh` calls `tools/compat/install-distfiles.sh distfiles SYSTEM64`:
 each `weitergabe=ja` entry is checked against its sha256, unpacked to its drawer and gets its
 licence file next to it; `SYS:S/QRXApps.tsv` lists the programs for the start menu. `QRX_DISTFILES=-` builds without them.
+
+![Start menu, All Apps: AmigaOS 3](screenshots/startmenu-all-apps-qrxdesktop.png)
+![Start menu, All Apps scrolled: AmigaOS 4, MorphOS, Mac OS Classic](screenshots/startmenu-all-apps-scrolled-qrxdesktop.png)

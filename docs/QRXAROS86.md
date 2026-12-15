@@ -305,6 +305,33 @@ QRXAROS86 loads ELF32 `EM_ARM` (40) programs as a third architecture (`QA_ARM`, 
 Tested in QRX OS One 64: Hex2 0.2 (FreePascal, MUI; calculates, the variable list's columns
 overlap) and InstallerLG (C, arosc; welcome and target directory pages).
 
+### GadTools in software (2026-12-15)
+
+QRXAROS86 had no gadgets at all: CreateContext and CreateGadgetA were missing, and Intuition's
+AddGList, RefreshGList and similar calls did nothing. GadTools is now built into
+`qrx_aros86_gui.c` and works without the host's gadtools.library:
+
+- **Creating gadgets:** CreateContext and CreateGadgetA make guest `struct Gadget`s and link
+  them. STRING and INTEGER gadgets also get a `StringInfo` with Buffer, NumChars and LongInt,
+  which the program reads itself. All other state (labels, level, selection) stays on the host.
+- **Drawing:** the gadgets are drawn into the window's surface. Supported kinds: BUTTON,
+  CHECKBOX, INTEGER, STRING, TEXT, NUMBER, CYCLE, MX, SLIDER (with GTSL_LevelFormat), SCROLLER
+  and LISTVIEW (rows, selection, scroller). Labels follow the PLACETEXT flags, GT_Underscore is
+  honoured, and disabled gadgets are ghosted.
+- **Input:** clicks and keys become IDCMP_GADGETUP and IDCMP_GADGETDOWN messages, with
+  IAddress set to the gadget, just as GadTools sends them. The active string gadget takes the
+  keys; Return or Tab ends the edit. Sliders send IDCMP_MOUSEMOVE while they are dragged.
+- **Other calls:**
+  - GT_SetGadgetAttrsA and GT_GetGadgetAttrsA, GT_GetIMsg and GT_ReplyIMsg, GT_RefreshWindow.
+  - DrawBevelBoxA.
+  - AddGList, RemoveGList, AddGadget, RemoveGadget, RefreshGList and RefreshGadgets.
+  - CreateMenusA and LayoutMenusA make menus, but they are not shown.
+
+Tested with VCMI's `vcmi-settings` (x86_64-aros), which uses about 25 gadgets: cycle gadgets,
+checkboxes, string and integer gadgets, sliders with a level display, and buttons. Everything
+draws and responds. `vcmiclient` itself ends without opening a window because the Heroes III
+game data (commercial) is not there.
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.
