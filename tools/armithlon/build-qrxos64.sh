@@ -398,7 +398,14 @@ EndIf
 Echo >SYS:T/qrx-booted "ok"
 EOF
 fi
+# QRXOS64.img is the fallback for a kernel without the hostfs system disk: without the shipped
+# programs of SYS:Apps (gigabytes, and names over FFS's 30 characters); with hostfs they are there
+APPS_ASIDE="$BU/.apps-aside.$$"
+[ -d "$T/Apps" ] && mv "$T/Apps" "$APPS_ASIDE" && mkdir "$T/Apps"
 python3 -I "$REPO/tools/armithlon/aros-qrx/boot/mkffsimg.py" "$T" "$BU/QRXOS64.img" "$MB" QRXOS64
+FFS_RC=$?
+[ -d "$APPS_ASIDE" ] && rmdir "$T/Apps" && mv "$APPS_ASIDE" "$T/Apps"
+[ $FFS_RC = 0 ] || exit $FFS_RC
 
 cat > "$APP/MacOS/launch64" <<'EOF'
 #!/bin/sh
