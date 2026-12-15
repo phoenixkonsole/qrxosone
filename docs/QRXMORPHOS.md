@@ -1177,6 +1177,7 @@ Im QRXDesktop (QRX OS One 64, 2 EC64-Kerne, 2 GB), Programm über seinen Namen g
 | Medusa 1.1.0 (medusa4morphos.netlify.app) | Splash mit Logo und Fortschritt, eingebettetes Python 3.14 startet, dann das Fenster „first settings“: die Nutzung braucht einen eigenen YouTube-API-Schlüssel, MorphOS-Ports von MPlayer und ffmpeg und das Netz (`C:QRXHostSocket`) |
 | AmiNonogram 1.0 (Aminet) | läuft: Profil anlegen, Rätselpaket wählen, Gitter; Klicks markieren Felder |
 | Bloboats 1.0.1-2 (Aminet, PowerSDL + TinyGL) | läuft: Menü, Spielername, Levelwahl, Tutorial 1 mit den Pfeiltasten spielbar |
+| AmiReplace 1.2 (Aminet `text/edit`) | läuft: Suchen/Ersetzen-Text eingeben, Dateien über die ASL-Auswahl in die Liste (Verzeichnis, Name, Größe), „Treat“ ersetzt in den Dateien (über RAM:) |
 | Iris 1.58 (iris-morphos.com) | läuft nicht: das Programm ist ein verschlüsselter MorphOS-Container wie Wayfarer und verlangt ICU-Dateien von MorphOS |
 
 Dafür neu:
@@ -1213,6 +1214,15 @@ Dafür neu:
   und -Sockets ohne Verkehr, TCP schlägt sauber fehl (Bloboats öffnet sie für sein Netzspiel).
   `SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER)` meldet 1 („No double buffer support!“ in Bloboats);
   TinyGL -390 `glTexEnvfv`.
+- **MUI-Bridge für AmiReplace**: `ImageButton.mcc` (Drittanbieter) wird ein Text.mui-Objekt;
+  muimaster `MUI_AllocAslRequest`/`MUI_AslRequest`/`MUI_FreeAslRequest` (-48/-54/-60) laufen über
+  die asl.library der Bridge; `MUIA_Textinput_Contents` (Setzen und Lesen) geht an String.mui bzw.
+  an TextEditor.mcc (`MUIM_TextEditor_ExportText`), die Stellvertreter von Textinput/Textinputscroll;
+  `MUIM_NListtree_Display` wird für Unterklassen des Programms übersetzt (Baumknoten-Spiegel,
+  Spaltenfelder hin und zurück); gibt eine Unterklasse bei `MUIM_NList_Construct` Zunes eigenen
+  Eintrag zurück, behält NList ihn (vorher wurde er als Gastzeiger umgerechnet: leere Zeilen).
+  AmiReplace braucht außerdem `NListview.mcc` und `Virtgroup.mui` aus `Classes/Zune` sowie RAM:
+  (beides im System von `build-linux.sh`/`build-qrxos64.sh` enthalten).
 - **cybergraphics**: `ScalePixelArray` (-90), mit dem MorphUAE seine Anzeige zeichnet.
 - MorphUAE.lha hat leere Verzeichniseinträge, an denen `lha` und `lhasa` aufhören (21 von 75
   Dateien); eintragsweise entpackt ist es vollständig.
