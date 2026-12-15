@@ -1,0 +1,260 @@
+Short:        Native IMAP/SMTP mail client
+Author:       aminet.andiweli@gmail.com (Andreas Stuermer)
+Uploader:     aminet andiweli gmail com (Andreas Stuermer)
+Type:         comm/mail
+Version:      2.5.0
+Requires:     util/libs/AmiSSL-v5-OS3.lha
+Architecture: m68k-amigaos >= 3.9.0
+
+AmiMAIL
+=======
+
+AmiMAIL is a native IMAP/SMTP mail client for AmigaOS 3.2, 3.3, 3.9 and
+4.1 using the ReAction GUI and AmiSSL. It is intended for standard mail
+providers that offer IMAP and SMTP access.
+
+Messages remain on the mail server and are accessed directly through IMAP.
+It does not maintain a local offline mail database.
+
+Since version 2.5.0 one executable runs on AmigaOS 3.2, 3.3 (Beta),
+3.9 (BoingBag 1 or 2 recommended) and 4.1 (as a 68k program). On
+AmigaOS 3.9 AmiMAIL uses what its older ReAction classes offer: menus
+are built with GadTools, a few elements are drawn by AmiMAIL itself, and
+the column widths of the message list cannot be dragged.
+
+AmiMAIL was carefully programmed in C and utilized AI in various areas for
+more efficient implementation. The basic design concept was drafted in
+Photoshop, while the logic and relationships were sketched out on paper using
+traditional methods. MSYS/AmigaGCC was used to build the binary, and it was
+tested on numerous devices (including emulators).
+
+If AI-assisted code gives you sleepless nights, makes you fear a
+Skynet-powered Workbench, or you simply do not want AI anywhere near your
+mailbox, please do not use this application.
+Your Amiga will not take it personally.
+
+
+Latest news
+-----------
+Since version 3.0, AmiMAIL will be on itch.io as a Pro/paid version for
+professional power-users. A great deal of time and effort has gone into this
+project, and in return, you get a product that has become highly refined.
+
+https://andiweli.itch.io/amimail
+
+The program will continue to be free available on Aminet and GitHub, but in
+the existing version 2.x with only service and performance updates to keep
+it working for all and stable. However, if you would like to support my
+work and future development, you can purchase the paid version here on
+itch.io where you will receive updates.
+
+
+New in this Version
+-------------------
+
+AmiMAIL 2.5.0
+- Run on AmigaOS 3.9 (BoingBag 1/2) and 4.1; one executable for all.
+- AmigaOS 3.9: GadTools menus, own drawing where the V44 classes lack it.
+- AmigaOS 4.1: no more system freeze on a click on the Drafts folder.
+- AmigaOS 4.1: fix list columns, folder tree, Trash row and header row.
+- AmigaOS 4.1: header shows the GUI prefs background, logo gets a shadow.
+- AmigaOS 4.1: open links via URL: (Prefs/URL) without openurl.library.
+- Scroll folder list, message list and preview with the mouse wheel.
+- Fix the preview scroll bar of text mails with long paragraphs.
+- Let status fields scroll, so long error messages can be read in full.
+- Use TLS 1.2 for servers that break TLS 1.3; remember it for 7 days.
+- Retry a TLS handshake reset once with TLS 1.2 (IMAP and SMTP).
+- Free broken TLS connections without a forbidden SSL_shutdown().
+- Find system folders despite case or INBOX level ("INBOX.drafts").
+- Fall back to automatic folder detection if a folder name fits none.
+- Close the Signature window with Escape also from its text field.
+- Use P for the English Reply button; Right Amiga+W replies in both.
+- Say "Netzwerkvorgang abgebrochen." for a cancel in German.
+- Do not hand links with spaces or umlauts to the browser; say why.
+- Account Settings: lay out the tabs anew after +, -, < and >.
+- List the keys of the main window in both guides.
+- Require AmiSSL 5.27 or newer.
+
+AmiMAIL 2.4.0
+- Open AmiSSL once; fix OS 3.3 settings crash and offline password handling.
+- Log in to IMAP before sending; retry SMTP login after an unexpected EOF.
+- Improve TLS errors; explain port, STARTTLS and NAS certificate trust.
+- Encode attachment names per RFC 2231 to preserve umlauts.
+- Keep Compose open until delivery; retain failed mail and offer safe retry.
+- Ask before retrying if confirmation is missing; keep a recovery copy.
+- Wait for send recovery decisions before closing or quitting.
+- Reconnect to IMAP after session loss; apply flags in the correct folder.
+- Save attachments to the file requester?s current drawer by default.
+- Import vCards in any charset and BOM-marked CSV files.
+- Keep ?Name, First? recipients intact; support empty replies and forwards.
+- Never truncate recipients or References within an address or message ID.
+- Normalize Reply/Forward subjects to one ?Re:? or ?Fwd:? prefix.
+- Block Account Settings while a Compose window is open.
+- Draw transparent logos in splash, title and About (one blit per colour).
+- Restore the New Mail window?s exact position and inner size.
+- Keep attachment list controls visible when shrinking the New Mail window.
+- Centre list and preview status text in a framed, resize-aware box.
+- Require space.gadget from AmigaOS 3.2.
+- Make Read reflect and apply one state to all selected messages.
+- Use this or an older 2.x catalog; install catalogs in PROGDIR:Catalogs.
+- Use S for German Save Attachments and A for English Attachments.
+- Use title case in all English menus, buttons and window titles.
+- Document the File menu location for Contact Management and Signature.
+- Make folder-list scrolling track the scroller without full-list redraws.
+- Show ?ESC=Cancel? (?ESC=Abbruch?) while moving messages.
+- Use ?Allen antw.? for the German Reply All menu item.
+
+AmiMAIL 2.3.1
+- Fixes crash at startup (8000 0003): AmiMAIL now ensures enough stack.
+- Fixes memory damage when quitting and a MuForce hit in New mail.
+- Contact management opens even with no contacts saved yet.
+- Replies to names with umlauts are no longer rejected (e.g. by GMX).
+- Shows the server's reason if a mail is rejected.
+- Logo no longer flickers while fetching mail.
+- Compatibility with AmigaOS 3.3 (Beta).
+
+AmiMAIL 2.3.0
+- Improved memory management, shutdown and multi-account stability.
+- Safer account and contact saves, with recovery after interrupted writes.
+- Improved IMAP/SMTP compatibility, TLS timeouts and HTTPS/OAuth handling.
+- Fixed Yes/No confirmation dialogs and restored their spacing.
+- Fixed contact management after Herald notification tests.
+- Fixed attachment save directory persistence across restarts.
+
+
+Main Features
+-------------
+
+- Native mail client for AmigaOS 3.2, 3.3, 3.9 and 4.1 using ReAction.
+- Support for up to five independent IMAP/SMTP accounts.
+- Account tabs in the main window and configuration.
+- Add, remove, reorder and enable/disable accounts.
+- Custom account names and sender display names.
+- Separate or shared IMAP/SMTP login credentials.
+- Direct SSL/TLS and STARTTLS support through AmiSSL.
+- Independent retrieval and notification settings per account.
+- Optional automatic Inbox checks at startup and while iconified.
+- Per-account retrieval intervals: 1, 2, 5, 10, 15 or 30 minutes.
+
+Messages and folders
+--------------------
+
+- Automatic detection of standard IMAP system folders.
+- Manual mapping of Sent, Drafts, All Mail, Spam/Junk and Trash.
+- Expandable nested folder tree with remembered state.
+- Compose, Reply, Reply All and Forward.
+- Create, save, reopen, edit and send IMAP drafts.
+- Configurable per-account signatures for new mail and replies.
+- Move and delete messages, including multiple selected messages.
+- Empty Trash and Spam/Junk folders.
+- Mark messages as read/unread or flagged/unflagged.
+- Sort messages by date in ascending or descending order.
+- Store reply flags on the IMAP server and display reply status.
+- HTML-to-text conversion, including HTML-only messages.
+- Base64, Quoted-Printable, RFC 2047 and UTF-8 handling.
+- Local timezone and daylight-saving handling for message dates.
+- Clickable web links and email addresses in the mail preview.
+
+Attachments
+-----------
+
+- No fixed attachment-count limit; combined maximum size is 20 MB.
+- Preserve attachments when forwarding messages.
+- Save individual or multiple attachments from received messages.
+- Embedded images are listed separately and can be saved.
+- Remember the last attachment save directory across restarts.
+
+Contacts
+--------
+
+- Local Contacts/Address Book with add, edit and delete functions.
+- CSV and VCF/vCard import with duplicate detection.
+- Select one or multiple contacts for To, CC and BCC.
+
+Notifications and interface
+---------------------------
+
+- Configurable per-account notification sounds using Sound DataTypes.
+- Optional Herald notifications with new-mail counts and subjects.
+- Native ReAction iconify with background mail checks.
+- Status-bar progress with percentages and cancellation for
+  supported transfers in the active account.
+- Movable message-list/preview separator with saved position.
+- Main and compose window geometry restored between starts.
+- Native ReAction checkboxes.
+- Keyboard shortcuts, mouse-wheel support and Shift selection.
+- mailto: support with single-instance hand-off.
+- Built-in GitHub update check and release download to RAM:
+- English and German interface, with a German catalog included.
+- English and German AmigaGuide documentation.
+
+Storage and account access
+--------------------------
+
+- Messages are accessed directly through IMAP, without a permanent
+  local offline mailbox database.
+- Temporary mail, draft and attachment files are processed on disk
+  to reduce memory usage.
+- Recovery copies are retained after failed or uncertain transfers.
+- Automatic login without a startup master-password prompt.
+- Account credentials are encrypted using a locally stored key.
+
+The encryption key is stored alongside the account configuration.
+Anyone who can read both files can decrypt the stored credentials.
+Temporary mail and recovery files can contain unencrypted messages
+and attachments.
+  
+
+Requirements
+------------
+
+- AmigaOS 3.2, 3.3 (Beta), 3.9 (BoingBag 1 or 2 recommended) or 4.1
+- Motorola 68020 CPU or newer
+- ReAction classes V44 or newer, texteditor.gadget 15 or newer
+- TCP/IP stack providing bsdsocket.library V4
+- AmiSSL 5.27 or newer with a valid AmiSSL: assign and CA certificates
+- Correct Amiga system date and time for TLS certificate validation
+- Working Internet connection
+- Mail provider offering IMAP and SMTP access
+
+
+Installation
+------------
+
+IMPORTANT: The program icon stack has 100000 bytes.
+
+1. Extract the archive to an Amiga drawer.
+2. Install AmiMAIL to your desired folder (an extra folder won't be created).
+3. Install AmiSSL 5.27 or newer if it is not already installed.
+4. Make sure AmiSSL: and its CA certificates are available.
+5. Make sure the Amiga system date and time are correct.
+6. Start AmiMAIL-Free.
+7. Open Account Settings and enter the IMAP/SMTP server details.
+8. Save the settings; AmiMAIL creates its local encryption key itself.
+
+Since 2.5.0 the program file is called AmiMAIL-Free, so it can be told
+apart from AmiMAIL 3.x. The Installer removes the program AmiMAIL of an
+older 2.x release from the target drawer; the settings in ENVARC:AmiMAIL
+are kept. A browser that starts AmiMAIL for mailto: links needs the new
+name.
+
+
+Project and Sponsoring
+----------------------
+
+https://andiweli.itch.io/amimail
+
+https://github.com/Andiweli/AmiMAIL
+
+https://paypal.me/andiweli
+
+
+License
+-------
+
+AmiMAIL is free for non-commercial use under the AmiMAIL/AmiGmail
+Non-Commercial Source License. See the LICENSE file in the archive for
+full details. The source code of this release is not published; the
+free version is available as a binary on Aminet and GitHub.
+
+Copyright (C) Andreas 'Andiweli' Stuermer.
