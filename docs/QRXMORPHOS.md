@@ -1102,3 +1102,13 @@ audio frame header) and FLAC (`fLaC`). The decoders are dr_mp3 and dr_flac from 
 (public domain or MIT No Attribution), unchanged in `tools/qrxppc/third_party/dr_libs` and compiled
 into `qrx_mos_reggae.c` (no stdio, no SIMD), so the build lists stay as they are. Amplitude shows
 an MP3 and a FLAC file of Guitare.wav with the same 448055 frames.
+
+## WebP pictures: AROS webp.datatype (2026-12-15)
+
+The MorphOS WebP datatype on Aminet (webpdt.ppc-morphos) is a PPC class for MorphOS' datatypes.library;
+QRXMorphOS' datatypes.library recognizes WebP files but makes no datatype objects. QRX OS One 64
+itself now has AROS' webp.datatype (workbench/classes/datatypes/webp, libwebp 1.5.0): build-linux.sh
+builds it after png.datatype. `src/webp/config.h` (target `workbench-datatypes-webp-generated`) comes
+first, because the parallel library builds otherwise compile before it exists. A test program in the
+guest (NewDTObject, PDTA_DestBitMap, ReadPixelArray) reads a 400x300 WebP with the same pixels as the
+PNG made from it, so Zune's Dtpic shows WebP pictures to MorphOS and OS3 programs.

@@ -182,6 +182,12 @@ mk workbench-libs-png-linklib-quick workbench-libs-png-quick workbench-devs-data
 # MUI programs through them, Amplitude and Resonance; the descriptors need their target drawers)
 mkdir -p bin/native-m68k64/AROS/Devs/DataTypes bin/native-m68k64/AROS/Storage/DataTypes
 mk workbench-datatypes-picture-quick workbench-datatypes-png-quick workbench-devs-datatypes-quick
+# WebP pictures: AROS' webp.datatype with libwebp 1.5.0 (fetched from storage.googleapis.com);
+# src/webp/config.h first, the libraries' objects include it (QRXMorphOS/QRXOS3 programs, Dtpic)
+mk linklibs-webp-fetch-quick workbench-datatypes-webp-generated-quick
+mk datatypes-webp-linklibs-sharpyuv-quick datatypes-webp-linklibs-webputils-quick datatypes-webp-linklibs-webpdsp-quick \
+   datatypes-webp-linklibs-webpdecode-quick datatypes-webp-linklibs-webpencode-quick
+mk workbench-datatypes-webp-quick workbench-devs-datatypes-quick
 mk workbench-c-decoration-quick workbench-c-adddatatypes-quick
 # coolimages.library links the coolimagesstatic linklib (likewise not in README's order)
 mk linklibs-coolimagesstatic
