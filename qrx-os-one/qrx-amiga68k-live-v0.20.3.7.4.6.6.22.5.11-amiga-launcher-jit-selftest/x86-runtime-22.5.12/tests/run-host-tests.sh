@@ -243,6 +243,15 @@ EOC
       [[ "$out" == "$exp" ]] && ok "qrx-win64: WaitOnAddress/WakeByAddress (immediate, timeout, cross-thread wake)" || ko "qrx-win64 WaitOnAddress: '$out'"
     else sk "qrx-win64 WaitOnAddress (clang cannot target x86_64-windows-gnu)"; fi
   else sk "qrx-win64 WaitOnAddress (no clang)"; fi
+
+  # COM apartments: CoInitializeEx/RoInitialize fill TEB->ReservedForOle (Chromium CHECKs the flags)
+  if command -v clang >/dev/null; then
+    if clang --target=x86_64-windows-gnu -fms-extensions -fuse-ld=lld -O2 -o comapt64.exe "$HERE/tests/x64/comapt.c" -lole32 2>/dev/null; then
+      out="$(timeout 60 ./qrx-win64 comapt64.exe 2>/dev/null)"
+      exp=$'1 sta hr=0 apt=1\n2 mta hr=0 apt=2 again=80010106\n3 uninit apt=0\n4 ro hr=0 apt=2\nDONE'
+      [[ "$out" == "$exp" ]] && ok "qrx-win64: COM apartments (STA/MTA in TEB OLE TLS, RPC_E_CHANGED_MODE, RoInitialize)" || ko "qrx-win64 COM apartments: '$out'"
+    else sk "qrx-win64 COM apartments (clang cannot target x86_64-windows-gnu)"; fi
+  else sk "qrx-win64 COM apartments (no clang)"; fi
 else sk "qrx-win64 (no x86_64-w64-mingw32-gcc)"; fi
 
 echo "QRX-X86-HOST-TESTS pass=$pass fail=$fail skip=$skip"
