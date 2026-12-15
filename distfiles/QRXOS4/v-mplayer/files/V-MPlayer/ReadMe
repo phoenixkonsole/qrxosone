@@ -1,0 +1,161 @@
+V-MPlayer v1.6.6 for AmigaOS 4.1
+================================
+
+Native media player. Two programs, one folder:
+
+  Spectra      ReAction GUI 1.2 (window, lists, stage, radio)
+  V-MPlayer    engine 1.6.6 (decode, video, audio, ARexx)
+  Docs         20.10.2026
+
+Replaces V-MPlayer 1.4.1 (Hollywood). No Hollywood runtime.
+Start Spectra, not the old Hollywood binary.
+
+Engine is GPL and works alone:
+
+  PROGDIR:V-MPlayer "RAM:clip.avi"
+
+Spectra GUI is freeware. No key. All features unlocked.
+A donation helps further development (see below).
+
+Engine: MPlayer + FFmpeg 9.0.1, OpenSSL/AmiSSL (HTTPS),
+ARexx VMPLAYER.1, VA-API on supported Radeon HD/RX.
+
+Tested on AmigaOne X5000 (Radeon RX580).
+This pack: X5000, X1000 extra, G3 extra, A1222 extra.
+Spectra detects the CPU and starts the matching engine:
+
+  V-MPlayer         X5000 (no AltiVec)  -- this pack
+  V-MPlayer.x1000   X1000 / G4 + AltiVec
+  V-MPlayer.g3      Pegasos2 G3 / Sam460 (same stand as X5000)
+  V-MPlayer.a1222   A1222 (SPE; H.264 VA-API, MPEG-4 CPU)
+
+Leave those engine files in the folder. Do not copy one over another.
+Do not double-click V-MPlayer on X1000, Pegasos2, Sam460 or A1222;
+start Spectra.
+
+Screen title: V-MPlayer 1.6.6 (20.10.2026) (vo)
+(vo) is vaapi, comp_yuv2, comp, sdl, ...
+
+QEMU / no compositor: Spectra stays off. Use the engine alone
+with vo=sdl,sdl_sm502,comp,cgx_wpa in PROGDIR:conf/config.
+
+
+WHAT'S NEW
+----------
+
+Same OS4Depot slot: video/media/v-mplayer.lha
+
+This pack: Spectra 1.2 / V-MPlayer 1.6.6 (20.10.2026).
+Last OS4Depot pack: Spectra 1.1 / V-MPlayer 1.6.4 (18.09.2026).
+
+Since 20.10.2026 (1.6.6):
+
+- OSD in the Play menu is on/off. It no longer opens the file
+  requester. Unchecking it also turns the toolbar OSD button off.
+  The OSD button and key O still cycle off / seek / timer / time.
+- VA-API: one display per playback. The engine used to call
+  vaInitialize twice and vaTerminate only once, so va.library
+  never closed the other driver. Fixed on X5000, X1000 and A1222.
+- Playlists on A1222: next clip rebinds VA for same-size H.264
+  and drains leftover SIGF_CHILD before the yuv2 window Wait.
+  File 2 no longer plays audio only or leaves a stuck picture.
+  Same as X1000 / X5000.
+
+Since 03.10.2026:
+
+- Language: Spectra GUI and standalone V-MPlayer menus follow
+  SYS:Prefs/Locale. Catalogs: deutsch, francais, italiano,
+  polski, russian, espanol. English is built-in. Only the first
+  Prefs language is used; if it has no catalog, text stays
+  English. X5000, X1000 and G3 open V-MPlayer.catalog the same way.
+- GUI spacing: lists, tabs, buttons and sliders line up.
+- CPU detect: first start shows the matching engine (X5000,
+  X1000, G3, A1222). G3 extra is still untested. A1222 extra
+  uses VA-API for H.264 (same RX as X5000). MPEG-4 / Xvid is
+  software + yuv2 (window and fullscreen).
+- V-MPlayer plays through AHI (ahi_dev2), not SDL. Timing was
+  tightened so video, MP3 and Mesa viz on the Spectra stage
+  do not crackle.
+- X5000 video: MPEG-1/2 via comp_yuv2, H.264 and other VA-API
+  clips via vaapi (Radeon HD/RX). MPEG-4 / Xvid is software
+  (RX VA-API has no MPEG-4).
+
+Since 18.09.2026:
+
+- Extra stereo on/off takes effect at once (live ARexx). Karaoke
+  still applies from the next play.
+- List titles are shortened with "..." when the Name column is
+  narrow. Rest the mouse on a row: bubble help shows the full
+  name. On the playing row that is the Now Playing / ICY title.
+- Resize / shrink: X5000 and X1000 no longer crash while the
+  size gadget is held (RadeonRX). Paint after you release.
+- Start in front (menu V-MPlayer, key T): check to always open
+  the GUI in front. Spectra stores it and uses it on the next
+  start.
+- Radio Record: while a take runs, Now Playing, the clock, and
+  the window title show REC plus elapsed time. After Rec off,
+  REC is gone from those three. Rec stays in the toolbar until
+  you stop, also on Media / Favorites. Genre field: Return
+  starts the search.
+
+Still in this pack (18.09.2026):
+
+- Video overlay on standalone V-MPlayer (YT, CLI, own window):
+  play, seek, clock, mute, volume, size 640/800/1024,
+  letterbox or fill, fullscreen. Local video and streaming.
+  VA-API and yuv2. Not on the Spectra stage.
+- Streaming: a new stream stops the running engine, then starts.
+  DualPlay and all video outputs. X5000, X1000 and G3.
+- AmiDock miniplayer (EQ tile). Closing the tile restores the
+  Spectra window; it does not quit Spectra.
+- G3 extra (V-MPlayer.g3) for Pegasos2 / Sam460. Same stand as
+  the X5000 engine (FFmpeg 9.0.1, no AltiVec). Untested.
+- CPU auto-detect. Leave all engine files in the folder.
+- Spectra is freeware (no 15 Euro key, no demo).
+- DVD: dvd://1 (dvd://0 is title 1). Default device CD0:,
+  then DVD:/CD1:/CD2:. Or -dvd-device DVD: or a VIDEO_TS folder.
+  Encrypted CSS discs are not decrypted.
+
+GUI: ReAction, video in the stage well, Media / Radio / Favorites,
+Open, URL, drag and drop, seek, volume, radio-browser.info,
+Record to PROGDIR:Records (REC in Now Playing, clock, title),
+Mesa viz, Pic, 10-band EQ, skins.
+Language: SYS:Prefs/Locale (AmigaOS 4.1 assign SYS:). First
+language only; English fallback. Catalogs in PROGDIR:Catalogs/
+for Spectra and V-MPlayer (X5000, X1000, G3, A1222). English is built-in.
+Guides: Spectra.guide / Spectra.de.guide (20.10.2026).
+
+
+INSTALL
+-------
+
+Copy the whole drawer. Double-click Spectra.
+
+X5000 / X1000 / G3 / A1222: do not rename or overwrite engines.
+Spectra picks the binary from the CPU.
+
+Needs: AmigaOS 4.1 FE, ReAction, compositor (AmigaOne) for the GUI,
+AHI, curl for radio search, AmiSSL for HTTPS.
+VA-API: Radeon HD/RX + va.library.
+Viz: SYS:Libs/mesa.library (free Mesa on OS4Depot, not in this archive).
+
+https://os4depot.net/?function=showfile&file=network/misc/curl.lha
+https://os4depot.net/?function=showfile&file=development/library/graphics/mesa.lha
+
+
+LICENCES / DONATE
+-----------------
+
+  V-MPlayer (engine)  GNU GPL v2  (COPYING, Licence-V-MPlayer)
+  Spectra (GUI)       freeware    (Licence-Spectra)
+
+Do not treat the whole archive as GPL.
+
+PayPal  https://www.paypal.com/paypalme/Maijetsro
+Email   ReneEngel80@emailn.de
+In Spectra: menu V-MPlayer -> Donate...
+
+
+Author: Rene Engel (Maijestro)
+Version: Spectra 1.2 + V-MPlayer 1.6.6
+Date: 20 October 2026
