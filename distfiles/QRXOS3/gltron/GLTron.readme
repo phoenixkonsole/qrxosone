@@ -1,0 +1,101 @@
+Short:        GLTron light cycles for minigl.library
+Author:       A. Umbach and contributors (GLTron), M. Gerards (Amiga port)
+Uploader:     marcus gerards googlemail com (Marcus Gerards)
+Type:         game/actio
+Version:      1.0
+Requires:     driver/video/RadeonGL.lha or util/libs/PiStorm3D.lha, 68040+FPU
+Architecture: m68k-amigaos >= 3.1
+Distribution: Aminet
+Kurz:         GLTron-Lichtrenner fuer minigl.library
+
+GLTron for AmigaOS  --  1.0  --  28.11.2026
+
+
+WHAT IT IS
+
+GLTron, the light-cycle game: each cycle leaves a wall of light behind it,
+and whoever runs into a wall is out. This is GLTron 0.70 by Andreas Umbach
+and contributors, ported to AmigaOS 3.x as a minigl.library 29.1 program:
+the same binary runs with RadeonGL on an R200 Radeon and with PiStorm3D on
+a PiStorm. Up to four players, human or computer, on one screen (split
+views); Paula sound by default, AHI as an option.
+
+The port draws the same picture as GLTron with far less work -- the cycles
+and their shadows kept on the card, explosion fragments outside the view
+not sent, the computer players and the crash test skipping walls that
+cannot matter -- each change checked to leave the game and the picture
+exactly as they were.
+
+
+REQUIREMENTS
+
+- AmigaOS 3.1 or newer; a 68040 or 68060 with FPU (the program is 68060
+  code; it also runs on a PiStorm's Emu68)
+- minigl.library 29.1 (dispatch ABI 5): RadeonGL 0.11 or later
+  (driver/video/RadeonGL) for a Radeon 8500, 9000, 9100, 9200 or 9250, or
+  PiStorm3D 30.0 on a PiStorm
+- sound: Paula (the default) or AHI; lowlevel.library for a joystick
+  (optional)
+
+
+INSTALLATION
+
+Double-click Install in the GLTron drawer. The Installer asks where GLTron
+goes (a drawer of its own), copies the program, its data and the manual,
+and says at the end whether a minigl.library is installed. GLTron.guide is
+the manual.
+
+
+SPEED
+
+Time demo, 640 x 480: A4000D (68060/50, Radeon 9200) 23.3 frames a second
+with RadeonGL 0.11, 25.2 with RadeonGL 0.12; A1200 with a PiStorm CM4
+111.8 with PiStorm3D. A real round (the play benchmark, GLTron -T -B):
+27.6 on the A4000D.
+
+
+KNOWN LIMITS
+
+- RadeonGL 0.11 draws the Recognizer's outline filled; 0.12 draws it
+  right.
+
+
+CREDITS
+
+GLTron by Andreas Umbach and contributors. Frank Wille: the Paula sound
+driver, from his Amiga port of Quake (its interrupt with changes by Matt
+Hey). Martin "Mason" Merz: the GLTron program and drawer icons, drawn for
+this port. The Install and AmigaGuide icons are AmigaOS 3.2's own (his
+artwork too), the text icon's GlowIcon from his AmigaOS 3.2 icon pack, by
+his permission.
+
+
+LICENCE
+
+GNU General Public License version 2 or later, as GLTron (COPYING); the
+complete source is in the archive's Source drawer and at
+https://github.com/bubbob42/GLTron. The music is played by
+libxmp-lite (Claudio Matsuoka and Hipolito Carraro Jr, MIT licence).
+
+
+MADE WITH AI
+
+This port was made with the help of AI. Claude, an AI model by Anthropic,
+wrote the Amiga layer, the changes, the tests and the documentation.
+
+
+HISTORY
+
+1.0  a loading screen; the Amiga port in the credits screen
+0.10 the 16:9 screen sizes fit the screen (the picture sat too high)
+0.9  Shadow Type keeps the screen (PiStorm3D leaks on each new screen)
+0.8  music (libxmp-lite); 16:9 screen sizes; no crash when a menu item
+     opens the screen again (Shadow Type, sizes, Windowed, Display sync)
+0.7  the Installer makes a drawer GLTron in the drawer you choose
+0.6  program and drawer icons by Martin "Mason" Merz
+0.5  Installer, icons and an AmigaGuide manual; display sync (no
+     tearing), on the PiStorm too
+0.4  a play benchmark; real play 4.4% faster on an A4000D
+0.3  shadows kept on the card; 11% faster on an A4000D
+0.2  twice as fast on an A4000D; sound straight to Paula
+0.1  GLTron 0.70 on minigl.library 29.1

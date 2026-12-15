@@ -1,0 +1,14 @@
+Readme from The AROS Archives (hex2-02.arm-aros.lha)
+Source: https://arosarchives.os4depot.net/download.php?file=office/misc/hex2-02.arm-aros.lha
+
+Description:   A simple calculator with variables with mui gui
+Version:       0.2
+Date:          05 Jan 19
+Author:        ALB42
+Homepage:      http://https//blog.alb42.de/
+Requirements:  Aros arm AbiV0
+Category:      office/misc
+License:       Other
+Distribute:    yes
+
+simple but powerfull calculator

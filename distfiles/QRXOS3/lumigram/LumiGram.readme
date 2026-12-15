@@ -1,0 +1,667 @@
+Short:        Native Telegram client with MUI interface
+Author:       lumigram@amigaworld.de (Matthias Muench)
+Uploader:     lumigram amigaworld de (Matthias Muench)
+Type:         comm/net
+Version:      0.5
+Replaces:     comm/net/LumiGram.lha
+Requires:     68020+ (68040+ recommended), MUI 3.8, AmiSSL 5, TCP/IP
+Architecture: m68k-amigaos >= 3.1
+
+LumiGram is a Telegram client for AmigaOS 3.x with a MUI interface.
+It talks to the Telegram servers itself, over MTProto 2.0, with no
+gateway or helper computer in between. You log in with your phone
+number as on any other device, and your chats, groups and channels
+appear on the Amiga as they do on the phone.
+
+The window follows the look of Telegram Desktop: folders on the
+left, the chat list next to them, the conversation in the middle
+and the info column on the right, in a light or a dark theme or
+in the colors of Workbench 3.1 or 1.3. It
+is part of the Lumi suite and shares its menu, its settings file
+and its update mechanism with the other tools.
+
+LumiGram is an unofficial client. It is not made or endorsed by
+Telegram.
+
+
+FEATURES
+--------
+
+  - Native MTProto 2.0, no gateway; login in the main window by QR
+    code or phone number, two-step verification password with
+    recovery by email, creating a new account
+  - Chat list with pinned chats, archive, saved messages, chat
+    folders, unread and mention counters, drafts, typing and online
+    status; pin, archive, mute, mark as read or unread, delete
+  - Topics in groups (forums): topic list, open, create, close and
+    reopen topics, search them; switch topics on under Manage
+  - Messages with formatting (bold, italic, code, quotes, spoilers),
+    clickable links, mentions and hashtags, replies, forwards,
+    reactions, edited mark, service messages, view counters
+  - Select text in a message and reply with a quote; file albums
+    as one bubble; links to Telegram (t.me, tg://) open profiles,
+    posts and invitations in LumiGram
+  - Bots: buttons below messages, reply keyboards, menu button,
+    "Start" in new bot chats, bot profiles with similar bots
+  - Comments on channel posts and reply threads in groups; who read
+    or reacted, all reactions; translating messages
+  - Photos, albums, stickers, link previews, video and GIF
+    previews, locations, contacts, dice, polls and quizzes
+  - Files: download with progress ring, open, show in drawer;
+    voice messages play back (opusfile.library and AHI)
+  - Write, reply, edit, delete, forward, copy, pin; send several
+    messages at once from a selection
+  - Formatting while writing (shortcuts, context menu, Markdown)
+  - Send photos (scaled down) and files with a caption, several
+    photos as an album, stickers, GIFs and locations; drop files
+    from the Workbench onto the window, paste pictures
+  - Emoji panel (Twemoji), @-completion of members, bot commands,
+    polls and quizzes, send silently or at a scheduled time
+  - Search in the chat and across all chats, people, groups and
+    channels by name; jump to a date with a calendar, list of
+    pinned messages, media overview
+  - Keyboard shortcuts as in Telegram Desktop, freely assignable;
+    Ctrl+Tab switches between chats, Ctrl+S stashes a draft
+  - Contacts list with sorting and search, new contact by phone
+    number; calls list
+  - Groups and channels: members, admins and their rights,
+    restrictions, common groups, mute bar for channels; change name,
+    description and picture
+  - Manage groups and channels as in Telegram Desktop: type and
+    public links, permissions and slow mode, invite links with QR
+    code, member requests, reactions, appearance, discussion,
+    auto-delete, communities, recent actions (admin log); create
+    new groups and channels
+  - Your own profile: name, bio, username, personal channel,
+    birthday and profile picture (with cropping), name and
+    profile color
+  - Notifications through Herald or Ringhio, with sound
+  - ARexx port (read and send messages, chats, contacts) and
+    scripts for events such as a new message
+  - Settings for weak machines: profile pictures, photos and link
+    previews can be switched off, the picture cache has a size limit
+  - Main menu and Telegram settings laid out as in Telegram
+    Desktop; privacy with exceptions, blocked users, auto-delete,
+    local passcode, two-step verification, connected websites;
+    active sessions: rename the device, end sessions, log out
+  - Light and dark theme and two Amiga themes (Workbench 3.1 and
+    1.3), chat background
+  - Automatic update check via signature verification
+  - AmigaGuide documentation
+  - Localisation: English, German
+
+
+CRYPTOGRAPHY
+------------
+
+LumiGram encrypts its connection with MTProto 2.0, the protocol of
+the official Telegram apps: a key exchange with the server
+(Diffie-Hellman, RSA), AES-256 in IGE mode and SHA-256. The
+two-step verification password is checked with SRP and never leaves
+the Amiga. AES and SHA-256 run in hand-written 68k code, the rest
+(large numbers, RSA) comes from AmiSSL. Secret
+chats (end-to-end encryption between two devices) are not
+supported.
+
+
+REQUIREMENTS
+------------
+
+  - AmigaOS 3.1 or newer
+  - Motorola 68020 or higher; a 68040, 68060 or 68080 is
+    recommended, the encryption and the pictures cost CPU time
+  - AGA or a graphics card (RTG); pictures run smoother with RTG,
+    on AGA use a screen with 256 colours
+  - Several MB of free memory: the program alone takes about
+    1.6 MB, the emoji pictures about 3.5 MB
+  - MUI 3.8 (v19) or higher (also tested with MUI 3.9)
+  - AmiSSL 5.x (mandatory)
+  - A TCP/IP stack with bsdsocket.library (Roadshow or similar)
+  - Picture datatypes for JPEG and PNG; for stickers a WebP
+    datatype (e.g. WarpWebP). Without it a sticker shows its emoji.
+  - A Telegram account and a phone or other device that receives
+    the login code
+  - codesets.library 6.x (optional - better replacements for
+    characters outside Latin-1)
+  - opusfile.library 1.0 (optional, Aminet util/libs/opusfile) -
+    the Opus decoder for voice messages
+  - AHI (optional) - sound output for voice messages
+  - Herald or Ringhio (optional - notifications)
+
+  Successfully tested on AmigaOS 3.1, 3.2, 3.5 and 3.9.
+
+
+INSTALLATION
+------------
+
+Recommended: open the archive, double-click the "Install" icon
+in the LumiGram/ drawer and follow the AmigaOS Installer (English
+or German). It copies the binary, the localisation catalogs and
+the AmigaGuide help files to the location you choose.
+
+Manual install: copy the LumiGram binary and its .info icon
+wherever you like, e.g. SYS:Tools/, place the catalogs in
+LOCALE:Catalogs/<language>/ and the guides in HELP:<language>/.
+
+LumiGram needs the file emoji.dat and the drawer Backgrounds next
+to the program; the installer copies both.
+
+The login is kept in session.bin next to the program, together with
+the pictures and files LumiGram has loaded. Whoever has session.bin
+can read your chats: do not pass the drawer on, and log out (main
+menu, Settings) before you give the Amiga away.
+
+Settings live in ENVARC:LumiGram/LumiGram.prefs. The guides belong
+next to the binary, in Help/<language>/ - that is where the Help
+menu looks.
+
+
+TOOLTYPES
+---------
+
+  LANGUAGE=<code>       Force catalog (deutsch/english)
+  PUBSCREEN=<name>      Open on this public screen
+  ICONIFY=YES           Start iconified (AppIcon only, no window)
+  NOUPDATECHECK=YES     No update check on start, even with
+                        Project -> Auto-Update checked
+
+  All of these ship with the program icon in parentheses (visible but
+  inactive) - remove the parentheses in the icon's Information window
+  to switch one on.
+
+
+DOCUMENTATION
+-------------
+
+  Help/English/LumiGram.guide          AmigaGuide (English)
+  Help/Deutsch/LumiGram.guide          AmigaGuide (German)
+
+
+CHANGELOG
+---------
+
+  0.5 (Build 8, 5 December 2026)
+    - Manage groups and channels as in Telegram Desktop: type and
+      public links, permissions, admins and members, invite links
+      with QR code, requests, reactions, appearance, discussion,
+      auto-delete, communities; create new groups and channels
+    - Recent actions (admin log) with filters and search
+    - Privacy and security: privacy settings with exceptions,
+      blocked users, local passcode, two-step verification,
+      connected websites, account self-destruction
+    - Saved Messages in sub-chats by origin; share button on
+      channel posts
+    - Messages missed during a connection gap are fetched
+      afterwards; full support for Telegram layer 233
+    - Any number of files at once, photos follow their EXIF
+      orientation; contacts with index and server search
+    - Two Amiga themes: Grey (Workbench 3.1) and Blue
+      (Workbench 1.3)
+    - Starts without an open chat, Esc closes the chat
+    - General bug fixes and improvements
+
+  0.4 (Build 7, 24 November 2026)
+    - Chat list loads again when a chat has its own ringtone as
+      notification sound
+
+  0.4 (Build 6, 24 November 2026)
+    - Topics in groups (forums) as in Telegram Desktop: topic
+      list, opening, creating, closing and searching topics
+    - Select text in messages and reply with a quote; file albums
+      as one bubble; caption above the media
+    - Keyboard shortcuts as in Telegram Desktop with their own
+      settings page; Ctrl+Tab chat switcher; stash a draft with
+      Ctrl+S
+    - Links to Telegram open in LumiGram; search people, groups
+      and channels by name
+    - Contacts list, new contact by phone number, My Profile,
+      calls list, name and profile colors
+    - Unread counters and mentions follow reading on other devices
+    - ARexx port with scripts for events
+    - General bug fixes and improvements
+
+  0.3 (Build 5, 9 November 2026)
+    - Login in the main window as in Telegram Desktop: QR code,
+      code by SMS or call, "Forgot password?", new accounts
+    - Formatting while writing; send stickers, GIFs and
+      locations; paste pictures from the clipboard
+    - Bots: buttons below messages, reply keyboards, menu button,
+      "Start" in new bot chats, bot profile as in Telegram Desktop
+    - Comments on channel posts and replies in groups
+    - Who read or reacted in the context menu, all reactions,
+      translating messages, formatted dates, tooltips
+    - Verified badge, bot icon, inline code in text size
+    - General bug fixes and improvements
+
+  0.2 (Build 3, 5 November 2026)
+    - First published version.
+
+  0.1 (Build 1, 19 April 2026)
+    - First working Amiga Telegram client: login, chat list,
+      reading and sending messages with a MUI interface.
+
+
+BUILD INFORMATION
+-----------------
+
+  Version:        0.5 (Build 8)
+  Binary size:    ~3850 KB (stripped)
+  Source code:    ~214,339 lines (C + H)
+  Compiler:       m68k-amigaos-gcc 13.4.0b
+  Target CPU:     m68020+
+
+
+LICENSE
+-------
+
+LumiGram is freeware. You may use, copy and redistribute
+unmodified binaries freely. Redistribution on Aminet and other
+archives is explicitly permitted.
+
+Telegram is a trademark of Telegram FZ-LLC. LumiGram is an
+independent client that uses the public Telegram API; it is not
+affiliated with or endorsed by Telegram. Use of Telegram is subject
+to the Telegram Terms of Service.
+
+The emoji pictures are Twemoji by Twitter, Inc. and other
+contributors, licensed under CC-BY 4.0. The libraries named below
+keep their own licenses.
+
+The software is provided "as is", without warranty of any kind.
+The author is not liable for any damage or data loss resulting
+from the use of this software.
+
+
+REGISTRATION
+------------
+
+Registration is optional and does not affect functionality. All
+features are available without limits, with or without a key. A
+registration is a friendly gesture towards the author and helps
+plan further development.
+
+Two ways to register:
+
+  1. With the LumiReg tool (available separately on Aminet) -
+     enter name and email, click "Register".
+
+  2. Manually by e-mail to register@amigaworld.de. Please include:
+
+       Name      Name the registration should be issued to
+       Email     Address the licence key will be sent to
+       Program   Name of the program to register (LumiGram)
+
+
+CONTACT
+-------
+
+  E-mail:  lumigram@amigaworld.de
+  Web:     https://www.amigaworld.de/
+
+
+CREDITS
+-------
+
+  Author
+    Matthias Münch              Concept, implementation, testing
+
+  Built with help from
+    Claude Code (Anthropic)     AI assistant for pair programming
+
+  Third-party components
+    Stefan Stuntz               MUI
+    Olaf Barthel &
+    Oliver Roberts              AmiSSL
+    Mark Adler                  puff (inflate)
+    Twitter, Inc. &
+    contributors                Twemoji (CC-BY 4.0)
+    Alfonso Ranieri &
+    Jens Maus                   codesets.library (optional)
+
+  Greetings
+    Eisman, lokiist, Fossi, yelworC, cappin,
+    Cego, McFly, LoneRaider, evil4dmin, jdb78
+
+  In Memoriam
+    Psyria
+
+
+================================================================
+                DEUTSCHE VERSION / GERMAN VERSION
+================================================================
+
+LumiGram ist ein Telegram-Client für AmigaOS 3.x mit MUI-Oberfläche.
+Er spricht selbst mit den Telegram-Servern, über MTProto 2.0, ohne
+Gateway oder Hilfsrechner dazwischen. Sie melden sich wie auf jedem
+anderen Gerät mit Ihrer Telefonnummer an, und Ihre Chats, Gruppen
+und Kanäle erscheinen auf dem Amiga so wie auf dem Handy.
+
+Das Fenster folgt dem Aussehen von Telegram Desktop: links die
+Ordner, daneben die Chatliste, in der Mitte das Gespräch und rechts
+die Info-Spalte, in einem hellen oder dunklen Design oder in den
+Farben der Workbench 3.1 bzw. 1.3. LumiGram
+gehört zur Lumi-Suite und teilt Menü, Einstellungsdatei und
+Update-Verfahren mit den anderen Werkzeugen.
+
+LumiGram ist ein inoffizieller Client. Er stammt nicht von Telegram
+und wird von Telegram nicht unterstützt.
+
+
+FUNKTIONEN
+----------
+
+  - Eigenes MTProto 2.0, kein Gateway; Anmeldung im Hauptfenster
+    per QR-Code oder Telefonnummer, Passwort der zweistufigen
+    Bestätigung mit Wiederherstellung per E-Mail, neues Konto
+    anlegen
+  - Chatliste mit angehefteten Chats, Archiv, Gespeicherten
+    Nachrichten, Chat-Ordnern, Zählern für Ungelesenes und
+    Erwähnungen, Entwürfen, Tipp- und Online-Anzeige; anheften,
+    archivieren, stummschalten, als gelesen oder ungelesen
+    markieren, löschen
+  - Themen in Gruppen (Foren): Themenliste, Themen öffnen,
+    erstellen, schließen und wieder öffnen, durchsuchen; Themen
+    unter Verwalten einschalten
+  - Nachrichten mit Formatierung (fett, kursiv, Code, Zitate,
+    Spoiler), anklickbaren Links, Erwähnungen und Hashtags,
+    Antworten, Weiterleitungen, Reaktionen, Vermerk "bearbeitet",
+    Dienstnachrichten, Aufrufzählern
+  - Text in einer Nachricht markieren und mit Zitat antworten;
+    Datei-Alben als eine Blase; Links auf Telegram (t.me, tg://)
+    öffnen Profile, Beiträge und Einladungen in LumiGram
+  - Bots: Knöpfe unter Nachrichten, Antwort-Tastaturen, Menü-Knopf,
+    "Starten" in neuen Bot-Chats, Bot-Profile mit ähnlichen Bots
+  - Kommentare zu Kanal-Beiträgen und Antwort-Threads in Gruppen;
+    wer gelesen oder reagiert hat, alle Reaktionen; Nachrichten
+    übersetzen
+  - Fotos, Alben, Sticker, Link-Vorschauen, Video- und
+    GIF-Vorschauen, Standorte, Kontakte, Würfel, Umfragen und Quiz
+  - Dateien: herunterladen mit Fortschrittsring, öffnen, im Ordner
+    zeigen; Sprachnachrichten abspielen (opusfile.library und AHI)
+  - Schreiben, antworten, bearbeiten, löschen, weiterleiten,
+    kopieren, anheften; mehrere Nachrichten auf einmal aus einer
+    Auswahl
+  - Formatierung beim Schreiben (Tastenkürzel, Kontextmenü,
+    Markdown)
+  - Fotos (verkleinert) und Dateien mit Bildunterschrift senden,
+    mehrere Fotos als Album, Sticker, GIFs und Standorte; Dateien
+    von der Workbench auf das Fenster ziehen, Bilder einfügen
+  - Emoji-Fenster (Twemoji), @-Vervollständigung der Mitglieder,
+    Bot-Befehle, Umfragen und Quiz, lautlos oder zu einem geplanten
+    Zeitpunkt senden
+  - Suche im Chat und über alle Chats, nach Personen, Gruppen und
+    Kanälen per Name; Sprung zu einem Datum über einen Kalender,
+    Liste der angehefteten Nachrichten, Medienübersicht
+  - Tastenkürzel wie in Telegram Desktop, frei belegbar; Strg+Tab
+    wechselt zwischen Chats, Strg+S legt einen Entwurf beiseite
+  - Kontaktliste mit Sortierung und Suche, neuer Kontakt per
+    Telefonnummer; Anrufliste
+  - Gruppen und Kanäle: Mitglieder, Admins und ihre Rechte,
+    Einschränkungen, gemeinsame Gruppen, Stumm-Leiste in Kanälen;
+    Name, Beschreibung und Bild ändern
+  - Gruppen und Kanäle verwalten wie in Telegram Desktop: Art und
+    öffentliche Links, Berechtigungen und langsamer Modus,
+    Einladungslinks mit QR-Code, Beitrittsanfragen, Reaktionen,
+    Darstellung, Diskussion, Auto-Löschung, Communities, Letzte
+    Aktionen (Admin-Protokoll); neue Gruppen und Kanäle anlegen
+  - Eigenes Profil: Name, Bio, Benutzername, eigener Kanal,
+    Geburtstag und Profilbild (mit Zuschnitt), Farbe von Name und
+    Profil
+  - Benachrichtigungen über Herald oder Ringhio, mit Ton
+  - ARexx-Port (Nachrichten lesen und senden, Chats, Kontakte) und
+    Skripte für Ereignisse wie eine neue Nachricht
+  - Einstellungen für schwache Rechner: Profilbilder, Fotos und
+    Link-Vorschauen abschaltbar, Bilder-Cache mit Größengrenze
+  - Hauptmenü und Telegram-Einstellungen wie in Telegram Desktop;
+    Privatsphäre mit Ausnahmen, blockierte Nutzer, Auto-Löschung,
+    lokaler Pincode, zweistufige Bestätigung, verbundene Webseiten;
+    aktive Sitzungen: Gerät umbenennen, Sitzungen beenden, abmelden
+  - Helles und dunkles Design und zwei Amiga-Designs (Workbench
+    3.1 und 1.3), Chat-Hintergrund
+  - Automatischer Update-Check über Signaturprüfung
+  - AmigaGuide-Dokumentation
+  - Lokalisierung: Deutsch und Englisch
+
+
+KRYPTOGRAPHIE
+-------------
+
+LumiGram verschlüsselt seine Verbindung mit MTProto 2.0, dem
+Protokoll der offiziellen Telegram-Apps: Schlüsseltausch mit dem
+Server (Diffie-Hellman, RSA), AES-256 im IGE-Modus und SHA-256. Das
+Passwort der zweistufigen Bestätigung wird per SRP geprüft und
+verlässt den Amiga nicht. AES und SHA-256 laufen in eigenem
+68k-Code, den Rest (große Zahlen, RSA) liefert AmiSSL. Geheime Chats (Ende-zu-Ende zwischen zwei Geräten)
+werden nicht unterstützt.
+
+
+SYSTEMVORAUSSETZUNGEN
+---------------------
+
+  - AmigaOS 3.1 oder neuer
+  - Motorola 68020 oder höher; empfohlen ist ein 68040, 68060 oder
+    68080, Verschlüsselung und Bilder kosten Rechenzeit
+  - AGA oder eine Grafikkarte (RTG); mit RTG laufen Bilder
+    flüssiger, auf AGA einen Bildschirm mit 256 Farben nehmen
+  - Einige MB freier Speicher: das Programm allein belegt etwa
+    1,6 MB, die Emoji-Bilder etwa 3,5 MB
+  - MUI 3.8 (v19) oder höher (auch mit MUI 3.9 getestet)
+  - AmiSSL 5.x (zwingend erforderlich)
+  - Ein TCP/IP-Stack mit bsdsocket.library (Roadshow o. ä.)
+  - Bild-Datatypes für JPEG und PNG; für Sticker ein
+    WebP-Datatype (z. B. WarpWebP). Ohne ihn zeigt ein Sticker
+    sein Emoji.
+  - Ein Telegram-Konto und ein Handy oder anderes Gerät, das den
+    Anmeldecode empfängt
+  - codesets.library 6.x (optional - bessere Ersatzzeichen für
+    Zeichen außerhalb von Latin-1)
+  - opusfile.library 1.0 (optional, Aminet util/libs/opusfile) -
+    der Opus-Decoder für Sprachnachrichten
+  - AHI (optional) - Tonausgabe der Sprachnachrichten
+  - Herald oder Ringhio (optional - Benachrichtigungen)
+
+  Erfolgreich getestet unter AmigaOS 3.1, 3.2, 3.5 und 3.9.
+
+
+INSTALLATION
+------------
+
+Empfohlen: Archiv öffnen, im Verzeichnis LumiGram/ auf "Install"
+doppelklicken und dem AmigaOS-Installer folgen (deutsche oder
+englische Sprache). Er kopiert das Binary, die Sprachkataloge und
+die AmigaGuide-Dokumentation an den gewählten Ort.
+
+Manuelle Installation: das LumiGram-Binary und das zugehörige
+Piktogramm an einen beliebigen Ort kopieren (z.B. SYS:Tools/),
+die Kataloge nach LOCALE:Catalogs/<Sprache>/ und die Guides nach
+HELP:<Sprache>/.
+
+LumiGram braucht die Datei emoji.dat und die Schublade Backgrounds
+neben dem Programm; der Installer kopiert beides.
+
+Die Anmeldung liegt in session.bin neben dem Programm, zusammen mit
+den Bildern und Dateien, die LumiGram geladen hat. Wer session.bin
+hat, kann Ihre Chats lesen: Geben Sie die Schublade nicht weiter,
+und melden Sie sich ab (Hauptmenü, Einstellungen), bevor Sie den
+Amiga weitergeben.
+
+Die Einstellungen liegen in ENVARC:LumiGram/LumiGram.prefs. Die
+Guides gehören neben das Programm, nach Help/<Sprache>/ - dort
+sucht das Menü Hilfe.
+
+
+TOOLTYPES
+---------
+
+  LANGUAGE=<Kürzel>     Katalog erzwingen (deutsch/english)
+  PUBSCREEN=<Name>      Auf diesem öffentlichen Bildschirm öffnen
+  ICONIFY=YES           Direkt ikonifiziert starten (nur AppIcon, kein
+                        Fenster)
+  NOUPDATECHECK=YES     Keine Update-Prüfung beim Start, auch mit
+                        Häkchen bei Projekt -> Auto-Update
+
+  Alle stehen im Programm-Icon in Klammern (sichtbar, aber wirkungslos)
+  - zum Aktivieren im Informationsfenster des Icons die Klammern
+  entfernen.
+
+
+DOKUMENTATION
+-------------
+
+  Help/Deutsch/LumiGram.guide          AmigaGuide (Deutsch)
+  Help/English/LumiGram.guide          AmigaGuide (Englisch)
+
+
+VERSIONSHISTORIE
+----------------
+
+  0.5 (Build 8, 5. Dezember 2026)
+    - Gruppen und Kanäle verwalten wie in Telegram Desktop: Art
+      und öffentliche Links, Berechtigungen, Admins und
+      Mitglieder, Einladungslinks mit QR-Code, Anfragen,
+      Reaktionen, Darstellung, Diskussion, Auto-Löschung,
+      Communities; neue Gruppen und Kanäle anlegen
+    - Letzte Aktionen (Admin-Protokoll) mit Filter und Suche
+    - Privatsphäre und Sicherheit: Privatsphäre mit Ausnahmen,
+      blockierte Nutzer, lokaler Pincode, zweistufige
+      Bestätigung, verbundene Webseiten, Kontolöschung
+    - Gespeichertes in Unterchats nach Herkunft; Teilen-Knopf an
+      Kanal-Beiträgen
+    - Bei einer Verbindungslücke verpasste Nachrichten werden
+      nachgeholt; Telegram-Layer 233 vollständig
+    - Beliebig viele Dateien auf einmal, Fotos nach
+      EXIF-Ausrichtung; Kontakte mit Index und Serversuche
+    - Zwei Amiga-Designs: Grau (Workbench 3.1) und Blau
+      (Workbench 1.3)
+    - Start ohne offenen Chat, Esc schließt den Chat
+    - Allgemeine Fehlerbeseitigungen und Verbesserungen
+
+  0.4 (Build 7, 24. November 2026)
+    - Chatliste lädt wieder, wenn ein Chat einen eigenen Klingelton
+      als Benachrichtigungston hat
+
+  0.4 (Build 6, 24. November 2026)
+    - Themen in Gruppen (Foren) wie in Telegram Desktop:
+      Themenliste, Themen öffnen, erstellen, schließen und
+      durchsuchen
+    - Text in Nachrichten markieren und mit Zitat antworten;
+      Datei-Alben als eine Blase; Bildunterschrift über dem Medium
+    - Tastenkürzel wie in Telegram Desktop mit eigener
+      Einstellungsseite; Chatwechsel mit Strg+Tab; Entwurf mit
+      Strg+S beiseitelegen
+    - Links auf Telegram öffnen in LumiGram; Suche nach Personen,
+      Gruppen und Kanälen per Name
+    - Kontaktliste, neuer Kontakt per Telefonnummer, Mein Profil,
+      Anrufliste, Farbe von Name und Profil
+    - Zähler und Erwähnungen folgen dem Lesen auf anderen Geräten
+    - ARexx-Port mit Skripten für Ereignisse
+    - Allgemeine Fehlerbeseitigungen und Verbesserungen
+
+  0.3 (Build 5, 9. November 2026)
+    - Anmeldung im Hauptfenster wie in Telegram Desktop: QR-Code,
+      Code per SMS oder Anruf, "Passwort vergessen?", neue Konten
+    - Formatierung beim Schreiben; Sticker, GIFs und Standorte
+      senden; Bilder aus der Zwischenablage einfügen
+    - Bots: Knöpfe unter Nachrichten, Antwort-Tastaturen,
+      Menü-Knopf, "Starten" in neuen Bot-Chats, Bot-Profil wie in
+      Telegram Desktop
+    - Kommentare zu Kanal-Beiträgen und Antworten in Gruppen
+    - Wer gelesen oder reagiert hat im Kontextmenü, alle
+      Reaktionen, Nachrichten übersetzen, formatierte
+      Datumsangaben, Tooltips
+    - Verifiziert-Häkchen, Bot-Symbol, Inline-Code in Textgröße
+    - Allgemeine Fehlerbeseitigungen und Verbesserungen
+
+  0.2 (Build 3, 5. November 2026)
+    - Erste veröffentlichte Version.
+
+  0.1 (Build 1, 19. April 2026)
+    - Erster funktionierender Amiga-Telegram-Client: Anmeldung,
+      Chatliste, Nachrichten lesen und senden mit MUI-Oberfläche.
+
+
+BUILD-INFORMATIONEN
+-------------------
+
+  Version:        0.5 (Build 8)
+  Binary-Größe:   ~3850 KB (gestrippt)
+  Quelltext:      ~214.339 Zeilen (C + H)
+  Compiler:       m68k-amigaos-gcc 13.4.0b
+  Ziel-CPU:       m68020+
+
+
+LIZENZ
+------
+
+LumiGram ist Freeware. Die unveränderten Binaries dürfen frei
+genutzt, kopiert und weitergegeben werden. Eine Weitergabe über
+Aminet und andere Archive ist ausdrücklich erlaubt.
+
+Telegram ist eine Marke der Telegram FZ-LLC. LumiGram ist ein
+unabhängiger Client, der die öffentliche Telegram-API nutzt; er
+steht in keiner Verbindung zu Telegram und wird von Telegram nicht
+unterstützt. Für die Nutzung von Telegram gelten dessen
+Nutzungsbedingungen.
+
+Die Emoji-Bilder sind Twemoji von Twitter, Inc. und weiteren
+Mitwirkenden, lizenziert unter CC-BY 4.0. Die unten genannten
+Bibliotheken behalten ihre eigenen Lizenzen.
+
+Die Software wird "wie sie ist" bereitgestellt, ohne jegliche
+Gewährleistung. Der Autor haftet nicht für Schäden oder Daten-
+verluste, die aus der Nutzung dieser Software entstehen.
+
+
+REGISTRIERUNG
+-------------
+
+Die Registrierung ist optional und beeinflusst die Funktionalität
+nicht. Alle Funktionen stehen ohne Einschränkung zur Verfügung,
+mit oder ohne Lizenzschlüssel. Eine Registrierung ist eine
+freundliche Geste an den Autor und hilft bei der Planung
+weiterer Entwicklung.
+
+Zwei Wege zur Registrierung:
+
+  1. Mit dem Tool LumiReg (separat auf Aminet verfügbar) -
+     Namen und E-Mail eingeben, "Registrieren" klicken.
+
+  2. Manuell per E-Mail an register@amigaworld.de mit:
+
+       Name       Name, auf den die Registrierung lauten soll
+       Email      Adresse, an die der Lizenzschlüssel geht
+       Programm   Name des Programms (LumiGram)
+
+
+KONTAKT
+-------
+
+  E-Mail:  lumigram@amigaworld.de
+  Web:     https://www.amigaworld.de/
+
+
+MITWIRKENDE
+-----------
+
+  Autor
+    Matthias Münch              Konzept, Umsetzung, Tests
+
+  Unterstützt durch
+    Claude Code (Anthropic)     KI-Assistent für Pair-Programming
+
+  Fremdkomponenten
+    Stefan Stuntz               MUI
+    Olaf Barthel &
+    Oliver Roberts              AmiSSL
+    Mark Adler                  puff (inflate)
+    Twitter, Inc. &
+    Mitwirkende                 Twemoji (CC-BY 4.0)
+    Alfonso Ranieri &
+    Jens Maus                   codesets.library (optional)
+
+  Grüße
+    Eisman, lokiist, Fossi, yelworC, cappin,
+    Cego, McFly, LoneRaider, evil4dmin, jdb78
+
+  In Erinnerung
+    Psyria

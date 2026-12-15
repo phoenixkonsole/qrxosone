@@ -1,0 +1,484 @@
+Short:        Gradient window frames for RTG Workbench
+Author:       SkIzZoLFs / LfsCrew
+Uploader:     SkIzZoLFs <lfscr3w@gmail.com>
+Type:         util/wb
+Version:      0.50 (preview)
+Architecture: m68k-amigaos
+Requires:     68020+, AmigaOS 3.2 or 3.9, RTG Workbench 15-32 bit
+Distribution: Aminet
+Kurz:         Farbverlauf-Fensterrahmen fuer RTG
+
+[ENGLISH]
+
+Plumage 0.50 (preview)
+======================
+
+Plumage paints the frames of your Workbench windows with real colours:
+smooth gradients or picture textures, on a truecolour RTG Workbench.
+It is the successor of Birdie, written from scratch for AmigaOS 3.2 and
+the Vampire, and it wants to stay light, like a feather.
+
+Two programs:
+
+  * Plumage       the commodity that paints the frames.
+  * PlumagePrefs  the settings window (ReAction), with live preview.
+
+Plumage works on its own: VisualPrefs, Full Palette or MagicMenu are
+welcome, but none of them is needed.
+
+
+NEW IN 0.50
+-----------
+
+  * Other screens: Plumage can now paint the windows of other public
+    screens too, not only the Workbench. Choose them in PlumagePrefs,
+    page "Screens & excluded". A chosen screen that is not open yet is
+    remembered: when it opens, its windows get their frames within a
+    second. Every screen keeps its own colours (RTG, 15 bit or more).
+  * PRESETS, a new page in PlumagePrefs. A preset is a complete look,
+    saved in its own drawer together with its textures, so it always
+    works, also when you give it to a friend:
+      - New, Duplicate, Rename, Delete;
+      - "Load & test" tries a preset without saving, like Test;
+        "Load & make current" (or a double-click) keeps it;
+      - Export and Import, to swap presets with other users;
+      - a button opens the preset drawer, for your backups.
+    A preset holds only the look: your excluded programs, screens and
+    hot key stay as they are. If a texture is missing, PlumagePrefs
+    warns you and does not save an incomplete preset.
+  * 12 ready-made presets with gradients, from modern to classic, are
+    installed in ENVARC:Plumage/Preset.
+  * The window title of PlumagePrefs shows the loaded preset.
+  * Check boxes always show the real state, also when one choice
+    switches another off.
+  * Strength shows 0 % when the tint is off, and keeps your value.
+  * German catalog (Deutsch).
+  * Faster preview when switching between active and inactive window.
+  * PlumagePrefs 0.61.
+
+NEW IN 0.49
+-----------
+
+  * PlumagePrefs no longer asks for a volume called "Dati:". It was a
+    debug log of ours, left switched on: now it is written only with
+    the Debug item, and in T:. Thanks to Carlos & Alexander for the report!
+    Please keep telling us what goes wrong: every report gets fixed.
+  * A texture or background picture on a disk that is not there any
+    more no longer opens a "please insert volume" requester: the
+    picture is simply skipped.
+  * PlumagePrefs 0.56.
+
+NEW IN 0.48
+-----------
+
+  * Faster: closing a window no longer leaves a visible delay. When
+    several programs draw at the same moment Plumage used to paint
+    some frames one dot at a time. Texture + gradient is now mixed
+    once for each window size, then copied like a plain texture.
+    Plumage also costs less to the other programs, also when it is
+    switched off.
+
+  * Gradient + "Mix with the texture" now really mixes: the texture
+    blends with Colour 1 -> Colour 2 along the window, and Strength
+    says how much. Before, only the tint colour was used and the
+    gradient did nothing. With the Texture type the tint colour is
+    used as before.
+  * Two packages: this one (68020, every Amiga) and Plumage_080 for
+    the Vampire (68080), on the Apollo LAIR.
+  * The Install icon looks for "Installer" in the whole path, not only
+    in C: (on many systems it is in SYS:System).
+  * PlumagePrefs 0.55: with Gradient + Mix the tint colour is greyed
+    out, the gradient colours are active.
+
+NEW IN 0.46
+-----------
+
+  * The title band no longer flickers on windows whose title changes
+    many times a second (for example Directory Opus iconified, with
+    the CPU meter): background and band are now drawn in one pass.
+  * No more debug work inside other programs: Plumage used to look
+    for the "Guardia.scatola" port while drawing, so SnoopDos showed
+    FindPort calls in QDock, LimpidClock and others. Now it is off;
+    PlumagePrefs has a Debug item in the Test menu (until reboot).
+  * PlumagePrefs 0.54.
+
+NEW IN 0.44
+-----------
+
+  * One build for each system, in its own drawer (see INSTALLATION).
+  * Quitting Plumage no longer freezes AmigaOS 3.9 when another program
+    has patched the same functions after Plumage. Plumage now switches
+    itself off at once and waits until it can take its patches back
+    safely.
+  * The Installer copies the translations to LOCALE:Catalogs, so
+    PlumagePrefs speaks your language also from SYS:Prefs.
+  * Clean titles while copying or deleting (AsyncWB, Workbench): with
+    the centred title of VisualPrefs the letters of the old file name
+    stayed under the new one, and the title band covered only half.
+
+
+WHAT IT DOES
+------------
+
+Frames
+  * Separate look for the active window and for the windows not in use.
+  * Gradient between two colours, horizontal or vertical.
+  * Texture: any picture (PNG, IFF and other datatypes) as the pattern
+    of the frame, with an optional tint.
+  * Light and dark lines of the frame: from the system, from the pattern
+    (lighter / darker, adjustable) or in colours you choose.
+  * System gadgets (close, depth, zoom, size, scroll arrows) drawn on the
+    same background, also the VisualPrefs ones.
+
+Title
+  * Title colour: automatic (white or black, from the light of the
+    background), the system one, or your own colour.
+  * Title shadow: off, automatic or in your own colour; bottom-right or
+    just below.
+  * Ready-made pairings of title and shadow colours that read well.
+  * Title band: a soft band behind the title, black/white or in a colour
+    you choose, from 0 to 100 %, that makes the text easier to read on
+    busy textures. It follows the height of the title bar.
+  * Nine shapes for the band, with soft rounded edges: Rounded, Soft
+    sides, Light tube, Oval, Diamond, Wave, Glow, Brush stroke, Comet.
+    The preview in PlumagePrefs shows exactly what you will get.
+
+Program
+  * Commodity. Double-click starts it, a second double-click stops it.
+    Starting a different version replaces the running one.
+  * Emergency hot key ctrl alt p stops it at once.
+  * Excluded programs: a list of programs whose windows Plumage leaves
+    alone; you can pick them from the programs that have windows open.
+  * Other public screens, besides the Workbench (see NEW IN 0.50).
+  * Presets: complete looks with their textures, to save, try, export
+    and swap.
+  * Colours and screen: change the Workbench pens from Plumage itself,
+    and keep the pens it uses locked.
+  * VisualPrefs panel: shows the VisualPrefs settings that clash with
+    Plumage.
+  * Every change is shown at once on all open windows ("Test").
+  * The settings window title tells whether Plumage is running, which
+    version and which build (68020/68080, OS 3.9).
+  * "Save" keeps the settings and leaves the window open, "Save & exit"
+    keeps them and closes it.
+  * Settings in ENV:/ENVARC:Plumage.prefs (plain text).
+  * Starts from the Workbench (tooltypes) or from the Shell (arguments).
+  * About window in the Project menu of PlumagePrefs.
+  * English built in, Italian and German catalogs included (locale.library).
+
+
+INSTALLATION
+------------
+
+Double-click Install. The Installer:
+
+  * creates the Plumage drawer where you choose;
+  * picks the right build for your system and CPU (you can change the
+    choice);
+  * creates the empty Texture drawer for your pictures;
+  * copies the translations to LOCALE:Catalogs;
+  * installs the ready-made presets in ENVARC:Plumage/Preset;
+  * on request, puts Plumage in WBStartup.
+
+The builds, one drawer each, in Program/:
+
+  Os3.2.x       AmigaOS 3.2, every 68020+ Amiga
+  Os39          AmigaOS 3.9, every 68020+ Amiga
+
+The faster 68080 builds for the Vampire are in a separate package,
+Plumage_080 (Apollo LAIR). Every drawer holds Plumage and
+PlumagePrefs; you can also copy them by hand.
+
+Then start Plumage and open PlumagePrefs to choose the look. "Save" or
+"Save & exit" keeps it for the next boot.
+
+Tooltypes of the Plumage icon (in brackets = switched off):
+
+  DONOTWAIT
+  (HOTKEY=ctrl alt p)     emergency key
+  (LANGUAGE=italiano)     use this language, whatever the Locale says
+  (LANGUAGE=english)      use the built-in English
+
+
+VISUALPREFS
+-----------
+
+Plumage lives together with VisualPrefs. Change the VisualPrefs settings
+with Plumage stopped. The VisualPrefs page of PlumagePrefs tells you
+which settings clash with Plumage.
+
+
+REQUIREMENTS
+------------
+
+  * 68020 or better, AmigaOS 3.2 or AmigaOS 3.9.
+    Each system has its own drawer in Program/ (see INSTALLATION).
+    On 3.0/3.1 Plumage may start, but it is not tested, and PlumagePrefs
+    needs the ReAction classes (3.2 or 3.9).
+  * A Workbench on an RTG screen with 15, 16, 24 or 32 bit
+    (Picasso96 or the Vampire SAGA driver).
+  * The ReAction classes of AmigaOS 3.2 or 3.9 for PlumagePrefs.
+
+
+STATUS
+------
+
+Preview, to get opinions before the first release. The programs speak
+English, or Italian through the catalog; new translations are welcome
+(catalogs/Plumage.cd in the source archive). Coming next: title fonts,
+animated frames.
+
+
+TESTED ON
+---------
+
+Vampire V4 Standalone, AmigaOS 3.2.3 and AmigaOS 3.9, RTG Workbench,
+with and without VisualPrefs 1.5, MagicMenu, Full Palette.
+
+
+CREDITS
+-------
+
+  * Plumage: SkIzZoLFs / LfsCrew
+  * Inspired by Birdie, the classic window decoration patch.
+  * Thanks to the Apollo Team for the Vampire.
+
+
+[ITALIANO]
+
+Plumage 0.50 (anteprima)
+========================
+
+Plumage colora le cornici delle finestre del Workbench con colori veri:
+sfumature morbide o motivi presi da un'immagine, su un Workbench RTG a
+milioni di colori. E' l'erede di Birdie, scritto da zero per AmigaOS 3.2
+e il Vampire, e vuole restare leggero, come una piuma.
+
+Due programmi:
+
+  * Plumage       la commodity che disegna le cornici.
+  * PlumagePrefs  la finestra delle impostazioni (ReAction), con anteprima.
+
+Plumage funziona da solo: VisualPrefs, Full Palette o MagicMenu sono
+benvenuti, ma nessuno e' indispensabile.
+
+
+NOVITA' DELLA 0.50
+------------------
+
+  * Altri schermi: Plumage ora disegna anche le finestre di altri
+    schermi pubblici, non solo del Workbench. Si scelgono in
+    PlumagePrefs, pagina "Schermi ed esclusi". Uno schermo scelto che
+    non e' ancora aperto si ricorda: quando si apre, le sue finestre
+    hanno le cornici entro un secondo. Ogni schermo tiene i suoi
+    colori (RTG, 15 bit o piu').
+  * PRESET, una pagina nuova in PlumagePrefs. Un preset e' un aspetto
+    completo, salvato nel suo cassetto insieme alle sue texture, cosi'
+    funziona sempre, anche quando lo dai a un amico:
+      - Nuovo, Duplica, Rinomina, Cancella;
+      - "Carica e prova" prova un preset senza salvare, come Prova;
+        "Carica e rendi attuale" (o un doppio clic) lo tiene;
+      - Esporta e Importa, per scambiare i preset con altri utenti;
+      - un pulsante apre il cassetto dei preset, per i tuoi backup.
+    Un preset contiene solo l'aspetto: programmi esclusi, schermi e
+    tasto restano come sono. Se manca una texture PlumagePrefs avvisa
+    e non salva un preset incompleto.
+  * 12 preset pronti con sfumature, dal moderno al classico, installati
+    in ENVARC:Plumage/Preset.
+  * Il titolo della finestra di PlumagePrefs mostra il preset caricato.
+  * Le caselle mostrano sempre lo stato vero, anche quando una scelta
+    ne spegne un'altra.
+  * Forza mostra 0 % quando la tinta e' spenta, e tiene il tuo valore.
+  * Catalogo tedesco (Deutsch).
+  * Anteprima piu' veloce passando fra finestra attiva e non in uso.
+  * PlumagePrefs 0.61.
+
+NOVITA' DELLA 0.49
+------------------
+
+  * PlumagePrefs non chiede piu' un volume chiamato "Dati:". Era un
+    nostro registro di prova rimasto acceso: ora si scrive solo con la
+    voce Debug, e in T:. Grazie a Carlos & Alexander per la segnalazione!
+    Continuate a dirci cosa non va: ogni segnalazione viene risolta.
+  * Una texture o un'immagine di sfondo su un disco che non c'e' piu'
+    non apre piu' la richiesta "inserire il volume": l'immagine si
+    salta e basta.
+  * PlumagePrefs 0.56.
+
+NOVITA' DELLA 0.48
+------------------
+
+  * Piu' veloce: chiudendo una finestra non si vede piu' il ritardo.
+    Quando piu' programmi disegnavano insieme Plumage riempiva certe
+    cornici un punto alla volta. Texture + gradiente ora si mescolano
+    una volta per ogni misura di finestra e poi si copiano come una
+    texture normale. Plumage pesa meno anche agli altri programmi,
+    pure quando e' spento.
+
+  * Gradiente + "Mescola con la texture" ora mescola davvero: la
+    texture si fonde con Colore 1 -> Colore 2 lungo la finestra, e la
+    Forza dice quanto. Prima si usava solo il colore della tinta e il
+    gradiente non faceva nulla. Col tipo Texture la tinta resta come
+    prima.
+  * Due pacchetti: questo (68020, ogni Amiga) e Plumage_080 per il
+    Vampire (68080), sulla LAIR di Apollo.
+  * L'icona Install cerca "Installer" in tutto il percorso, non solo
+    in C: (su molti sistemi sta in SYS:System).
+  * PlumagePrefs 0.55: con Gradiente + Mescola il colore della tinta
+    e' spento, i colori del gradiente sono attivi.
+
+NOVITA' DELLA 0.46
+------------------
+
+  * La fascia del titolo non lampeggia piu' sulle finestre il cui
+    titolo cambia molte volte al secondo (per esempio Directory Opus
+    iconificato, con la CPU): fondo e fascia ora si scrivono insieme.
+  * Niente piu' lavoro di debug dentro gli altri programmi: Plumage
+    cercava la porta "Guardia.scatola" mentre disegnava, e SnoopDos
+    mostrava FindPort in QDock, LimpidClock e altri. Ora e' spento;
+    PlumagePrefs ha la voce Debug nel menu Test (fino al riavvio).
+  * PlumagePrefs 0.54.
+
+NOVITA' DELLA 0.44
+------------------
+
+  * Una versione per ogni sistema, ciascuna nel suo cassetto (vedi
+    INSTALLAZIONE).
+  * Chiudere Plumage non blocca piu' AmigaOS 3.9 quando un altro
+    programma ha agganciato le stesse funzioni dopo Plumage. Ora Plumage
+    si spegne subito e aspetta di poter togliere i suoi agganci senza
+    rischi.
+  * L'Installer copia le traduzioni in LOCALE:Catalogs, cosi'
+    PlumagePrefs parla la tua lingua anche da SYS:Prefs.
+  * Titoli puliti durante copie e cancellazioni (AsyncWB, Workbench):
+    con il titolo centrato di VisualPrefs le lettere del nome vecchio
+    restavano sotto quelle nuove e la fascia copriva solo meta' titolo.
+
+
+COSA FA
+-------
+
+Cornici
+  * Aspetto diverso per la finestra attiva e per quelle non in uso.
+  * Sfumatura fra due colori, orizzontale o verticale.
+  * Texture: un'immagine qualsiasi (PNG, IFF e altri datatype) come motivo
+    della cornice, con tinta a scelta.
+  * Linee chiare e scure della cornice: del sistema, dal motivo
+    (schiarito / scurito, regolabile) oppure nei colori che vuoi.
+  * Pulsanti di sistema (chiudi, profondita', zoom, ridimensiona, frecce
+    di scorrimento) sullo stesso sfondo, anche quelli di VisualPrefs.
+
+Titolo
+  * Colore del titolo: automatico (bianco o nero secondo la luce dello
+    sfondo), quello del sistema, oppure scelto da te.
+  * Ombra del titolo: spenta, automatica o del colore che vuoi; in basso
+    a destra o solo sotto.
+  * Abbinamenti pronti di colore del titolo e dell'ombra che si leggono
+    bene.
+  * Fascia sfumata dietro il titolo: nera/bianca o del colore che vuoi,
+    da 0 a 100 %, rende il testo piu' leggibile sulle texture movimentate.
+    Segue l'altezza della barra del titolo.
+  * Nove forme per la fascia, con bordi morbidi e arrotondati: Tonda,
+    Morbida ai lati, Tubo di luce, Ovale, Diamante, Onda, Bagliore,
+    Pennellata, Cometa. L'anteprima di PlumagePrefs mostra esattamente
+    quello che avrai.
+
+Programma
+  * Commodity. Doppio clic la accende, un altro doppio clic la spegne.
+    Avviare una versione diversa sostituisce quella accesa.
+  * Tasto di emergenza ctrl alt p: la spegne subito.
+  * Programmi esclusi: un elenco di programmi le cui finestre Plumage non
+    tocca; si possono scegliere fra i programmi con finestre aperte.
+  * Altri schermi pubblici, oltre al Workbench (vedi NOVITA' DELLA 0.50).
+  * Preset: aspetti completi con le loro texture, da salvare, provare,
+    esportare e scambiare.
+  * Colori e schermo: cambia le penne del Workbench da Plumage stesso e
+    tiene bloccate quelle che usa.
+  * Pannello VisualPrefs: mostra le voci di VisualPrefs che disturbano
+    Plumage.
+  * Ogni cambiamento si vede subito su tutte le finestre aperte ("Prova").
+  * Il titolo della finestra delle impostazioni dice se Plumage e' acceso,
+    quale versione e quale compilazione (68020/68080, OS 3.9).
+  * "Salva" tiene le impostazioni e lascia la finestra aperta, "Salva ed
+    esci" le tiene e la chiude.
+  * Impostazioni in ENV:/ENVARC:Plumage.prefs (testo semplice).
+  * Si avvia dal Workbench (tooltype) o dalla Shell (argomenti).
+  * Finestra Informazioni nel menu Progetto di PlumagePrefs.
+  * Inglese di serie, cataloghi italiano e tedesco inclusi (locale.library).
+
+
+INSTALLAZIONE
+-------------
+
+Doppio clic su Install. L'Installer:
+
+  * crea il cassetto Plumage dove scegli;
+  * sceglie la versione giusta per il tuo sistema e la tua CPU (puoi
+    cambiare la scelta);
+  * crea il cassetto Texture, vuoto, per le tue immagini;
+  * copia le traduzioni in LOCALE:Catalogs;
+  * installa i preset pronti in ENVARC:Plumage/Preset;
+  * se vuoi, mette Plumage in WBStartup.
+
+Le versioni, un cassetto ciascuna, in Program/:
+
+  Os3.2.x       AmigaOS 3.2, ogni Amiga 68020+
+  Os39          AmigaOS 3.9, ogni Amiga 68020+
+
+Le versioni 68080, piu' veloci, per il Vampire sono in un pacchetto a
+parte, Plumage_080 (LAIR di Apollo). Ogni cassetto contiene Plumage e
+PlumagePrefs; si possono anche copiare a mano.
+
+Poi avvia Plumage e apri PlumagePrefs per scegliere l'aspetto. "Salva" o
+"Salva ed esci" lo tengono per il prossimo avvio.
+
+Tooltype dell'icona di Plumage (fra parentesi = spenti):
+
+  DONOTWAIT
+  (HOTKEY=ctrl alt p)     tasto di emergenza
+  (LANGUAGE=italiano)     usa questa lingua, qualunque sia il Locale
+  (LANGUAGE=english)      usa l'inglese interno
+
+
+VISUALPREFS
+-----------
+
+Plumage convive con VisualPrefs. Cambiare le impostazioni di VisualPrefs
+con Plumage spento. La pagina VisualPrefs di PlumagePrefs dice quali voci
+disturbano Plumage.
+
+
+REQUISITI
+---------
+
+  * 68020 o superiore, AmigaOS 3.2 oppure AmigaOS 3.9.
+    Ogni sistema ha il suo cassetto in Program/ (vedi INSTALLAZIONE).
+    Su 3.0/3.1 Plumage forse parte, ma non e' provato, e PlumagePrefs
+    vuole le classi ReAction (3.2 o 3.9).
+  * Workbench su schermo RTG a 15, 16, 24 o 32 bit
+    (Picasso96 o il driver SAGA del Vampire).
+  * Le classi ReAction di AmigaOS 3.2 o 3.9 per PlumagePrefs.
+
+
+STATO
+-----
+
+Anteprima, per avere pareri prima della prima uscita. I programmi
+parlano inglese, o italiano con il catalogo; nuove traduzioni sono
+benvenute (catalogs/Plumage.cd nell'archivio dei sorgenti).
+Prossimamente: caratteri del titolo, cornici animate.
+
+
+PROVATO SU
+----------
+
+Vampire V4 Standalone, AmigaOS 3.2.3 e AmigaOS 3.9, Workbench RTG,
+con e senza VisualPrefs 1.5, MagicMenu, Full Palette.
+
+
+RINGRAZIAMENTI
+--------------
+
+  * Plumage: SkIzZoLFs / LfsCrew
+  * Ispirato a Birdie, la classica patch per decorare le finestre.
+  * Grazie all'Apollo Team per il Vampire.

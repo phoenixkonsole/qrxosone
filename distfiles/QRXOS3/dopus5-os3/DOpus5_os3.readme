@@ -1,0 +1,57 @@
+Short:        File manager and Workbench replacement
+Author:       GP Software (to 2012), DOPUS5 Open Source Team
+Uploader:     midwan gmail com (Dimitris Panokostas)
+Type:         util/dopus
+Version:      5.107
+Architecture: m68k-amigaos >= 3.1.0
+URL:          https://github.com/BlitterStudio/dopus5
+
+Directory Opus 5 is the file manager and Workbench replacement from GP
+Software, last sold as Directory Opus 5 Magellan II. GP Software released
+the 5.82 sources in 2012 under the AROS Public License. This archive is
+version 5.107 for AmigaOS 3 on a 68020 or newer.
+
+System requirements
+-------------------
+AmigaOS 3.1 or later on a 68020 or newer.
+
+Optional libraries:
+- xadmaster.library to open archives in a lister (util/arc/xadmaster020.lha)
+- AmiSSL 6 or newer for FTPS and SFTP (util/libs/AmiSSL-v6-OS3.lha)
+- codesets.library for UTF-8 FTP filenames (util/libs/codesets-6.22.lha)
+
+Installing
+----------
+Unpack the complete archive and run "Install DOpus5". For an upgrade,
+choose your existing DOpus5 installation. The installer keeps your
+configuration. The AROS x86_64 and aarch64 builds are on GitHub.
+
+What's new in 5.107
+------------------
+- WBPattern's Centered setting works on the desktop and in icon-mode
+  listers. On the desktop, Scaled and Interpolated both use Opus scaling.
+- If an alternate WBPattern prefs file is missing, Opus uses the
+  Workbench prefs. On filesystems that support change notifications,
+  Opus switches when the alternate file appears or is removed.
+- Translated Settings labels have more room. All eleven shipped catalogs
+  now translate Custom, Directories, Icon Layout, Path List and Sound
+  Events.
+- Select Colours gives the RGB sliders more room and shows their current
+  values, up to 255 on true-colour screens.
+
+Documentation is in DOpus5/Help (DOpus5.guide 58.33 and
+DOpusM2_ARexx.guide 57.10).
+
+Links
+-----
+Source, issues and all builds: https://github.com/BlitterStudio/dopus5
+Release notes: https://github.com/BlitterStudio/dopus5/releases/tag/v5.107
+ChangeLog: https://github.com/BlitterStudio/dopus5/blob/v5.107/ChangeLog
+
+License
+-------
+Directory Opus 5 is released under the AROS Public License version 1.1
+(https://github.com/BlitterStudio/dopus5/blob/v5.107/COPYING).
+Third-party licenses are listed in DOpus5/Help/THIRD_PARTY_NOTICES.md.
+"Directory Opus" is a registered trademark of GP Software, licensed for
+Amiga-like platforms only.

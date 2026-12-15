@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # QRX OS One - a real NSIS installer and its uninstaller under qrx-win32 (host build):
-# the start-menu shortcut lands where the QRX start menu ("Windows Software") looks for it,
+# the start-menu shortcut lands where the QRX start menu ("All Apps" (heading Windows)) looks for it,
 # qrx-win32 --lnk starts the program from it, and the uninstaller removes the shortcut, the
 # program folder and its Uninstall key again (the NSIS uninstaller copies itself to TEMP and
 # deletes the original from that child process). Per user, for all users and as a Unicode build.

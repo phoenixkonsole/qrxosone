@@ -1104,25 +1104,37 @@ static void sh_peek_open(int index)
     free(bm);
 }
 
-/* ---------------------------------------------------------------- Windows Software
- * Windows setups run by qrx-win32 install to drive C: = SYS:Home/Windows (kept across system
- * updates: SYS:Home is the user partition) and put their Start menu links (.lnk) where Windows
- * has them. The home menu's second tab lists these links, grouped by their Start menu folder;
- * a click hands the link to qrx-win32 (--lnk), which starts its target the way Explorer would.
- * An uninstaller removes its links, so the entry is gone the next time the menu opens. */
+/* ---------------------------------------------------------------- All Apps
+ * The home menu's second tab lists every program that is not built into QRX, sorted by the
+ * platform it was made for, a heading row per platform:
+ *  - the programs shipped with the system (distfiles/, docs/compat/DISTFILES.md): the build
+ *    installs them to APPS:<platform>/<program> and lists them in SYS:S/QRXApps.tsv
+ *    ("platform TAB name TAB command TAB drawer"; no command: a click opens the drawer);
+ *  - Windows setups run by qrx-win32: they install to drive C: = SYS:Home/Windows (kept across
+ *    system updates) and put Start menu links (.lnk) where Windows has them; a click hands the
+ *    link to qrx-win32 (--lnk). An uninstaller removes its links, so the entry goes with it. */
 #define SH_WIN_C "SYS:Home/Windows"
-#define SH_WMAX 128
+#define SH_WMAX 640
 #define SH_WROW 28
 #define SH_WTOP 100
 #define SH_WROWS ((SH_MENU_H - 60 - SH_WTOP) / SH_WROW)
-struct sh_wapp { char name[56]; char group[48]; char lnk[256]; };
+struct sh_wapp { char name[56]; char plat[24]; char group[48]; char cmd[300]; char dir[160]; UBYTE lnk, hdr; };
 static struct sh_wapp sh_wapps[SH_WMAX];
-static int sh_nwapps, sh_tab, sh_wscroll;
+static int sh_nwapps, sh_nwprog, sh_tab, sh_wscroll;
 static int sh_wshown[SH_WMAX], sh_nwshown;
 static const char *const sh_wroots[] = {
     SH_WIN_C "/ProgramData/Microsoft/Windows/Start Menu/Programs",
     SH_WIN_C "/users/qrx/AppData/Roaming/Microsoft/Windows/Start Menu/Programs",
 };
+static const char *const sh_plats[] = {
+    "AmigaOS 3", "AmigaOS 4", "MorphOS", "AROS", "Windows", "Linux", "Mac OS Classic", "Mac OS X",
+};
+static int sh_plat_rank(const char *p)
+{
+    int i;
+    for (i = 0; i < (int)(sizeof sh_plats / sizeof sh_plats[0]); i++) if (!strcmp(p, sh_plats[i])) return i;
+    return 99;
+}
 static int sh_ci_ends(const char *s, const char *e)
 {
     size_t n = strlen(s), m = strlen(e), i;
@@ -1159,13 +1171,16 @@ static void sh_wscan_dir(const char *dir, const char *group, int depth)
                     /* Startup holds programs Windows starts at login, not menu entries */
                     if (depth < 3 && sh_ci_cmp(n, "Startup"))
                         sh_wscan_dir(path, depth ? group : n, depth + 1);
-                } else if (sh_ci_ends(n, ".lnk") && strlen(path) < sizeof sh_wapps[0].lnk) {
+                } else if (sh_ci_ends(n, ".lnk") && strlen(path) < sizeof sh_wapps[0].cmd) {
                     struct sh_wapp *a = &sh_wapps[sh_nwapps++];
                     size_t k = strlen(n) - 4;
+                    memset(a, 0, sizeof *a);
                     if (k >= sizeof a->name) k = sizeof a->name - 1;
                     memcpy(a->name, n, k); a->name[k] = 0;
+                    strcpy(a->plat, "Windows");
                     snprintf(a->group, sizeof a->group, "%s", depth ? group : "");
-                    snprintf(a->lnk, sizeof a->lnk, "%s", path);
+                    snprintf(a->cmd, sizeof a->cmd, "%s", path);
+                    a->lnk = 1;
                 }
             }
         }
@@ -1173,32 +1188,77 @@ static void sh_wscan_dir(const char *dir, const char *group, int depth)
     }
     UnLock(l);
 }
+/* SYS:S/QRXApps.tsv, written by the build (tools/compat/install-distfiles.sh) */
+static void sh_wscan_shipped(void)
+{
+    BPTR f = Open((STRPTR)"SYS:S/QRXApps.tsv", MODE_OLDFILE);
+    char line[600];
+    if (!f) return;
+    while (sh_nwapps < SH_WMAX && FGets(f, (STRPTR)line, sizeof line)) {
+        char *c[4], *p = line;
+        int n = 0;
+        struct sh_wapp *a;
+        line[strcspn(line, "\r\n")] = 0;
+        if (!line[0] || line[0] == '#') continue;
+        c[n++] = p;
+        while (*p && n < 4) { if (*p == '\t') { *p = 0; c[n++] = p + 1; } p++; }
+        if (n < 4 || !c[0][0] || !c[1][0]) continue;
+        a = &sh_wapps[sh_nwapps++];
+        memset(a, 0, sizeof *a);
+        snprintf(a->plat, sizeof a->plat, "%s", c[0]);
+        snprintf(a->name, sizeof a->name, "%s", c[1]);
+        snprintf(a->cmd, sizeof a->cmd, "%s", c[2]);
+        snprintf(a->dir, sizeof a->dir, "%s", c[3]);
+    }
+    Close(f);
+}
 static int sh_wcmp(const void *x, const void *y)
 {
     const struct sh_wapp *a = x, *b = y;
-    int r = sh_ci_cmp(a->group[0] ? a->group : a->name, b->group[0] ? b->group : b->name);
+    int r = sh_plat_rank(a->plat) - sh_plat_rank(b->plat);
     if (r) return r;
-    if (!a->group[0] != !b->group[0]) return a->group[0] ? 1 : -1;
+    if ((r = sh_ci_cmp(a->plat, b->plat))) return r;
+    if (a->hdr != b->hdr) return a->hdr ? -1 : 1;           /* the heading first */
     return sh_ci_cmp(a->name, b->name);
 }
 static void sh_wscan(void)
 {
     BPTR l;
     unsigned i;
+    int n, k;
     sh_nwapps = 0;
-    if (!(l = Lock((STRPTR)"C:qrx-win32", ACCESS_READ))) return;   /* nothing to start them with */
-    UnLock(l);
-    for (i = 0; i < sizeof sh_wroots / sizeof sh_wroots[0]; i++) sh_wscan_dir(sh_wroots[i], "", 0);
+    sh_wscan_shipped();
+    if ((l = Lock((STRPTR)"C:qrx-win32", ACCESS_READ))) {     /* something to start .lnk with */
+        UnLock(l);
+        for (i = 0; i < sizeof sh_wroots / sizeof sh_wroots[0]; i++) sh_wscan_dir(sh_wroots[i], "", 0);
+    }
+    sh_nwprog = n = sh_nwapps;
+    /* a heading row per platform */
+    for (k = 0; k < n && sh_nwapps < SH_WMAX; k++) {
+        int j, seen = 0;
+        for (j = 0; j < k; j++) if (!strcmp(sh_wapps[j].plat, sh_wapps[k].plat)) { seen = 1; break; }
+        if (!seen) {
+            struct sh_wapp *h = &sh_wapps[sh_nwapps++];
+            memset(h, 0, sizeof *h);
+            snprintf(h->plat, sizeof h->plat, "%s", sh_wapps[k].plat);
+            snprintf(h->name, sizeof h->name, "%s", sh_wapps[k].plat);
+            h->hdr = 1;
+        }
+    }
     qsort(sh_wapps, (size_t)sh_nwapps, sizeof sh_wapps[0], sh_wcmp);
 }
 static void sh_wrun(int i)
 {
-    char cmd[320];
+    const struct sh_wapp *a = &sh_wapps[i];
+    char cmd[360];
     BPTR out;
-    snprintf(cmd, sizeof cmd, "C:qrx-win32 --lnk \"%s\"", sh_wapps[i].lnk);
-    /* its own process with a big stack (the x86 core and the Win32 layer need it; the default
-       of a SystemTags() process is a few KB), messages into T:qrx-win32.log */
-    out = Open((STRPTR)"T:qrx-win32.log", MODE_NEWFILE);
+    if (a->hdr) return;
+    if (a->lnk) snprintf(cmd, sizeof cmd, "C:qrx-win32 --lnk \"%s\"", a->cmd);
+    else if (a->cmd[0]) snprintf(cmd, sizeof cmd, "%s", a->cmd);
+    else { if (a->dir[0]) open_filemanager(a->dir); return; }
+    /* its own process with a big stack (the runners' CPU cores and system layers need it; the
+       default of a SystemTags() process is a few KB), messages into T:qrx-apps.log */
+    out = Open((STRPTR)"T:qrx-apps.log", MODE_NEWFILE);
     if (!out) out = Open((STRPTR)"NIL:", MODE_NEWFILE);
     if (SystemTags((STRPTR)cmd, SYS_Asynch, TRUE, SYS_Input, 0, SYS_Output, out,
                    NP_StackSize, 1024 * 1024, TAG_DONE) == -1 && out) Close(out);
@@ -1212,8 +1272,16 @@ static void sh_menu_layout(void)
     for (i = 0; i < SH_NAPPS; i++)
         if (sh_app_ok[i] && sh_ci_has(sh_apps[i].name, sh_filter)) sh_shown[sh_nshown++] = i;
     sh_nwshown = 0;
-    for (i = 0; i < sh_nwapps; i++)
-        if (sh_ci_has(sh_wapps[i].name, sh_filter) || sh_ci_has(sh_wapps[i].group, sh_filter)) sh_wshown[sh_nwshown++] = i;
+    for (i = 0; i < sh_nwapps; i++) {
+        const struct sh_wapp *a = &sh_wapps[i];
+        if (a->hdr) {   /* a platform's heading: when the filter leaves one of its programs */
+            int j;
+            for (j = i + 1; j < sh_nwapps && !sh_wapps[j].hdr; j++)
+                if (sh_ci_has(sh_wapps[j].name, sh_filter) || sh_ci_has(sh_wapps[j].group, sh_filter) || sh_ci_has(a->plat, sh_filter)) break;
+            if (j < sh_nwapps && !sh_wapps[j].hdr) sh_wshown[sh_nwshown++] = i;
+        } else if (sh_ci_has(a->name, sh_filter) || sh_ci_has(a->group, sh_filter) || sh_ci_has(a->plat, sh_filter))
+            sh_wshown[sh_nwshown++] = i;
+    }
     if (sh_wscroll > sh_nwshown - SH_WROWS) sh_wscroll = sh_nwshown - SH_WROWS;
     if (sh_wscroll < 0) sh_wscroll = 0;
 }
@@ -1237,12 +1305,12 @@ static void sh_draw_menu(void)
     sh_fill(rp, 24, 50, SH_MENU_W - 48, 2, SH_ACCENT);
     if (sh_filter[0]) { char s[40]; snprintf(s, sizeof s, "%s_", sh_filter); sh_text(rp, 40, 31, SH_TEXT, s, 0); }
     else sh_text(rp, 40, 31, SH_DIM, "Type to search apps", 0);
-    /* tabs: Pinned, and Windows Software when setups have made Start menu links */
+    /* tabs: Pinned, and All Apps when programs are shipped or setups have made Start menu links */
     sh_text(rp, 24, 78, sh_tab ? SH_DIM : SH_TEXT, "Pinned", 0);
     if (!sh_tab) sh_fill(rp, 24, 94, sh_textw(rp, "Pinned"), 2, SH_ACCENT);
     if (sh_nwapps) {
         char t[40];
-        snprintf(t, sizeof t, "Windows Software (%d)", sh_nwapps);
+        snprintf(t, sizeof t, "All Apps (%d)", sh_nwprog);
         sh_text(rp, 112, 78, sh_tab ? SH_TEXT : SH_DIM, t, 0);
         if (sh_tab) sh_fill(rp, 112, 94, sh_textw(rp, t), 2, SH_ACCENT);
     }
@@ -1256,6 +1324,11 @@ static void sh_draw_menu(void)
             char g[3];
             for (p = a->name; *p; p++) c = c * 33u + (unsigned char)*p;
             c = 0xFF000000u | (c & 0x007F7F7Fu) | 0x00303030u;
+            if (a->hdr) {   /* platform heading */
+                sh_text(rp, 26, y + 8, SH_ACCENT, a->name, SH_MENU_W - 60);
+                sh_fill(rp, 26 + sh_textw(rp, a->name) + 10, y + 14, SH_MENU_W - 70 - sh_textw(rp, a->name), 1, SH_HOVER);
+                continue;
+            }
             if (k == sh_menu_hover) sh_round(rp, 18, y - 2, SH_MENU_W - 36, SH_WROW - 2, SH_HOVER);
             sh_round(rp, 26, y + 2, 20, 20, c);
             g[0] = a->name[0]; g[1] = 0;
@@ -1263,7 +1336,7 @@ static void sh_draw_menu(void)
             sh_text(rp, 56, y + 6, SH_TEXT, a->name, SH_MENU_W - 56 - 200);
             if (a->group[0]) sh_text(rp, SH_MENU_W - 32 - (sh_textw(rp, a->group) < 180 ? sh_textw(rp, a->group) : 180), y + 6, SH_DIM, a->group, 180);
         }
-        if (!sh_nwshown) sh_text_c(rp, SH_MENU_W / 2, 200, SH_DIM, "No Windows program matches", 0);
+        if (!sh_nwshown) sh_text_c(rp, SH_MENU_W / 2, 200, SH_DIM, "No program matches", 0);
         if (sh_nwshown > SH_WROWS) {   /* scroll bar */
             int h = (SH_WROWS * SH_WROWS * SH_WROW) / sh_nwshown, y = SH_WTOP + (sh_wscroll * SH_WROWS * SH_WROW) / sh_nwshown;
             sh_fill(rp, SH_MENU_W - 12, y, 4, h, SH_HOVER);
@@ -1330,7 +1403,8 @@ static int sh_menu_tile_at(int mx, int my)
     if (sh_tab) {
         if (mx < 18 || mx >= SH_MENU_W - 18 || my < SH_WTOP - 2) return -1;
         k = (my - SH_WTOP + 2) / SH_WROW;
-        return k < SH_WROWS && sh_wscroll + k < sh_nwshown ? k : -1;
+        if (k >= SH_WROWS || sh_wscroll + k >= sh_nwshown || sh_wapps[sh_wshown[sh_wscroll + k]].hdr) return -1;
+        return k;
     }
     for (k = 0; k < sh_nshown && k < 18; k++) {
         int x, y;
@@ -1362,7 +1436,11 @@ static void sh_menu_message(struct IntuiMessage *m)
         if (code == 27) { sh_menu_close(); return; }
         if (code == 13) {
             sh_menu_layout();
-            if (sh_tab) { if (sh_nwshown) { int i = sh_wshown[0]; sh_menu_close(); sh_wrun(i); } }
+            if (sh_tab) {
+                int j;
+                for (j = 0; j < sh_nwshown && sh_wapps[sh_wshown[j]].hdr; j++) ;
+                if (j < sh_nwshown) { int i = sh_wshown[j]; sh_menu_close(); sh_wrun(i); }
+            }
             else if (sh_nshown) { int i = sh_shown[0]; sh_menu_close(); sh_run_app(i); }
             return;
         }
@@ -1388,7 +1466,11 @@ static void sh_menu_message(struct IntuiMessage *m)
             if (t != sh_tab) { sh_tab = t; sh_wscroll = 0; sh_menu_hover = -1; sh_draw_menu(); }
             return;
         }
-        if (k >= 0 && sh_tab) { int i = sh_wshown[sh_wscroll + k]; sh_menu_close(); sh_wrun(i); return; }
+        if (k >= 0 && sh_tab) {
+            int i = sh_wshown[sh_wscroll + k];
+            if (sh_wapps[i].hdr) return;
+            sh_menu_close(); sh_wrun(i); return;
+        }
         if (k >= 0) { int i = sh_shown[k]; sh_menu_close(); sh_run_app(i); return; }
         if (my >= SH_MENU_H - 48 && my < SH_MENU_H - 12) {
             if (!sh_power_open && mx >= SH_MENU_W - 60 && mx < SH_MENU_W - 24) { sh_power_open = 1; sh_draw_menu(); return; }

@@ -1,0 +1,44 @@
+Short:        Hardware MiniGL 29.1 for ZZ9000
+Author:       Xanxi, MiniGL and other contributors
+Uploader:     hassani hakim gmail com (Xanxi)
+Type:         util/libs
+Version:      29.1 (Beta 1)
+Requires:     68060/FPU, ZZ9000, XX19d-RIX, Picasso96
+Architecture: m68k-amigaos
+
+ZZMiniGL Beta 1 (A8.29) brings hardware-accelerated MiniGL 29.1
+shared-library support to classic Amiga systems with an MNT ZZ9000.
+Existing compatible 68k applications run on the Amiga CPU. Graphics
+commands are processed by ARM Core1 and the RasterIX FPGA GPU.
+
+Requires AmigaOS 3.x, a 68060 with FPU, Picasso96 with a supported
+16-bit mode, and firmware XX19d-RIX or later XACP-compatible firmware.
+
+GLQuake R200 1.5.1 and classic MiniGL GLQuake have been tested, along
+with selected RadeonGL and PiStorm3D demos. On an A4000/68060 at 50 MHz,
+Beta 1 achieved 22.2 FPS in GLQuake R200 demo1 at 640x480 with AHI.
+
+This is an experimental beta, not a complete OpenGL implementation.
+It supports one context and 320x240, 640x480 and 800x600 modes.
+Hardware textures are limited to 256x256, with one physical texture
+unit and no mipmaps. Other applications may not work correctly.
+
+Keep minigl.library and ZZMiniGLLoad from this release together in the
+application drawer. Do NOT install this beta in LIBS: or replace an
+existing MiniGL installation. See the included README and scripts.
+
+The original PiStorm3D gears demo and chrome texture are included with
+upstream credits and licence notices. Other third-party demos and
+commercial Quake game data are not included.
+
+Corresponding 68k and ARM source code (ZZMiniGL_Beta1_Source.zip),
+release documentation and licence details are available on GitHub:
+https://github.com/Xanxi-Amiga/XACP-ZZ9000/releases/tag/ZZMiniGL-Beta1
+
+Source tree:
+https://github.com/Xanxi-Amiga/XACP-ZZ9000/tree/main/applications/ZZMiniGL
+
+Credits: Xanxi (ZZMiniGL/XACP), Steffen Haeuser and Hyperion (MiniGL),
+Marcus Gerards (RadeonGL), ToNi3141 (RasterIX), MNT Research (ZZ9000),
+and the MiniGL, RadeonGL and PiStorm3D contributors.
+All components remain subject to their respective licence terms.

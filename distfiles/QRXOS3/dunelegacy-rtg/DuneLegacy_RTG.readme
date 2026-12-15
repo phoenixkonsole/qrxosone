@@ -1,0 +1,80 @@
+Short:        Amiga port of Dune 2 (Dune Legacy)
+Author:       NovaCoder
+Uploader:     novacoder yahoo co uk
+Type:         game/strat
+Version:      0.96.4.12
+Architecture: m68k-amigaos >= 3.1.0
+Distribution: Aminet
+
+Overview:
+
+An open-source remake of Dune II.
+A faithful remake of Westwood's 1992 classic. Lead the Atreides, Harkonnen, 
+or Ordos across Arrakis with modern enhancements.
+
+
+Requirements:
+
+1) An RTG Amiga.
+2) Workbench must be using a 32-bit pixel format screen mode.
+3) 68060 processor or better (PiStorm recommended).
+4) AHI installed and configured.
+5) CAMD library installed and configured (if using native MIDI playback).
+6) A copy of the PC game data files (must be version 1.07).
+
+
+Features:
+
+ * SDL2 based port using my own library
+ * MIDI support (GM/MT-32)
+ * OGG compressed audio support 
+ * Fullscreen and window mode support
+ * 32-bit scaler support 
+
+
+Configuration Options:
+
+You must specify a stack of at least 300,000.
+Check CONTROLS.txt for the controls.
+Any errors/warnings should be written to the log file.
+
+Performance Considerations:
+
+1) Fast File System isn't, use PFS3 instead.
+2) Use v4.18 of AHI as the later versions are too slow.
+3) If you are using Paula try using the 'FAST' audio AHI modes.
+4) Playing compressed audio on a real 68k CPU will be very slow.
+
+
+Limitations:
+
+1) No network multiplayer support.
+
+
+Version History:
+
+0.96.4.02 - Initial release.
+0.96.4.03 - Added independant volume sliders.
+0.96.4.04 - Fixed problems with INI file loading.
+0.96.4.06 - Enabled all three music players.
+0.96.4.07 - Updated screen mode handling.
+0.96.4.08 - Updated to use the latest SDL library.
+0.96.4.09 - Fixed SDL2 issues discovered while working on V-WARS.
+0.96.4.10 - Swapped to a faster OPL emulator, minor bug fixes.
+0.96.4.12 - Improved MIDI playback timing.
+
+
+Links:
+
+https://dunelegacy.com/
+http://hol.abime.net/440/manual
+https://www.youtube.com/watch?v=NlkxvDx27sY (AHI setup guide)
+https://aminet.net/package/game/strat/OpenDUNE_RTG (another enhanced Dune2 port)
+https://aminet.net/package/game/strat/DuneDynasty_RTG (another enhanced Dune2 port)
+https://novathecoder.itch.io/v-wars (my latest game)
+https://www.youtube.com/watch?v=1RFbW4RRswM (Puppy power!)
+
+
+Thanks and acknowledgements:
+
+The Dune Legacy team!
