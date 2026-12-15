@@ -3,7 +3,7 @@
 #                /data/qrx64 on the Linux partition (or QRXOS64.img next to this file)
 #   system=32    the classic 32-bit QRX OS One (68100)
 #   cores64=2    its cores, 1 to 4
-#   ram64=1024   its RAM in MB (default: half the Pi's memory, at most 2048)
+#   ram64=1024   override boot menu R in MiB (auto: half, bounded by Linux reserve)
 #   boot_wait=15 seconds until a 32-bit boot that did not reach its system disk is started again
 #   screen=auto  the screen mode: auto (the monitor's own up to 1920x1200, else 1920x1080),
 #                native (the monitor's own, also 4K) or a size such as 1280x720
@@ -17,4 +17,6 @@ cores64=2
 mode=armithlon
 menu=3
 screen=auto
+# Set profiles=0 to bypass saved monitor modes and recover using screen= above.
+profiles=1
 log=1

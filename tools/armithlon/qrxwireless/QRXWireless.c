@@ -216,7 +216,8 @@ int main(void)
     APTR vi;
     struct Gadget *glist = NULL, *g;
     struct NewGadget ng;
-    int done = 0, tick = 0, scanning = 0;
+    int done = 0, scanning = 0, wifi_pending = 0;
+    unsigned tick = 0;
     IntuitionBase = (struct IntuitionBase *)OpenLibrary("intuition.library", 39);
     GfxBase = (struct GfxBase *)OpenLibrary("graphics.library", 39);
     GadToolsBase = OpenLibrary("gadtools.library", 39);
@@ -275,7 +276,7 @@ int main(void)
     status();
     /* what wpa_supplicant already knows shows at once; the new search fills in on the ticks
      * (Intuition sends those to the active window only) */
-    if (appliance) { ctl("wifi-scan", NULL, NULL); scanning = 6; refresh_wifi(); refresh_bt(); }
+    if (appliance) { wifi_pending = ctl("wifi-scan", NULL, NULL) != 0; scanning = 10; refresh_wifi(); refresh_bt(); }
     while (!done) {
         struct IntuiMessage *m;
         WaitPort(win->UserPort);
@@ -289,13 +290,19 @@ int main(void)
             else if (cls == IDCMP_VANILLAKEY && appliance) { if (pass_key(code) == 2) connect(); }
             else if (cls == IDCMP_INTUITICKS) {
                 /* while a search runs, the lists fill in about every second */
-                if (scanning && ++tick % 10 == 0) { scanning--; refresh_wifi(); refresh_bt(); }
-                else if (tick++ % 30 == 0 && appliance) status();
+                ++tick;
+                if (scanning && tick % 10 == 0) {
+                    if (wifi_pending) wifi_pending = ctl("wifi-scan", NULL, NULL) != 0;
+                    if (wifi_sel < 0) refresh_wifi();
+                    if (bt_sel < 0) refresh_bt();
+                    if (!--scanning && wifi_pending) say("Wi-Fi unavailable. Check wlan0 and scan again.");
+                }
+                if (tick % 30 == 0 && appliance && !wifi_pending) status();
             } else if (cls == IDCMP_GADGETUP && appliance) {
                 switch (gad->GadgetID) {
                 case G_WIFI: wifi_sel = code; break;
                 case G_BT: bt_sel = code; break;
-                case G_SCAN: ctl("wifi-scan", NULL, NULL); scanning = 6; say("Searching for Wi-Fi networks..."); break;
+                case G_SCAN: wifi_sel = -1; wifi_pending = ctl("wifi-scan", NULL, NULL) != 0; scanning = 10; say("Searching for Wi-Fi networks..."); break;
                 case G_CONNECT: connect(); break;
                 case G_SHOW: show_pass = code != 0; pass_draw(); break;
                 case G_FORGET:
@@ -305,7 +312,7 @@ int main(void)
                     ctl("status", NULL, NULL);
                     int on = strstr(out, "bt\tyes") != NULL;
                     ctl("bt-power", on ? "off" : "on", NULL); result("Bluetooth"); break; }
-                case G_BTSCAN: ctl("bt-scan", NULL, NULL); scanning = 12; say("Searching for Bluetooth devices (12 s)..."); break;
+                case G_BTSCAN: bt_sel = -1; ctl("bt-scan", NULL, NULL); scanning = 12; say("Searching for Bluetooth devices (12 s)..."); break;
                 case G_PAIR:
                     if (bt_sel < 0 || bt_sel >= bt.count) { say("Choose a device first."); break; }
                     ctl("bt-pair", bt.key[bt_sel], NULL); scanning = 20; result("Pairing"); break;

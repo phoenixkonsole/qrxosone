@@ -1037,8 +1037,8 @@ Intro-Zwischensequenz und bleibt dann auf dem Ladebild stehen.
 | Space Quest 5.5 (AGS) | Zip | – | läuft: Intro, Dialoge, kyrillische Schrift |
 | Time Gentlemen, Please! (AGS) | Inno Setup 5.2 | vollständig | Titel und Lade-Menü mit dem DirectDraw-Treiber von AGS; der D3D9-Treiber verlangt Pixel-Shader, die qrx-win32 noch nicht ausführt |
 | Machinarium (Flash-Projektor) | NSIS 2.45 | vollständig | Fenster öffnet sich, Inhalt bleibt schwarz (offen) |
-| Peggle World of Warcraft Edition | PopCap-Installer | vollständig | startet, Bild noch schwarz (offen) |
-| Emotigeddon | MSI | `msiexec` zeigt noch keinen Dialog (offen) | – |
+| Peggle World of Warcraft Edition | PopCap-Installer | vollständig | startet und zeigt den Ladebildschirm; das Laden (JPEG 2000 im Interpreter) dauert auf dem Testrechner über 15 Minuten (offen) |
+| Emotigeddon | MSI | Dialoge laufen durch, dann Abbruch in `SxsInstallCA`: Custom Actions laufen bei ReactOS-`msi.dll` in einem zweiten Prozess über Named Pipes, die qrx-win32 noch nicht hat (offen) | – |
 
 Fehler, die diese Demos aufgedeckt haben:
 
@@ -1053,6 +1053,36 @@ Fehler, die diese Demos aufgedeckt haben:
 - Bekannt: Im PopCap-Installer reagiert „I Agree“ nicht auf einen Mausklick des Testskripts, nur
   auf `clickid 1014`. Die Buttons sind im Dialog ohne `WS_VISIBLE` angelegt und werden später
   eingeblendet.
+
+## Windows-Spieledemos 2010 (Stand 2026-12-15)
+
+| Demo (2010) | Setup | Installation | Spiel |
+|---|---|---|---|
+| Kaptain Brawe: A Brawe New World | NSIS 2.46 | vollständig (56 MB, ~4 min) | Logos und Hauptmenü mit Direct3D 9, 12–18 Bilder/s; Spielstart noch nicht geprüft |
+| King's Quest IX VGA Demo (AGS) | Zip | – | läuft: Intro, Titel, erste Szene |
+| Indiana Jones and the Seven Cities of Gold (AGS) | Zip | – | läuft: Logo, Hauptmenü |
+| The Way Back (Multimedia Fusion 2) | einzelne EXE, entpackt sich selbst | – | spielbar: Titel, Start mit E, Figur läuft |
+
+![Kaptain Brawe](screenshots/kaptainbrawe-qrxwin32.png)
+![The Way Back](screenshots/thewayback-qrxwin32.png)
+
+Fehler, die diese Demos aufgedeckt haben:
+
+- Direct3D 8/9: `D3DRS_ZENABLE` ist nach `CreateDevice` nur an, wenn `EnableAutoDepthStencil`
+  gesetzt ist, und `D3DRS_ZFUNC` beginnt mit `LESSEQUAL`. Vorher war der Tiefentest immer an und
+  stand auf `LESS`. Kaptain Brawe hat keinen Tiefenpuffer, löscht ihn nie und zeichnet alles bei
+  z = 0: ab dem zweiten Bild blieb der Schirm schwarz.
+- Der Lader findet DLLs einer privaten Side-by-Side-Assembly im Unterordner des Programms
+  (`Microsoft.VC90.CRT\msvcr90.dll`).
+- Prozesse haben jetzt die übliche Umgebung (`APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `TEMP`,
+  `SystemRoot` …), und `GetEnvironmentStrings` liefert sie. Eine echte `msvcr90.dll` liest
+  `getenv` aus diesem Block; Kaptain Brawe übergab das `NULL` an `std::string`.
+- Neu in `shlwapi`: `PathCanonicalize`, `PathStripToRootA`, `PathIsRootA`, `PathSkipRootA`,
+  `PathIsUNCA`, `PathIsFileSpecA`, `PathGetDriveNumberA`, `PathAddExtensionA`, `PathMatchSpecA`,
+  `StrStrA`, `StrStrIA`, `StrChrA`, `StrRChrA`, `StrToIntA`, `StrCmpNA`, `StrCmpNIA`.
+- Neu in `ole32`: `RegisterDragDrop`, `RevokeDragDrop` (Peggle). `QueryInterface(IID_IDirectDraw)`
+  auf einem Objekt aus `DirectDrawCreateEx` liefert die v1-Schnittstelle (`SetDisplayMode` mit
+  drei Argumenten).
 
 ## Nächste Schritte
 

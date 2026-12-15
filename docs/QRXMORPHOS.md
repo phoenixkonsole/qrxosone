@@ -1084,3 +1084,13 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
   (plus the other direction's scroller), and never shows a scroller there. Both stay TRUE by
   default. Patch: tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-scrollgroup-free.patch, applied by
   build-linux.sh.
+
+## MUI timer input handlers while other timers run (2026-12-15)
+
+Amplitude adds a MUI timer input handler (50 ms) that moves the play cursor. Its wake-up came only
+from the windows' wait (`qrx_mos_gui_wait`) and the scheduler's idle path (`qrx_mos_mui_poll`). While
+Reggae plays, the program's `Wait()` sleeps in `sleep_for_timer` instead, because the Reggae pump
+reports its next due time, so the handler ran only after input. `qrx_mos_timers` now looks at the
+MUI timer handlers too: a due one signals the application's bit (`qrx_mos_mui_timer_wake`), and the
+next due time counts for the sleep. `qrx_mos_mui_poll` also checks the timers when no Zune signal is
+allocated.

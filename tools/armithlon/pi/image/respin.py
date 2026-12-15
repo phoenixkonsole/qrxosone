@@ -15,7 +15,8 @@ everything that changed since comes from the repository or the arguments:
   - apps installed in advance (--apps DIR of .tar.xz archives): only archives whose SHA-256 is in
     the image's App Store catalog, each into the system its catalog line names (m68k: /data/Apps,
     m68k64: /data/user/Apps64, SYS:Apps in QRX OS One 64), marked with its version as the App Store does
-  - programs of developer mode and the F2FS tools (--debs: unpacked Ubuntu arm64 packages: dropbear,
+  - audio, storage and developer tools (--debs: unpacked Ubuntu arm64 packages:
+    bluez-alsa-utils, libasound2-plugin-bluez, util-linux, dropbear,
     sftp-server, rsync, gdbserver, f2fs-tools with libblkid and libuuid) with the libraries they load that BASE lacks
 
   respin.py --base BASE.img.xz --engine32 E32 --engine64 E64 --qrx64 DIR [--extra64-c DIR]
@@ -55,6 +56,9 @@ def add_with_libs(src_root, rel, root):
     dst = root / rel
     if Path(src_root).resolve() != Path(root).resolve():
         dst.parent.mkdir(parents=True, exist_ok=True)
+        # Replace BusyBox applet links without following them into the build host.
+        if dst.is_symlink():
+            dst.unlink()
         shutil.copy2(src_root / rel, dst)
     todo = [dst]
     while todo:
@@ -146,7 +150,11 @@ def main():
             shutil.copy2(o.update_pub, root / 'etc/qrx/update.pub')
         if o.debs:
             d = Path(o.debs)
-            for rel in ('usr/sbin/dropbear', 'usr/bin/dropbearkey', 'usr/bin/dbclient', 'usr/lib/openssh/sftp-server',
+            for rel in ('usr/bin/bluealsa', 'usr/sbin/blkid',
+                        'usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_pcm_bluealsa.so',
+                        'usr/lib/aarch64-linux-gnu/alsa-lib/libasound_module_ctl_bluealsa.so',
+                        'etc/alsa/conf.d/20-bluealsa.conf', 'usr/share/dbus-1/system.d/bluealsa.conf',
+                        'usr/sbin/dropbear', 'usr/bin/dropbearkey', 'usr/bin/dbclient', 'usr/lib/openssh/sftp-server',
                         'usr/bin/rsync', 'usr/bin/gdbserver', 'sbin/mkfs.f2fs', 'sbin/fsck.f2fs'):
                 add_with_libs(d, rel, root)
                 if rel.startswith('sbin/') and (root / 'sbin').resolve() != (root / 'usr/sbin').resolve():

@@ -330,6 +330,11 @@ static void test_hooks(void)
 
 int qrx_aros_window_pump(void)
 {
+    if (qrx_lio_screen_changed()) {
+        unsigned sw, sh;
+        qrx_lio_screen(&sw, &sh);
+        qrx_host_view_size = sw << 16 | (sh & 0xFFFFu);
+    }
     qrx_lio_event e;
     int x, y;
     int shown_now = present_guest();

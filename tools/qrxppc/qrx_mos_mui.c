@@ -1468,6 +1468,10 @@ static IPTR ihn_add(qrx_mos_t *m, Object *app, uint32_t ihn)
             ihns[i].app = app;
             ihns[i].ihn = ihn;
             ihns[i].next = qrx_mos_now_ms() + qrx_mos_rd16(m, ihn + 12);
+            if (qrx_mos_env_on("QRX_MOS_MUILOG"))
+                qrx_mos_log(m, "MUI: input handler 0x%08x: object 0x%08x, %s %08x, method %08x", ihn,
+                            RD32(ihn + 8), (RD32(ihn + 16) & MUIIHNF_TIMER_) ? "timer" : "signals",
+                            RD32(ihn + 12), RD32(ihn + 20));
             return 1;
         }
     qrx_mos_log(m, "MUIM_Application_AddInputHandler: more than %d handlers", MAX_IHN);
@@ -3238,9 +3242,7 @@ int qrx_mos_mui_poll(qrx_mos_t *m)
 {
     uint32_t mask = qrx_mos_mui_sigmask(m), got;
     int64_t ms;
-    if (!mask)
-        return 0;
-    got = (uint32_t)SetSignal(0, mask) & mask;     /* (takes them, as the windows' wait does) */
+    got = mask ? (uint32_t)SetSignal(0, mask) & mask : 0;   /* (takes them, as the windows' wait does) */
     if (got) {
         qrx_mos_mui_got(m, got);
         return 1;

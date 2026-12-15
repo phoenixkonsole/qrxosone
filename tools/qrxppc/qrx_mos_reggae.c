@@ -910,6 +910,8 @@ int qrx_mos_reggae_owns(uint32_t obj)
 uint32_t qrx_mos_reggae_getattr(qrx_mos_t *m, uint32_t attr, uint32_t obj, uint32_t store)
 {
     rg_obj_t *o = rg_find(obj);
+    if (o && rg_log(m))
+        qrx_mos_log(m, "Reggae: GetAttr(0x%08x, %08x)", o->guest, attr);
     return o ? (uint32_t)get_attr(m, o, attr, store) : 0;
 }
 
@@ -1008,6 +1010,8 @@ int qrx_mos_reggae_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *
         *ret = 1;
         return 1;
     case OM_GET:
+        if (rg_log(m))
+            qrx_mos_log(m, "Reggae: OM_GET(0x%08x, %08x)", o->guest, a1);
         *ret = (uint32_t)get_attr(m, o, a1, a2);
         return 1;
     case OM_SET:
