@@ -1,0 +1,98 @@
+name: VectorCraft-OS4
+description: The Illustrator clone for OS4.
+version: 0.3.1
+date: 20261120-12.26
+author: kikems / AmigaWave
+submitter: kikems
+email: kikems/mac com
+donateurl: https://ko-fi.com/kikems
+category: graphics/vector
+replaces: graphics/vector/vectorcraft.lha
+requirements: mesa lib and Clib4
+license: APL
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14300
+hend:
+
+
+VectorCraft is an open-source vector illustration program: pen and shape
+tools, layers, gradients, type, effects, artboards, and import and export of
+SVG, PDF, EPS, DXF, EMF, PNG and more. This is an unofficial port of
+VectorCraft 0.17.0 to AmigaOS 4 (PPC). It is based on VectorCraft by the
+ArtCraft team (https://github.com/storytold/vectorcraft) and is not made,
+endorsed or supported by the ArtCraft team. VectorCraft is not affiliated
+with Adobe Inc.
+
+Requirements
+- AmigaOS 4.1 on a PowerPC G3 or newer (tested on an AmigaOne X5000)
+- clib4.library 2.5 or newer
+- mesa.library 1.2 or newer (Mesa 3D for AmigaOS 4 by kas1e)
+  (if one is missing or too old, VectorCraft says which version is needed)
+- A Radeon graphics card supported by Mesa, with A-EON's RadeonHD or
+  RadeonRX driver (tested with RadeonRX); Warp3D Nova is not used
+- About 1 GB of free RAM
+
+Installation
+Unpack the archive anywhere writable and double-click the VectorCraft icon.
+To try it out, open one of the drawings in the Examples drawer.
+
+Notes
+- The drawing is painted by the CPU: large, complex drawings redraw slowly.
+- Start VectorCraft (the launcher), not VectorCraft.bin.
+- The interface follows the Locale language (English, Spanish, German,
+  French, Italian and more).
+- Files are opened and saved with ASL requesters; copy and paste go through
+  the Amiga clipboard.
+- The window remembers its position and size and can be zoomed and
+  iconified; icons dropped on it (or on its AppIcon) open.
+- Set VectorCraft as the default tool of your drawings to open them from
+  Workbench.
+- Data Recovery keeps copies of modified drawings and offers them after a
+  crash.
+
+Changes in 0.3.1
+- Each tool shows its own system pointer on the canvas: pen, rubber,
+  rotate, select, zoom, hand, text or cross.
+- Menus show the shortcuts with the Amiga key.
+- Typing, pasting and file names follow the Locale's charset (Polish,
+  Czech, Hungarian, Russian, Turkish...); AltGr types its letters instead
+  of a shortcut, and Ctrl+V pastes once.
+- Ctrl/Amiga shortcuts work with Cyrillic and Greek keymaps.
+- On machines slower than the X5000 the window no longer keeps the CPU at
+  100% and the canvas gets drawn.
+- Faster square roots and rounding (they no longer go to clib4).
+
+Changes in 0.3
+- Full screen on a screen of its own, with the menu bar (View > Screen Mode,
+  or F); View > Screen Mode > Windowed Screen Mode brings the window back.
+- File > Print prints the artboards through printer.device, at real size.
+- Faster redraws: glows, gradients and 3D objects; scrolling repaints only
+  the uncovered edges; zoomed-in views.
+- Data Recovery copies are written (they were not in 0.2).
+- Started from Workbench, background work (painting, printing) runs in its
+  own task again.
+- VectorCraft is now a small launcher that checks clib4 and Mesa and says
+  which version is needed, then starts VectorCraft.bin.
+- Interface scale over 100% no longer offsets the pointer.
+- Languages no installed font can show (Japanese, Chinese, Korean) fall back
+  to English.
+
+Changes in 0.2
+- Icons dropped on the window or on the iconified AppIcon open.
+- Files given on Workbench (project icons whose default tool is VectorCraft)
+  open at start.
+- Opening a drawing no longer holds the window while it is first painted.
+- Data Recovery copies, in VectorCraftData/Data Recovery.
+- Full English and Spanish instructions are in ReadMe and LEEME; all
+  licenses are in the Licenses drawer.
+
+Built with the Rust compiler for AmigaOS 4 by AmigaLabs and clib4.
+Thanks to kas1e for Mesa on AmigaOS 4, and to Andrea Palmate (afxgroup)
+and the clib4 developers for clib4 (based on clib2 by Olaf Barthel).
+Thanks also to Javier Rivas (Javirulo) for testing and help.
+
+Source code: https://github.com/kikems-retro/VectorCraft-amiga
+
+
