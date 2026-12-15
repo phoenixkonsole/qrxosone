@@ -290,6 +290,18 @@ mit `QRX_DARWIN_JIT=0`: `QRX_DARWIN_BTRACE=n` (Ring der letzten Sprünge, Ausgab
 Erreichen von pc), `QRX_DARWIN_REGS_MEM=reg:offset:wörter[,..]` (dazu Speicher ab einem Register),
 `QRX_DARWIN_STACK_ON=Name` (Rücksprungkette bei jedem Aufruf dieser HLE-Funktion, Name ohne Unterstrich).
 
+Stand 2026-12-15:
+- **Erster Start mit leerem Profil:** Das Browserfenster hat jetzt die volle Größe. Vorher war es 1000×40 groß.
+  Ursache: `gdPMap` des Hauptgeräts war kein Handle, und die Grenzen der PixMap waren 0×0. Opera rechnet die
+  Fensterhöhe aus diesen Grenzen (Höhe − 40).
+- **Fensterwechsel:** `SelectWindow` schickt dem vorigen Fenster wieder `kEventWindowDeactivated`. Mit 10.00 Beta 1
+  stürzt Opera dabei nicht mehr ab, auch nicht bei `<input autofocus>`; geprüft mit neuem Fenster, Schließen und
+  neuem Fenster in je drei Läufen. `QRX_DARWIN_NO_DEACTIVATE=1` schaltet das alte Verhalten ein.
+- **Opera 9.62** läuft: Startseite, Formular, Return schickt es ab. Dafür kamen hinzu: `FSOpenIterator`,
+  `FSGetCatalogInfoBulk`, `FSCloseIterator`, `flock`, `tempnam`, `__fegetfltrounds`. Außerdem stehen
+  Dateiende und Fehler jetzt in `_flags` der PowerPC-`FILE`-Struktur (`__SEOF`, `__SERR`). Darwins `feof()` ist
+  ein Makro darauf; vorher las Opera 9.62 seine Einstellungen endlos.
+
 Opera 10.63 (letzte PPC-Version, von afterdawn.com) lädt ebenfalls sein Framework (dazu: `dlopen` von
 Systembibliotheken, Symbolvarianten wie `sprintf$LDBL128` fallen auf die einfache Funktion zurück, `sigaction`).
 10.63 ist aber eine Cocoa-Anwendung (eigene Unterklassen von NSApplication-Delegate, NSWindow, NSView, dazu
