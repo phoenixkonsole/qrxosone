@@ -1,0 +1,23 @@
+--- a/rom/dos/loadseg.c
++++ b/rom/dos/loadseg.c
+@@ -92,7 +92,20 @@
+ #if defined(__m68k64__)
+     /* a 68k HUNK executable: this CPU's AROS cannot run its code */
+     if (h[0] == 0 && h[1] == 0 && h[2] == 0x03 && h[3] == 0xf3)
++    {
++        /* QRX OS One 64: but not an Amiga bitmap font (FONTS:name/size), which diskfont.library
++           loads with LoadSeg() as data: its first hunk starts with a DiskFontHeader
++           (moveq #n,d0; rts; struct Node; dfh_FileID = DFH_ID 0x0f80 at byte 18) */
++        ULONG first = (h[12] << 24) | (h[13] << 16) | (h[14] << 8) | h[15];
++        ULONG last = (h[16] << 24) | (h[17] << 16) | (h[18] << 8) | h[19];
++        UBYTE d[20];
++
++        if (h[4] == 0 && h[5] == 0 && h[6] == 0 && h[7] == 0 && last >= first && last - first < 64 &&
++            Seek(file, 20 + 4 * (last - first + 1) + 8, OFFSET_BEGINNING) >= 0 &&
++            Read(file, d, sizeof(d)) == sizeof(d) && d[18] == 0x0f && d[19] == 0x80)
++            return NULL;
+         return (CONST_STRPTR)"C:QRXOS3";
++    }
+ #endif
+     return NULL;
+ }

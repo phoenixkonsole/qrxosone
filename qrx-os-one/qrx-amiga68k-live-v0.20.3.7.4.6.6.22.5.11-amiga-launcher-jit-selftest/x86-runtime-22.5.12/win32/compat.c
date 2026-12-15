@@ -200,6 +200,10 @@ FN(c_GdiBatchLimit) { UNUSED; return 20; }                    /* GDI draws at on
 /* The NT security calls, as Windows 95 has them: they fail with ERROR_CALL_NOT_IMPLEMENTED, and
    setup programs take that as "no NT, no rights to check". */
 FN(c_nosec) { (void)a; w->last_error = 120; return 0; }
+/* AccessCheck(sd, token, desired, mapping, privset, &privlen, &granted, &status): the token
+   functions answer as for an administrator, so the classic "am I admin" check (an ACL that
+   grants the Administrators group) must pass too; To the Moon's installer stopped there. */
+FN(c_AccessCheck) { (void)w; if (a[6]) WR32(a[6], a[2]); if (a[7]) WR32(a[7], 1); return 1; }
 FN(c_arg0) { (void)w; return a[0]; }
 /* What the emulated CPU has, as its CPUID says: with SIMD (the default) MMX, SSE, SSE2, SSE3,
    CMPXCHG8B, RDTSC; QRX86_CPU=i686 only the last two. 3DMark2001 asks for MMX this way. */
@@ -1206,7 +1210,9 @@ static uint32_t reg_open(qwin *w, uint32_t hk, uint32_t sub, uint32_t out, int c
     char p[160];
     reg_load();
     reg_path(w, hk, sub, p, sizeof(p));
-    if (!key_exists(p)) {
+    /* A predefined root itself (no subkey) always opens, even with nothing stored under it:
+       To the Moon's installer tests write access on HKEY_USERS that way. */
+    if (!key_exists(p) && !(hk >= 0x80000000u && hk <= 0x80000006u && !strchr(p, '\\'))) {
         if (!create) { if (out) WR32(out, 0); if (w->verbose > 1) qw_log(w, "RegOpenKey(%s): not found", p); return 2; }
         key_known(p);
         if (disp) WR32(disp, 1);
@@ -1748,7 +1754,9 @@ FN(c_GlobalMemoryStatus) {
 FN(c_GlobalReAlloc) {
     uint32_t b[4];
     if (!a[0]) { b[0] = a[2]; b[1] = a[1]; return call_api(w, "kernel32", "GlobalAlloc", b); }
-    b[0] = 0x00150000u; b[1] = (a[2] & 0x40u) ? 8u : 0u; b[2] = a[0]; b[3] = a[1];
+    /* Size 0 keeps a movable block's handle (Windows discards the contents, not the handle);
+       the Astrum installer of To the Moon takes NULL for an error. */
+    b[0] = 0x00150000u; b[1] = (a[2] & 0x40u) ? 8u : 0u; b[2] = a[0]; b[3] = a[1] ? a[1] : 1u;
     return call_api(w, "kernel32", "HeapReAlloc", b);
 }
 FN(c_LocalSize) { uint32_t b[1]; b[0] = a[0]; return call_api(w, "kernel32", "GlobalSize", b); }
@@ -4964,7 +4972,7 @@ const qhle qw_compat[] = {
     { "kernel32", "GetDiskFreeSpaceExA", 4, c_GetDiskFreeSpaceExA }, { "kernel32", "Beep", 2, c_ok1 }, { "kernel32", "IsBadStringPtrA", 2, c_ok0 },
     { "kernel32", "IsBadStringPtrW", 2, c_ok0 }, { "kernel32", "GlobalFindAtomA", 1, c_ok0 }, { "user32", "InSendMessage", 0, c_ok0 },
     { "user32", "CountClipboardFormats", 0, c_ok0 },
-    { "advapi32", "InitializeAcl", 3, c_nosec }, { "advapi32", "AddAccessAllowedAce", 4, c_nosec }, { "advapi32", "AccessCheck", 8, c_nosec },
+    { "advapi32", "InitializeAcl", 3, c_ok1 }, { "advapi32", "AddAccessAllowedAce", 4, c_ok1 }, { "advapi32", "AccessCheck", 8, c_AccessCheck },
     { "version", "GetFileVersionInfoSizeA", 2, c_GetFileVersionInfoSizeA }, { "version", "GetFileVersionInfoA", 4, c_GetFileVersionInfoA }, { "version", "VerQueryValueA", 4, c_VerQueryValueA }, { "version", "VerQueryValueW", 4, c_VerQueryValueW },
     { "msacm32", "acmMetrics", 3, c_acmMetrics }, { "msacm32", "acmGetVersion", 0, c_acmGetVersion }, { "msacm32", "acmStreamOpen", 8, c_acmStreamOpen }, { "msacm32", "acmStreamClose", 2, c_acmStreamClose }, { "msacm32", "acmStreamReset", 2, c_acmStreamReset }, { "msacm32", "acmDriverEnum", 3, c_acmDriverEnum }, { "msacm32", "acmStreamSize", 4, c_acmStreamSize },
     { "msacm32", "acmStreamPrepareHeader", 3, c_acmStreamPrepareHeader }, { "msacm32", "acmStreamUnprepareHeader", 3, c_acmStreamUnprepareHeader }, { "msacm32", "acmStreamConvert", 3, c_acmStreamConvert },

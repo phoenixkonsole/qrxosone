@@ -1128,13 +1128,14 @@ int qrx_mos_dos_packet(qrx_mos_t *m, uint32_t port, uint32_t msg)
     case 87:   res1 = fh ? d_write(m) : (uint32_t)-1; break;           /* ACTION_WRITE */
     case 1008: res1 = fh ? d_seek(m) : (uint32_t)-1; break;            /* ACTION_SEEK */
     case 1007: res1 = DOSTRUE; break;   /* ACTION_END: the handle stays until Close */
+    case 27:   res1 = DOSTRUE; break;   /* ACTION_FLUSH: written at once already (EFFECT demos) */
     default:
         res1 = 0;
         m->io_err = 209;                                               /* ERROR_ACTION_NOT_KNOWN */
         qrx_mos_log(m, "DOS packet %u to a file's handler is not supported", type);
         break;
     }
-    if (!fh && type != 1007 && !m->io_err)
+    if (!fh && type != 1007 && type != 27 && !m->io_err)
         m->io_err = ERROR_OBJECT_WRONG_TYPE;
     res2 = m->io_err;
     for (k = 0; k < 4; k++)
@@ -3309,8 +3310,7 @@ static uint32_t d_matchfirst(qrx_mos_t *m)
             return set_err(m, ERROR_DIR_NOT_FOUND), ERROR_DIR_NOT_FOUND;
         }
     }
-    matches[i].single = !(strchr(matches[i].pat, '#') || strchr(matches[i].pat, '?') ||
-                          strchr(matches[i].pat, '*'));
+    matches[i].single = !strpbrk(matches[i].pat, "#?*([~%|'");
     if (!matches[i].single && !(matches[i].dir = opendir(matches[i].host))) {
         match_free(i);
         return set_err(m, ERROR_DIR_NOT_FOUND), ERROR_DIR_NOT_FOUND;
@@ -3355,46 +3355,118 @@ static uint32_t d_parsepattern(qrx_mos_t *m)
     return (uint32_t)-1;
 }
 
+/* AmigaDOS patterns: ? any char, #x any number of x, * like #?, (a|b) alternatives, [a-z] and
+ * [~a-z] classes, ~x anything x does not match, % nothing, ' quotes the next char. pf() tells
+ * whether p..pe matches s[0..n) exactly. Solitude finds its card sets with
+ * "PROGDIR:Cards/#?.(iff|ilbm|png|gif)". */
+static const char *pat_item(const char *p, const char *pe)
+{
+    int depth = 0;
+    if (p >= pe)
+        return p;
+    if (*p == '\'' || *p == '#' || *p == '~')
+        return *p == '\'' ? (p + 2 <= pe ? p + 2 : pe) : pat_item(p + 1, pe);
+    if (*p == '[') {
+        for (p++; p < pe && *p != ']'; p++)
+            if (*p == '\'' && p + 1 < pe)
+                p++;
+        return p < pe ? p + 1 : pe;
+    }
+    if (*p != '(')
+        return p + 1;
+    for (; p < pe; p++) {
+        if (*p == '\'' && p + 1 < pe)
+            p++;
+        else if (*p == '(')
+            depth++;
+        else if (*p == ')' && --depth == 0)
+            return p + 1;
+    }
+    return pe;
+}
+static int pat_ceq(char a, char b, int nocase)
+{
+    return nocase ? tolower((unsigned char)a) == tolower((unsigned char)b) : a == b;
+}
+static int pf(const char *p, const char *pe, const char *s, size_t n, int nocase);
+static int pat_star(const char *x, const char *xe, const char *s, size_t n, int nocase)
+{
+    size_t j;
+    if (!n)
+        return 1;
+    for (j = 1; j <= n; j++)
+        if (pf(x, xe, s, j, nocase) && pat_star(x, xe, s + j, n - j, nocase))
+            return 1;
+    return 0;
+}
+static int pf(const char *p, const char *pe, const char *s, size_t n, int nocase)
+{
+    const char *ie, *r;
+    size_t k;
+    if (p >= pe)
+        return n == 0;
+    ie = pat_item(p, pe);
+    r = ie;
+    switch (*p) {
+    case '#':
+    case '~':
+        for (k = 0; k <= n; k++) {
+            int ok = *p == '#' ? pat_star(p + 1, ie, s, k, nocase) : !pf(p + 1, ie, s, k, nocase);
+            if (ok && pf(r, pe, s + k, n - k, nocase))
+                return 1;
+        }
+        return 0;
+    case '*':
+        for (k = 0; k <= n; k++)
+            if (pf(r, pe, s + k, n - k, nocase))
+                return 1;
+        return 0;
+    case '%':
+        return pf(r, pe, s, n, nocase);
+    case '?':
+        return n && pf(r, pe, s + 1, n - 1, nocase);
+    case '\'':
+        return n && p + 1 < pe && pat_ceq(p[1], *s, nocase) && pf(r, pe, s + 1, n - 1, nocase);
+    case '[': {
+        const char *c = p + 1, *ce = ie - 1;
+        int neg = 0, in = 0;
+        if (!n)
+            return 0;
+        if (c < ce && *c == '~')
+            neg = 1, c++;
+        for (; c < ce; c++) {
+            char lo = *c == '\'' && c + 1 < ce ? *++c : *c, hi = lo;
+            if (c + 2 < ce && c[1] == '-') {
+                hi = c[2];
+                c += 2;
+            }
+            if (nocase ? (tolower((unsigned char)*s) >= tolower((unsigned char)lo) &&
+                          tolower((unsigned char)*s) <= tolower((unsigned char)hi))
+                       : (*s >= lo && *s <= hi))
+                in = 1;
+        }
+        return in != neg && pf(r, pe, s + 1, n - 1, nocase);
+    }
+    case '(': {
+        const char *a = p + 1, *ge = ie > p + 1 && ie[-1] == ')' ? ie - 1 : ie;
+        while (a <= ge) {
+            const char *b = a;
+            while (b < ge && *b != '|')
+                b = pat_item(b, ge);
+            for (k = 0; k <= n; k++)
+                if (pf(a, b, s, k, nocase) && pf(r, pe, s + k, n - k, nocase))
+                    return 1;
+            a = b + 1;
+        }
+        return 0;
+    }
+    default:
+        return n && pat_ceq(*p, *s, nocase) && pf(r, pe, s + 1, n - 1, nocase);
+    }
+}
 static int pat_match(const char *p, const char *s, int nocase)
 {
-    /* subset: ? any char, #? any string, * like #? */
-    for (;;) {
-        if (*p == 0)
-            return *s == 0;
-        if (p[0] == '#' && p[1] == '?') {
-            p += 2;
-            for (;;) {
-                if (pat_match(p, s, nocase))
-                    return 1;
-                if (!*s)
-                    return 0;
-                s++;
-            }
-        }
-        if (*p == '*') {
-            p++;
-            for (;;) {
-                if (pat_match(p, s, nocase))
-                    return 1;
-                if (!*s)
-                    return 0;
-                s++;
-            }
-        }
-        if (!*s)
-            return 0;
-        if (*p != '?') {
-            char a = *p, b = *s;
-            if (nocase) {
-                a = (char)tolower((unsigned char)a);
-                b = (char)tolower((unsigned char)b);
-            }
-            if (a != b)
-                return 0;
-        }
-        p++;
-        s++;
-    }
+    return pf(p, p + strlen(p), s, strlen(s), nocase);
 }
 
 static uint32_t d_matchpattern(qrx_mos_t *m)

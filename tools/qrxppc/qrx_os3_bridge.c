@@ -155,6 +155,8 @@ static const vec_t v_layout[] = {
     { -48, "RethinkLayout", { A(0), A(1), A(2), D(0) }, 4 },
     { -54, "LayoutLimits", { A(0), A(1), A(2), A(3) }, 4 },
     { -60, "PAGE_GetClass", { 0 }, 0 },
+    { -66, "SetPageGadgetAttrsA", { A(0), A(1), A(2), A(3), A(4) }, 5 },
+    { -72, "RefreshPageGadget", { A(0), A(1), A(2), A(3) }, 4 },
 };
 static const vec_t v_listbrowser[] = {
     { -30, "_GetClass", { 0 }, 0 },
@@ -285,6 +287,7 @@ static const blib_t blibs[] = {
     { "Picasso96API.library", "Picasso96API", V(v_p96), 1 },
 };
 #define NBLIBS (sizeof(blibs) / sizeof(blibs[0]))
+void qrx_os3_bridge_defs(void);
 
 /* their library definitions: no functions of their own (lib_override answers every vector), the
  * vectors up to the last one known, 64 bytes of base (struct ClassLibrary: cl_Class at 36) */
@@ -304,6 +307,18 @@ static const blib_t *blib_of(qrx_mos_t *m, uint32_t libi)
 }
 
 /* called before qrx_mos_init (qrx_mos_libs.c appends these definitions to the library list) */
+/* QRXMorphOS (MorphOS programs with ReAction, AmiArcadiaMOS): the class libraries only; its own
+ * datatypes.library and Picasso96API.library stay */
+unsigned qrx_os3_bridge_reaction_defs(const qrx_mos_libdef_t **out, unsigned max)
+{
+    unsigned k, n = 0;
+    qrx_os3_bridge_defs();
+    for (k = 0; k < NBLIBS && n < max; k++)
+        if (!blibs[k].gfx)
+            out[n++] = &qrx_os3_blib_defs[k];
+    return n;
+}
+
 void qrx_os3_bridge_defs(void)
 {
     unsigned k, i;

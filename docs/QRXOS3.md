@@ -883,3 +883,41 @@ RAM device without a volume and LittleFile showed only HFS0: and the assigns. `d
 (QRXOS3) and `d_lockdoslist` (QRXMorphOS) now lock and unlock `RAM:` once before reading the
 system list. QRXMorphOS also gives each host handler its own guest port (`dl_port`), as QRXOS3
 already did, so a device and its volume can be paired.
+
+## Shared UserPort, system requesters, project icons: CrylicEdit 1.5, AmiPCEngine 2.7 (2026-12-15)
+
+CrylicEdit 1.5 opens its editor window without IDCMP, puts its own port into `wd_UserPort` and
+then calls `ModifyIDCMP` (the shared-port idiom). It checks afterwards that `wd_UserPort` is
+still its port. `ModifyIDCMP` used to put a new port of its own there, so CrylicEdit closed the
+window and reported "Not enough memory or system resources to create the editor window".
+`ModifyIDCMP` now keeps a port the program has set, marked `OF_USERPORT` like a port passed to
+`OpenWindowTagList`, so `CloseWindow` removes only that window's messages and leaves the port.
+
+That message needed `BuildEasyRequestArgs`, which was missing. `BuildEasyRequestArgs`,
+`SysReqHandler` and `FreeSysRequest` are now in intuition:
+- The requester is answered at once, as `EasyRequestArgs` is.
+- Results 0 and 1 go back unchanged; `SysReqHandler` passes them through as on AmigaOS.
+- Any other gadget number goes back as a small stand-in window whose UserPort is already
+  signalled.
+
+`C:QRXOS3 --wb PROGRAM FILE...` now starts PROGRAM from the Workbench with each FILE as another
+WBArg (lock of its drawer and its name), like a double click on a project icon. AmiPCEngine 2.7
+reads its `RTG` ToolType from the `RTG` project icon this way (`C:QRXOS3 --wb AGA RTG`). From a
+Shell, `C:QRXOS3 AGA Homebrew/PadTest.pce RTG` runs a HuCard on the RTG screen.
+
+## Lamp.mcc, NList subclasses: LumiSMB 1.0 (2026-12-15)
+
+LumiSMB's status lamps are `Lamp.mcc`. AROS has it in its own tree
+(`workbench/classes/zune/lamp`), and it is now built with the other Zune classes in
+`tools/armithlon/aros-qrx/build-linux.sh` and installed to `SYS:Classes/Zune/Lamp.mcc`.
+
+LumiSMB subclasses NList and implements `MUIM_NList_Construct` and `MUIM_NList_Display` itself.
+The bridge now translates both methods:
+- **Display** (entry, position, strings, preparses): the guest gets 32-bit copies of both arrays.
+  The position sits in front of the strings, as in Zune List's array. What the program writes
+  goes back to the host arrays, and what NList's own Display writes after a super call goes to
+  the guest's copies.
+- **Construct**: the entry returned by the guest becomes a host pointer, as the result of
+  `MUIA_NList_ConstructHook` already does.
+
+LumiSMB still stops with a bus error in the first list display after these changes (open).

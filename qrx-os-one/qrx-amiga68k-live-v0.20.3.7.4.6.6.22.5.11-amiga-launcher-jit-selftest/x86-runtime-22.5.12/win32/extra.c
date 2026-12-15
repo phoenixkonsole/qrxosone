@@ -181,6 +181,19 @@ FN(x_ok0) { UNUSED; return 0; }
 FN(x_chdrive) { UNUSED; return a[0] == 3 ? 0 : 0xFFFFFFFFu; }   /* _chdrive: there is only C: */
 FN(x_getdrive) { UNUSED; return 3; }
 static uint32_t hcall(qwin *w, const char *dll, const char *fn, uint32_t *b) { const qhle *e = qw_find_hle(dll, fn); return e ? e->fn(w, b) : 0; }
+/* GetFileInformationByHandle: the MSVC CRT's _fstat uses it ("Failed to obtain file size" in Limbo) */
+FN(x_GetFileInformationByHandle) {
+    uint32_t b[8], size, i;
+    memset(b, 0, sizeof(b)); b[0] = a[0];
+    if (!a[1] || hcall(w, "kernel32", "GetFileType", b) != 1) { w->last_error = 6; return 0; }
+    memset(b, 0, sizeof(b)); b[0] = a[0]; size = hcall(w, "kernel32", "GetFileSize", b);
+    if (size == 0xFFFFFFFFu) { w->last_error = 6; return 0; }
+    for (i = 0; i < 52; i += 4) WR32(a[1] + i, 0);
+    WR32(a[1], 0x20);                                      /* FILE_ATTRIBUTE_ARCHIVE */
+    WR32(a[1] + 28, 0x51525831u);                          /* volume serial */
+    WR32(a[1] + 36, size); WR32(a[1] + 40, 1); WR32(a[1] + 48, a[0]);
+    return 1;
+}
 FN(x_CreateHatchBrush) { uint32_t b[16] = { a[1] }; return hcall(w, "gdi32", "CreateSolidBrush", b); }   /* (style, color): solid */
 FN(x_SetPolyFillMode) { UNUSED; return 1; }                     /* the previous mode, ALTERNATE */
 /* (hdc, text, n, ntabs, tabs): the extent as MAKELONG(cx, cy); tabs as the text has them */
@@ -408,6 +421,17 @@ FN(x_GetClassInfoA) {                    /* (hinst, name, WNDCLASSA*) via GetCla
     uint32_t b[16], tmp = qw_alloc(w, 48), r, i;
     memset(b, 0, sizeof(b));
     b[0] = a[0]; b[1] = a[1]; b[2] = tmp;
+    r = ex ? ex->fn(w, b) : 0;
+    if (r) for (i = 0; i < 40; i += 4) WR32(a[2] + i, RD32(tmp + 4 + i));
+    qw_free(w, tmp);
+    return r;
+}
+FN(x_GetClassInfoW) {                    /* (hinst, name, WNDCLASSW*) via GetClassInfoExW */
+    const qhle *ex = qw_find_hle("user32", "GetClassInfoExW");
+    uint32_t b[16], tmp = qw_alloc(w, 48), r, i;
+    memset(b, 0, sizeof(b));
+    b[0] = a[0]; b[1] = a[1]; b[2] = tmp;
+    WR32(tmp, 48);
     r = ex ? ex->fn(w, b) : 0;
     if (r) for (i = 0; i < 40; i += 4) WR32(a[2] + i, RD32(tmp + 4 + i));
     qw_free(w, tmp);
@@ -702,7 +726,7 @@ const qhle qw_extra[] = {
     K("GetCPInfo", x_GetCPInfo, 2), K("ConvertDefaultLocale", x_ConvertDefaultLocale, 1), K("EnumResourceLanguagesA", x_EnumResourceLanguagesA, 5), K("EnumResourceLanguagesW", x_EnumResourceLanguagesW, 5), G("GetTextCharsetInfo", x_GetTextCharsetInfo, 3),
     G("GetFontData", x_gdi_error, 5), G("GetOutlineTextMetricsW", x_ok0, 3), G("GetOutlineTextMetricsA", x_ok0, 3), U("EnableScrollBar", x_ok1, 3), U("GetScrollBarInfo", x_ok0, 3),
     { "imm32", "ImmGetCompositionStringW", 4, x_ok0 }, { "imm32", "ImmIsIME", 1, x_ok0 }, { "imm32", "ImmLockIMC", 1, x_ok0 }, { "imm32", "ImmUnlockIMC", 1, x_ok0 },
-    { "imm32", "ImmSetCompositionFontW", 2, x_ok0 }, { "imm32", "ImmSetCompositionWindow", 2, x_ok0 }, K("IsDBCSLeadByte", x_ok0, 1), K("GetFileInformationByHandle", x_ok0, 2),
+    { "imm32", "ImmSetCompositionFontW", 2, x_ok0 }, { "imm32", "ImmSetCompositionWindow", 2, x_ok0 }, K("IsDBCSLeadByte", x_ok0, 1), K("GetFileInformationByHandle", x_GetFileInformationByHandle, 2),
     U("MapVirtualKeyExA", x_ok0, 3),
     K("IsDBCSLeadByteEx", x_ok0, 2), K("SetHandleInformation", x_ok1, 3), K("SetPriorityClass", x_ok1, 2),
     K("CreatePipe", x_ok0, 4), K("CreateProcessA", x_ok0, 10),
@@ -713,7 +737,7 @@ const qhle qw_extra[] = {
     M("setlocale", x_setlocale), M("_fdopen", x_ok0), M("_open_osfhandle", x_fail_m1), M("freopen", x_ok0), M("setbuf", x_ok0),
     M("_isatty", x_ok0), M("_fstat", x_fail_m1), M("_mktemp", x_mktemp), M("system", x_fail_m1), M("raise", x_ok0),
     U("ChangeDisplaySettingsA", x_ok0, 2), U("EnumDisplaySettingsA", x_EnumDisplaySettingsA, 3), U("ClipCursor", x_ok1, 1),
-    U("CreateCursor", x_CreateCursor, 7), U("CreateIcon", x_CreateCursor, 7), U("CreateIconIndirect", x_CreateIconFromResourceEx, 1), U("CreateIconFromResourceEx", x_CreateIconFromResourceEx, 7), U("GetClassInfoA", x_GetClassInfoA, 3),
+    U("GetClassInfoW", x_GetClassInfoW, 3), U("CreateCursor", x_CreateCursor, 7), U("CreateIcon", x_CreateCursor, 7), U("CreateIconIndirect", x_CreateIconFromResourceEx, 1), U("CreateIconFromResourceEx", x_CreateIconFromResourceEx, 7), U("GetClassInfoA", x_GetClassInfoA, 3),
     U("GetCursor", x_GetCursor, 0), U("GetKeyboardLayoutNameA", x_GetKeyboardLayoutNameA, 1), U("LoadKeyboardLayoutA", x_LoadKeyboardLayoutA, 2),
     U("MsgWaitForMultipleObjects", x_MsgWaitForMultipleObjects, 5), U("ScrollWindowEx", x_ok0, 8),
     U("ToUnicode", x_ToUnicode, 6), U("WindowFromPoint", x_WindowFromPoint, 2), U("GetLastActivePopup", x_GetLastActivePopup, 1),

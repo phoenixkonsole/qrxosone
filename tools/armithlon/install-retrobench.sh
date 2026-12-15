@@ -32,7 +32,7 @@ done
 [ -n "$APPS" ] || APPS="$(defaults read org.qrxosone.armithlon.aros AppsDirectory 2>/dev/null || echo "$HOME/Downloads/test-apps")"
 GAMES="$APPS/windows_games"
 sha() { if command -v sha256sum >/dev/null; then sha256sum "$1" | cut -d' ' -f1; else shasum -a 256 "$1" | cut -d' ' -f1; fi; }
-for tool in curl unzip; do command -v "$tool" >/dev/null || { echo "$tool fehlt" >&2; exit 2; }; done
+for tool in curl unzip; do command -v "$tool" >/dev/null || { echo "$tool is missing" >&2; exit 2; }; done
 WORK="$(mktemp -d)"
 trap 'rm -rf "$WORK"' EXIT
 mkdir -p "$GAMES"
@@ -40,17 +40,17 @@ mkdir -p "$GAMES"
 # ---- Final Reality 1.01
 DEST="$GAMES/finalreality-setup"
 if [ -e "$DEST" ]; then
-    echo "Final Reality: $DEST existiert bereits"
+    echo "Final Reality: $DEST already exists"
 else
     echo "Final Reality 1.01: $FR_URL (8 MB)"
-    echo "Es gelten die Lizenzbedingungen von VNU/Remedy (nur eine persoenliche Kopie)."
+    echo "VNU/Remedy's license terms apply (one personal copy only)."
     if [ "$YES" != 1 ]; then
-        printf "Herunterladen? [j/N] "
+        printf "Download? [y/N] "
         read -r answer
-        case "$answer" in j|J|y|Y) ;; *) echo "Abgebrochen."; exit 1 ;; esac
+        case "$answer" in j|J|y|Y) ;; *) echo "Cancelled."; exit 1 ;; esac
     fi
     curl -fL --progress-bar -o "$WORK/fr101.exe" "$FR_URL"
-    [ "$(sha "$WORK/fr101.exe")" = "$FR_SHA256" ] || { echo "fr101.exe: falsche SHA-256" >&2; exit 3; }
+    [ "$(sha "$WORK/fr101.exe")" = "$FR_SHA256" ] || { echo "fr101.exe: wrong SHA-256" >&2; exit 3; }
     mkdir -p "$DEST"
     # a WinZip self-extractor: the zip inside holds the InstallShield 3 setup
     unzip -q -o "$WORK/fr101.exe" -d "$DEST"
@@ -59,10 +59,10 @@ fi
 
 # ---- 3DMark setups given with --from
 for f in "${FROM[@]}"; do
-    [ -f "$f" ] || { echo "nicht gefunden: $f" >&2; exit 2; }
+    [ -f "$f" ] || { echo "not found: $f" >&2; exit 2; }
     base="$(basename "$f")"
     name="$(echo "${base%.*}" | tr 'A-Z' 'a-z')"
-    case "$name" in 3dmark99*|3dmark2000*|3dmark2001*) ;; *) echo "unbekannt: $base (erwartet 3dmark99/2000/2001)" >&2; exit 2 ;; esac
+    case "$name" in 3dmark99*|3dmark2000*|3dmark2001*) ;; *) echo "unknown: $base (expected 3dmark99/2000/2001)" >&2; exit 2 ;; esac
     mkdir -p "$GAMES/$name-setup"
     cp "$f" "$GAMES/$name-setup/"
     echo "$base -> $GAMES/$name-setup ($(sha "$f"))"

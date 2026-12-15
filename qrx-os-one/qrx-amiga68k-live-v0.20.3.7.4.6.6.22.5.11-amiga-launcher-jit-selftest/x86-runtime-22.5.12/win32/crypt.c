@@ -287,6 +287,8 @@ static void sids(qwin *w)
 }
 FN(sec_OpenProcessToken) { WR32(a[2], TOKEN_H); return 1; }
 FN(sec_OpenThreadToken) { WR32(a[3], TOKEN_H); return 1; }
+FN(sec_DuplicateToken) { WR32(a[2], TOKEN_H); return 1; }                       /* (token, level, out) */
+FN(sec_DuplicateTokenEx) { WR32(a[5], TOKEN_H); return 1; }                     /* (.., out) */
 FN(sec_ok) { (void)a; w->last_error = 0; return 1; }
 FN(sec_LookupPrivilegeValue) { if (a[2]) { WR32(a[2], 20); WR32(a[2] + 4, 0); } return 1; }   /* any LUID will do */
 /* GetTokenInformation(token, class, buf, len, retlen) */
@@ -373,7 +375,7 @@ const qhle qw_crypt[] = {
     AD("CryptDestroyHash", cr_DestroyHash, 1), AD("CryptImportKey", cr_ImportKey, 6),
     AD("CryptDestroyKey", cr_DestroyKey, 1), AD("CryptVerifySignatureA", cr_VerifySignatureA, 6),
     AD("CryptVerifySignatureW", cr_VerifySignatureW, 6), AD("CryptGenRandom", cr_GenRandom, 3),
-    AD("OpenProcessToken", sec_OpenProcessToken, 3), AD("OpenThreadToken", sec_OpenThreadToken, 4),
+    AD("OpenProcessToken", sec_OpenProcessToken, 3), AD("DuplicateToken", sec_DuplicateToken, 3), AD("DuplicateTokenEx", sec_DuplicateTokenEx, 6), AD("ImpersonateSelf", sec_ok, 1), AD("RevertToSelf", sec_ok, 0), AD("OpenThreadToken", sec_OpenThreadToken, 4),
     AD("LookupPrivilegeValueA", sec_LookupPrivilegeValue, 3), AD("LookupPrivilegeValueW", sec_LookupPrivilegeValue, 3),
     AD("AdjustTokenPrivileges", sec_ok, 6), AD("GetTokenInformation", sec_GetTokenInformation, 5),
     AD("AllocateAndInitializeSid", sec_AllocateAndInitializeSid, 11), AD("FreeSid", sec_FreeSid, 1),

@@ -1210,4 +1210,295 @@ static const aros86_vec aros86_vec_posixc_library[] = {
 };
 #define AROS86_NVEC_posixc_library 260
 
+static const aros86_vec aros86_vec_m_library[] = {
+    { 26, "cacos" },   /* double complex cacos(double complex z) */
+    { 27, "cacosf" },   /* float complex cacosf(float complex z) */
+    { 28, "cacosl" },   /* long double complex cacosl(long double complex z) */
+    { 29, "casin" },   /* double complex casin(double complex z) */
+    { 30, "casinf" },   /* float complex casinf(float complex z) */
+    { 31, "casinl" },   /* long double complex casinl(long double complex z) */
+    { 32, "catan" },   /* double complex catan(double complex z) */
+    { 33, "catanf" },   /* float complex catanf(float complex z) */
+    { 34, "catanl" },   /* long double complex catanl(long double complex z) */
+    { 35, "ccos" },   /* double complex ccos(double complex z) */
+    { 36, "ccosf" },   /* float complex ccosf(float complex z) */
+    { 37, "ccosl" },   /* long double complex ccosl(long double complex z) */
+    { 38, "csin" },   /* double complex csin(double complex z) */
+    { 39, "csinf" },   /* float complex csinf(float complex z) */
+    { 40, "csinl" },   /* long double complex csinl(long double complex z) */
+    { 41, "ctan" },   /* double complex ctan(double complex z) */
+    { 42, "ctanf" },   /* float complex ctanf(float complex z) */
+    { 43, "ctanl" },   /* long double complex ctanl(long double complex z) */
+    { 44, "cacosh" },   /* double complex cacosh(double complex z) */
+    { 45, "cacoshf" },   /* float complex cacoshf(float complex z) */
+    { 46, "cacoshl" },   /* long double complex cacoshl(long double complex z) */
+    { 47, "casinh" },   /* double complex casinh(double complex z) */
+    { 48, "casinhf" },   /* float complex casinhf(float complex z) */
+    { 49, "casinhl" },   /* long double complex casinhl(long double complex z) */
+    { 50, "catanh" },   /* double complex catanh(double complex z) */
+    { 51, "catanhf" },   /* float complex catanhf(float complex z) */
+    { 52, "catanhl" },   /* long double complex catanhl(long double complex z) */
+    { 53, "ccosh" },   /* double complex ccosh(double complex z) */
+    { 54, "ccoshf" },   /* float complex ccoshf(float complex z) */
+    { 55, "ccoshl" },   /* long double complex ccoshl(long double complex z) */
+    { 56, "csinh" },   /* double complex csinh(double complex z) */
+    { 57, "csinhf" },   /* float complex csinhf(float complex z) */
+    { 58, "csinhl" },   /* long double complex csinhl(long double complex z) */
+    { 59, "ctanh" },   /* double complex ctanh(double complex z) */
+    { 60, "ctanhf" },   /* float complex ctanhf(float complex z) */
+    { 61, "ctanhl" },   /* long double complex ctanhl(long double complex z) */
+    { 62, "cexp" },   /* double complex cexp(double complex z) */
+    { 63, "cexpf" },   /* float complex cexpf(float complex z) */
+    { 64, "cexpl" },   /* long double complex cexpl(long double complex z) */
+    { 65, "clog" },   /* double complex clog(double complex z) */
+    { 66, "clogf" },   /* float complex clogf(float complex z) */
+    { 67, "clogl" },   /* long double complex clogl(long double complex z) */
+    { 68, "cabs" },   /* double cabs(double complex z) */
+    { 69, "cabsf" },   /* float cabsf(float complex z) */
+    { 70, "cabsl" },   /* long double cabsl(long double complex z) */
+    { 71, "cpow" },   /* double complex cpow(double complex x, double complex y) */
+    { 72, "cpowf" },   /* float complex cpowf(float complex x, float complex y) */
+    { 73, "cpowl" },   /* long double complex cpowl(long double complex x, long double complex y) */
+    { 74, "csqrt" },   /* double complex csqrt(double complex z) */
+    { 75, "csqrtf" },   /* float complex csqrtf(float complex z) */
+    { 76, "csqrtl" },   /* long double complex csqrtl(long double complex z) */
+    { 77, "carg" },   /* double carg(double complex z) */
+    { 78, "cargf" },   /* float cargf(float complex z) */
+    { 79, "cargl" },   /* long double cargl(long double complex z) */
+    { 80, "cimag" },   /* double cimag(double complex z) */
+    { 81, "cimagf" },   /* float cimagf(float complex z) */
+    { 82, "cimagl" },   /* long double cimagl(long double complex z) */
+    { 83, "conj" },   /* double complex conj(double complex z) */
+    { 84, "conjf" },   /* float complex conjf(float complex z) */
+    { 85, "conjl" },   /* long double complex conjl(long double complex z) */
+    { 86, "cproj" },   /* double complex cproj(double complex z) */
+    { 87, "cprojf" },   /* float complex cprojf(float complex z) */
+    { 88, "cprojl" },   /* long double complex cprojl(long double complex z) */
+    { 89, "creal" },   /* double creal(double complex z) */
+    { 90, "crealf" },   /* float crealf(float complex z) */
+    { 91, "creall" },   /* long double creall(long double complex z) */
+    { 93, "feclearexcept" },   /* int feclearexcept(int excepts) */
+    { 94, "fegetexceptflag" },   /* int fegetexceptflag(fexcept_t *flagp, int excepts) */
+    { 95, "feraiseexcept" },   /* int feraiseexcept(int excepts) */
+    { 96, "fesetexceptflag" },   /* int fesetexceptflag(const fexcept_t *flagp, int excepts) */
+    { 97, "fetestexcept" },   /* int fetestexcept(int excepts) */
+    { 98, "fegetround" },   /* int fegetround(void) */
+    { 99, "fesetround" },   /* int fesetround(int round) */
+    { 100, "fegetenv" },   /* int fegetenv(fenv_t *envp) */
+    { 101, "feholdexcept" },   /* int feholdexcept(fenv_t *envp) */
+    { 102, "fesetenv" },   /* int fesetenv(const fenv_t *envp) */
+    { 103, "feupdateenv" },   /* int feupdateenv(const fenv_t *envp) */
+    { 112, "__fpclassifyd" },   /* int __fpclassifyd(double d) */
+    { 113, "__fpclassifyf" },   /* int __fpclassifyf(float f) */
+    { 114, "__fpclassifyl" },   /* int __fpclassifyl(long double ld) */
+    { 115, "__isfinite" },   /* int __isfinite(double d) */
+    { 116, "__isfinitef" },   /* int __isfinitef(float f) */
+    { 117, "__isfinitel" },   /* int __isfinitel(long double ld) */
+    { 118, "__isinf" },   /* int __isinf(double d) */
+    { 119, "__isinff" },   /* int __isinff(float f) */
+    { 120, "__isinfl" },   /* int __isinfl(long double ld) */
+    { 121, "__isnan" },   /* int __isnan(double d) */
+    { 122, "__isnanf" },   /* int __isnanf(float f) */
+    { 123, "__isnanl" },   /* int __isnanl(long double ld) */
+    { 124, "__isnormal" },   /* int __isnormal(double d) */
+    { 125, "__isnormalf" },   /* int __isnormalf(float f) */
+    { 126, "__isnormall" },   /* int __isnormall(long double ld) */
+    { 127, "__signbit" },   /* int __signbit(double d) */
+    { 128, "__signbitf" },   /* int __signbitf(float f) */
+    { 129, "__signbitl" },   /* int __signbitl(long double ld) */
+    { 130, "acos" },   /* double acos(double d) */
+    { 131, "asin" },   /* double asin(double d) */
+    { 132, "atan" },   /* double atan(double d) */
+    { 133, "atan2" },   /* double atan2(double d, double d2) */
+    { 134, "cos" },   /* double cos(double d) */
+    { 135, "sin" },   /* double sin(double d) */
+    { 136, "tan" },   /* double tan(double d) */
+    { 137, "acosh" },   /* double acosh(double d) */
+    { 138, "asinh" },   /* double asinh(double d) */
+    { 139, "atanh" },   /* double atanh(double d) */
+    { 140, "cosh" },   /* double cosh(double d) */
+    { 141, "sinh" },   /* double sinh(double d) */
+    { 142, "tanh" },   /* double tanh(double d) */
+    { 143, "exp" },   /* double exp(double d) */
+    { 144, "exp2" },   /* double exp2(double d) */
+    { 145, "expm1" },   /* double expm1(double d) */
+    { 146, "frexp" },   /* double frexp(double d, int *i) */
+    { 147, "ilogb" },   /* int ilogb(double d) */
+    { 148, "ldexp" },   /* double ldexp(double d, int i) */
+    { 149, "log" },   /* double log(double d) */
+    { 150, "log10" },   /* double log10(double d) */
+    { 151, "log1p" },   /* double log1p(double d) */
+    { 152, "log2" },   /* double log2(double d) */
+    { 153, "logb" },   /* double logb(double d) */
+    { 154, "modf" },   /* double modf(double d, double *d2) */
+    { 155, "scalbn" },   /* double scalbn(double d, int i) */
+    { 156, "scalbln" },   /* double scalbln(double d, long l) */
+    { 157, "cbrt" },   /* double cbrt(double d) */
+    { 158, "fabs" },   /* double fabs(double d) */
+    { 159, "hypot" },   /* double hypot(double d, double d2) */
+    { 160, "pow" },   /* double pow(double d, double d2) */
+    { 161, "sqrt" },   /* double sqrt(double d) */
+    { 162, "erf" },   /* double erf(double d) */
+    { 163, "erfc" },   /* double erfc(double d) */
+    { 165, "tgamma" },   /* double tgamma(double d) */
+    { 166, "ceil" },   /* double ceil(double d) */
+    { 167, "floor" },   /* double floor(double d) */
+    { 168, "nearbyint" },   /* double nearbyint(double d) */
+    { 169, "rint" },   /* double rint(double d) */
+    { 170, "lrint" },   /* long lrint(double d) */
+    { 171, "llrint" },   /* long long llrint(double d) */
+    { 172, "round" },   /* double round(double d) */
+    { 173, "lround" },   /* long lround(double d) */
+    { 174, "llround" },   /* long long llround(double d) */
+    { 175, "trunc" },   /* double trunc(double d) */
+    { 176, "fmod" },   /* double fmod(double d, double d2) */
+    { 177, "remainder" },   /* double remainder(double d, double d2) */
+    { 178, "remquo" },   /* double remquo(double d, double d2, int *i) */
+    { 179, "copysign" },   /* double copysign(double d, double d2) */
+    { 180, "nan" },   /* double nan(const char *tagp) */
+    { 181, "nextafter" },   /* double nextafter(double d, double d2) */
+    { 182, "nexttoward" },   /* double nexttoward(double d, long double ld) */
+    { 183, "fdim" },   /* double fdim(double d, double d2) */
+    { 184, "fmax" },   /* double fmax(double d, double d2) */
+    { 185, "fmin" },   /* double fmin(double d, double d2) */
+    { 186, "fma" },   /* double fma(double d, double d2, double d3) */
+    { 187, "acosf" },   /* float acosf(float f) */
+    { 188, "asinf" },   /* float asinf(float f) */
+    { 189, "atanf" },   /* float atanf(float f) */
+    { 190, "atan2f" },   /* float atan2f(float f, float f2) */
+    { 191, "cosf" },   /* float cosf(float f) */
+    { 192, "sinf" },   /* float sinf(float f) */
+    { 193, "tanf" },   /* float tanf(float f) */
+    { 194, "acoshf" },   /* float acoshf(float f) */
+    { 195, "asinhf" },   /* float asinhf(float f) */
+    { 196, "atanhf" },   /* float atanhf(float f) */
+    { 197, "coshf" },   /* float coshf(float f) */
+    { 198, "sinhf" },   /* float sinhf(float f) */
+    { 199, "tanhf" },   /* float tanhf(float f) */
+    { 200, "expf" },   /* float expf(float f) */
+    { 201, "exp2f" },   /* float exp2f(float f) */
+    { 202, "expm1f" },   /* float expm1f(float f) */
+    { 203, "frexpf" },   /* float frexpf(float f, int *i) */
+    { 204, "ilogbf" },   /* int ilogbf(float f) */
+    { 205, "ldexpf" },   /* float ldexpf(float f, int i) */
+    { 206, "logf" },   /* float logf(float f) */
+    { 207, "log10f" },   /* float log10f(float f) */
+    { 208, "log1pf" },   /* float log1pf(float f) */
+    { 209, "log2f" },   /* float log2f(float f) */
+    { 210, "logbf" },   /* float logbf(float f) */
+    { 211, "modff" },   /* float modff(float f, float *f2) */
+    { 212, "scalbnf" },   /* float scalbnf(float f, int i) */
+    { 213, "scalblnf" },   /* float scalblnf(float f, long l) */
+    { 214, "cbrtf" },   /* float cbrtf(float f) */
+    { 215, "fabsf" },   /* float fabsf(float f) */
+    { 216, "hypotf" },   /* float hypotf(float f, float f2) */
+    { 217, "powf" },   /* float powf(float f, float f2) */
+    { 218, "sqrtf" },   /* float sqrtf(float f) */
+    { 219, "erff" },   /* float erff(float f) */
+    { 220, "erfcf" },   /* float erfcf(float f) */
+    { 222, "tgammaf" },   /* float tgammaf(float f) */
+    { 223, "ceilf" },   /* float ceilf(float f) */
+    { 224, "floorf" },   /* float floorf(float f) */
+    { 225, "nearbyintf" },   /* float nearbyintf(float f) */
+    { 226, "rintf" },   /* float rintf(float f) */
+    { 227, "lrintf" },   /* long lrintf(float f) */
+    { 228, "llrintf" },   /* long long llrintf(float f) */
+    { 229, "roundf" },   /* float roundf(float f) */
+    { 230, "lroundf" },   /* long lroundf(float f) */
+    { 231, "llroundf" },   /* long long llroundf(float f) */
+    { 232, "truncf" },   /* float truncf(float f) */
+    { 233, "fmodf" },   /* float fmodf(float f, float f2) */
+    { 234, "remainderf" },   /* float remainderf(float f, float f2) */
+    { 235, "remquof" },   /* float remquof(float f, float f2, int *i) */
+    { 236, "copysignf" },   /* float copysignf(float f, float f2) */
+    { 237, "nanf" },   /* float nanf(const char *tagp) */
+    { 238, "nextafterf" },   /* float nextafterf(float f, float f2) */
+    { 239, "nexttowardf" },   /* float nexttowardf(float f, long double ld) */
+    { 240, "fdimf" },   /* float fdimf(float f, float f2) */
+    { 241, "fmaxf" },   /* float fmaxf(float f, float f2) */
+    { 242, "fminf" },   /* float fminf(float f, float f2) */
+    { 243, "fmaf" },   /* float fmaf(float f, float f2, float f3) */
+    { 244, "acosl" },   /* long double acosl(long double ld) */
+    { 245, "asinl" },   /* long double asinl(long double ld) */
+    { 246, "atanl" },   /* long double atanl(long double ld) */
+    { 247, "atan2l" },   /* long double atan2l(long double ld, long double ld2) */
+    { 248, "cosl" },   /* long double cosl(long double ld) */
+    { 249, "sinl" },   /* long double sinl(long double ld) */
+    { 250, "tanl" },   /* long double tanl(long double ld) */
+    { 251, "acoshl" },   /* long double acoshl(long double ld) */
+    { 252, "asinhl" },   /* long double asinhl(long double ld) */
+    { 253, "atanhl" },   /* long double atanhl(long double ld) */
+    { 254, "coshl" },   /* long double coshl(long double ld) */
+    { 255, "sinhl" },   /* long double sinhl(long double ld) */
+    { 256, "tanhl" },   /* long double tanhl(long double ld) */
+    { 257, "expl" },   /* long double expl(long double ld) */
+    { 258, "exp2l" },   /* long double exp2l(long double ld) */
+    { 259, "expm1l" },   /* long double expm1l(long double ld) */
+    { 260, "frexpl" },   /* long double frexpl(long double value, int *i) */
+    { 261, "ilogbl" },   /* int ilogbl(long double ld) */
+    { 262, "ldexpl" },   /* long double ldexpl(long double ld, int i) */
+    { 263, "logl" },   /* long double logl(long double ld) */
+    { 264, "log10l" },   /* long double log10l(long double ld) */
+    { 265, "log1pl" },   /* long double log1pl(long double ld) */
+    { 266, "log2l" },   /* long double log2l(long double ld) */
+    { 267, "logbl" },   /* long double logbl(long double ld) */
+    { 268, "modfl" },   /* long double modfl(long double ld, long double *ld2) */
+    { 269, "scalbnl" },   /* long double scalbnl(long double ld, int i) */
+    { 270, "scalblnl" },   /* long double scalblnl(long double ld, long l) */
+    { 271, "cbrtl" },   /* long double cbrtl(long double ld) */
+    { 272, "fabsl" },   /* long double fabsl(long double ld) */
+    { 273, "hypotl" },   /* long double hypotl(long double ld, long double ld2) */
+    { 274, "powl" },   /* long double powl(long double ld, long double ld2) */
+    { 275, "sqrtl" },   /* long double sqrtl(long double ld) */
+    { 276, "erfl" },   /* long double erfl(long double ld) */
+    { 277, "erfcl" },   /* long double erfcl(long double ld) */
+    { 279, "tgammal" },   /* long double tgammal(long double ld) */
+    { 280, "ceill" },   /* long double ceill(long double ld) */
+    { 281, "floorl" },   /* long double floorl(long double ld) */
+    { 282, "nearbyintl" },   /* long double nearbyintl(long double ld) */
+    { 283, "rintl" },   /* long double rintl(long double ld) */
+    { 284, "lrintl" },   /* long lrintl(long double ld) */
+    { 285, "llrintl" },   /* long long llrintl(long double ld) */
+    { 286, "roundl" },   /* long double roundl(long double ld) */
+    { 287, "lroundl" },   /* long lroundl(long double ld) */
+    { 288, "llroundl" },   /* long long llroundl(long double ld) */
+    { 289, "truncl" },   /* long double truncl(long double ld) */
+    { 290, "fmodl" },   /* long double fmodl(long double ld, long double ld2) */
+    { 291, "remainderl" },   /* long double remainderl(long double ld, long double ld2) */
+    { 292, "remquol" },   /* long double remquol(long double ld, long double ld2, int *i) */
+    { 293, "copysignl" },   /* long double copysignl(long double ld, long double ld2) */
+    { 294, "nanl" },   /* long double nanl(const char *tagp) */
+    { 295, "nextafterl" },   /* long double nextafterl(long double ld, long double ld2) */
+    { 296, "nexttowardl" },   /* long double nexttowardl(long double ld, long double ld2) */
+    { 297, "fdiml" },   /* long double fdiml(long double ld, long double ld2) */
+    { 298, "fmaxl" },   /* long double fmaxl(long double ld, long double ld2) */
+    { 299, "fminl" },   /* long double fminl(long double ld, long double ld2) */
+    { 300, "fmal" },   /* long double fmal(long double ld, long double ld2, long double ld3) */
+    { 378, "j0" },   /* double j0(double d) */
+    { 379, "j1" },   /* double j1(double d) */
+    { 380, "jn" },   /* double jn(int i, double d) */
+    { 381, "scalb" },   /* double scalb(double d, double d2) */
+    { 382, "y0" },   /* double y0(double d) */
+    { 383, "y1" },   /* double y1(double d) */
+    { 384, "yn" },   /* double yn(int i, double d) */
+    { 385, "gamma_r" },   /* double gamma_r(double d, int *i) */
+    { 386, "lgamma_r" },   /* double lgamma_r(double d, int *i) */
+    { 387, "sincos" },   /* void sincos(double d, double *d2, double *d3) */
+    { 388, "significand" },   /* double significand(double d) */
+    { 389, "j0f" },   /* float j0f(float f) */
+    { 390, "j1f" },   /* float j1f(float f) */
+    { 391, "jnf" },   /* float jnf(int i, float f) */
+    { 392, "scalbf" },   /* float scalbf(float f, float f2) */
+    { 393, "y0f" },   /* float y0f(float f) */
+    { 394, "y1f" },   /* float y1f(float f) */
+    { 395, "ynf" },   /* float ynf(int i, float f) */
+    { 396, "gammaf_r" },   /* float gammaf_r(float f, int *i) */
+    { 397, "lgammaf_r" },   /* float lgammaf_r(float f, int *i) */
+    { 398, "sincosf" },   /* void sincosf(float f, float *f2, float *f3) */
+    { 399, "significandf" },   /* float significandf(float f) */
+    { 408, "lgammal_r" },   /* long double lgammal_r(long double ld, int *i) */
+    { 409, "sincosl" },   /* void sincosl(long double ld, long double *ld2, long double *ld3) */
+};
+#define AROS86_NVEC_m_library 287
+
 #endif

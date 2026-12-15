@@ -68,6 +68,8 @@ enum { MT_UINT = 0, MT_SINT, MT_STR, MT_OBJ, MT_STRARR, MT_HOOK, MT_PTR, MT_MIXE
 #define NL_M_GetEntry 0x9d510074u
 #define NL_M_Insert 0x9d510075u
 #define NL_M_InsertSingle 0x9d510076u
+#define NL_M_Construct 0x9d5100a1u    /* Entry, Pool: returns the entry to keep */
+#define NL_M_Display 0x9d5100a4u      /* Entry, EntryPos, Strings, Preparses */
 #define NLT_A_Active 0xfec81201u
 #define NLT_A_ActiveList 0xfec81202u
 #define NLT_A_CloseHook 0xfec81203u
@@ -2455,6 +2457,10 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
                 ld_arr_sync(m, RD32(msg + 8), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->array, 1);
                 ld_arr_sync(m, RD32(msg + 16), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->preparses, 0);
             }
+            if (id == NL_M_Display) {
+                ld_arr_sync(m, RD32(msg + 12), (IPTR *)((IPTR *)p->hmsg)[3], 1);
+                ld_arr_sync(m, RD32(msg + 16), (IPTR *)((IPTR *)p->hmsg)[4], 0);
+            }
         }
     } else if (id == OM_NEW) {
         /* DoSuperNew: the dispatcher's own opSet (its tags, TAG_MORE to the original ones) instead
@@ -2833,6 +2839,13 @@ static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
     case QRX_MUIM_Export:
         WR32(g + 4, a[1] ? proxy(m, (Object *)a[1]) : 0);
         break;
+    case NL_M_Display:            /* NList: entry, entry_pos, strings, preparses (the entry's
+                                   * position sits before the strings, as in List's array) */
+        WR32(g + 4, a[1] ? hook_arg(m, a[1]) : 0);
+        WR32(g + 8, (uint32_t)a[2]);
+        WR32(g + 12, ld_arr_to_guest(m, (IPTR *)a[3], 1));
+        WR32(g + 16, ld_arr_to_guest(m, (IPTR *)a[4], 0));
+        break;
     case QRX_MUIM_List_Display:   /* entry, array, entry_pos, preparses */
         WR32(g + 4, a[1] ? hook_arg(m, a[1]) : 0);
         WR32(g + 8, ld_arr_to_guest(m, (IPTR *)a[2], 1));
@@ -2942,6 +2955,16 @@ AROS_UFH3(IPTR, mcc_dispatch,
     case QRX_MUIM_List_Display:   /* what the program wrote into its copies of the arrays */
         ld_arr_back(m, RD32(gmsg + 8), (IPTR *)((struct MUIP_List_Display *)msg)->array);
         ld_arr_back(m, RD32(gmsg + 16), (IPTR *)((struct MUIP_List_Display *)msg)->preparses);
+        break;
+    case NL_M_Construct:
+        /* the entry NList keeps: a guest pointer becomes a host pointer, as the result of
+         * MUIA_NList_ConstructHook (LumiSMB's lists; the display hook reads it) */
+        if (r >= 0x1000u && qrx_mos_valid(m, r, 1))
+            hr = (IPTR)G(r);
+        break;
+    case NL_M_Display:
+        ld_arr_back(m, RD32(gmsg + 12), (IPTR *)((IPTR *)msg)[3]);
+        ld_arr_back(m, RD32(gmsg + 16), (IPTR *)((IPTR *)msg)[4]);
         break;
     default: {
         Object *o;
