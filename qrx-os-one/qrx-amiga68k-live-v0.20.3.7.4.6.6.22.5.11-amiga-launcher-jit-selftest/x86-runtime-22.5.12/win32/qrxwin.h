@@ -12,6 +12,8 @@
  * unimplemented import is reported by name the moment it is called. */
 #ifndef QRXWIN_H
 #define QRXWIN_H
+#include "../../../../tools/qrxlocale/qrx_syslocale.h"   /* the system's language and region */
+extern qrx_syslocale_t qw_sysloc;
 #include <stdint.h>
 #include <stdio.h>
 #include "../core/qrx86core.h"

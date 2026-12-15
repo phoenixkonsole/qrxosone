@@ -42,6 +42,8 @@
 #include <proto/gadtools.h>
 #include <stdint.h>
 #include <string.h>
+#include <time.h>
+#include "../../qrxlocale/qrx_syslocale.h"   /* the system's language for every layer */
 #include <stdio.h>
 #include <stdlib.h>
 
@@ -381,7 +383,7 @@ static void import_themes(void)
 static struct RastPort *R;
 static int OX, OY;          /* inner origin */
 static int g_draw = 1, g_hx, g_hy;
-enum { A_NONE, A_PAGE, A_RUN, A_LOOK, A_THEME, A_IMPORT, A_WALL, A_PTR, A_SEARCH };
+enum { A_NONE, A_DISPLAY_PAGE, A_DISPLAY, A_PAGE, A_RUN, A_LOOK, A_THEME, A_IMPORT, A_WALL, A_PTR, A_SEARCH };
 static struct { int kind, val; const char *cmd; } g_act;
 
 static void colour(ULONG rgb) { SetRPAttrs(R, RPTAG_PenMode, FALSE, RPTAG_FgColor, 0xFF000000UL | rgb, TAG_DONE); }
@@ -699,13 +701,13 @@ static void page_general(void)
 {
     char a[64], b[64];
     struct Screen *s;
-    ULONG fr = AvailMem(MEMF_ANY), tot = AvailMem(MEMF_ANY | MEMF_TOTAL);
+    IPTR fr = AvailMem(MEMF_ANY), tot = AvailMem(MEMF_ANY | MEMF_TOTAL);
     title("General");
     card(4);
     row_info("System", sizeof(void *) == 8 ? "QRX OS One 64 (AROS, 64-bit)" : "QRX OS One (AROS)");
     snprintf(a, sizeof(a), "exec %d.%d", SysBase->LibNode.lib_Version, SysBase->LibNode.lib_Revision);
     row_info("Kickstart", a);
-    snprintf(a, sizeof(a), "%lu MB free of %lu MB", (unsigned long)(fr >> 20), (unsigned long)(tot >> 20));
+    snprintf(a, sizeof(a), "%lu MiB free of %lu MiB", (unsigned long)(fr >> 20), (unsigned long)(tot >> 20));
     row_info("Memory", a);
     s = LockPubScreen(NULL);
     if (s) {
@@ -775,6 +777,110 @@ static void page_storage(void)
     card_end();
 }
 
+/* Door 11 is synchronous, but the KMS thread processes the request on its
+ * next poll. Never wait for a mode change inside the door call. */
+static char hdmi_state[6144], hdmi_before[6144];
+static int hdmi_offset, hdmi_open;
+static int hdmi_refresh;
+static void hdmi_call(const char *arg)
+{
+    static ULONG q[32] __attribute__((aligned(16)));
+    static char args[512] __attribute__((aligned(16)));
+    static char reply[sizeof hdmi_state] __attribute__((aligned(16)));
+    memset(args, 0, sizeof args);
+    strcpy(args, arg ? "display-set" : "display-get");
+    if (arg) snprintf(args + strlen(args) + 1, 32, "%s", arg);
+    memset(q, 0, sizeof q);
+    memset(reply, 0, sizeof reply);
+    q[0] = 11; q[4] = (ULONG)(IPTR)args; q[5] = (ULONG)(IPTR)reply; q[6] = sizeof reply - 1;
+#if defined(__m68k64__)
+    if (*(volatile UQUAD *)0xFFFFFFFF00000000UL != 0x5152584543363442UL) return;
+    *(volatile UQUAD *)0xFFFFFFFF00000400UL = (UQUAD)(IPTR)q;
+#else
+    if (*(volatile ULONG *)0xFF000880UL != 0x51383644UL) return;
+    *(volatile ULONG *)0xFF00088CUL = (ULONG)(IPTR)q;
+#endif
+    __asm__ volatile("" ::: "memory");
+    if (arg) { hdmi_refresh = 5; return; }
+    strcpy(hdmi_state, !q[13] && reply[0] >= '0' && reply[0] <= '9' ? reply : "");
+}
+
+static void hdmi_row(const char *label, const char *cmd, int enabled)
+{
+    int y = row_y();
+    row_sep(y);
+    if (g_draw) {
+        text(enabled ? P.accent : P.dim, PX0 + 14, y + 21, label);
+        if (enabled) text(P.dim, PX1 - 20, y + 21, ">");
+    }
+    if (enabled && hit(PX0, y, PX1, y + 33)) act(A_DISPLAY, 0, cmd);
+    g_card_rows++;
+}
+
+static void hdmi_panel(void)
+{
+    static char keys[128][32];
+    char current[32], label[64];
+    if (g_draw && !hdmi_open) {
+        hdmi_open = 1; hdmi_offset = 0;
+        hdmi_call(NULL);
+        if (hdmi_state[0]) hdmi_call("scan");
+    }
+    if (!hdmi_state[0]) return;
+    int count = 0, preferred = -1;
+    const char *line = strchr(hdmi_state, '\n');
+    if (!line || sscanf(hdmi_state, "%31s", current) != 1) return;
+    while (*++line && count < 128) {
+        const char *end = strchr(line, '\n');
+        if (!end || sscanf(line, "%31s", keys[count]) != 1) break;
+        const char *space = strchr(line, ' ');
+        if (space && space < end) preferred = count;
+        count++;
+        line = end;
+    }
+    snprintf(label, sizeof label, "%s Hz", current);
+    if (strstr(hdmi_state, " preview")) {
+        card(4);
+        row_info("HDMI output", label);
+        hdmi_row("Save for this monitor", "save", strstr(hdmi_state, " EDID ") != NULL);
+        hdmi_row("Keep for this session", "keep", 1);
+        hdmi_row("Revert now", "revert", 1);
+        card_end();
+        caption("Reverts automatically after 15 seconds unless confirmed.");
+    } else {
+        int busy = strstr(hdmi_state, " retrying") != NULL;
+        if (hdmi_offset >= count) hdmi_offset = 0;
+        int n = count - hdmi_offset;
+        if (n > 5) n = 5;
+        int identified = strstr(hdmi_state, " EDID ") != NULL;
+        char profile[32] = "none";
+        sscanf(hdmi_state, "%*s %*s %*s %31s", profile);
+        card(5 + n + (count > 5));
+        row_info(strstr(hdmi_state, " EDID") ? "HDMI output" : "HDMI (no EDID)", label);
+        row_info("Saved profile", identified ? profile : "No valid EDID");
+        hdmi_row("Save current mode for this monitor", "save-current", identified && !busy);
+        hdmi_row("Automatic (preferred mode)", "auto", !busy && strstr(hdmi_state, " native") != NULL);
+        hdmi_row("Detect monitor modes again", "scan", !busy);
+        for (int j = hdmi_offset; j < hdmi_offset + n; j++) {
+            snprintf(label, sizeof label, "%.31s Hz%s", keys[j], j == preferred ? "  (preferred)" : "");
+            hdmi_row(label, keys[j], !busy && strcmp(current, keys[j]));
+        }
+        if (count > 5) {
+            int y = row_y();
+            snprintf(label, sizeof label, "More modes   %d-%d / %d", hdmi_offset + 1, hdmi_offset + n, count);
+            hdmi_row(label, "scan", 1);
+            if (hit(PX0, y, PX1, y + 33)) act(A_DISPLAY_PAGE, 0, NULL);
+        }
+        card_end();
+        caption(busy ? "Restoring the previous HDMI mode..." :
+                strstr(hdmi_state, " failed") ? "Switch failed. The previous mode is still active." :
+                strstr(hdmi_state, " unsaved") ? "Profile not saved. Check monitor and storage." :
+                !identified ? "No valid EDID. Changes apply to this session only." :
+                !count ? "No progressive modes available." :
+                "Preview an available HDMI mode for 15 seconds.");
+    }
+}
+
 static void page_simple(int i)
 {
     char a[64];
@@ -804,6 +910,7 @@ static void page_simple(int i)
         caption("The volume and the output are also in the sound module of the taskbar.");
         break;
     case 7:
+        hdmi_panel();
         card(1);
         row_open("Resolution and screen mode", "ScreenMode", "SYS:Prefs/ScreenMode", NULL, NULL);
         card_end();
@@ -838,15 +945,39 @@ static void page_simple(int i)
         }
         break;
     case 12:
-        card(1);
-        row_open("Language, country and time zone", "Locale", "SYS:Prefs/Locale", NULL, NULL);
-        card_end();
+        {   /* what every layer reads (tools/qrxlocale/qrx_syslocale.h): the Locale editor's Sys/locale.prefs */
+            qrx_syslocale_t l;
+            char num[32];
+            qrx_syslocale_get(&l);
+            snprintf(a, sizeof(a), "%s (%s)", l.native, l.english);
+            snprintf(num, sizeof(num), "1%s234%s56   %s", l.group, l.decimal, l.currency);
+            card(4);
+            row_info("Language", a);
+            snprintf(a, sizeof(a), "%s   %s", l.country, l.posix);
+            row_info("Region", a);
+            row_info("Numbers and currency", num);
+            {   /* today in the region's formats (locale.library codes are strftime's) */
+                time_t now = time(NULL);
+                struct tm *tm = localtime(&now);
+                char d[40] = "", t[40] = "";
+                if (tm) { strftime(d, sizeof(d), l.date_short, tm); strftime(t, sizeof(t), l.time_fmt, tm); }
+                snprintf(a, sizeof(a), "%s   %s", d, t);
+            }
+            row_info("Date and time", a);
+            card_end();
+            caption("For AROS, AmigaOS 3/4, MorphOS, Windows, Linux and Mac OS X.");
+            card(1);
+            row_open("Language, country and time zone", "Locale", "SYS:Prefs/Locale", NULL, NULL);
+            card_end();
+            caption(l.from_prefs ? "Programs take a change when they start." : "Not set yet: English, United States.");
+        }
         break;
     }
 }
 
 static void page(void)
 {
+    if (g_page != 7) hdmi_open = 0;
     switch (g_page) {
     case 4: page_general(); break;
     case 5: page_appearance(); break;
@@ -953,7 +1084,13 @@ int main(void)
     draw();
     while (run) {
         struct IntuiMessage *m;
-        WaitPort(g_win->UserPort);
+        if (g_page == 7 && (hdmi_refresh || strstr(hdmi_state, " preview") || strstr(hdmi_state, " retrying"))) {
+            Delay(15);
+            if (hdmi_refresh) hdmi_refresh--;
+            strcpy(hdmi_before, hdmi_state);
+            hdmi_call(NULL);
+            if (strcmp(hdmi_before, hdmi_state)) draw();
+        } else WaitPort(g_win->UserPort);
         while ((m = (struct IntuiMessage *)GetMsg(g_win->UserPort)) != NULL) {
             ULONG c = m->Class;
             UWORD code = m->Code;
@@ -998,6 +1135,8 @@ int main(void)
             } else if (c == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
                 pick(x, y);
                 switch (g_act.kind) {
+                case A_DISPLAY_PAGE: hdmi_offset += 5; redraw = 1; break;
+                case A_DISPLAY: hdmi_call(g_act.cmd); break;
                 case A_PAGE: g_page = g_act.val; g_status[0] = 0; redraw = 1; break;
                 case A_RUN: launch(g_act.cmd); redraw = 1; break;
                 case A_LOOK:

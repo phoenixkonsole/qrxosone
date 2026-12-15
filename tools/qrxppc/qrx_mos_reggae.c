@@ -6,7 +6,7 @@
  *    MediaConnectTagList, MediaAllocVec/MediaFreeVec; PPC SysV, base in r3);
  *  - MediaNewObjectTagList() on a file.stream or memory.stream: the sound is
  *    decoded at once (WAV PCM/float/A-law/mu-law/IMA ADPCM, AIFF and AIFC,
- *    8SVX and 16SV, Ogg Vorbis) and the object it gives has one output, port 0,
+ *    8SVX and 16SV, Ogg Vorbis, MP3, FLAC) and the object it gives has one output, port 0,
  *    in MMFC_AUDIO_INT16 (big-endian, interleaved);
  *  - NewObjectA() of "memory.stream", "file.stream", "rawaudio.filter" and
  *    "audio.output", connected with MediaConnectTagList();
@@ -25,6 +25,16 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+
+#define DR_MP3_IMPLEMENTATION
+#define DR_MP3_NO_STDIO
+#define DR_MP3_NO_SIMD
+#include "third_party/dr_libs/dr_mp3.h"
+#define DR_FLAC_IMPLEMENTATION
+#define DR_FLAC_NO_STDIO
+#define DR_FLAC_NO_SIMD
+#define DR_FLAC_NO_OGG
+#include "third_party/dr_libs/dr_flac.h"
 
 #define RD8(a) qrx_mos_rd8(m, (a))
 #define RD32(a) qrx_mos_rd32(m, (a))
@@ -509,6 +519,46 @@ static int decode_ogg(rg_obj_t *s, const uint8_t *d, uint64_t size)
     return s->frames > 0 && s->rate > 0;
 }
 
+/* dr_mp3/dr_flac's whole sound, interleaved int16 in host order (their malloc) */
+static int take_pcm(rg_obj_t *s, int16_t *p, uint64_t frames, uint32_t ch, uint32_t rate)
+{
+    if (!p || !frames || !ch || !rate) {
+        free(p);
+        return 0;
+    }
+    free(s->pcm);
+    s->pcm = p;
+    s->frames = frames;
+    s->chans = ch;
+    s->rate = rate;
+    return 1;
+}
+
+static int decode_mp3(rg_obj_t *s, const uint8_t *d, uint64_t size)
+{
+    drmp3_config c = { 0, 0 };
+    drmp3_uint64 n = 0;
+    int16_t *p = drmp3_open_memory_and_read_pcm_frames_s16(d, (size_t)size, &c, &n, NULL);
+    return take_pcm(s, p, n, c.channels, c.sampleRate);
+}
+
+static int decode_flac(rg_obj_t *s, const uint8_t *d, uint64_t size)
+{
+    unsigned ch = 0, rate = 0;
+    drflac_uint64 n = 0;
+    int16_t *p = drflac_open_memory_and_read_pcm_frames_s16(d, (size_t)size, &ch, &rate, &n, NULL);
+    return take_pcm(s, p, n, ch, rate);
+}
+
+/* an MP3 file: an ID3v2 tag, or an MPEG audio layer I-III frame header */
+static int is_mp3(const uint8_t *d, uint64_t size)
+{
+    if (!memcmp(d, "ID3", 3))
+        return 1;
+    return size >= 4 && d[0] == 0xff && (d[1] & 0xe0) == 0xe0 && (d[1] & 0x06) != 0 &&
+           (d[2] & 0xf0) != 0xf0 && (d[2] & 0x0c) != 0x0c;
+}
+
 static int decode(rg_obj_t *s, const uint8_t *d, uint64_t size)
 {
     if (size < 12)
@@ -521,6 +571,10 @@ static int decode(rg_obj_t *s, const uint8_t *d, uint64_t size)
         return decode_svx(s, d, size);
     if (!memcmp(d, "OggS", 4))
         return decode_ogg(s, d, size);
+    if (!memcmp(d, "fLaC", 4))
+        return decode_flac(s, d, size);
+    if (is_mp3(d, size))
+        return decode_mp3(s, d, size);
     return 0;
 }
 
@@ -910,6 +964,8 @@ int qrx_mos_reggae_owns(uint32_t obj)
 uint32_t qrx_mos_reggae_getattr(qrx_mos_t *m, uint32_t attr, uint32_t obj, uint32_t store)
 {
     rg_obj_t *o = rg_find(obj);
+    if (o && rg_log(m))
+        qrx_mos_log(m, "Reggae: GetAttr(0x%08x, %08x)", o->guest, attr);
     return o ? (uint32_t)get_attr(m, o, attr, store) : 0;
 }
 
@@ -1008,6 +1064,8 @@ int qrx_mos_reggae_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *
         *ret = 1;
         return 1;
     case OM_GET:
+        if (rg_log(m))
+            qrx_mos_log(m, "Reggae: OM_GET(0x%08x, %08x)", o->guest, a1);
         *ret = (uint32_t)get_attr(m, o, a1, a2);
         return 1;
     case OM_SET:

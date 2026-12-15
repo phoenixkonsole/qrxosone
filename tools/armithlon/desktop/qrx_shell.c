@@ -153,7 +153,7 @@ static void sh_sample(void)
 }
 static int sh_mem_pct(void)
 {
-    ULONG freem = AvailMem(MEMF_ANY), tot = AvailMem(MEMF_ANY | MEMF_TOTAL);
+    IPTR freem = AvailMem(MEMF_ANY), tot = AvailMem(MEMF_ANY | MEMF_TOTAL);
     if (!tot) return 0;
     return (int)(100 - (ULONG)((UQUAD)freem * 100 / tot));
 }
@@ -188,7 +188,8 @@ static int sh_net_state(int *up)
 #include <proto/expansion.h>
 #define SH_V_STATUS 1
 #define SH_V_LIST 2
-#define SH_V_CREATE 3
+#define SH_V_CREATE_START 11
+#define SH_V_CREATE_POLL 12
 #define SH_V_LOGIN 4
 #define SH_V_LOGOUT 5
 #define SH_V_READ 6
@@ -235,10 +236,23 @@ struct sh_formdef {
     const char **buttons; int nb;
     char msg[96]; ULONG msg_color;
     int autosubmit;               /* tests: press the first button at once */
-    const char *tips[4]; int ntips;   /* short hints under the fields */
+    const char *tips[5]; int ntips;   /* short hints under the fields */
 };
 #define SH_FORM_W 520
 static int sh_form_h(struct sh_formdef *d) { return 92 + d->nf * 54 + (d->rows ? 22 * (d->nrows ? d->nrows : 1) + 16 : 0) + (d->ntips ? d->ntips * 18 + 6 : 0) + 74; }
+static void sh_form_field(struct RastPort *rp, struct sh_formdef *d, int i, int focus)
+{
+    int y = 80 + i * 54;
+    char shown[72];
+    int n = (int)strlen(d->f[i].v), k;
+    sh_round(rp, 28, y + 16, SH_FORM_W - 56, 28, SH_BG);
+    if (i == focus) sh_fill(rp, 28, y + 42, SH_FORM_W - 56, 2, SH_ACCENT);
+    if (d->f[i].secret) { for (k = 0; k < n && k < 64; k++) shown[k] = '*'; shown[k] = 0; }
+    else snprintf(shown, sizeof shown, "%s", d->f[i].v);
+    if (i == focus) strcat(shown, "_");
+    sh_text(rp, 40, y + 23, SH_TEXT, shown, SH_FORM_W - 80);
+}
+
 static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
 {
     struct RastPort *rp = w->RPort;
@@ -249,15 +263,8 @@ static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
     if (d->note) sh_text(rp, 28, 48, SH_DIM, d->note, SH_FORM_W - 56);
     y = 80;
     for (i = 0; i < d->nf; i++, y += 54) {
-        char shown[72];
-        int n = (int)strlen(d->f[i].v), k;
         sh_text(rp, 28, y, SH_DIM, d->f[i].label, 0);
-        sh_round(rp, 28, y + 16, SH_FORM_W - 56, 28, SH_BG);
-        if (i == focus) sh_fill(rp, 28, y + 42, SH_FORM_W - 56, 2, SH_ACCENT);
-        if (d->f[i].secret) { for (k = 0; k < n && k < 64; k++) shown[k] = '*'; shown[k] = 0; }
-        else snprintf(shown, sizeof shown, "%s", d->f[i].v);
-        if (i == focus) strcat(shown, "_");
-        sh_text(rp, 40, y + 23, SH_TEXT, shown, SH_FORM_W - 80);
+        sh_form_field(rp, d, i, focus);
     }
     if (d->rows) {
         if (!d->nrows) sh_text(rp, 28, y, SH_DIM, "No users", 0);
@@ -269,7 +276,7 @@ static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
     }
     for (i = 0; i < d->ntips; i++) {
         sh_fill(rp, 30, y + i * 18 + 6, 3, 3, SH_ACCENT2);
-        sh_text(rp, 40, y + i * 18, SH_DIM, d->tips[i], SH_FORM_W - 68);
+        sh_text(rp, 40, y + i * 18, i == 0 ? SH_TEXT : SH_DIM, d->tips[i], SH_FORM_W - 68);
     }
     if (d->msg[0]) sh_text(rp, 28, H - 64, d->msg_color ? d->msg_color : SH_BAD, d->msg, SH_FORM_W - 56);
     {
@@ -312,6 +319,7 @@ static int sh_form_run(struct sh_formdef *d, const char *busy)
         struct IntuiMessage *m;
         WaitPort(w->UserPort);
         while (result < 0 && (m = (struct IntuiMessage *)GetMsg(w->UserPort))) {
+            int previous = focus;
             ULONG cls = m->Class;
             UWORD code = m->Code;
             int mx = m->MouseX, my = m->MouseY;
@@ -336,7 +344,11 @@ static int sh_form_run(struct sh_formdef *d, const char *busy)
                     if (my >= y0 - 3 && r >= 0 && r < d->nrows) *d->sel = r;
                 }
             }
-            if (result < 0) sh_form_draw(w, d, focus);
+            if (result < 0 && cls == IDCMP_VANILLAKEY && d->nf) {
+                if (previous != focus) sh_form_field(w->RPort, d, previous, focus);
+                sh_form_field(w->RPort, d, focus, focus);
+            } else if (result < 0 && (cls == IDCMP_REFRESHWINDOW || code == SELECTDOWN))
+                sh_form_draw(w, d, focus);
         }
     }
     if (busy) {
@@ -348,6 +360,51 @@ static int sh_form_run(struct sh_formdef *d, const char *busy)
     CloseWindow(w);
     return result;
 }
+/* Keep Intuition and the host event loop running during full-volume encryption. */
+static LONG sh_create_home(const char *text, ULONG *err)
+{
+    struct Window *w = OpenWindowTags(NULL, g_screen_borrowed ? WA_PubScreen : WA_CustomScreen, (IPTR)g_screen,
+        WA_Left, (g_screen_width - SH_FORM_W) / 2, WA_Top, (g_screen_height - 240) / 2,
+        WA_Width, SH_FORM_W, WA_Height, 240, WA_Borderless, TRUE, WA_SmartRefresh, TRUE,
+        WA_Activate, TRUE, WA_RMBTrap, TRUE, TAG_DONE);
+    if (!w) { *err = 7; return -1; }
+    struct RastPort *rp = w->RPort;
+    sh_fill(rp, 0, 0, SH_FORM_W, 240, SH_PANEL);
+    sh_fill(rp, 0, 0, SH_FORM_W, 4, SH_ACCENT);
+    sh_text(rp, 28, 22, SH_TEXT, "Creating your encrypted home", 0);
+    sh_text(rp, 28, 50, SH_DIM, "QRX encrypts and writes all reserved space,", SH_FORM_W - 56);
+    sh_text(rp, 28, 70, SH_DIM, "even empty blocks. This can take several minutes.", SH_FORM_W - 56);
+    sh_text(rp, 28, 172, SH_TEXT, "Only files in HOME: are encrypted by QRX.", SH_FORM_W - 56);
+    sh_text(rp, 28, 200, SH_DIM, "Please keep the computer powered on.", SH_FORM_W - 56);
+    sh_fill(rp, 28, 108, SH_FORM_W - 56, 12, SH_BG);
+    LONG r = sh_vault(SH_V_CREATE_START, text, 0, 0, 0, err);
+    LONG last = -1;
+    ULONG last_mb = ~0u;
+    while (r > 0) {
+        ULONG written = sh_vq[14], total = sh_vq[15];
+        if (r != last || written != last_mb) {
+            char info[96];
+            last = r; last_mb = written;
+            if (!total) snprintf(info, sizeof info, "Preparing encryption keys...");
+            else if (written == total) snprintf(info, sizeof info, "Saving %lu MB and securing your account...", (unsigned long)total);
+            else snprintf(info, sizeof info, "%ld%%    %lu of %lu MB written", (long)(r - 1), (unsigned long)written, (unsigned long)total);
+            if (r > 1) sh_fill(rp, 28, 108, (SH_FORM_W - 56) * (r - 1) / 100, 12, SH_ACCENT);
+            sh_fill(rp, 28, 132, SH_FORM_W - 56, 22, SH_PANEL);
+            sh_text(rp, 28, 132, SH_TEXT, info, SH_FORM_W - 56);
+        }
+        Delay(5);
+        r = sh_vault(SH_V_CREATE_POLL, NULL, 0, 0, 0, err);
+    }
+    if (!r) {
+        sh_fill(rp, 28, 108, SH_FORM_W - 56, 12, SH_ACCENT);
+        sh_fill(rp, 28, 132, SH_FORM_W - 56, 22, SH_PANEL);
+        sh_text(rp, 28, 132, SH_TEXT, "100%    Your encrypted home is ready.", 0);
+        Delay(25);
+    }
+    CloseWindow(w);
+    return r;
+}
+
 static void sh_forget(struct sh_field *f, int n)
 {
     int i;
@@ -405,8 +462,9 @@ static void sh_mount_home(ULONG sectors)
         }
     }
     CloseLibrary(ExpansionBase);
-    /* a new volume is all zeros: give it a file system */
-    if (sh_vault(SH_V_READ, NULL, 0, (ULONG)(IPTR)first, 1, NULL) == 1 && memcmp(first, "DOS", 3)) {
+    /* Only format a blank header, never a nonblank unrecognised format. */
+    static const UBYTE blank[512] = {0};
+    if (sh_vault(SH_V_READ, NULL, 0, (ULONG)(IPTR)first, 1, NULL) == 1 && !memcmp(first, blank, sizeof first)) {
         Inhibit((STRPTR)"HOME:", DOSTRUE);
         Format((STRPTR)"HOME:", (STRPTR)"Home", 0x444F5301);
         Inhibit((STRPTR)"HOME:", DOSFALSE);
@@ -444,14 +502,14 @@ static int sh_login_test(struct sh_field *f)
     return 1;
 }
 /* The size suggested for a new home: a quarter of the free space where the homes are (the vault
- * reports it with the status), 1 to 8 GB; the image is written whole when it is made, so a larger
+ * reports it with the status), up to 1 GB; the image is written whole when it is made, so a larger
  * one takes longer to create (about a minute per 2 GB on an SD card). It cannot grow later. */
 static ULONG sh_home_suggest(ULONG free_mb, int share)
 {
     ULONG s;
     if (!free_mb) return 1024;
     s = free_mb / share / 512 * 512;
-    if (s > 8192) s = 8192;
+    if (s > 1024) s = 1024;
     if (s < 1024) s = free_mb > 2048 ? 1024 : free_mb / 2 / 16 * 16;
     return s < 16 ? 16 : s;
 }
@@ -460,13 +518,14 @@ static void sh_home_tips(struct sh_formdef *d, ULONG free_mb, ULONG suggest, int
 {
     if (free_mb >= 10240) snprintf(sh_tip_size, sizeof sh_tip_size, "Size is fixed. Suggested: %lu MB (%lu GB free).", (unsigned long)suggest, (unsigned long)(free_mb / 1024));
     else snprintf(sh_tip_size, sizeof sh_tip_size, "Size is fixed. Suggested: %lu MB (%lu MB free).", (unsigned long)suggest, (unsigned long)free_mb);
-    snprintf(sh_tip_time, sizeof sh_tip_time, "Made in full now: ~1 min per 2 GB on an SD card.");
-    d->tips[0] = "Holds your files and settings; apps live outside.";
-    d->tips[1] = sh_tip_size;
-    d->tips[2] = sh_tip_time;
-    d->tips[3] = first ? "Add a 2nd admin later: only admins reset passwords."
+    snprintf(sh_tip_time, sizeof sh_tip_time, "Larger homes take longer to encrypt.");
+    d->tips[0] = "Only HOME: is encrypted by QRX.";
+    d->tips[1] = "SYS:, APPS: and USB files are not encrypted by QRX.";
+    d->tips[2] = sh_tip_size;
+    d->tips[3] = sh_tip_time;
+    d->tips[4] = first ? "Add a 2nd admin later: only admins reset passwords."
                        : "Add ' admin' after the size for an administrator.";
-    d->ntips = 4;
+    d->ntips = 5;
 }
 static void sh_login(void)
 {
@@ -504,14 +563,15 @@ static void sh_login(void)
             if (d.autosubmit) { snprintf(f[2].v, sizeof f[2].v, "%s", f[1].v); snprintf(f[3].v, sizeof f[3].v, "64"); }
             d.nf = 4; d.buttons = create_b; d.nb = 1;
             for (;;) {
-                sh_form_run(&d, "Creating the encrypted home...");
+                sh_form_run(&d, NULL);
                 if (strcmp(f[1].v, f[2].v)) { snprintf(d.msg, sizeof d.msg, "The passwords differ."); d.autosubmit = 0; continue; }
                 if (strlen(f[1].v) < 4) { snprintf(d.msg, sizeof d.msg, "At least 4 characters, please."); d.autosubmit = 0; continue; }
                 snprintf(text, sizeof text, "%s\n%s\nadmin\n%s", f[0].v, f[1].v, f[3].v);
-                r = sh_vault(SH_V_CREATE, text, 0, 0, 0, &err);
+                r = sh_create_home(text, &err);
                 memset(text, 0, sizeof text);
                 if (r == 0) break;
                 if (err == 10) snprintf(d.msg, sizeof d.msg, "Not enough space: at most %lu MB.", (unsigned long)sh_vq[14]);
+                else if (err == 7) snprintf(d.msg, sizeof d.msg, "Storage error (7). Check card and existing home.");
                 else snprintf(d.msg, sizeof d.msg, err == 1 ? "Names: letters, digits, - and _; 16 MB or more." : "The account could not be created (%lu).", (unsigned long)err);
                 d.autosubmit = 0;
             }
@@ -564,6 +624,7 @@ static const char *sh_verr(ULONG e)
     case 3: return "No such user.";
     case 4: return "Wrong password.";
     case 5: return "Only an administrator can do that.";
+    case 7: return "Storage error. Check card and existing home.";
     case 10: return "Not enough space for a home that large.";
     default: return "That did not work.";
     }
@@ -629,14 +690,14 @@ static void sh_users_panel(void)
                     snprintf(f[2].v, sizeof f[2].v, "%lu", (unsigned long)sg);
                     sh_home_tips(&e, fr, sg, 0);
                 }
-                if (sh_form_run(&e, "Creating the encrypted home...") != 0) continue;
+                if (sh_form_run(&e, NULL) != 0) continue;
                 {
                     char size[64];
                     int adm = strstr(f[2].v, "admin") != NULL;
                     snprintf(size, sizeof size, "%lu", strtoul(f[2].v, NULL, 10));
                     snprintf(text, sizeof text, "%s\n%s\n%s\n%s", f[0].v, f[1].v, adm ? "admin" : "user", size);
                 }
-                r = sh_vault(SH_V_CREATE, text, 0, 0, 0, &err);
+                r = sh_create_home(text, &err);
             } else if (b == 1) {
                 e.title = "Reset password"; e.note = name; e.nf = 1;
                 f[0].label = "New password"; f[0].secret = 1;
@@ -841,7 +902,7 @@ static int sh_hover = -1, sh_hover_ticks, sh_peek_index = -1;
 static int sh_home_down, sh_overview_down;
 static int sh_btn_x0, sh_btn_w, sh_mod_x;
 static int sh_vol = -1, sh_mute, sh_vol_x;         /* -1: no mixer on this host */
-static char sh_out[8] = "auto", sh_active[8];
+static char sh_out[16] = "auto", sh_active[16];
 static void sh_mix_open(void);
 static void sh_audio(const char *op, const char *arg);
 
@@ -1291,7 +1352,7 @@ static void sh_menu_message(struct IntuiMessage *m)
 }
 
 /* ---------------------------------------------------------------- the mixer */
-#define SH_MIX_W 280
+#define SH_MIX_W 364
 #define SH_MIX_H 172
 static ULONG sh_aq[32] __attribute__((aligned(16)));
 static char sh_aargs[64] __attribute__((aligned(16)));
@@ -1337,10 +1398,11 @@ static void sh_audio(const char *op, const char *arg)
         snprintf(sh_out, sizeof sh_out, "%s", f[2]); snprintf(sh_active, sizeof sh_active, "%s", f[3]);
     }
 }
+static const char *const sh_outputs[] = { "auto", "hdmi", "jack", "bluetooth" };
 static void sh_draw_mix(void)
 {
     struct RastPort *rp;
-    static const char *outs[3] = { "auto", "hdmi", "jack" }, *names[3] = { "Automatic", "HDMI", "Jack" };
+    static const char *names[] = { "Automatic", "HDMI", "Jack", "Bluetooth" };
     char s[48];
     int i, v = sh_vol < 0 ? 0 : sh_vol;
     if (!sh_mix) return;
@@ -1348,7 +1410,7 @@ static void sh_draw_mix(void)
     sh_fill(rp, 0, 0, SH_MIX_W, SH_MIX_H, SH_PANEL);
     sh_fill(rp, 0, 0, SH_MIX_W, 1, SH_HOVER);
     sh_text(rp, 16, 14, SH_TEXT, "Sound", 0);
-    snprintf(s, sizeof s, "%s  %s", sh_mute ? "muted" : "", !strcmp(sh_active, "hdmi") ? "on HDMI" : "on the jack");
+    snprintf(s, sizeof s, "%s  %s", sh_mute ? "muted" : "", !strcmp(sh_active, "bluetooth") ? "on Bluetooth" : !strcmp(sh_active, "hdmi") ? "on HDMI" : "on the jack");
     sh_text(rp, SH_MIX_W - 16 - sh_textw(rp, s), 14, SH_DIM, s, 0);
     /* the slider */
     sh_fill(rp, 16, 50, SH_MIX_W - 32, 6, SH_TRACK);
@@ -1360,9 +1422,9 @@ static void sh_draw_mix(void)
     sh_round(rp, 16, 92, 92, 28, sh_mute ? SH_BAD : SH_PANEL2);
     sh_text_c(rp, 62, 99, SH_TEXT, sh_mute ? "Sound on" : "Mute", 88);
     /* the output */
-    for (i = 0; i < 3; i++) {
+    for (i = 0; i < (int)(sizeof sh_outputs / sizeof sh_outputs[0]); i++) {
         int bx = 16 + i * 84;
-        sh_round(rp, bx, 132, 80, 28, !strcmp(sh_out, outs[i]) ? SH_ACCENT : SH_PANEL2);
+        sh_round(rp, bx, 132, 80, 28, !strcmp(sh_out, sh_outputs[i]) ? SH_ACCENT : SH_PANEL2);
         sh_text_c(rp, bx + 40, 139, SH_TEXT, names[i], 76);
     }
 }
@@ -1429,9 +1491,8 @@ static void sh_mix_message(struct IntuiMessage *m)
     if (cls == IDCMP_MOUSEBUTTONS && code == SELECTDOWN) {
         if (my >= 38 && my < 68) { sh_mix_drag = 1; sh_vol = sh_mix_value(mx); sh_draw_mix(); return; }
         if (my >= 92 && my < 120 && mx >= 16 && mx < 108) { sh_audio("mute", sh_mute ? "0" : "1"); sh_draw_mix(); sh_draw_bar(); return; }
-        if (my >= 132 && my < 160 && mx >= 16 && mx < 16 + 3 * 84) {
-            static const char *outs[3] = { "auto", "hdmi", "jack" };
-            sh_audio("out", outs[(mx - 16) / 84]);
+        if (my >= 132 && my < 160 && mx >= 16 && mx < 16 + (int)(sizeof sh_outputs / sizeof sh_outputs[0]) * 84) {
+            sh_audio("out", sh_outputs[(mx - 16) / 84]);
             sh_draw_mix(); sh_draw_bar();
         }
     }
