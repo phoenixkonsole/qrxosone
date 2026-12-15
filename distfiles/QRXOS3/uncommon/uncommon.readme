@@ -1,0 +1,103 @@
+Short:        Realtime 3D demo
+Author:       nomad.uncommon@gmx.de (Andreas Schwarz)
+Uploader:     nomad uncommon gmx de (Andreas Schwarz)
+Type:         demo/file
+Version:      1.1
+Requires:     PiStorm, RTG, 128 MB Fast RAM
+Architecture: m68k-amigaos >= 3.0
+Distribution: Aminet
+Kurz:         Echtzeit 3D Demo
+
+ -  - -- ------------------------------------------------------------ -- -  -
+
+                                      _
+                                     /_\
+                                    _____
+                             ______/     \______
+                            /  _______________  \
+                           /  /               \  \
+                          /  /   ____   ____   \  \
+                         /   \  /___/   \___\  /   \
+                         \    \_______________/    /
+                          \      ___________      /
+                           \    |_|_|_|_|_|_|    /
+                            \___________________/
+                          ______/___________\______
+
+     __  __  ______  ______  ______  __________  __________  ______  ______
+    / / / / / __  / / ____/ / __  / / __  __  / / __  __  / / __  / / __  /
+   / /_/ / / / / / / /___  / /_/ / / / / / / / / / / / / / / /_/ / / / / /
+  /_____/ /_/ /_/ /_____/ /_____/ /_/ /_/ /_/ /_/ /_/ /_/ /_____/ /_/ /_/
+
+
+                           a PiStorm demo  -  2026
+
+ -  - -- ------------------------------------------------------------ -- -  -
+
+
+ -  - -- ---[ CREDITS ]---------------------------------------------- -- -  -
+
+  Direction & design .. Nomad of Uncommon (Andreas Schwarz)
+                        nomad.uncommon@gmx.de
+  Music ............... Jeff Zarling
+
+  More of Jeff Zarling's music on his YouTube channel:
+  https://www.youtube.com/@JeffZarling
+
+
+ -  - -- ---[ AI NOTE ]---------------------------------------------- -- -  -
+
+  This demo was made with the help of AI. 3D models, textures,
+  scene setups and these texts were created together with
+  Claude (Anthropic), under the direction of Nomad.
+
+
+ -  - -- ---[ REQUIREMENTS ]----------------------------------------- -- -  -
+
+  - Amiga with a PiStorm and an RTG display
+  - 128 MB Fast RAM
+  - 320 x 200
+
+  The demo was made for the PiStorm with RTG. It also starts on AGA
+  with a 68060, but runs at a low frame rate there.
+
+
+ -  - -- ---[ HOW TO START ]----------------------------------------- -- -  -
+
+  Start uncommon.exe from the Shell or with a double click. Without
+  parameters it picks the display on its own.
+
+  Parameters (Shell):
+
+    DISPLAY=AUTO        pick the display automatically (default)
+    DISPLAY=SAGA        Vampire SAGA (experimental, untested)
+    DISPLAY=RTG         graphics card / RTG
+    DISPLAY=DITHER      AGA, 256 colours, dithered       (slow)
+    DISPLAY=NODITHER    AGA, 256 colours, not dithered   (slow)
+    DISPLAY=HAM8        AGA, HAM8                        (slow)
+
+    VSYNC=1             wait for the vertical blank, no tearing
+    VSYNC=0             as many frames as possible, may tear
+
+    FPS=1               show the frame rate in the top left corner
+    FPS=0               no frame rate (default)
+
+  Key O switches the frame rate on and off while the demo runs.
+
+  Example:
+
+    uncommon.exe DISPLAY=RTG VSYNC=0
+
+
+ -  - -- ---[ THANKS ]----------------------------------------------- -- -  -
+
+  To Jeff Zarling for the music, and to you for watching.
+
+
+ -  - -- ---[ HISTORY ]---------------------------------------------- -- -  -
+
+  1.1   Added the AI note.
+  1.0   First release.
+
+
+ -  - -- ------------------------------------------------------------ -- -  -
