@@ -1,3 +1,4 @@
+#include "../qrxlocale/qrx_syslocale.h"
 #include <ctype.h>
 /* QRXDarwin: CoreFoundation natively on the host - the object types programs pass around (strings,
  * numbers, booleans, arrays, dictionaries, data, UUIDs, bundles, URLs) as objects in the PowerPC
@@ -1047,13 +1048,29 @@ static void f_CFAbsoluteTimeGetCurrent(qd_t *q)
 /* preferences: a flat file per application under the user's Library/Preferences is later work;
  * programs fall back to their defaults */
 /* the user's language: QRX_DARWIN_LANG ("de", "fr", ...), else the host's LANG, else English */
+/* The language and region of QRX OS One (QRX Settings, Language & Region: the guest's
+ * Prefs/Env-Archive/Sys/locale.prefs under QRX_SYSROOT, else LANG; tools/qrxlocale), the same as
+ * Windows, Linux and Amiga programs get. QRX_DARWIN_LANG ("fr") overrides the language. */
+static const qrx_syslocale_t *sys_locale(void)
+{
+    static qrx_syslocale_t l;
+    static int done;
+    if (!done) {
+        const char *o = getenv("QRX_DARWIN_LANG");
+        qrx_syslocale_get(&l);
+        if (o && *o) {
+            qrx_syslocale_t x;
+            memset(&x, 0, sizeof x);
+            x.metric = x.monday_first = -1;
+            if (qrx_syslocale_from_posix(&x, o)) l = x;
+        }
+        done = 1;
+    }
+    return &l;
+}
 static const char *user_lang(char *b, size_t n)
 {
-    const char *l = getenv("QRX_DARWIN_LANG");
-    if (!l || !*l) l = getenv("LANG");
-    if (!l || !*l || !strcmp(l, "C") || !strcmp(l, "POSIX")) l = "en";
-    snprintf(b, n, "%s", l);
-    b[strcspn(b, "_.@")] = 0;
+    snprintf(b, n, "%s", sys_locale()->iso);
     return b;
 }
 static void f_CFPreferencesCopyAppValue(qd_t *q)
@@ -1067,10 +1084,8 @@ static void f_CFPreferencesCopyAppValue(qd_t *q)
         RET(a); return;
     }
     if (k && !strcmp(k, "AppleLocale")) {
-        char b[16], id[32];
-        user_lang(b, sizeof b);
-        snprintf(id, sizeof id, "%s_%s", b, !strcmp(b, "en") ? "US" : b);
-        for (char *c = strchr(id, '_') + 1; *c; c++) *c = (char)toupper((unsigned char)*c);
+        char id[32];
+        snprintf(id, sizeof id, "%s_%s", sys_locale()->iso, sys_locale()->country);
         RET(qd_cf_string(q, id)); return;
     }
     RET(0);
@@ -1081,24 +1096,24 @@ static uint32_t cur_locale;
 static void f_CFLocaleCopyCurrent(qd_t *q)
 {
     if (!cur_locale) {
-        char b[16], cc[16], id[32];
-        user_lang(b, sizeof b);
-        snprintf(cc, sizeof cc, "%s", !strcmp(b, "en") ? "US" : b);
-        for (char *c = cc; *c; c++) *c = (char)toupper((unsigned char)*c);
+        const qrx_syslocale_t *sl = sys_locale();
+        const char *b = sl->iso, *cc = sl->country;
+        char id[32], sign[8];
         snprintf(id, sizeof id, "%s_%s", b, cc);
+        snprintf(sign, sizeof sign, "%s", !strcmp(sl->currency, "EUR") ? "\xe2\x82\xac" : !strcmp(sl->currency_sign, "\xa3") ? "\xc2\xa3" : sl->currency_sign);   /* UTF-8 */
         uint32_t d = qd_cf_dict(q);
         const char *kv[][2] = {
             { "locale:id", id }, { "kCFLocaleIdentifierKey", id },
             { "locale:language code", b }, { "kCFLocaleLanguageCodeKey", b },
             { "locale:country code", cc }, { "kCFLocaleCountryCodeKey", cc },
-            { "locale:decimal separator", "." }, { "kCFLocaleDecimalSeparatorKey", "." },
-            { "locale:grouping separator", "," }, { "kCFLocaleGroupingSeparatorKey", "," },
-            { "locale:currency symbol", "$" }, { "kCFLocaleCurrencySymbolKey", "$" },
-            { "locale:currency code", "USD" }, { "kCFLocaleCurrencyCodeKey", "USD" },
+            { "locale:decimal separator", sl->decimal }, { "kCFLocaleDecimalSeparatorKey", sl->decimal },
+            { "locale:grouping separator", sl->group }, { "kCFLocaleGroupingSeparatorKey", sl->group },
+            { "locale:currency symbol", sign }, { "kCFLocaleCurrencySymbolKey", sign },
+            { "locale:currency code", sl->currency }, { "kCFLocaleCurrencyCodeKey", sl->currency },
         };
         for (size_t i = 0; i < sizeof kv / sizeof kv[0]; i++)
             qd_cf_dict_set(q, d, qd_cf_string(q, kv[i][0]), qd_cf_string(q, kv[i][1]));
-        qd_cf_dict_set(q, d, qd_cf_string(q, "locale:uses metric system"), qd_cf_bool(q, strcmp(cc, "US") != 0));
+        qd_cf_dict_set(q, d, qd_cf_string(q, "locale:uses metric system"), qd_cf_bool(q, sl->metric));
         cur_locale = d;
     }
     RET(cur_locale);

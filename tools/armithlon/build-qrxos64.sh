@@ -154,6 +154,22 @@ if [ -d "$T/Fonts/_ttf" ]; then
     mkdir -p "$T/Fonts/TrueType"
     cp "$T/Fonts/_ttf/"* "$T/Fonts/TrueType/"
 fi
+# AROS' bitmap fonts (arial, ttcourier, fixed, XEN, stop) as FONTS:<name>/<size>: diskfont.library finds
+# them through FONTS:<name>.font, written here (AROS' source tree has none). arial 13 becomes Zune's normal
+# font (ENVARC:zune/global.prefs), so Zune/MUI windows use a proportional font instead of the 8-pixel
+# ROM font (MorphOS programs such as Arrangio were 12 px wider than a 1024-pixel screen with it)
+for f in arial ttcourier fixed XEN stop; do
+    d="$QRX_AROS_SRC/workbench/fonts/$f"
+    [ -d "$d" ] || continue
+    mkdir -p "$T/Fonts/$f"
+    cp "$d"/* "$T/Fonts/$f/"
+done
+[ -d "$T/Fonts/arial" ] && python3 -I "$REPO/tools/armithlon/make-font-contents.py" "$T/Fonts" arial ttcourier fixed XEN stop
+if [ -f "$T/Fonts/arial.font" ] && [ ! -f "$T/Prefs/Env-Archive/zune/global.prefs" ]; then
+    mkdir -p "$T/Prefs/Env-Archive/zune"
+    python3 -I "$REPO/tools/armithlon/make-zune-prefs.py" "$T/Prefs/Env-Archive/zune/global.prefs" arial/13
+fi
+[ -f "$T/Fonts/arial.font" ] || echo "AROS bitmap fonts missing in $QRX_AROS_SRC/workbench/fonts: Zune windows keep the ROM font"
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh
 if [ -f "$A/L/qrxpipe-handler" ]; then
     mkdir -p "$T/L" "$T/Devs/DOSDrivers"
@@ -181,10 +197,14 @@ mkdir -p "$T/Prefs"
 for p in Time Locale Font ScreenMode Input Pointer Printer IControl; do
     [ -f "$A/Prefs/$p" ] && cp "$A/Prefs/$p" "$T/Prefs/"
 done
-if [ -d "$A/Locale/Countries" ]; then
-    mkdir -p "$T/Locale"
-    cp -R "$A/Locale/Countries" "$T/Locale/"
-fi
+# with the languages and the catalogs of the AROS programs: the language chosen there is the one
+# of every layer (Windows, Linux, AmigaOS/MorphOS, Mac OS X read Sys/locale.prefs, tools/qrxlocale)
+for d in Countries Languages Catalogs; do
+    if [ -d "$A/Locale/$d" ]; then
+        mkdir -p "$T/Locale"
+        cp -R "$A/Locale/$d" "$T/Locale/"
+    fi
+done
 # AHI (aros-qrx/README.md "AHI"): ahi.device with qrxhost.audio, the driver for the board's sound
 # ring, its mode file, and ahi.prefs that makes its mode the default of unit 0 and of the low-level
 # API (the Startup-Sequence copies it to ENV:Sys). AHI's PCI drivers stay out: the board has no PCI.
@@ -254,6 +274,10 @@ If NOT EXISTS ENV:
     Assign >NIL: ENV: SYS:T/Env
   EndIf
 EndIf
+; LOCALE: the languages, countries and catalogs (locale.library loads the language of locale.prefs)
+If EXISTS SYS:Locale
+  Assign >NIL: LOCALE: SYS:Locale
+EndIf
 ; ENVARC: the saved settings, copied to ENV: at boot as on AmigaOS
 If NOT EXISTS ENVARC:
   If NOT EXISTS SYS:Prefs/Env-Archive
@@ -261,6 +285,11 @@ If NOT EXISTS ENVARC:
   EndIf
   Assign >NIL: ENVARC: SYS:Prefs/Env-Archive
   Copy >NIL: ENVARC: ENV: ALL QUIET
+EndIf
+; the language and region of QRX Settings for AROS itself (IPrefs needs kms.library, not here);
+; the compatibility layers read the same Sys/locale.prefs (tools/qrxlocale)
+If EXISTS ENV:Sys/locale.prefs
+  C:SetLocale ENV:Sys/locale.prefs
 EndIf
 ; CLIPS: for clipboard.device and Clip (the clipboard units 0-255 are files there)
 If NOT EXISTS CLIPS:

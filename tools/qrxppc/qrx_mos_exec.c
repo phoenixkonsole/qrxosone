@@ -1533,6 +1533,13 @@ uint64_t qrx_mos_timers(qrx_mos_t *m)
         next = br;
     if (rg && (!next || rg < next))
         next = rg;
+    if (m->mui) {   /* a MUI timer input handler (Amplitude's play cursor): due wakes the program */
+        int64_t ms = qrx_mos_mui_timer_ms(m);
+        if (ms == 0)
+            qrx_mos_mui_timer_wake(m);
+        else if (ms > 0 && (!next || qrx_mos_now_ms() + (uint64_t)ms < next))
+            next = qrx_mos_now_ms() + (uint64_t)ms;
+    }
     while (timers_top > 0 && !timers[timers_top - 1].io)
         timers_top--;
     if (!timers_top)

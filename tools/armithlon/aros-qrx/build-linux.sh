@@ -74,10 +74,18 @@ grep -q "QRX OS One 64" "$SRC/workbench/libs/muimaster/macros.h" ||
 # (QRXMorphOS, QRXOS4, QRXOS3), so they start by name in a shell and from the Workbench
 grep -q ForeignRunner "$SRC/rom/dos/loadseg.c" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-foreign-programs.patch"
+# ... except Amiga bitmap fonts: diskfont.library loads FONTS:name/size with LoadSeg() as data
+# (a DiskFontHeader in the first hunk); handed to QRXOS3, no bitmap font would ever open
+grep -q "Amiga bitmap font" "$SRC/rom/dos/loadseg.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-foreign-fonts.patch"
 # One look for all windows: ChangeDecoration() rebinds open windows at once, DECORATION_DEFAULT
 # returns to bare Intuition, C:Decoration BUILTIN (the desktop's look switch, themes/make-themes.py)
 grep -q GadgetsOnLeft "$SRC/workbench/c/Decoration/config.h" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-intuition-decor-switch.patch"
+# The language modules (german.language...) build without the link libraries of AROSTCP, which
+# have no m68k64 build: a target of their own, -qrx (the Locale editor and locale.library need them)
+grep -q workbench-locale-languages-qrx "$SRC/workbench/locale/languages/mmakefile.src" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-locale-languages.patch"
 AHI_NEW=0
 grep -q m68k64 "$SRC/workbench/devs/AHI/config.sub" ||
   { patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-ahi-m68k64.patch"; AHI_NEW=1; }
@@ -177,11 +185,17 @@ sed -i 's|^#ifdef HAVE_UNISTD_H .*|#if 1|; s|^#ifdef HAVE_STDARG_H .*|#if 1|' "$
 mk linklibs-z-static workbench-libs-z-quick
 # PNG pictures for C:Decoration's window themes: png.library, the datatypes and their descriptors,
 # Decoration itself and AddDataTypes (Startup-Sequence registers DEVS:DataTypes with it)
-mk workbench-libs-png-linklib-quick workbench-libs-png-quick workbench-devs-datatypes
+mk workbench-libs-png-linklib workbench-libs-png-quick workbench-devs-datatypes
 # (picture.datatype and png.datatype by name too: Zune's Dtpic.mui loads the PNG toolbar icons of
 # MUI programs through them, Amplitude and Resonance; the descriptors need their target drawers)
 mkdir -p bin/native-m68k64/AROS/Devs/DataTypes bin/native-m68k64/AROS/Storage/DataTypes
 mk workbench-datatypes-picture-quick workbench-datatypes-png-quick workbench-devs-datatypes-quick
+# WebP pictures: AROS' webp.datatype with libwebp 1.5.0 (fetched from storage.googleapis.com);
+# src/webp/config.h first, the libraries' objects include it (QRXMorphOS/QRXOS3 programs, Dtpic)
+mk linklibs-webp-fetch workbench-datatypes-webp-generated
+mk datatypes-webp-linklibs-sharpyuv datatypes-webp-linklibs-webputils-quick datatypes-webp-linklibs-webpdsp-quick \
+   datatypes-webp-linklibs-webpdecode-quick datatypes-webp-linklibs-webpencode-quick
+mk workbench-datatypes-webp-quick workbench-devs-datatypes-quick
 mk workbench-c-decoration-quick workbench-c-adddatatypes-quick
 # coolimages.library links the coolimagesstatic linklib (likewise not in README's order)
 mk linklibs-coolimagesstatic
@@ -224,7 +238,9 @@ for c in dtpic palette process knob; do mk workbench-classes-zune-$c-quick; done
 # The AROS preferences editors (Zune) that QRX Settings opens (desktop/QRXDesktopPrefs.c), and the
 # country files of the Locale editor. The -quick targets leave out their catalog headers and the
 # images Locale and IControl compile in, so those come first; the full targets would pull in
-# AROSTCP's link libraries, which do not build for m68k64.
+# AROSTCP's link libraries, which do not build for m68k64. The languages (german.language...)
+# come with the countries: one language for the system and all its compatibility layers
+# (tools/qrxlocale/qrx_syslocale.h).
 # (Palette is left out: its editor stops with a bus error on m68k64.)
 for p in time font screenmode input pointer printer; do
     mk workbench-prefs-$p-catalogs-quick workbench-prefs-$p-quick
@@ -232,7 +248,7 @@ done
 for p in locale icontrol; do
     mk workbench-prefs-$p-catalogs-quick workbench-prefs-$p-images workbench-prefs-$p-quick
 done
-mk workbench-locale-countries-quick
+mk workbench-locale-countries-quick workbench-locale-languages-qrx
 # The Zune classes the editors are built on (PrefsEditor, SystemPrefsWindow for Locale and
 # IControl, Clock and Calendar for Time, HotkeyString for IControl) and codesets.library (Locale)
 mk workbench-classes-zune-prefseditor-quick workbench-classes-zune-calendar-quick \
@@ -246,11 +262,17 @@ mk classes-zune-nlist-class-quick classes-zune-nlistview-class-quick \
    classes-zune-nlisttree-class-quick classes-zune-nbitmap-class-quick
 # Listtree.mcc and Busy.mcc (RapaGUI, Hollywood's MUI plugins: Vault, Video Vortex)
 for c in listtree busy; do mk workbench-classes-zune-$c; done
+# Lamp.mcc (LumiSMB's status lamps)
+mk workbench-classes-zune-lamp-quick
 # Calltips, Aboutbox, Lamp, TextEditor and BetterString.mcc: Odyssey and Vault (OS4) ask for them
 for c in calltips aboutbox lamp; do mk workbench-classes-zune-$c-quick; done
 mk workbench-classes-zune-texteditor-class-quick workbench-classes-zune-betterstring-class-quick
 # HotkeyString.mcc, NBitmap.mcc: AmiScord (MUI Discord client) asks for them
 mk workbench-classes-zune-hotkeystring-class-quick
+# Calendar.mcc, Clock.mcc and Rawimage.mcc (MUI 4's raw images): the rest of AROS' Zune classes
+# that MorphOS programs ask for
+mk workbench-classes-zune-calendar
+mk workbench-classes-zune-clock-quick workbench-classes-zune-rawimage-quick
 # TheBar.mcc, TheBarVirt.mcc, TheButton.mcc, TheBar.mcp (LGPL, github.com/amiga-mui/thebar):
 # MUI toolbars, LumiSnap asks for them. Fetched once into contrib/zune/classes/thebar of the tree;
 # its own mccinit.c predates AROS' three-argument AROS_SLIB_ENTRY, so the one of TextEditor.mcc

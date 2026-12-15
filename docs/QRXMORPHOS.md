@@ -372,6 +372,7 @@ BlueFox (UXP, mehrere Millionen Zeilen gcc-Code) fand weitere Fehler im Kern:
 | `tools/qrxppc/test_mos_screen.sh` (QRX OS One 64 mit Grafik) | `mos-tests/screen.c`: eigener Screen mit Fenster, Screen.BitMap, Palette, AllocBitMap mit eigenem RastPort, BltBitMapRastPort, LockBitMapTagList lesen und schreiben, planare Bitmap, OpenDiskFont, AvailFonts, CloseScreen | 17 Prüfungen, 0 Fehler |
 | `tools/qrxppc/test_mos_mcc.sh` (QRX OS One 64 mit Zune) | `mos-tests/mcc.c`: eigene Klasse und Unterklasse mit PPC-Dispatchern: OM_NEW mit Instanzdaten, eigenes Attribut über GetAttr/SetAttrs, eigene Methode aus PPC-Code und über MUIM_Notify aus Zune, DoSuperMethod über zwei Stufen, AskMinMax, Setup, Draw mit `_rp`/`_pens`/`_mleft`, Ereignisbehandler, Cleanup, MUI_DeleteCustomClass | 15 Prüfungen, 0 Fehler |
 | `mos-tests/libtest.c` (in `test_mos.sh` und `test_mos_guest.sh`) | öffnet `qrxtest.library` (aus `testlib.c`, gebaut wie eine MorphOS-Bibliothek) aus PROGDIR:, ruft native und SystemV-Vektoren, prüft Open-Zähler, Versionsprüfung und Close | 9 Prüfungen, Host und Gast |
+| `mos-tests/sdltest.c` (in `test_mos.sh`) | powersdl_image (PNG mit Alpha, 24-Bit-BMP, IMG_isPNG, IMG_Load_RW), powersdl_ttf (TTF_OpenFont, Höhe, TTF_SizeText, TTF_RenderText_Blended), `SDL_LoadWAV_RW`, `SDL_OpenAudio` mit Callback, `SDL_MixAudio` mit Begrenzung und Lautstärke, `Mix_Linked_Version`; die Dateien erzeugt `test_mos.sh` | 21 Prüfungen |
 | `mos-tests/compute.c` | gleicher C-Quelltext nativ und als MorphOS-Programm: CRC32, Sortieren, Rekursion, Sprungtabellen, Bitoperationen, 64-Bit, float/double, `fmadd`/`fmadds`, gepackte (unausgerichtete) Strukturen | bitgleich, Host und Gast |
 
 Die Testprogramme baut `mos-tests/build.sh` mit `clang --target=powerpc-unknown-elf -mcpu=750` und
@@ -1004,8 +1005,11 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
   Only the low area and the stacks are cleared at start; heap blocks are cleared when the program
   asks for it (MEMF_CLEAR, as on MorphOS; the loader's sections always are). QRX OS One 64's RAM
   comes from the host page by page, so pages the program never touches cost nothing.
-- So the reservation is large: half of the largest free block, at most 1 GB (`--mem` still sets
-  it). Resonance with its piano samples: 772 MB for the whole guest, against 287 MB without a
+- So the reservation is large: a third of the largest free block when 1.5 GB or more is free,
+  at most 1 GB (`--mem` still sets it); with 1 GB free 384 MB, below that 96 MB. (First half of
+  the free block: AROS takes the reservation out of its free list, so four MorphOS programs
+  started at once in 512 MB starved each other and hung the guest; test_mos_guest.sh's
+  four-core check, 2026-12-15.) Resonance with its piano samples: 772 MB for the whole guest, against 287 MB without a
   program; the 1 GB reservation itself costs only what is used. AROS counts the reservation as
   used (the taskbar's RAM figure shows it).
 
@@ -1048,6 +1052,52 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
   in place), Pics/SelPics/DisPics, PicsDrawer and the Strips (guest paths as host paths).
   LumiSnap (QRXOS3) shows its toolbar with icons and help bubbles.
 
+## Kompatibilität: Aminet-Programme (2026-12-10)
+
+Getestet mit MorphOS-Paketen von Aminet, im Gast über den reinen Namen gestartet (System auf
+einem Host-Verzeichnis, Grafik, Zune-Klassen in `SYS:Classes/Zune`, `LIBS:` um `SYS:Classes`
+ergänzt):
+
+| Programm | Art | Ergebnis |
+|---|---|---|
+| RoadFighter 1.0 (game/race) | SDL 1.2, powersdl_image (BMP, JPEG), powersdl_ttf, powersdl_mixer | Vorspann und Menü mit TrueType-Schrift ([Bild](screenshots/qrxmos-roadfighter.png)) |
+| abombniball 0.2b (game/think) | SDL 1.2 mit eingebautem SDL_mixer (`SDL_OpenAudio`, `SDL_MixAudio`) | Titelbild, Menü, Musik ([Bild](screenshots/qrxmos-abombniball.png)) |
+| AmiReplace 1.2 (text/edit) | MUI mit NList, NListtree, TextEditor, BetterString | startet bis zur Abfrage von ImageButton.mcc (Drittanbieter-Klasse, die auch unter MorphOS nachinstalliert wird; das Readme nennt sie) |
+
+Dafür neu:
+
+- **powersdl_image.library** (`qrx_mos_sdl.c`): `IMG_Load`, `IMG_Load_RW`, `IMG_LoadTyped_RW`,
+  `IMG_LoadBMP/PNG/JPG_RW`, `IMG_isBMP/PNG/JPG/GIF`. BMP geht durch `SDL_LoadBMP_RW` (Palette
+  bleibt), PNG und JPEG werden zu 32-Bit-Surfaces (Alpha-Maske nur, wenn das Bild transparente
+  Pixel hat). JPEG mit der IJG-libjpeg der AROS-Ports, die `build64.sh` jetzt auch für
+  QRXMorphOS baut und dazulinkt (`qrx_os4_jpeg.c`, wie bei QRXOS3/QRXOS4).
+- **powersdl_ttf.library**: SDL_ttf 2.0 mit `qrx_ttf` (TrueType und CFF): Öffnen aus Datei und
+  RWops, Höhe/Ober-/Unterlänge/Zeilenabstand wie FreeType bei 72 dpi, `TTF_Size*`,
+  `TTF_GlyphMetrics`, `TTF_Render{Text,UTF8,UNICODE,Glyph}_{Solid,Shaded,Blended}`, Stile fett,
+  kursiv, unterstrichen. (Der SDL2-Teil zeichnet weiter mit dem 8x8-Zeichensatz.)
+- **SDL-1.2-Audio** in powersdl.library: `SDL_OpenAudio`/`PauseAudio`/`CloseAudio`/
+  `GetAudioStatus` laufen über dasselbe Callback-Gerät wie sdl2.library; dazu `SDL_MixAudio`,
+  `SDL_LoadWAV_RW`/`SDL_FreeWAV`, `SDL_BuildAudioCVT`/`SDL_ConvertAudio` und
+  `SDL_AudioDriverName`. Vorher meldete `SDL_OpenAudio` „No audio device“, und Spiele mit
+  eingebautem SDL_mixer (abombniball) beendeten sich sofort.
+- Fehler in der Callback-Pumpe (auch sdl2.library): sie fasste 8192 Frames; ein Puffer von 4096
+  Samples bei 22050 Hz ergibt bei 48 kHz 8916, die Phase wurde negativ und der nächste Lesezugriff
+  ging außerhalb des Gastspeichers (Absturz im Gast). Der Puffer wächst jetzt mit.
+- `Mix_Linked_Version` (fehlte; RoadFighter las die Version über einen NULL-Zeiger), die
+  SDL2-Gegenstücke `IMG_/Mix_/TTF_Linked_Version`, `Mix_HookMusic` (NULL nimmt den Hook zurück,
+  eigene Musik-Hooks werden nicht gespielt).
+- `gen_mos_sdl.py` erzeugt die Tabellen von powersdl_image und powersdl_ttf aus den
+  ppcinline-Headern des SDK. Die übrigen Eingaben: Free Pascals `tinygl.inc`, `sdl2_lib.fd` und
+  `sdl2_ttf_lib.fd` von BeWorld2018 (wie oben); `sdl2_image_lib.fd` und `sdl2_mixer_lib.fd`
+  waren nicht mehr zu finden und wurden aus den Tabellen des bisherigen Headers zurückgewonnen
+  (mit allen Eingaben erzeugt der Generator den alten Header byte-gleich).
+- Zune-Klassen: TextEditor.mcc, BetterString.mcc, Busy.mcc, Lamp.mcc und HotkeyString.mcc baut
+  `build-linux.sh` schon (der für diese Tests benutzte ältere Build hatte sie noch nicht);
+  Calendar.mcc, Clock.mcc und Rawimage.mcc kommen jetzt dazu (für Calendar das volle Ziel, die
+  anderen mit `-quick`). Zune findet Klassen unter `LIBS:Zune/`, daher
+  `Assign LIBS: SYS:Classes ADD` in der Startup-Sequence.
+
+
 ## Papio-3D: TinyGL bitmaps and the method ID (2026-12-10)
 
 - Modulo renders its 3D view with TinyGL into a bitmap: `GLAInitializeContextBitMap` (LVO -1074)
@@ -1084,3 +1134,53 @@ Diapos loads fulldemo.pptx and draws all slides, thumbnails and notes
   (plus the other direction's scroller), and never shows a scroller there. Both stay TRUE by
   default. Patch: tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-scrollgroup-free.patch, applied by
   build-linux.sh.
+
+## MUI timer input handlers while other timers run (2026-12-15)
+
+Amplitude adds a MUI timer input handler (50 ms) that moves the play cursor. Its wake-up came only
+from the windows' wait (`qrx_mos_gui_wait`) and the scheduler's idle path (`qrx_mos_mui_poll`). While
+Reggae plays, the program's `Wait()` sleeps in `sleep_for_timer` instead, because the Reggae pump
+reports its next due time, so the handler ran only after input. `qrx_mos_timers` now looks at the
+MUI timer handlers too: a due one signals the application's bit (`qrx_mos_mui_timer_wake`), and the
+next due time counts for the sleep. `qrx_mos_mui_poll` also checks the timers when no Zune signal is
+allocated.
+
+## Reggae: MP3 and FLAC (2026-12-15)
+
+`MediaNewObjectTagList()` on a file or memory stream now also decodes MP3 (an ID3v2 tag or an MPEG
+audio frame header) and FLAC (`fLaC`). The decoders are dr_mp3 and dr_flac from mackron/dr_libs
+(public domain or MIT No Attribution), unchanged in `tools/qrxppc/third_party/dr_libs` and compiled
+into `qrx_mos_reggae.c` (no stdio, no SIMD), so the build lists stay as they are. Amplitude shows
+an MP3 and a FLAC file of Guitare.wav with the same 448055 frames.
+
+## WebP pictures: AROS webp.datatype (2026-12-15)
+
+The MorphOS WebP datatype on Aminet (webpdt.ppc-morphos) is a PPC class for MorphOS' datatypes.library;
+QRXMorphOS' datatypes.library recognizes WebP files but makes no datatype objects. QRX OS One 64
+itself now has AROS' webp.datatype (workbench/classes/datatypes/webp, libwebp 1.5.0): build-linux.sh
+builds it after png.datatype. `src/webp/config.h` (target `workbench-datatypes-webp-generated`) comes
+first, because the parallel library builds otherwise compile before it exists. A test program in the
+guest (NewDTObject, PDTA_DestBitMap, ReadPixelArray) reads a 400x300 WebP with the same pixels as the
+PNG made from it, so Zune's Dtpic shows WebP pictures to MorphOS and OS3 programs.
+
+## ReAction for MorphOS programs (2026-12-15)
+
+AmiArcadiaMOS needs the ReAction classes (window.class, layout.gadget, button.gadget, chooser.gadget,
+listbrowser.gadget, texteditor.gadget, arexx.class...). QRXMorphOS now links QRXOS3's bridge
+(`qrx_os3_bridge.c`) and QRXOS4's classes (`qrx_os4_boopsi.c`, `qrx_os4_reaction.c` and the gfx/font
+helpers they use). `qrx-mos.c` adds the class libraries, but not the bridge's datatypes.library and
+Picasso96API.library (`qrx_os3_bridge_reaction_defs`), as extra libraries after QRXMorphOS' own. It
+then calls `qrx_os3_bridge_init` and sets `lib_override` to `qrx_os3_bridge_call`. The intuition
+calls on these objects (NewObjectA of a ReAction class, SetAttrsA, GetAttr, DoGadgetMethodA...) go
+to the bridge; Zune's objects stay with QRXMorphOS.
+
+- A MorphOS program's DoMethod on a ReAction object calls h_Entry in the magic window. The
+  EmulCallDirect68k path already passes that to `m->ext68`; `qrx_mos_call_68k` (CallHookPkt) now
+  does too.
+- The other way round, a class or hook of the program is an EmulLibEntry (TRAP_LIB). For it,
+  `qrx_mos_call_ppc` puts (class, object, message) into A0, A2 and A1 of the EmulHandle instead of
+  r3 to r5.
+- `pr_ReturnAddr` (Process + 176) points to a longword with the stack size, as AmigaOS' CLI start
+  leaves it; AmiArcadia checks it.
+
+Build lists: `build64.sh` (QRXMorphOS) and `test_mos.sh` have the eight files too.

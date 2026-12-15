@@ -81,7 +81,7 @@ eines aktuellen macOS aufgebaut:
 | Tastatur, Maus & Zeiger | Input, Pointer, Mauszeiger des Desktops |
 | Drucker | Printer |
 | Datum & Uhrzeit | aktuelle Uhrzeit, Time-Editor |
-| Sprache & Region | Locale |
+| Sprache & Region | Sprache, Land und Formate für alle Ebenen ([QRX_LOCALE.md](QRX_LOCALE.md)), Locale-Editor |
 | Speicher | alle Laufwerke mit Belegung |
 
 ![Erscheinungsbild im Mac-Look](qrx-desktop-settings-look.png)

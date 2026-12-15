@@ -763,6 +763,7 @@ patch('''text_at(rp,PEN_MUTED,x+10,y+17,"QRX APPS");''','''text_at(rp,g_look==LO
 shutil.copy(root/'tools/llama/aura/aura_badge.h',out/'aura_badge.h')
 for f in ('qrx_icons.c','qrx_wicon.h','ipfs-drive.c','qrx_shell.c','qrx_topbar.c','qrx_wbhandler.c'):shutil.copy(extra/f,out/f)
 (out/'ipfs-drive.c').write_text(frame_windows((out/'ipfs-drive.c').read_text()))
+shutil.copy(root/'tools/qrxlocale/qrx_syslocale.h',out/'qrx_syslocale.h')   # ipfs-drive.c: English or German
 # the wallpaper header first: both builds include it (on a fresh checkout the 64-bit one came first)
 if not (out/'qrx_wallpaper.h').exists():
  generator=next((root/'qrx-os-one').glob('*/amiga-runtime-22.5.11/tests/desktop/gen-test-wallpaper.py'))
