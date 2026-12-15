@@ -504,3 +504,15 @@ task polls with Delay 200 times in a row, and the tasks when a program writes cl
 - **Programs started by programs**: `SystemTagList` of an AmigaOS 4 program runs
   `C:QRXOS4 --mem <this one's> --log <this log>.<n>`; the Craft launchers' 100 MB programs did not
   fit the 96 MB default.
+
+### Several layers at once (2026-12-15)
+
+![Native AROS, OpenGL, MorphOS and AmigaOS 4 programs side by side](qrxos4-desktop-layers.png)
+
+`docs/qrxos4-desktop-layers.png`, in QRX OS One 64 at the same time: the QRX Terminal and an AROS
+shell (native m68k64 AROS), EC64GLDemo (OpenGL on the GL door), the MorphOS MUI test program
+`mos-tests/mui` under QRXMorphOS (on Zune) and Formbrod (AmigaOS 4, ReAction) under QRXOS4. The
+QRXMorphOS used for it is built from the current sources; the one in the bundle (2026-11-29) still
+starts Amelinium_MOS without a window, the current one gets it to its start screen
+("Initializing network...", where it then stays). The x86 runtimes and QRXMach have no program
+running on the 64-bit desk yet, so they are not in the picture.

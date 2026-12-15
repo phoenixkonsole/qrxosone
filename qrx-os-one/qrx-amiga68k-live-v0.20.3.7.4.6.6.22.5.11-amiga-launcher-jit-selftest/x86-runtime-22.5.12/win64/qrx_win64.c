@@ -949,6 +949,130 @@ static uint64_t k_Sleep(qwin *w, x64cpu *c, uint64_t *a)
 }
 static uint64_t k_SleepEx(qwin *w, x64cpu *c, uint64_t *a) { return k_Sleep(w, c, a); }
 static uint64_t k_SwitchToThread(qwin *w, x64cpu *c, uint64_t *a) { if (!g_depth) c->stop = 1; return 1; }
+/* ------------------------------------------------------------------ thread pool (Vista+)
+ * CreateThreadpoolWork/SubmitThreadpoolWork, TrySubmitThreadpoolCallback and the thread-pool timers
+ * each run their callback on a normal cooperative pool thread (new_thread), so the scheduler runs it
+ * like any CreateThread thread and it can block and wait. A dummy PTP_CALLBACK_INSTANCE is passed; the
+ * ...WhenCallbackReturns helpers act at once (enough for a single callback run). CEF/Chromium (so
+ * Spotify) needs these to get past its task-scheduler start-up. */
+#define W64_TP_INST   0x7C0DED00u
+#define W64_TP_WORK   0x7A000000u
+#define W64_TP_TIMER  0x7B000000u
+typedef struct { int used, closed; uint64_t cb, ctx; uint32_t last_thr; } tpwork;
+typedef struct { int used, armed; uint64_t cb, ctx, next_ms; uint32_t period; } tptimer;
+static tpwork  g_tpwork[128];
+static tptimer g_tptimer[128];
+static t64 *tp_spawn(qwin *w, uint64_t cb, uint64_t ctx, uint32_t work_handle)
+{
+    t64 *t = new_thread(w, cb, ctx, 0, 0);                            /* new_thread already puts ctx in RCX */
+    if (!t) return NULL;
+    t->c.r[X64_RCX] = W64_TP_INST;                                    /* PTP_CALLBACK_INSTANCE */
+    t->c.r[X64_RDX] = ctx;                                            /* Context */
+    t->c.r[X64_R8]  = work_handle;                                    /* PTP_WORK / PTP_TIMER (0 for TrySubmit) */
+    return t;
+}
+static int tp_thread_done(uint32_t h) { if (!h) return 1; { t64 *t = thread_by_handle(h); return !t || t->done; } }
+static tpwork *tpwork_of(uint64_t h)
+{
+    uint32_t x = (uint32_t)h - W64_TP_WORK;
+    return ((uint32_t)h >= W64_TP_WORK && x < 128u * 4u && (x & 3) == 0 && g_tpwork[x / 4u].used) ? &g_tpwork[x / 4u] : NULL;
+}
+static tptimer *tptimer_of(uint64_t h)
+{
+    uint32_t x = (uint32_t)h - W64_TP_TIMER;
+    return ((uint32_t)h >= W64_TP_TIMER && x < 128u * 4u && (x & 3) == 0 && g_tptimer[x / 4u].used) ? &g_tptimer[x / 4u] : NULL;
+}
+/* CreateThreadpoolWork(pfnwk, pv, pcbe) */
+static uint64_t k_CreateThreadpoolWork(qwin *w, x64cpu *c, uint64_t *a)
+{
+    int i; for (i = 0; i < 128; i++) if (!g_tpwork[i].used) break;
+    if (i == 128) { w->last_error = 8; return 0; }
+    g_tpwork[i].used = 1; g_tpwork[i].closed = 0; g_tpwork[i].cb = A(0); g_tpwork[i].ctx = A(1); g_tpwork[i].last_thr = 0;
+    return W64_TP_WORK + (uint32_t)i * 4u;
+}
+/* SubmitThreadpoolWork(work): run the work callback on a pool thread */
+static uint64_t k_SubmitThreadpoolWork(qwin *w, x64cpu *c, uint64_t *a)
+{
+    tpwork *k = tpwork_of(A(0)); t64 *t;
+    if (!k) return 0;
+    t = tp_spawn(w, k->cb, k->ctx, (uint32_t)A(0));
+    if (t) k->last_thr = t->handle;
+    return 0;
+}
+/* WaitForThreadpoolWorkCallbacks(work, fCancelPendingCallbacks) */
+static uint64_t k_WaitForThreadpoolWorkCallbacks(qwin *w, x64cpu *c, uint64_t *a)
+{
+    tpwork *k = tpwork_of(A(0));
+    if (!k || g_depth || tp_thread_done(k->last_thr)) { if (k) k->last_thr = 0; return 0; }
+    return block_again(c);
+}
+/* CloseThreadpoolWork(work) */
+static uint64_t k_CloseThreadpoolWork(qwin *w, x64cpu *c, uint64_t *a)
+{
+    tpwork *k = tpwork_of(A(0));
+    if (k) { k->used = 0; k->closed = 1; }
+    return 0;
+}
+/* TrySubmitThreadpoolCallback(pfns, pv, pcbe): a one-shot SimpleCallback(instance, context) */
+static uint64_t k_TrySubmitThreadpoolCallback(qwin *w, x64cpu *c, uint64_t *a)
+{
+    return tp_spawn(w, A(0), A(1), 0) ? 1 : 0;
+}
+/* CreateThreadpoolTimer(pfnti, pv, pcbe) */
+static uint64_t k_CreateThreadpoolTimer(qwin *w, x64cpu *c, uint64_t *a)
+{
+    int i; for (i = 0; i < 128; i++) if (!g_tptimer[i].used) break;
+    if (i == 128) { w->last_error = 8; return 0; }
+    memset(&g_tptimer[i], 0, sizeof g_tptimer[i]);
+    g_tptimer[i].used = 1; g_tptimer[i].cb = A(0); g_tptimer[i].ctx = A(1);
+    return W64_TP_TIMER + (uint32_t)i * 4u;
+}
+/* SetThreadpoolTimer(timer, pftDueTime, msPeriod, msWindowLength): pftDueTime is a FILETIME*, a
+ * negative value is relative 100 ns units; NULL cancels the timer. ...Ex is the same with a BOOL back. */
+static void tp_set_timer(qwin *w, uint64_t *a)
+{
+    tptimer *k = tptimer_of(A(0));
+    if (!k) return;
+    if (!A(1)) { k->armed = 0; return; }
+    {   int64_t ft = (int64_t)rd64(A(1));
+        uint64_t rel = ft < 0 ? (uint64_t)(-ft) / 10000u : 0;        /* relative -> ms from now; absolute -> fire at once */
+        k->next_ms = now_ms() + rel; k->period = (uint32_t)A(2); k->armed = 1;
+    }
+}
+static uint64_t k_SetThreadpoolTimer(qwin *w, x64cpu *c, uint64_t *a) { (void)c; tp_set_timer(w, a); return 0; }
+static uint64_t k_SetThreadpoolTimerEx(qwin *w, x64cpu *c, uint64_t *a) { tptimer *k = tptimer_of(A(0)); int was = k && k->armed; (void)c; tp_set_timer(w, a); return (uint64_t)(was ? 1 : 0); }
+static uint64_t k_IsThreadpoolTimerSet(qwin *w, x64cpu *c, uint64_t *a) { tptimer *k = tptimer_of(A(0)); (void)w; (void)c; return (uint64_t)(k && k->armed ? 1 : 0); }
+/* CloseThreadpoolTimer(timer) */
+static uint64_t k_CloseThreadpoolTimer(qwin *w, x64cpu *c, uint64_t *a) { tptimer *k = tptimer_of(A(0)); (void)w; (void)c; if (k) { k->used = 0; k->armed = 0; } return 0; }
+/* WaitForThreadpoolTimerCallbacks(timer, fCancel): the callbacks run on pool threads, nothing to join */
+static uint64_t k_WaitForThreadpoolTimerCallbacks(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+/* run any due timers: called from the scheduler (g_cur is a valid thread, so new_thread can write memory) */
+static void tp_poll(qwin *w)
+{
+    int i;
+    for (i = 0; i < 128; i++) {
+        tptimer *k = &g_tptimer[i];
+        if (!k->used || !k->armed || now_ms() < k->next_ms) continue;
+        tp_spawn(w, k->cb, k->ctx, W64_TP_TIMER + (uint32_t)i * 4u);
+        if (k->period) k->next_ms = now_ms() + k->period; else k->armed = 0;
+    }
+}
+/* ---- helpers a pool callback may call on its PTP_CALLBACK_INSTANCE (second arg is the object) */
+static uint64_t k_CallbackMayRunLong(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 1; }
+static uint64_t k_DisassociateCurrentThreadFromCallback(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+static uint64_t k_FreeLibraryWhenCallbackReturns(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }   /* DLLs stay loaded */
+static uint64_t k_LeaveCriticalSectionWhenCallbackReturns(qwin *w, x64cpu *c, uint64_t *a) { (void)c; hle_call(w, "kernel32", "LeaveCriticalSection", 1, (uint32_t)A(1)); return 0; }
+static uint64_t k_ReleaseMutexWhenCallbackReturns(qwin *w, x64cpu *c, uint64_t *a) { (void)c; hle_call(w, "kernel32", "ReleaseMutex", 1, (uint32_t)A(1)); return 0; }
+static uint64_t k_ReleaseSemaphoreWhenCallbackReturns(qwin *w, x64cpu *c, uint64_t *a) { (void)c; hle_call(w, "kernel32", "ReleaseSemaphore", 3, (uint32_t)A(1), 1, 0); return 0; }
+static uint64_t k_SetEventWhenCallbackReturns(qwin *w, x64cpu *c, uint64_t *a) { (void)c; hle_call(w, "kernel32", "SetEvent", 1, (uint32_t)A(1)); return 0; }
+/* ---- an explicit pool / cleanup group: we have one global pool, so these are just handles we hand back */
+static uint64_t k_CreateThreadpool(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0x7D000001u; }
+static uint64_t k_SetThreadpoolThreadMaximum(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+static uint64_t k_SetThreadpoolThreadMinimum(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 1; }
+static uint64_t k_CloseThreadpool(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+static uint64_t k_CreateThreadpoolCleanupGroup(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0x7E000001u; }
+static uint64_t k_CloseThreadpoolCleanupGroupMembers(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+static uint64_t k_CloseThreadpoolCleanupGroup(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
 /* ---- I/O completion ports: handles 0x76000000 + 4i, a queue of packets each; GetQueuedCompletionStatus
  * waits like WaitForSingleObject (the cooperative scheduler runs the other threads meanwhile) */
 static uint32_t nt_to_win32(uint32_t st);
@@ -3533,6 +3657,20 @@ static const w64api x64_api[] = {
     { "kernel32", "GetCurrentThreadId", k_GetCurrentThreadId }, { "kernel32", "GetCurrentThread", k_GetCurrentThread },
     { "kernel32", "GetCurrentProcess", k_GetCurrentProcess },
     { "kernel32", "CreateThread", k_CreateThread }, { "kernel32", "ResumeThread", k_ResumeThread }, { "kernel32", "GetExitCodeThread", k_GetExitCodeThread },
+    { "kernel32", "CreateThreadpoolWork", k_CreateThreadpoolWork }, { "kernel32", "SubmitThreadpoolWork", k_SubmitThreadpoolWork },
+    { "kernel32", "WaitForThreadpoolWorkCallbacks", k_WaitForThreadpoolWorkCallbacks }, { "kernel32", "CloseThreadpoolWork", k_CloseThreadpoolWork },
+    { "kernel32", "TrySubmitThreadpoolCallback", k_TrySubmitThreadpoolCallback },
+    { "kernel32", "CreateThreadpoolTimer", k_CreateThreadpoolTimer }, { "kernel32", "SetThreadpoolTimer", k_SetThreadpoolTimer },
+    { "kernel32", "SetThreadpoolTimerEx", k_SetThreadpoolTimerEx }, { "kernel32", "IsThreadpoolTimerSet", k_IsThreadpoolTimerSet },
+    { "kernel32", "CloseThreadpoolTimer", k_CloseThreadpoolTimer }, { "kernel32", "WaitForThreadpoolTimerCallbacks", k_WaitForThreadpoolTimerCallbacks },
+    { "kernel32", "CallbackMayRunLong", k_CallbackMayRunLong }, { "kernel32", "DisassociateCurrentThreadFromCallback", k_DisassociateCurrentThreadFromCallback },
+    { "kernel32", "FreeLibraryWhenCallbackReturns", k_FreeLibraryWhenCallbackReturns }, { "kernel32", "LeaveCriticalSectionWhenCallbackReturns", k_LeaveCriticalSectionWhenCallbackReturns },
+    { "kernel32", "ReleaseMutexWhenCallbackReturns", k_ReleaseMutexWhenCallbackReturns }, { "kernel32", "ReleaseSemaphoreWhenCallbackReturns", k_ReleaseSemaphoreWhenCallbackReturns },
+    { "kernel32", "SetEventWhenCallbackReturns", k_SetEventWhenCallbackReturns },
+    { "kernel32", "CreateThreadpool", k_CreateThreadpool }, { "kernel32", "CloseThreadpool", k_CloseThreadpool },
+    { "kernel32", "SetThreadpoolThreadMaximum", k_SetThreadpoolThreadMaximum }, { "kernel32", "SetThreadpoolThreadMinimum", k_SetThreadpoolThreadMinimum },
+    { "kernel32", "CreateThreadpoolCleanupGroup", k_CreateThreadpoolCleanupGroup }, { "kernel32", "CloseThreadpoolCleanupGroupMembers", k_CloseThreadpoolCleanupGroupMembers },
+    { "kernel32", "CloseThreadpoolCleanupGroup", k_CloseThreadpoolCleanupGroup },
     { "kernel32", "WaitForSingleObject", k_WaitForSingleObject }, { "kernel32", "WaitForSingleObjectEx", k_WaitForSingleObjectEx },
     { "kernel32", "WaitForMultipleObjects", k_WaitForMultipleObjects }, { "kernel32", "WaitForMultipleObjectsEx", k_WaitForMultipleObjectsEx },
     { "user32", "MsgWaitForMultipleObjects", u_MsgWaitForMultipleObjects },
@@ -3881,6 +4019,7 @@ static int schedule(qwin *w)
         t64 *t = NULL;
         int alive = 0;
         kuser_update();
+        tp_poll(w);                                                   /* fire any due thread-pool timers */
         for (i = 0; i < W64_MAXTHR; i++) if (g_thr[i].used && !g_thr[i].done) alive++;
         if (!alive || g_thr[0].done) break;
         idle = 1;
@@ -4015,7 +4154,7 @@ static int run_main(int argc, char **argv)
     const char *script = NULL;
     int i = 1, rc;
     memset(w, 0, sizeof *w);
-    w->windowed = 1; w->lang = 0x0407; w->log = stderr;
+    w->windowed = 1; qrx_syslocale_get(&qw_sysloc); w->lang = getenv("QRX_LANG") ? (uint16_t)strtoul(getenv("QRX_LANG"), NULL, 0) : qw_sysloc.lcid; w->log = stderr;
     snprintf(w->outdir, sizeof w->outdir, ".");
     while (i < argc && argv[i][0] == '-') {
         if (!strcmp(argv[i], "-s") && i + 1 < argc) script = argv[++i];
