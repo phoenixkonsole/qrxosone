@@ -840,6 +840,32 @@ static uint32_t l_formatdate(qrx_mos_t *m)
     return 0;
 }
 
+/* -252, SystemV (ucs4 r3, buffer r4): the character as UTF-8 into the buffer, no NUL;
+ * returns the number of bytes (codesets.library for MorphOS builds its system code set
+ * with it, one call per character after keymap ToUCS4) */
+static uint32_t l_ucs4toutf8(qrx_mos_t *m)
+{
+    uint32_t c = QRX_R(3), b = QRX_R(4), n;
+    uint8_t u[4];
+    if (c < 0x80u) {
+        u[0] = (uint8_t)c; n = 1;
+    } else if (c < 0x800u) {
+        u[0] = (uint8_t)(0xC0u | (c >> 6)); u[1] = (uint8_t)(0x80u | (c & 0x3Fu)); n = 2;
+    } else if (c < 0x10000u) {
+        u[0] = (uint8_t)(0xE0u | (c >> 12)); u[1] = (uint8_t)(0x80u | ((c >> 6) & 0x3Fu));
+        u[2] = (uint8_t)(0x80u | (c & 0x3Fu)); n = 3;
+    } else if (c < 0x110000u) {
+        u[0] = (uint8_t)(0xF0u | (c >> 18)); u[1] = (uint8_t)(0x80u | ((c >> 12) & 0x3Fu));
+        u[2] = (uint8_t)(0x80u | ((c >> 6) & 0x3Fu)); u[3] = (uint8_t)(0x80u | (c & 0x3Fu)); n = 4;
+    } else
+        return 0;
+    if (!b)
+        return 0;
+    for (uint32_t i = 0; i < n; i++)
+        qrx_mos_wr8(m, b + i, u[i]);
+    return n;
+}
+
 static const qrx_mos_func_t locale_funcs[] = {
     { -36, "CloseCatalog", i_nop, 0 },
     { -42, "CloseLocale", i_nop, 0 },
@@ -863,6 +889,7 @@ static const qrx_mos_func_t locale_funcs[] = {
     { -156, "OpenLocale", l_openlocale, 0 },
     { -174, "StrConvert", l_strconvert, 0 },
     { -180, "StrnCmp", l_strncmp, 0 },
+    { -252, "UCS4ToUTF8", l_ucs4toutf8, 1 },
 };
 
 const qrx_mos_libdef_t qrx_mos_locale_lib = {
