@@ -1274,6 +1274,20 @@ static void dl_add(qrx_mos_t *m, uint32_t *prev, const char *name, uint32_t type
     *prev = e;
 }
 
+/* StartNotify(NotifyRequest D1): accepted, but no notification is ever sent (Directory Opus
+ * watches its listers' directories and refreshes them itself as well) */
+static uint32_t d_startnotify(qrx_mos_t *m)
+{
+    (void)m;
+    return 1;
+}
+
+static uint32_t d_endnotify(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
 static uint32_t d_lockdoslist(qrx_mos_t *m)
 {
     uint32_t prev, e, k;
@@ -3939,6 +3953,9 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -612, "AssignLock", d_assignlock, 0 },
     { -654, "LockDosList", d_lockdoslist, 0 },
     { -660, "UnLockDosList", d_unlockdoslist, 0 },
+    { -666, "AttemptLockDosList", d_lockdoslist, 0 },   /* never busy here: as LockDosList */
+    { -888, "StartNotify", d_startnotify, 0 },
+    { -894, "EndNotify", d_endnotify, 0 },
     { -684, "FindDosEntry", d_finddosentry, 0 },
     { -690, "NextDosEntry", d_nextdosentry, 0 },
     { -672, "RemDosEntry", d_remdosentry, 0 },

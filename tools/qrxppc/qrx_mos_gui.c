@@ -742,6 +742,24 @@ static void chip_key_push(qrx_mos_t *m, unsigned code);   /* (the chips' keyboar
 static void chip_button(unsigned code);
 static int chip_dx, chip_dy;                /* (tentative: defined with the chips' input below) */
 
+/* Intuition's rules for a program that is slow to take its messages: no new INTUITICKS while
+ * one still waits at the port, and no more than WA_MouseQueue (5) MOUSEMOVEs. The host's
+ * Intuition keeps them for its own port, which is answered at once, so they are kept here for
+ * the guest's port (Wesnoth drew its title screen slower than the ticks came, and a click
+ * waited behind thousands of them). */
+static int guest_port_full(qrx_mos_t *m, uint32_t port, uint32_t gwin, uint32_t cls)
+{
+    uint32_t nd, k = 0, same = 0;
+    if (cls != IDCMP_INTUITICKS && cls != IDCMP_MOUSEMOVE)
+        return 0;
+    if (!port)
+        return 0;
+    for (nd = RD32(port + 20); nd && RD32(nd) && k < 100000; nd = RD32(nd), k++)
+        if (RD32(nd + 20) == cls && RD32(nd + 44) == gwin)
+            same++;
+    return cls == IDCMP_INTUITICKS ? same >= 1 : same >= 5;
+}
+
 int qrx_mos_gui_pump(qrx_mos_t *m)
 {
     gui_t *g = (gui_t *)m->gui;
@@ -838,8 +856,8 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
                 m->key_qual = im->Qualifier;
                 m->last_key = im->Code;
             }
-            if ((im->Class != IDCMP_RAWKEY && im->Class != IDCMP_MOUSEBUTTONS && im->Class != IDCMP_MOUSEMOVE) ||
-                (RD32(o->guest + 82) & im->Class)) {
+            if (((im->Class != IDCMP_RAWKEY && im->Class != IDCMP_MOUSEBUTTONS && im->Class != IDCMP_MOUSEMOVE) ||
+                 (RD32(o->guest + 82) & im->Class)) && !guest_port_full(m, o->b, o->guest, im->Class)) {
                 deliver(m, o, im);
                 if (gui_debug && im->Class == IDCMP_MOUSEBUTTONS) {
                     /* whether the program takes its messages: how many wait at its port */
@@ -6873,10 +6891,45 @@ static uint32_t k_mapansi(qrx_mos_t *m)
 #endif
 }
 
+/* AskKeyMapDefault(): a KeyMap of eight NULL tables (the keys go through MapRawKey/MapANSI on
+ * the host's keymap); GetKeyMapCodePage(keymap A0): "ISO-8859-1", the code page of AROS'
+ * keymaps. codesets.library for MorphOS asks both while it starts. */
+static qrx_mos_t *km_m;
+static uint32_t km_default, km_codepage;
+static void km_init(qrx_mos_t *m)
+{
+    if (km_m == m && km_default)
+        return;
+    km_m = m;
+    km_default = qrx_mos_perm(m, 32, 4);
+    km_codepage = qrx_mos_perm_str(m, "ISO-8859-1");
+}
+
+static uint32_t k_askkeymapdefault(qrx_mos_t *m)
+{
+    km_init(m);
+    return km_default;
+}
+
+static uint32_t k_getkeymapcodepage(qrx_mos_t *m)
+{
+    km_init(m);
+    return km_codepage;
+}
+
+/* ToUCS4(character A0, keymap A1): the keymaps' code page is ISO-8859-1, so the byte itself */
+static uint32_t k_toucs4(qrx_mos_t *m)
+{
+    return QRX_A(0) & 0xFFu;
+}
+
 static const qrx_mos_func_t keymap_funcs[] = {
+    { -36, "AskKeyMapDefault", k_askkeymapdefault, 0 },
     { -42, "MapRawKey", k_maprawkey, 0 },
     { -48, "MapANSI", k_mapansi, 0 },
     { -54, "MapRawKeyUCS4", k_maprawkeyucs4, 0 },
+    { -72, "ToUCS4", k_toucs4, 0 },
+    { -78, "GetKeyMapCodePage", k_getkeymapcodepage, 0 },
     { -84, "", 0, 0 },
 };
 

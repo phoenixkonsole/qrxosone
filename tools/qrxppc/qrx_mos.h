@@ -495,6 +495,7 @@ extern const qrx_mos_libdef_t qrx_mos_powersdl_lib;
 extern const qrx_mos_libdef_t qrx_mos_powersdl_mixer_lib;
 extern const qrx_mos_libdef_t qrx_mos_powersdl_image_lib;
 extern const qrx_mos_libdef_t qrx_mos_powersdl_ttf_lib;
+extern const qrx_mos_libdef_t qrx_mos_powersdl_net_lib;
 extern const qrx_mos_libdef_t qrx_mos_sdl2_lib;
 extern const qrx_mos_libdef_t qrx_mos_sdl2_image_lib;
 extern const qrx_mos_libdef_t qrx_mos_sdl2_mixer_lib;
