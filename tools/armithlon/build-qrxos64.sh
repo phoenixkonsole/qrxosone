@@ -122,6 +122,10 @@ fi
 if [ -n "${QRX_LIBS68:-}" ] && [ -d "$QRX_LIBS68/Libs68k" ]; then
     mkdir -p "$T/Libs68k" "$T/Libs/Charsets"
     cp -R "$QRX_LIBS68/Libs68k/." "$T/Libs68k/"
+    if [ -d "$QRX_LIBS68/Classes68k" ]; then        # 68k BOOPSI classes (html.gadget)
+        mkdir -p "$T/Classes68k"
+        cp -R "$QRX_LIBS68/Classes68k/." "$T/Classes68k/"
+    fi
     [ -d "$QRX_LIBS68/Charsets" ] && cp -R "$QRX_LIBS68/Charsets/." "$T/Libs/Charsets/"
     if [ -d "$QRX_LIBS68/Certs" ]; then
         mkdir -p "$T/AmiSSL/Certs"
