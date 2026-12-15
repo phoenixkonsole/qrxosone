@@ -263,6 +263,10 @@ for c in calltips aboutbox lamp; do mk workbench-classes-zune-$c-quick; done
 mk workbench-classes-zune-texteditor-class-quick workbench-classes-zune-betterstring-class-quick
 # HotkeyString.mcc, NBitmap.mcc: AmiScord (MUI Discord client) asks for them
 mk workbench-classes-zune-hotkeystring-class-quick
+# Calendar.mcc, Clock.mcc and Rawimage.mcc (MUI 4's raw images): the rest of AROS' Zune classes
+# that MorphOS programs ask for
+mk workbench-classes-zune-calendar
+mk workbench-classes-zune-clock-quick workbench-classes-zune-rawimage-quick
 # TheBar.mcc, TheBarVirt.mcc, TheButton.mcc, TheBar.mcp (LGPL, github.com/amiga-mui/thebar):
 # MUI toolbars, LumiSnap asks for them. Fetched once into contrib/zune/classes/thebar of the tree;
 # its own mccinit.c predates AROS' three-argument AROS_SLIB_ENTRY, so the one of TextEditor.mcc

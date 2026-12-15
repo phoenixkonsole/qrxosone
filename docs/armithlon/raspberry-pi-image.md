@@ -141,6 +141,8 @@ Welche dieser Stellen es auf dem gemeldeten Pi genau war, zeigt erst das neue Im
 
   Die Logs des vorigen Starts liegen in `prev/`. Keine WLAN-Namen, Schlüssel oder Seriennummern.
   `log=0` in `qrx.txt` schaltet es ab.
+- Sprache von Bootmenü und Startbildschirmen: Englisch, oder Deutsch, wenn QRX OS One auf Deutsch
+  steht. `lang=de` oder `lang=en` in `qrx.txt` legt sie fest (siehe `docs/QRX_LOCALE.md`).
 - **QRX OS One 64 neu:** der Desktop-Stand vom 2026-12-01 (`prebuilt-toolchains`,
   `qrxos64-desktop-5b5fd4c-m68k64`: QRXDesktop mit Hintergründen, Zune, App Store, QRXMorphOS,
   Mac-Werkzeuge). Er läuft über hostfs aus `/data/qrx64` statt aus `QRXOS64.img`, also installiert

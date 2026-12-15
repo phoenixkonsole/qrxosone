@@ -8,6 +8,8 @@
 #   screen=auto  the screen mode: auto (the monitor's own up to 1920x1200, else 1920x1080),
 #                native (the monitor's own, also 4K) or a size such as 1280x720
 #   log=1        diagnostics to qrx-log/ on this partition (0: off)
+#   lang=en      language of the boot menu and start screens: en or de (unset: QRX OS One's
+#                Locale setting, German there = de, else English)
 # The boot menu (on the screen: 1, 2, or 3 for the other system once) and what it starts without a key:
 #   mode=armithlon  QRX OS One;  mode=dev  developer mode: SSH (keys only, from authorized_keys
 #                   next to this file), a shell on the screen, QRX OS One with qrx-start

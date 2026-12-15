@@ -68,7 +68,8 @@ if [ $tries -gt 5 ]; then
 fi
 [ $tries -gt 1 ] && say "  QRX OS One: start $tries${QRX_NO_PLANE:+ (safe display: ${QRX_MODE:-auto}, no plane)}"
 if [ "$tries" -eq 1 ]; then
-    /usr/sbin/qrx-splash "QRX OS One startet" "System und Desktop werden geladen."
+    . /usr/sbin/qrx-lang
+    /usr/sbin/qrx-splash "$(t 'QRX OS One is starting' 'QRX OS One startet')" "$(t 'Loading the system and the desktop.' 'System und Desktop werden geladen.')"
 else
     say "  QRX OS One is starting ..."
 fi
