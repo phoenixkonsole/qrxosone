@@ -3072,6 +3072,26 @@ FN(u_GetWindowPlacement) {
     WR32(a[1] + 36, (uint32_t)(x->x + x->cw + x->nr)); WR32(a[1] + 40, (uint32_t)(x->y + x->ch + x->nb));
     return 1;
 }
+/* SetWindowPlacement(hwnd, WINDOWPLACEMENT): restore rcNormalPosition and apply showCmd. ReactOS
+ * Notepad makes its main window visible only through this (it never calls ShowWindow on it), so a
+ * no-op stub left the window invisible. */
+FN(u_SetWindowPlacement) {
+    qwnd *x = W(w, a[0]);
+    uint32_t showCmd;
+    int32_t l, t, r, b;
+    if (!x || !a[1]) { w->last_error = 1400; return 0; }
+    showCmd = RD32(a[1] + 8);
+    l = (int32_t)RD32(a[1] + 28); t = (int32_t)RD32(a[1] + 32);
+    r = (int32_t)RD32(a[1] + 36); b = (int32_t)RD32(a[1] + 40);
+    if (w->verbose && !x->parent) qw_log(w, "SetWindowPlacement(%x, showCmd %u, rc %d,%d-%d,%d)", a[0], showCmd, l, t, r, b);
+    if (!(x->style & WS_CHILD) && r > l && b > t && (uint32_t)(r - l) <= 0x4000u && (uint32_t)(b - t) <= 0x4000u) {
+        uint32_t mv[6] = { a[0], (uint32_t)l, (uint32_t)t, (uint32_t)(r - l), (uint32_t)(b - t), 1u };
+        u_MoveWindow(w, mv);
+        if (!W(w, a[0])) return 1;
+    }
+    { uint32_t sa[2] = { a[0], showCmd }; u_ShowWindow(w, sa); }
+    return 1;
+}
 FN(u_GetParent) { qwnd *x = W(w, a[0]); if (!x) return 0; return (x->style & WS_CHILD) ? x->parent : x->owner; }
 /* GetAncestor(hwnd, flags): GA_PARENT 1 (the desktop for a top-level window), GA_ROOT 2,
  * GA_ROOTOWNER 3 (SDL 1.2 asks for its window's root) */
@@ -4154,7 +4174,7 @@ const qhle qw_user32[] = {
     U("RedrawWindow", u_RedrawWindow, 4), U("BeginDeferWindowPos", u_BeginDeferWindowPos, 1), U("DeferWindowPos", u_DeferWindowPos, 8), U("EndDeferWindowPos", u_EndDeferWindowPos, 1), U("GetClientRect", u_GetClientRect, 2), U("GetWindowRect", u_GetWindowRect, 2),
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),
     U("AdjustWindowRectEx", u_AdjustWindowRectEx, 4), U("ClientToScreen", u_ClientToScreen, 2), U("ScreenToClient", u_ScreenToClient, 2),
-    U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("GetWindowPlacement", u_GetWindowPlacement, 2), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
+    U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("GetWindowPlacement", u_GetWindowPlacement, 2), U("SetWindowPlacement", u_SetWindowPlacement, 2), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
     U("GetProcessWindowStation", u_GetProcessWindowStation, 0), U("GetThreadDesktop", u_GetThreadDesktop, 1),
     U("GetUserObjectInformationW", u_GetUserObjectInformationW, 5), U("GetUserObjectInformationA", u_GetUserObjectInformationW, 5),
     U("SetProcessWindowStation", u_SetProcessWindowStation, 1), U("CloseWindowStation", u_CloseWindowStation, 1), U("CloseDesktop", u_CloseDesktop, 1),
