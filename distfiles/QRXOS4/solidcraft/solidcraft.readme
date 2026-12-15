@@ -1,0 +1,72 @@
+name: SolidCraft-OS4
+description: The SolidWorks clone for OS4.
+version: 0.3
+date: 20261120-12.26
+author: kikems / AmigaWave
+submitter: kikems
+email: kikems/mac com
+url: https://www.youtube.com/watch?v=qgSWqwh4FJo
+donateurl: https://ko-fi.com/kikems
+category: office/cad
+replaces: office/cad/solidcraft.lha
+requirements: mesa lib and Clib4
+license: APL
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14301
+hend:
+
+
+SolidCraft is an open-source parametric 3D CAD program: draw sketches held
+by dimensions and constraints, turn them into solids with a timeline of
+features (extrude, revolve, fillet, chamfer, shell, patterns and more), and
+change a dimension later to rebuild the whole part. It opens and writes STEP
+files, and also opens IGES, FreeCAD, Rhino 3DM, 3MF, STL, OBJ, glTF, DXF and
+SVG files. This is an unofficial port of SolidCraft 0.14.0 to AmigaOS 4
+(PPC). It is based on SolidCraft by the SolidCraft contributors
+(https://github.com/tangency-labs/solidcraft) and is not made, endorsed or
+supported by them. SolidCraft is not affiliated with Autodesk, Inc.
+
+Requirements
+- AmigaOS 4.1 on a PowerPC G3 or newer (tested on an AmigaOne X5000)
+- clib4.library
+- mesa.library (Mesa 3D for AmigaOS 4 by kas1e)
+- A Radeon graphics card supported by Mesa, with A-EON's RadeonHD or
+  RadeonRX driver (tested with RadeonRX); Warp3D Nova is not used
+- About 1 GB of free RAM
+
+Installation
+Unpack the archive anywhere writable and double-click the SolidCraft icon.
+The first start asks you to wait while Mesa compiles the shaders for your
+graphics card (a minute or two); later starts are quick. To try it out,
+open the parts in the Examples drawer.
+
+Notes
+- The 3D view and its meshes are drawn with the GPU.
+- Files are opened and saved with ASL requesters, which start in the last
+  drawer used.
+- Iconify and zoom gadgets; the window remembers its position and size.
+- Full screen with Alt+Return (or File > Full Screen).
+- Designs are saved automatically for recovery after a crash.
+- Anti-aliasing (MSAA 2x/4x/8x) in Preferences > Graphics.
+- Options (SetEnv): AMIGA_AA 1 for anti-aliased UI edges, AMIGA_MAX_FPS n,
+  SOLIDCRAFT_AMIGA_MSAA n, AMIGA_DIAG 1 for a diagnostics log.
+- Full English and Spanish instructions are in ReadMe and LEEME; all
+  licenses are in the Licenses drawer.
+
+Changes in 0.3: full screen on its own screen (Alt+Return); system mouse
+pointers; menus show the Amiga key; keyboard, clipboard and file names in
+the Locale's character set (accented names, AltGr letters); much less CPU
+use when idle on slower machines; the launcher checks clib4 and Mesa
+versions and starts in its drawer; first start in the Workbench's
+language; no web links or AI button.
+
+Built with the Rust compiler for AmigaOS 4 by AmigaLabs and clib4.
+Thanks to kas1e for Mesa on AmigaOS 4, and to Andrea Palmate (afxgroup)
+and the clib4 developers for clib4 (based on clib2 by Olaf Barthel).
+Thanks also to Javier Rivas (Javirulo) for testing and help.
+
+Source code: https://github.com/kikems-retro/SolidCraft-Amiga
+
+

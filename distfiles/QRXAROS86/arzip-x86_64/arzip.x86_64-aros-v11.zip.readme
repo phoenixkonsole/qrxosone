@@ -1,0 +1,27 @@
+Readme from The AROS Archives (arzip.x86_64-aros-v11.zip)
+Source: https://arosarchives.os4depot.net/download.php?file=utility/archive/arzip.x86_64-aros-v11.zip
+
+Description:   arZip zip file archiver
+Version:       0.2
+Date:          23 Nov 26
+Author:        serk118
+Homepage:      https://serk118.blogspot.com/
+Requirements:  aros-x86_64
+Category:      utility/archive
+License:       Other
+Distribute:    yes
+
+arZip zip file archiver for aros x86_64 with mui/zune frontend
+File
+Version
+Size
+Date
+Dls
+Readme
+arzip.i386-aros.zip
+0.1
+153kb
+29 Sep 22
+78
+¤
+arZip - arZip zip file archiver

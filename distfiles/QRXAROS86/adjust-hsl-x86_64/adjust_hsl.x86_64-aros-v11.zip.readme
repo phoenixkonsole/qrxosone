@@ -1,0 +1,22 @@
+Readme from The AROS Archives (adjust_hsl.x86_64-aros-v11.zip)
+Source: https://arosarchives.os4depot.net/download.php?file=graphics/convert/adjust_hsl.x86_64-aros-v11.zip
+
+Description:   Adjust_HSL & Reverse HSL with Sliders
+Version:       1.0
+Date:          24 Nov 26
+Author:        Mike R.
+Requirements:  Aros x86-64 ABIv11
+Category:      graphics/convert
+License:       APL
+Distribute:    yes
+
+Adjust HSL GUI can be used to convert 24bit/32bit images using Hue, Sat, Lum.
+Select a file to open.
+Adjust the sliders to the desired hsl values.
+Press the "Adjust Image" button, then Save Adjusted Image.
+Reverse_HSL works differently.
+Both the original image & the adjusted image must match, only tint is different.
+Choose 3 rgb pixels that match in both images, they must be in the same location
+in both matching images.
+Then Reverse HSL GUI will calculate the values needed for Adjust HSL to
+convert image1 into image2.
