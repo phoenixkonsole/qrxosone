@@ -1092,11 +1092,12 @@ Fehler, die diese Demos aufgedeckt haben:
 | Detective Rizal and the Jaded Ruby (AGS) | Zip, `winsetup.exe` | Einstellungen gespeichert, Spiel startet aus dem Setup | spielbar: Intro und erste Szene |
 | Land of Zombies (Tomb Raider Level Editor, `tomb4.exe`) | Zip, eigener Setup-Dialog des Spiels | – | spielbar: Titel-Kameraflug, Level mit Lara und Zombies, Steuerung mit den Pfeiltasten |
 | Distorted (Visual Basic 6) | Inno Setup 1.3 | vollständig (50 MB); die Registrierung von `msdxm6.ocx` schlägt fehl und wird mit „Ignorieren“ übergangen, wie es das Setup anbietet | startet nicht ganz: Laufzeit, Steuerelemente und Grafiken laden, die Spiellogik in VBScript bricht im VBScript von ReactOS/Wine ab („Wrong number of arguments“, „Object doesn't support this action“) |
-| Limbo | eigenes Setup | vollständig | bricht ab: verlangt Shader Model 3.0 (Direct3D-9-Shader führen wir nicht aus) |
+| Limbo | eigenes Setup | vollständig | spielbar: Titel, Laden, erster Waldabschnitt, der Junge läuft mit den Pfeiltasten; Direct3D-9-Shader (Shader Model 3.0) mit Bloom, Nebel und Vignette. Braucht die Shader-Bibliotheken von Wine (`install-wine-d3dx.sh`, siehe unten). Im Interpreter des Testrechners etwa 1 Bild/s |
 
 ![ED2](screenshots/ed2-qrxwin32.png)
 ![Detective Rizal](screenshots/detectiverizal-qrxwin32.png)
 ![Land of Zombies](screenshots/landofzombies-qrxwin32.png)
+![Limbo](screenshots/limbo-qrxwin32.png)
 
 Fehler, die diese Demos aufgedeckt haben:
 
@@ -1106,6 +1107,27 @@ Fehler, die diese Demos aufgedeckt haben:
   Hintergrund-ROP). ED2 zeichnet damit seine Karte. ROP `0x00AA0029` (Ziel bleibt) ist bekannt.
 - `GetFileInformationByHandle` liefert Größe, Attribute und Indexnummer (Limbo: „Failed to obtain
   file size“).
+- Direct3D 9 führt jetzt Shader aus (vs_1_1 bis vs_3_0, ps_2_0 bis ps_3_0,
+  `include/qrx_d3dsh.h`):
+  - Vertex-Shader laufen in der Direct3D-Schicht auf der CPU, Pixel-Shader im Renderer. Der
+    GL-Renderer übersetzt sie nach GLSL 1.20 (`qrx_d3dsh_glsl.h`), auf dem Pi rechnet also die GPU.
+    Der Software-Renderer übersetzt Pixel-Shader ohne Sprünge in eine Form mit festen Registern. Die
+    übrigen laufen im Interpreter. Ein- und Ausgaben werden über ihre Semantik zugeordnet.
+  - Vertex-Deklarationen mit allen `D3DDECLTYPE`s (auch Half-Float), 16 Streams, Shader-Konstanten
+    (Float, Int, Bool), Sampler-Zustände pro Stufe (Filter, Wrap, Mirror).
+  - Render-Targets: `StretchRect` (Bild in Textur, Textur in Ziel), `ColorFill`, freie
+    Render-Targets aus `CreateRenderTarget`. Der GL-Renderer zeichnet in Texturen über ein
+    Framebuffer-Objekt.
+  - Den HLSL-Compiler bringt das Spiel nicht mit: `d3dx9_43.dll` und `d3dcompiler_43.dll` kommen aus
+    Wine 12 und laufen als normale Gast-DLLs. Weil sie LGPL sind und nicht ins Repository gehören,
+    lädt `tools/armithlon/install-wine-d3dx.sh [--yes] [--from paket.deb] [Ziel]` sie auf Wunsch aus
+    dem i386-Paket von WineHQ. qrx-win32 sucht DLLs in `QRX_WINE_DIR` (unter AROS
+    `SYS:WINDOWS/Wine`), und zwar vor den ReactOS-DLLs. Deren `d3dx9_43`/`d3dcompiler_43` stammen
+    aus einem älteren Wine und lehnen Limbos Shader ab („unexpected KW_TEXTURE“).
+- Threads: Beim Umschalten wurden XMM-Register und `MXCSR` nicht gesichert. Der HLSL-Compiler von
+  Wine stürzte deshalb zufällig in `_hlsl_block_cleanup` ab.
+- Texturen und Puffer aus Direct3D liegen jetzt im Videospeicher-Bereich statt im 512-MB-Heap
+  (Limbo: „heap: 393216 bytes do not fit“).
 - Installer prüfen Rechte und Token: `AccessCheck`, `InitializeAcl`, `AddAccessAllowedAce`,
   `DuplicateToken(Ex)`, `ImpersonateSelf`, `RevertToSelf`, `OpenProcess`, `FindWindowExW`,
   `GetDiskFreeSpaceW`; `GlobalReAlloc` auf Größe 0; `RegOpenKeyEx` mit leerem Unterschlüssel öffnet die

@@ -54,5 +54,22 @@ bool qrx_hg_read_target(void *rgba, unsigned *w, unsigned *h);
 /* Draw into texture ID (0: the screen again). Optional: a backend without it does not define
    it, and Direct3D then copies the picture aside and back as before. */
 bool qrx_hg_render_target(uint32_t id) __attribute__((weak));
+/* Programmable pixels: Direct3D 9 pixel shader tokens (ps_2_0 to ps_3_0, include/qrx_d3dsh.h).
+   Optional as above: Direct3D draws with the fixed function where a backend lacks them. A vertex
+   is x y z w in clip space, then nvary float4s: the program's inputs in its slot order. */
+enum { HG_SAMP_LINEAR = 1, HG_SAMP_WRAP_S = 2, HG_SAMP_WRAP_T = 4, HG_SAMP_MIRROR_S = 8, HG_SAMP_MIRROR_T = 16 };
+typedef struct {
+    QRXHGState s;                 /* blend, depth, cull, alpha test, viewport (texture, env, fog unused) */
+    uint32_t program;             /* from qrx_hg_program */
+    uint32_t tex[16];             /* per sampler, 0 none */
+    uint8_t samp[16];             /* HG_SAMP_* */
+    unsigned nvary;
+    float c[224][4];              /* constants */
+    int32_t ci[16][4];
+    uint32_t cb;
+} QRXHGProgState;
+uint32_t qrx_hg_program(const uint32_t *tokens, unsigned count) __attribute__((weak));
+void qrx_hg_program_free(uint32_t id) __attribute__((weak));
+void qrx_hg_triangles_prog(const QRXHGProgState *s, const float *v, unsigned count) __attribute__((weak));
 #endif
 #endif

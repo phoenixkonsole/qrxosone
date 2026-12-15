@@ -34,6 +34,7 @@ typedef struct qthread {
     int lf_op, lf_sz, top, depth;
     uint16_t sreg_fs, fsw, fcw, ftw;
     double st[8];
+    uint32_t xmm[8][4], mmx[8][2], mxcsr; int simd_live;
     jmp_buf *jb;
     /* The last errors while switched out; the running thread's are in qwin. */
     uint32_t last_error, net_error;
@@ -128,6 +129,7 @@ static void save_cpu(qwin *w, qthread *t)
     memcpy(t->st, c->st, sizeof(t->st));
     t->top = c->top; t->fsw = c->fsw; t->fcw = c->fcw; t->ftw = c->ftw;
     t->depth = c->depth; t->jb = c->jb;
+    memcpy(t->xmm, c->xmm, sizeof(t->xmm)); memcpy(t->mmx, c->mmx, sizeof(t->mmx)); t->mxcsr = c->mxcsr; t->simd_live = c->simd_live;
 }
 static void load_cpu(qwin *w, qthread *t)
 {
@@ -139,6 +141,7 @@ static void load_cpu(qwin *w, qthread *t)
     memcpy(c->st, t->st, sizeof(t->st));
     c->top = t->top; c->fsw = t->fsw; c->fcw = t->fcw; c->ftw = t->ftw;
     c->depth = t->depth; c->jb = t->jb;
+    memcpy(c->xmm, t->xmm, sizeof(t->xmm)); memcpy(c->mmx, t->mmx, sizeof(t->mmx)); c->mxcsr = t->mxcsr; c->simd_live = t->simd_live | c->simd_live;
 }
 static unsigned g_st_tick, g_st_block;
 static void switch_to(qwin *w, int n)
@@ -344,6 +347,7 @@ static int thread_new(qwin *w, uint32_t start, uint32_t param, void (*cfn)(qwin 
     t->sbase_fs = teb;
     t->depth = 0; t->jb = NULL;
     t->top = 0; t->fsw = 0; t->ftw = 0xFFFF;
+    memset(t->xmm, 0, sizeof(t->xmm)); t->mxcsr = 0x1F80;
     t->last_error = 0; t->net_error = 0;
     t->ctx.sp = NULL;
     co_prepare(&t->ctx, t->cstack, QT_CSTACK, thread_entry);

@@ -47,3 +47,6 @@ static const VMethod vt_IDirect3DPixelShader9[]={
 static const VMethod vt_IDirect3DStateBlock9[]={
 {"QueryInterface",3},{"AddRef",1},{"Release",1},{"GetDevice",2},{"Capture",1},{"Apply",1},
 {NULL,0}};
+static const VMethod vt_IDirect3DQuery9[]={
+{"QueryInterface",3},{"AddRef",1},{"Release",1},{"GetDevice",2},{"GetType",1},{"GetDataSize",1},{"Issue",2},{"GetData",4},
+{NULL,0}};
