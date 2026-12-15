@@ -197,10 +197,14 @@ mkdir -p "$T/Prefs"
 for p in Time Locale Font ScreenMode Input Pointer Printer IControl; do
     [ -f "$A/Prefs/$p" ] && cp "$A/Prefs/$p" "$T/Prefs/"
 done
-if [ -d "$A/Locale/Countries" ]; then
-    mkdir -p "$T/Locale"
-    cp -R "$A/Locale/Countries" "$T/Locale/"
-fi
+# with the languages and the catalogs of the AROS programs: the language chosen there is the one
+# of every layer (Windows, Linux, AmigaOS/MorphOS, Mac OS X read Sys/locale.prefs, tools/qrxlocale)
+for d in Countries Languages Catalogs; do
+    if [ -d "$A/Locale/$d" ]; then
+        mkdir -p "$T/Locale"
+        cp -R "$A/Locale/$d" "$T/Locale/"
+    fi
+done
 # AHI (aros-qrx/README.md "AHI"): ahi.device with qrxhost.audio, the driver for the board's sound
 # ring, its mode file, and ahi.prefs that makes its mode the default of unit 0 and of the low-level
 # API (the Startup-Sequence copies it to ENV:Sys). AHI's PCI drivers stay out: the board has no PCI.
@@ -270,6 +274,10 @@ If NOT EXISTS ENV:
     Assign >NIL: ENV: SYS:T/Env
   EndIf
 EndIf
+; LOCALE: the languages, countries and catalogs (locale.library loads the language of locale.prefs)
+If EXISTS SYS:Locale
+  Assign >NIL: LOCALE: SYS:Locale
+EndIf
 ; ENVARC: the saved settings, copied to ENV: at boot as on AmigaOS
 If NOT EXISTS ENVARC:
   If NOT EXISTS SYS:Prefs/Env-Archive
@@ -277,6 +285,11 @@ If NOT EXISTS ENVARC:
   EndIf
   Assign >NIL: ENVARC: SYS:Prefs/Env-Archive
   Copy >NIL: ENVARC: ENV: ALL QUIET
+EndIf
+; the language and region of QRX Settings for AROS itself (IPrefs needs kms.library, not here);
+; the compatibility layers read the same Sys/locale.prefs (tools/qrxlocale)
+If EXISTS ENV:Sys/locale.prefs
+  C:SetLocale ENV:Sys/locale.prefs
 EndIf
 ; CLIPS: for clipboard.device and Clip (the clipboard units 0-255 are files there)
 If NOT EXISTS CLIPS:

@@ -425,44 +425,227 @@ static uint32_t i_nop(qrx_mos_t *m)
 }
 
 /* -------------------------------------------------------------- locale */
+/* One language and region for the whole system: what QRX Settings' Language & Region (the Locale
+ * editor) saved in Sys/locale.prefs, read through tools/qrxlocale/qrx_syslocale.h. The Locale,
+ * GetLocaleStr, FormatDate and the catalogs follow it, as they do for Windows and Linux programs. */
+#include "../qrxlocale/qrx_syslocale.h"
+
+static const qrx_syslocale_t *l_sys(void)
+{
+    static qrx_syslocale_t l;
+    static int done;
+    if (!done) {
+        qrx_syslocale_get(&l);
+        done = 1;
+    }
+    return &l;
+}
+
+static int l_german(void) { return !strcmp(l_sys()->iso, "de"); }
+
+/* the names of days and months in the system's language (German or English; ISO-8859-1) */
+static const char *const l_days_en[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+static const char *const l_days_de[7] = { "Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag" };
+static const char *const l_mons_en[12] = { "January", "February", "March", "April", "May", "June", "July", "August",
+                                           "September", "October", "November", "December" };
+static const char *const l_mons_de[12] = { "Januar", "Februar", "M\xe4rz", "April", "Mai", "Juni", "Juli", "August",
+                                           "September", "Oktober", "November", "Dezember" };
+
+/* Catalogs: OpenCatalogA(locale A0, name A1, tags A2) reads the IFF CTLG of the system's language
+ * (or OC_Language) from PROGDIR:Catalogs/<language>/ or LOCALE:Catalogs/<language>/, unless that
+ * language is the program's built-in one (OC_BuiltInLanguage, "english" by default). The strings
+ * live in guest memory; GetCatalogStr(catalog A0, id D0, default A1) finds them by id. */
+#define OC_TAGBASE 0x80090000u
+typedef struct l_catalog {
+    uint32_t addr;                      /* the struct Catalog in guest memory */
+    uint32_t n, *ids, *strs;
+    struct l_catalog *next;
+} l_catalog_t;
+static l_catalog_t *l_catalogs;
+static qrx_mos_t *l_catalogs_owner;
+
+static uint32_t l_rdbe(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
+
+static l_catalog_t *l_catalog_load(qrx_mos_t *m, const char *path, const char *lang)
+{
+    FILE *f = fopen(path, "rb");
+    uint8_t *buf;
+    long size;
+    size_t pos;
+    l_catalog_t *c;
+    if (!f)
+        return NULL;
+    fseek(f, 0, SEEK_END);
+    size = ftell(f);
+    fseek(f, 0, SEEK_SET);
+    if (size < 12 || size > 16 * 1024 * 1024 || !(buf = (uint8_t *)malloc((size_t)size))) {
+        fclose(f);
+        return NULL;
+    }
+    if (fread(buf, 1, (size_t)size, f) != (size_t)size || memcmp(buf, "FORM", 4) || memcmp(buf + 8, "CTLG", 4)) {
+        fclose(f);
+        free(buf);
+        return NULL;
+    }
+    fclose(f);
+    c = (l_catalog_t *)calloc(1, sizeof(*c));
+    if (!c) {
+        free(buf);
+        return NULL;
+    }
+    for (pos = 12; pos + 8 <= (size_t)size;) {
+        uint32_t len = l_rdbe(buf + pos + 4);
+        if (pos + 8 + len > (size_t)size)
+            break;
+        if (!memcmp(buf + pos, "STRS", 4)) {
+            size_t q = pos + 8, end = pos + 8 + len;
+            while (q + 8 <= end) {
+                uint32_t id = l_rdbe(buf + q), sl = l_rdbe(buf + q + 4), a;
+                char *str;
+                if (q + 8 + sl > end)
+                    break;
+                if (!(c->n & 63)) {
+                    uint32_t *ni = (uint32_t *)realloc(c->ids, (c->n + 64) * sizeof(uint32_t));
+                    uint32_t *ns = ni ? (uint32_t *)realloc(c->strs, (c->n + 64) * sizeof(uint32_t)) : NULL;
+                    if (ni) c->ids = ni;
+                    if (!ns) break;
+                    c->strs = ns;
+                }
+                str = (char *)malloc(sl + 1);
+                if (!str)
+                    break;
+                memcpy(str, buf + q + 8, sl);
+                str[sl] = 0;                    /* the string's own NUL is part of sl, or not */
+                a = qrx_mos_perm_str(m, str);
+                free(str);
+                c->ids[c->n] = id;
+                c->strs[c->n] = a;
+                c->n++;
+                q += 8 + ((sl + 3u) & ~3u);
+            }
+        }
+        pos += 8 + len + (len & 1u);
+    }
+    free(buf);
+    c->addr = qrx_mos_perm(m, 32, 4);           /* struct Catalog: Node 14, pad, cat_Language 16, cat_CodeSet 20 */
+    if (!c->addr) {
+        free(c->ids);
+        free(c->strs);
+        free(c);
+        return NULL;
+    }
+    qrx_mos_wr32(m, c->addr + 16, qrx_mos_perm_str(m, lang));
+    qrx_mos_wr32(m, c->addr + 20, 4);           /* ISO-8859-1 */
+    return c;
+}
 
 static uint32_t l_opencatalog(qrx_mos_t *m)
 {
-    (void)m;
+    char name[256], builtin[40] = "english", want[40], amiga[300], host[1024];
+    uint32_t tags = QRX_A(2), guard;
+    const char *lang = l_sys()->amiga;
+    static const char *const where[2] = { "PROGDIR:Catalogs/%s/%s", "LOCALE:Catalogs/%s/%s" };
+    int k;
+    if (!QRX_A(1))
+        return 0;
+    qrx_mos_str(m, QRX_A(1), name, sizeof(name));
+    want[0] = 0;
+    for (guard = 0; tags && guard < 64; guard++, tags += 8) {   /* OC_BuiltInLanguage, OC_Language */
+        uint32_t t = qrx_mos_rd32(m, tags), d = qrx_mos_rd32(m, tags + 4);
+        if (t == 0)
+            break;
+        if (t == 2) { tags = d - 8; continue; }                 /* TAG_MORE */
+        if (t == OC_TAGBASE + 1 && d) qrx_mos_str(m, d, builtin, sizeof(builtin));
+        if (t == OC_TAGBASE + 4 && d) qrx_mos_str(m, d, want, sizeof(want));
+    }
+    if (want[0])
+        lang = want;
+    const char *names[2] = { lang, NULL };
+    {   /* the program's own language needs no catalog ("deutsch" is "german" is "Deutsch") */
+        const qrx_lang_t *a = qrx_syslocale_lang(lang), *b = qrx_syslocale_lang(builtin);
+        if ((a && a == b) || !strcasecmp(lang, builtin))
+            return 0;
+        if (a) {                /* AmigaOS programs: Catalogs/deutsch; AROS: Catalogs/german */
+            names[0] = a->amiga;
+            names[1] = a->aros;
+        }
+    }
+    if (l_catalogs_owner != m) {
+        l_catalogs = NULL;      /* a new program: its memory is new too (the old list is left behind) */
+        l_catalogs_owner = m;
+    }
+    for (k = 0; k < 4; k++) {
+        l_catalog_t *c;
+        const char *n = names[k & 1];
+        if (!n)
+            continue;
+        snprintf(amiga, sizeof(amiga), where[k >> 1], n, name);
+        if (!qrx_mos_host_path(m, amiga, host, sizeof(host)))
+            continue;
+        if ((c = l_catalog_load(m, host, n)) != NULL) {
+            c->next = l_catalogs;
+            l_catalogs = c;
+            return c->addr;
+        }
+    }
     return 0;
 }
 
 static uint32_t l_getcatalogstr(qrx_mos_t *m)
 {
+    l_catalog_t *c;
+    uint32_t cat = QRX_A(0), id = QRX_D(0), i;
+    if (cat && l_catalogs_owner == m)
+        for (c = l_catalogs; c; c = c->next)
+            if (c->addr == cat) {
+                for (i = 0; i < c->n; i++)
+                    if (c->ids[i] == id)
+                        return c->strs[i];
+                break;
+            }
     return QRX_A(1);
 }
 
-/* OpenLocale(name): one struct Locale (168 bytes) for everybody, English in ISO-8859-1; programs
- * read its number and date formats (AmiArcadia the group separator) */
+/* OpenLocale(name): one struct Locale (168 bytes) for everybody, the system's language and region
+ * in ISO-8859-1; programs read its number and date formats (AmiArcadia the group separator) */
 static uint32_t l_openlocale(qrx_mos_t *m)
 {
     static qrx_mos_t *owner;
     static uint32_t loc;
-    static const struct { uint32_t off; const char *s; } strs[] = {
-        { 0, "english" }, { 4, "english.language" }, { 8, "english" },
-        { 72, "%A %e-%b-%Y %H:%M:%S" }, { 76, "%A %e-%b-%Y" }, { 80, "%H:%M:%S" },
-        { 84, "%e-%b-%y %H:%M" }, { 88, "%e-%b-%y" }, { 92, "%H:%M" },
-        { 96, "." }, { 100, "," }, { 104, "," }, { 108, "\003" }, { 112, "\003" },
-        { 116, "." }, { 120, "," }, { 124, "," }, { 128, "\003" }, { 132, "\003" },
-        { 140, "$" }, { 144, "c" }, { 148, "USD " }, { 152, "" }, { 160, "-" },
+    const qrx_syslocale_t *sl = l_sys();
+    const qrx_lang_t *g = qrx_syslocale_lang(sl->iso);
+    char langfile[48], sdt[128], cur[16], intcs[16];
+    const char *eu = !strcmp(sl->currency, "EUR") ? "\xa4" : sl->currency_sign;   /* the euro of ISO-8859-15 */
+    int en = !strcmp(sl->iso, "en"), de = l_german();
+    struct { uint32_t off; const char *s; } strs[] = {
+        { 0, sl->amiga }, { 4, langfile }, { 8, sl->amiga },
+        { 72, en ? "%A %e-%b-%Y %H:%M:%S" : de ? "%A, %e. %B %Y %H:%M:%S" : "%A %e %B %Y %H:%M:%S" },
+        { 76, en ? "%A %e-%b-%Y" : de ? "%A, %e. %B %Y" : "%A %e %B %Y" }, { 80, sl->time_fmt },
+        { 84, sdt }, { 88, sl->date_short }, { 92, strstr(sl->time_fmt, "%I") ? "%I:%M %p" : "%H:%M" },
+        { 96, sl->decimal }, { 100, sl->group }, { 104, sl->group }, { 108, "\003" }, { 112, "\003" },
+        { 116, sl->decimal }, { 120, sl->group }, { 124, sl->group }, { 128, "\003" }, { 132, "\003" },
+        { 140, cur }, { 144, "c" }, { 148, intcs }, { 152, "" }, { 160, "-" },
     };
     unsigned k;
     if (owner == m && loc)
         return loc;
+    snprintf(langfile, sizeof(langfile), "%s.language", g ? g->aros : "english");
+    snprintf(sdt, sizeof(sdt), "%s %s", sl->date_short, strstr(sl->time_fmt, "%I") ? "%I:%M %p" : "%H:%M");
+    snprintf(cur, sizeof(cur), "%s", eu);
+    snprintf(intcs, sizeof(intcs), "%s ", sl->currency);
     loc = qrx_mos_perm(m, 168, 4);
     if (!loc)
         return 0;
     owner = m;
     for (k = 0; k < sizeof(strs) / sizeof(strs[0]); k++)
         qrx_mos_wr32(m, loc + strs[k].off, qrx_mos_perm_str(m, strs[k].s));
+    if (!en)                                           /* loc_PrefLanguages[1]: English after it */
+        qrx_mos_wr32(m, loc + 12, qrx_mos_perm_str(m, "english"));
     qrx_mos_wr32(m, loc + 52, 4);                      /* loc_CodeSet: ISO-8859-1 */
-    qrx_mos_wr32(m, loc + 60, 44);                     /* loc_TelephoneCode */
-    qrx_mos_wr8(m, loc + 69, 1);                       /* loc_CalendarType: Monday first */
+    qrx_mos_wr32(m, loc + 56, (uint32_t)(uint8_t)sl->country[0] << 24 | (uint32_t)(uint8_t)sl->country[1] << 16);
+    qrx_mos_wr32(m, loc + 60, (uint32_t)sl->telephone); /* loc_TelephoneCode */
+    qrx_mos_wr8(m, loc + 68, sl->metric ? 0 : 1);      /* loc_MeasuringSystem: MS_ISO, MS_AMERICAN */
+    qrx_mos_wr8(m, loc + 69, sl->monday_first ? 1 : 0);/* loc_CalendarType: CT_7MON, CT_7SUN */
     qrx_mos_wr8(m, loc + 136, 2);                      /* loc_MonFracDigits */
     qrx_mos_wr8(m, loc + 137, 2);
     qrx_mos_wr8(m, loc + 157, 1);                      /* loc_MonPositiveSignPos */
@@ -538,10 +721,11 @@ static uint32_t l_upper(uint32_t c)
 static uint32_t l_convtolower(qrx_mos_t *m) { return l_lower(QRX_D(0)); }
 static uint32_t l_convtoupper(qrx_mos_t *m) { return l_upper(QRX_D(0)); }
 
-/* GetLocaleStr(locale, stringNum): the English strings of libraries/locale.h */
+/* GetLocaleStr(locale, stringNum): the strings of libraries/locale.h in the system's language
+ * (German or English) */
 static uint32_t l_getlocalestr(qrx_mos_t *m)
 {
-    static const char *const str[] = {
+    static const char *const str_en[] = {
         "", "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday",
         "Sun", "Mon", "Tue", "Wed", "Thu", "Fri", "Sat",
         "January", "February", "March", "April", "May", "June", "July", "August",
@@ -549,14 +733,23 @@ static uint32_t l_getlocalestr(qrx_mos_t *m)
         "Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec",
         "Yes", "No", "AM", "PM", "\xAD", "-", "\"", "\"", "Yesterday", "Today", "Tomorrow", "Future",
     };
+    static const char *const str_de[] = {
+        "", "Sonntag", "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag",
+        "So", "Mo", "Di", "Mi", "Do", "Fr", "Sa",
+        "Januar", "Februar", "M\xe4rz", "April", "Mai", "Juni", "Juli", "August",
+        "September", "Oktober", "November", "Dezember",
+        "Jan", "Feb", "M\xe4r", "Apr", "Mai", "Jun", "Jul", "Aug", "Sep", "Okt", "Nov", "Dez",
+        "Ja", "Nein", "AM", "PM", "\xAD", "-", "\"", "\"", "Gestern", "Heute", "Morgen", "Zukunft",
+    };
     static qrx_mos_t *owner;
-    static uint32_t addr[sizeof(str) / sizeof(str[0])];
+    static uint32_t addr[sizeof(str_en) / sizeof(str_en[0])];
+    const char *const *str = l_german() ? str_de : str_en;
     uint32_t n = QRX_D(0);
     if (owner != m) {
         memset(addr, 0, sizeof(addr));
         owner = m;
     }
-    if (!n || n >= sizeof(str) / sizeof(str[0]))
+    if (!n || n >= sizeof(str_en) / sizeof(str_en[0]))
         return 0;
     if (!addr[n])
         addr[n] = qrx_mos_perm_str(m, str[n]);
@@ -601,8 +794,8 @@ static uint32_t l_strconvert(qrx_mos_t *m)
 }
 
 /* FormatDate(locale A0, template A1, DateStamp A2, putCharFunc A3): the locale.library codes
- * (%a %A %b %B %c %C %d %D %e %h %H %I %j %m %M %n %p %q %Q %r %R %S %t %T %U %w %W %x %X %y %Y %%)
- * through strftime in English; each character, then the final NUL, goes to the guest hook
+ * (%a %A %b %B %c %C %d %D %e %h %H %I %j %m %M %n %p %q %Q %r %R %S %t %T %U %w %W %x %X %y %Y %%),
+ * the names of days and months in the system's language, the rest through strftime; each character, then the final NUL, goes to the guest hook
  * (A0 hook, A2 locale, A1 character) */
 static uint32_t l_formatdate(qrx_mos_t *m)
 {
@@ -624,7 +817,16 @@ static uint32_t l_formatdate(qrx_mos_t *m)
             continue;
         }
         i++;
-        switch (c) {    /* the Amiga's own codes; the rest mean the same in strftime */
+        switch (c) {    /* the Amiga's own codes; the names in the system's language; the rest as strftime */
+        case 'a': case 'A':
+            o += (size_t)snprintf(out + o, sizeof(out) - o, c == 'A' ? "%s" : "%.3s",
+                                  (l_german() ? l_days_de : l_days_en)[tm.tm_wday]);
+            if (c == 'a' && l_german()) o--;     /* "Mo", "Di" */
+            continue;
+        case 'b': case 'h': case 'B':
+            o += (size_t)snprintf(out + o, sizeof(out) - o, c == 'B' ? "%s" : "%.3s",
+                                  (l_german() ? l_mons_de : l_mons_en)[tm.tm_mon]);
+            continue;
         case 'q': o += (size_t)snprintf(out + o, sizeof(out) - o, "%d", tm.tm_hour); continue;
         case 'Q': o += (size_t)snprintf(out + o, sizeof(out) - o, "%d", tm.tm_hour % 12 ? tm.tm_hour % 12 : 12); continue;
         case 'C': f[1] = 'c'; break;
@@ -689,6 +891,8 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_tinygl_lib,
     &qrx_mos_powersdl_lib,
     &qrx_mos_powersdl_mixer_lib,
+    &qrx_mos_powersdl_image_lib,
+    &qrx_mos_powersdl_ttf_lib,
     &qrx_mos_sdl2_lib,
     &qrx_mos_sdl2_image_lib,
     &qrx_mos_sdl2_mixer_lib,
