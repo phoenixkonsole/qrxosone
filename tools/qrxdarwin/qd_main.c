@@ -255,6 +255,36 @@ static uint32_t *bound_slot(const char *name)
 }
 
 static uint32_t unresolved_count;
+static int bind_lazy;             /* the symbol being bound is called through a lazy pointer: a function */
+
+/* names of the frameworks' constant strings (kCFBundleIdentifierKey, NSWindowDidResizeNotification,
+ * NSAccessibilityRoleAttribute, ...): an unknown one referenced as data becomes a string constant with
+ * its own name, so that programs can compare, store and pass it around */
+static int const_like(const char *n)
+{
+    static const char *const no[] = { "CallBacks", "Allocator", "Template", "IntervalSince", "Infinity", "NaN",
+                                      "Post", "Raise", "Unignored", "Zero", "Version", "Number", NULL };
+    static const char *const suffix[] = { "Notification", "Key", "Attribute", "Role", "Subrole", "Action", "Value",
+                                          "Type", "Exception", "Domain", "Mode", "Identifier", "Name", "Option",
+                                          "Property", "Scheme", "Orientation", "Direction", NULL };
+    if (n[0] != '_')
+        return 0;
+    n++;
+    for (int i = 0; no[i]; i++)
+        if (strstr(n, no[i]))
+            return 0;
+    if (n[0] == 'k' && n[1] >= 'A' && n[1] <= 'Z')
+        return 1;
+    if (strncmp(n, "NS", 2))
+        return 0;
+    size_t l = strlen(n);
+    for (int i = 0; suffix[i]; i++) {
+        size_t sl = strlen(suffix[i]);
+        if (l > sl && !strcmp(n + l - sl, suffix[i]))
+            return 1;
+    }
+    return 0;
+}
 
 /* a system symbol: native function or HLE data */
 uint32_t qd_system_symbol(qd_t *q, const char *name)
@@ -271,6 +301,11 @@ uint32_t qd_system_symbol(qd_t *q, const char *name)
             e->init(q, *slot);
     } else if (e) {
         *slot = qd_stub_for(q, e->name, e->fn);
+    } else if (!bind_lazy && const_like(name)) {
+        *slot = qd_data_alloc(q, 4, 4);
+        qd_w32(q, *slot, qd_cf_string(q, name + 1));
+        if (getenv("QRX_DARWIN_MISSING"))
+            fprintf(stderr, "qrx-darwin: missing %s (a string constant with its name)\n", name);
     } else {
         unresolved_count++;
         if (getenv("QRX_DARWIN_MISSING"))
@@ -613,7 +648,9 @@ static void bind_image(qd_t *q, image_t *im)
                         }
                         if (ind >= im->nsyms)
                             continue;
+                        bind_lazy = type == S_LAZY_SYMBOL_POINTERS;
                         v = sym_undefined(im, ind) ? resolve_symbol(q, im, ind) : sym_value(im, ind) + im->slide;
+                        bind_lazy = 0;
                         qd_w32(q, addr + 4 * k, v);
                     }
                 } else if (type == S_SYMBOL_STUBS) {
