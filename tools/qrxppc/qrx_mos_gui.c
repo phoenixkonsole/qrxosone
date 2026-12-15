@@ -474,6 +474,29 @@ static void sync_window(qrx_mos_t *m, uint32_t gw, struct Window *w)
     WR16(gw + 114, w->GZZHeight);
 }
 
+/* A plane pointer of a guest planar bitmap: NULL is a plane of 0 bits and -1 one of 1 bits, as
+ * the blitter takes them (DOpus 5 gives its images of few colours 8 planes so) */
+static PLANEPTR guest_plane(qrx_mos_t *m, uint32_t p, uint32_t size)
+{
+    static UBYTE *zeros, *ones;
+    static uint32_t have;
+    if (p && p != 0xFFFFFFFFu)
+        return (PLANEPTR)G(p);
+    if (size > have) {
+        UBYTE *z = (UBYTE *)realloc(zeros, size), *o;
+        if (!z)
+            return NULL;
+        zeros = z;
+        if (!(o = (UBYTE *)realloc(ones, size)))
+            return NULL;
+        ones = o;
+        memset(zeros, 0, size);
+        memset(ones, 0xFF, size);
+        have = size;
+    }
+    return (PLANEPTR)(p ? ones : zeros);
+}
+
 /* A guest struct BitMap the host does not know: a planar bitmap the
  * program built itself (InitBitMap, AllocRaster).  The host gets a struct
  * BitMap whose planes point into guest memory. */
@@ -491,9 +514,11 @@ static struct BitMap *wrap_planar(qrx_mos_t *m, uint32_t gbm)
     depth = qrx_mos_rd8(m, gbm + 5);
     if (!bpr || !rows || !depth || depth > 8)
         return NULL;
-    for (i = 0; i < depth; i++)
-        if (!qrx_mos_valid(m, RD32(gbm + 8 + i * 4), (uint32_t)bpr * rows))
+    for (i = 0; i < depth; i++) {
+        uint32_t p = RD32(gbm + 8 + i * 4);
+        if (p && p != 0xFFFFFFFFu && !qrx_mos_valid(m, p, (uint32_t)bpr * rows))
             return NULL;
+    }
     o = add_obj(m, K_BM, gbm, NULL);
     if (!o)
         return NULL;
@@ -517,8 +542,10 @@ static struct BitMap *host_bm(qrx_mos_t *m, uint32_t gbm)
         int i;
         bm->BytesPerRow = RD16(gbm);
         bm->Rows = RD16(gbm + 2);
+        if (qrx_mos_rd8(m, gbm + 5) && qrx_mos_rd8(m, gbm + 5) <= 8)
+            bm->Depth = qrx_mos_rd8(m, gbm + 5);   /* InitBitMap() again on the same struct */
         for (i = 0; i < bm->Depth && i < 8; i++)
-            bm->Planes[i] = (PLANEPTR)G(RD32(gbm + 8 + i * 4));
+            bm->Planes[i] = guest_plane(m, RD32(gbm + 8 + i * 4), (uint32_t)bm->BytesPerRow * bm->Rows);
         return bm;
     }
     if (o)
@@ -537,6 +564,8 @@ static void rp_from_guest(qrx_mos_t *m, uint32_t grp, struct RastPort *rp)
         SetFont(rp, (struct TextFont *)f->host);
     Move(rp, (WORD)RD16(grp + 36), (WORD)RD16(grp + 38));
 }
+
+static struct Layer *host_layer(qrx_mos_t *m, uint32_t gl);
 
 /* nobm: a RastPort without a bitmap will do (InitRastPort() and SetFont() only: the text
  * functions measure with it, as AmigaOS 3 programs do) */
@@ -564,6 +593,7 @@ static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
                 if (!bm && !(nobm && !RD32(grp + 4)))
                     return NULL;
                 rp->BitMap = bm;
+                rp->Layer = host_layer(m, RD32(grp));
             }
             return rp;
         }
@@ -574,6 +604,9 @@ static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
         (rp = (struct RastPort *)keep_alloc(o, sizeof(*rp))) != NULL) {
         InitRastPort(rp);
         rp->BitMap = bm;
+        /* a copy of a window's RastPort (DOpus 5's listers draw through one): its rp_Layer is
+         * the window's WLayer token, and the drawing goes into that window's layer */
+        rp->Layer = host_layer(m, RD32(grp));
         rp_from_guest(m, grp, rp);
         o->host = rp;
         o->flags |= OF_OWN;
@@ -5474,6 +5507,17 @@ static uint32_t g_clearrectregion(qrx_mos_t *m)
     return ok;
 }
 
+static uint32_t g_xorrectregion(qrx_mos_t *m)
+{
+    struct Region *r = host_reg(m, QRX_A(0));
+    BOOL ok;
+    if (!r || !QRX_A(1))
+        return 0;
+    ok = XorRectRegion(r, (struct Rectangle *)G(QRX_A(1)));
+    sync_reg(m, QRX_A(0), r);
+    return ok;
+}
+
 static uint32_t g_andregionregion(qrx_mos_t *m)
 {
     struct Region *a = host_reg(m, QRX_A(0)), *b = host_reg(m, QRX_A(1));
@@ -5789,6 +5833,7 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_orrectregion g_true
 #define g_andrectregion i_nop
 #define g_clearrectregion g_true
+#define g_xorrectregion g_true
 #define g_andregionregion g_true
 #define g_orregionregion g_true
 #define g_bitmapscale i_nop
@@ -6572,6 +6617,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -510, "OrRectRegion", g_orrectregion, 0 },
     { -516, "NewRegion", g_newregion, 0 },
     { -522, "ClearRectRegion", g_clearrectregion, 0 },
+    { -558, "XorRectRegion", g_xorrectregion, 0 },
     { -528, "ClearRegion", g_clearregion, 0 },
     { -534, "DisposeRegion", g_disposeregion, 0 },
     { -612, "OrRegionRegion", g_orregionregion, 0 },

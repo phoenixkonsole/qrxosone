@@ -164,6 +164,21 @@ uint32_t qrx_os3_makefunctions(qrx_mos_t *m, uint32_t target, uint32_t vec, uint
     return n * 6u;
 }
 
+/* a 68k library in exec's LibList (SysBase+378), where programs look for it with FindName:
+ * DOpus 5's OpenWindowTagList patch finds "dopus5.library" there and opens no window without it */
+static void liblist_add(qrx_mos_t *m, uint32_t base)
+{
+    uint32_t list = m->sysbase + 378u, n, pred;
+    for (n = RD32(list); n && RD32(n); n = RD32(n))
+        if (n == base)
+            return;
+    pred = RD32(list + 8u);
+    WR32(base, list + 4u);
+    WR32(base + 4u, pred);
+    WR32(pred, base);
+    WR32(list + 8u, base);
+}
+
 /* exec AddLibrary(A1 library) of 68k code: OpenLibrary then finds it by its ln_Name (+10) */
 void qrx_os3_addlibrary(qrx_mos_t *m, uint32_t base)
 {
@@ -181,6 +196,7 @@ void qrx_os3_addlibrary(qrx_mos_t *m, uint32_t base)
         if (!libs68[i].base) {
             snprintf(libs68[i].name, sizeof(libs68[i].name), "%s", b ? b + 1 : name);
             libs68[i].base = base;
+            liblist_add(m, base);
             return;
         }
 }
@@ -322,6 +338,8 @@ static uint32_t load_lib(qrx_mos_t *m, const char *host, const char *name)
     }
     if (!base)
         qrx_mos_log(m, "OpenLibrary(\"%s\"): no RomTag, or its init failed", name);
+    else
+        liblist_add(m, base);
     return base;
 }
 
