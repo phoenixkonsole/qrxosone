@@ -176,3 +176,43 @@ TODO (Leistung von qrx-win64, zurückgestellt):
 * Auf x86-64-Hosts: x86- und x86-64-Gastcode direkt auf der Host-CPU ausführen (eine x86-64-Door), statt
   ihn zu übersetzen; die HLE-Aufrufe bleiben Übergänge in die Brücke.
 ein JIT würde SwiftShader und V8 am meisten helfen), echte Kindprozesse.
+
+## Spotify: Login-Blocker (Stand 2026-12-15)
+
+Spotify (Spotify.exe → Spotify.dll, CEF/libcef.dll) bootet unter qrx-win64 inzwischen weit:
+`chrome_elf.dll` → `Spotify.dll` → CEF-Init → Hauptfenster (1024×740, `ShowWindow`) → öffnet
+`Apps/login.spa` und legt die Browser-Caches/Preferences an. Nach ~8–27 s bricht der Browser-Prozess
+dann ab.
+
+**Absturzstelle:** `c0000005` in Spotify.dll bei RVA `0x109753` (Basis `0x402e0000`). Die Funktion ist
+
+```
+mov rax, [rip+0x276effd]   ; globaler Zeiger 0x182878750  (= NULL)
+mov dword ptr [rax], 0x4711 ; Schreibzugriff auf NULL
+ret
+```
+
+Das `0x4711` und der Aufrufer, der zuvor die Crashpad-Crash-Keys `main_frame_url` und
+`renderer_crash_other_frame_urls` (RVA `0x1a66f00`) aufbaut, identifizieren die Funktion als Spotifys
+**Renderer-Crash-Handler**: Der Browser-Prozess hat erkannt, dass der CEF-**Renderer** fehlgeschlagen ist,
+protokolliert die Crash-Keys und erzwingt dann über den NULL-Schreibzugriff (Magic `0x4711`) einen
+Crash-Dump. Der NULL-Deref ist also **Folge, nicht Ursache**.
+
+**Ursache:** das CEF-Mehrprozess-Modell. Die Login-UI (`login.spa`) wird vom CEF-Renderer gerendert. Im
+Log taucht kein `CreateProcess`/`--type=renderer` auf — Spotify läuft im **Single-Process-Modus**, der
+Renderer ist also ein Thread im selben Prozess. Dieser In-Process-Renderer-Thread schlägt fehl (eine
+Exception, die CEF als Renderer-Absturz wertet), was den Handler oben auslöst. Das verweist auf
+**SEH/Unwind im Renderer-Thread** (siehe offener Punkt x64-SEH) bzw. eine noch fehlende Renderer-API.
+
+**Section-Handle-Modell verifiziert korrekt:** Die `DuplicateHandle`-Verweigerung „denied (read-only)"
+direkt vor dem Abbruch ist **kein** Fehler, sondern Chromiums gewollter Sicherheitstest
+(`CheckPlatformHandlePermissionsCorrespondToMode`): Für eine read-only Shared-Memory-Region prüft
+Chromium bewusst, dass sich aus dem read-only Handle **kein** schreibbares duplizieren lässt. Windows
+begrenzt den `DuplicateHandle`-Zugriff auf das Quell-Handle; unser Modell (Schreibrecht pro Handle, nicht
+pro Objekt) bildet das richtig ab. Ein Versuch, die Verweigerung über die Objekt-Schreibbarkeit zu
+lockern, löst stattdessen Chromiums `IMMEDIATE_CRASH` (`INT3`/`UD2`) aus und ist daher falsch.
+
+**Start→Login-Vergleich (Task #10):** Die Linux-Variante (qrx-x64) erreicht die Login-Seite
+(`docs/qrx-x64-spotify-linux-login.png`). Die Windows-Variante erreicht `login.spa` + Hauptfenster, bricht
+aber vor dem gerenderten Login ab. Ein belastbarer Zeitvergleich ist erst möglich, wenn der
+CEF-Renderer (Single-Process-Thread, SEH/Unwind) trägt.

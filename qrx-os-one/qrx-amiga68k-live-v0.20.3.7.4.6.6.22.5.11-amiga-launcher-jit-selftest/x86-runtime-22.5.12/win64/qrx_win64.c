@@ -3390,7 +3390,7 @@ static uint64_t k_DuplicateHandle(qwin *w, x64cpu *c, uint64_t *a)
     if (s) {                                                           /* a section: a new handle with the access asked for */
         int ro = ((uint32_t)A(6) & 2) ? s->ro : !((uint32_t)A(4) & 2), i;   /* DUPLICATE_SAME_ACCESS, else FILE_MAP_WRITE asked? */
         if (w->verbose) qw_log(w, "DuplicateHandle(section %llx, access %x, options %x): %s", (unsigned long long)h, (unsigned)A(4), (unsigned)A(6), s->ro && !ro ? "denied (read-only)" : ro ? "read-only" : "writable");
-        if (s->ro && !ro) { w->last_error = 5; return 0; }              /* no write access from a read-only handle */
+        if (s->ro && !ro) { w->last_error = 5; return 0; }              /* no write access from a read-only handle (Windows bounds dup access to the source handle; Chromium's read-only regions depend on this) */
         for (i = 0; i < W64_NSEC && g_sec[i].used; i++) ;
         if (i == W64_NSEC) { w->last_error = 4; return 0; }
         g_sec[i] = *s; g_sec[i].ro = ro; g_sec[i].name[0] = 0; g_sec[i].refs = 1;
