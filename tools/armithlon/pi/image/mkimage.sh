@@ -21,6 +21,12 @@ cp "$FW/start4.elf" "$FW/fixup4.dat" "$W/boot/"
 cp "$K/kernel8.img" "$K/bcm2711-rpi-4-b.dtb" "$W/boot/"
 cp "$K"/overlays/* "$W/boot/overlays/"
 cp "$HERE/boot/config.txt" "$HERE/boot/cmdline.txt" "$HERE/boot/qrx.txt" "$W/boot/"
+# QRX_HDMI2=1 selects the socket farther from USB-C for adapters without reliable EDID.
+if [[ ${QRX_HDMI2:-0} == 1 ]]; then
+  sed -i 's/HDMI-A-1:1920x1080@60D/HDMI-A-2:1280x720@60D/' "$W/boot/cmdline.txt"
+  sed -i '/^# HDMI:/,/^hdmi_force_hotplug=1/d' "$W/boot/config.txt"
+  printf '\n# Second micro-HDMI port, 720p60\nhdmi_force_hotplug:1=1\nhdmi_group:1=1\nhdmi_mode:1=4\n' >> "$W/boot/config.txt"
+fi
 truncate -s $((BOOT_MB * MiB)) "$W/boot.img"
 mkfs.vfat -F 32 -n QRXBOOT "$W/boot.img" >/dev/null
 if [ -n "$Q64" ]; then

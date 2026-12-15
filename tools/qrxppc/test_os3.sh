@@ -24,6 +24,17 @@ ${CC:-cc} -O1 -std=gnu99 -w -DQRX_OS3_MATH_NO_MOS -I"$HERE" -I"$EC64/include" -I
     "$HERE"/os3-tests/mathfast.c "$HERE"/qrx_os3_math.c "$EC64/full68k/qrx68100ec64.c" -lm -o "$W/mathfast"
 if out=$("$W/mathfast" 2>&1); then ok "math libraries on the 68881 (${out##*: })"; else bad "mathfast: $out"; fi
 
+# catalog: locale.library follows the system's language (QRX_LOCALE here, else Sys/locale.prefs): the
+# Locale's language, GetLocaleStr, a string of PROGDIR:Catalogs/deutsch/test.catalog, a missing id
+out=$(QRX_LOCALE=de_DE "$R" "$HERE/os3-tests/catalog" 2>&1)
+if [ "$(printf '%s\n' "$out" | tail -4 | tr '\n' ' ')" = "german.language Montag Hallo missing " ]; then
+    ok "locale.library in German: Locale, day names, the program's catalog"
+else bad "catalog (German): $out"; fi
+out=$(QRX_LOCALE=en_US "$R" "$HERE/os3-tests/catalog" 2>&1)
+if [ "$(printf '%s\n' "$out" | tail -4 | tr '\n' ' ')" = "english.language Monday Hello missing " ]; then
+    ok "locale.library in English: the built-in strings, no catalog"
+else bad "catalog (English): $out"; fi
+
 # hello: dos.library (PutStr, Output, Write, VPrintf) and 68020 instructions (MULU.L, DIVUL.L, BFEXTU)
 out=$("$R" --stats "$HERE/os3-tests/hello" eins zwei 2>&1)
 if printf '%s\n' "$out" | grep -q "Hello from AmigaOS 3.x 68k code on QRXOS3" &&

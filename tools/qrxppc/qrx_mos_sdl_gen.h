@@ -1739,12 +1739,14 @@ uint32_t S_glEnable(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glDisable(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glShadeModel(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glCullFace(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_glPolygonMode(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glBegin(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glEnd(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glVertex3f(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glVertex3fv(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glColor3f(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glColor4f(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_glColor3ub(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glNormal3f(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glTexCoord2f(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glMatrixMode(qrx_mos_t *m) { (void)m; return 0; }
@@ -1782,7 +1784,6 @@ uint32_t S_glMaterialf(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glLightfv(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glLightf(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glLightModelfv(qrx_mos_t *m) { (void)m; return 0; }
-uint32_t S_glFlush(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glHint(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glFrontFace(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glEnableClientState(qrx_mos_t *m) { (void)m; return 0; }
@@ -1814,13 +1815,17 @@ uint32_t S_glCopyTexImage2D(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glViewport(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glFogi(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_glVertex2f(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_GLADestroyContextBitMap(qrx_mos_t *m);
 uint32_t S_GLADestroyContextWindowed(qrx_mos_t *m);
+uint32_t S_GLAInitializeContextBitMap(qrx_mos_t *m);
 uint32_t S_GLAInitializeContextScreen(qrx_mos_t *m);
 uint32_t S_GLAInitializeContextWindowed(qrx_mos_t *m);
 uint32_t S_GLASwapBuffers(qrx_mos_t *m);
 uint32_t S_GLClose(qrx_mos_t *m);
 uint32_t S_GLInit(qrx_mos_t *m);
 uint32_t S_TGLGetContexts(qrx_mos_t *m);
+uint32_t S_glFinish(qrx_mos_t *m);
+uint32_t S_glFlush(qrx_mos_t *m);
 uint32_t S_glGenLists(qrx_mos_t *m);
 uint32_t S_glGenTextures(qrx_mos_t *m);
 uint32_t S_glGetFloatv(qrx_mos_t *m);
@@ -1863,6 +1868,15 @@ uint32_t S_glCullFace(qrx_mos_t *m)
     tgl_args_t a = TGL_ARGS(m);
     unsigned int a0 = (unsigned int)tgl_i(&a);
     qgl_glCullFace(a0);
+    return 0;
+}
+void qgl_glPolygonMode(unsigned int face, unsigned int mode);
+uint32_t S_glPolygonMode(qrx_mos_t *m)
+{
+    tgl_args_t a = TGL_ARGS(m);
+    unsigned int a0 = (unsigned int)tgl_i(&a);
+    unsigned int a1 = (unsigned int)tgl_i(&a);
+    qgl_glPolygonMode(a0, a1);
     return 0;
 }
 void qgl_glBegin(unsigned int mode);
@@ -1917,6 +1931,16 @@ uint32_t S_glColor4f(qrx_mos_t *m)
     float a2 = (float)tgl_f(&a);
     float a3 = (float)tgl_f(&a);
     qgl_glColor4f(a0, a1, a2, a3);
+    return 0;
+}
+void qgl_glColor3ub(unsigned char red, unsigned char green, unsigned char blue);
+uint32_t S_glColor3ub(qrx_mos_t *m)
+{
+    tgl_args_t a = TGL_ARGS(m);
+    unsigned char a0 = (unsigned char)tgl_i(&a);
+    unsigned char a1 = (unsigned char)tgl_i(&a);
+    unsigned char a2 = (unsigned char)tgl_i(&a);
+    qgl_glColor3ub(a0, a1, a2);
     return 0;
 }
 void qgl_glNormal3f(float nx, float ny, float nz);
@@ -2279,13 +2303,6 @@ uint32_t S_glLightModelfv(qrx_mos_t *m)
     qgl_glLightModelfv(a0, a1);
     return 0;
 }
-void qgl_glFlush(void);
-uint32_t S_glFlush(qrx_mos_t *m)
-{
-    tgl_args_t a = TGL_ARGS(m);
-    qgl_glFlush();
-    return 0;
-}
 void qgl_glHint(unsigned int target, unsigned int mode);
 uint32_t S_glHint(qrx_mos_t *m)
 {
@@ -2604,13 +2621,17 @@ uint32_t S_glVertex2f(qrx_mos_t *m)
     qgl_glVertex2f(a0, a1);
     return 0;
 }
+uint32_t S_GLADestroyContextBitMap(qrx_mos_t *m);
 uint32_t S_GLADestroyContextWindowed(qrx_mos_t *m);
+uint32_t S_GLAInitializeContextBitMap(qrx_mos_t *m);
 uint32_t S_GLAInitializeContextScreen(qrx_mos_t *m);
 uint32_t S_GLAInitializeContextWindowed(qrx_mos_t *m);
 uint32_t S_GLASwapBuffers(qrx_mos_t *m);
 uint32_t S_GLClose(qrx_mos_t *m);
 uint32_t S_GLInit(qrx_mos_t *m);
 uint32_t S_TGLGetContexts(qrx_mos_t *m);
+uint32_t S_glFinish(qrx_mos_t *m);
+uint32_t S_glFlush(qrx_mos_t *m);
 uint32_t S_glGetString(qrx_mos_t *m);
 uint32_t S_glIndexi(qrx_mos_t *m);
 uint32_t S_glViewportOld(qrx_mos_t *m);
@@ -2625,12 +2646,14 @@ static const qrx_mos_func_t tgl_funcs[] = {
     { -36, "glDisable", S_glDisable, 1 },
     { -48, "glShadeModel", S_glShadeModel, 1 },
     { -54, "glCullFace", S_glCullFace, 1 },
+    { -60, "glPolygonMode", S_glPolygonMode, 1 },
     { -66, "glBegin", S_glBegin, 1 },
     { -72, "glEnd", S_glEnd, 1 },
     { -78, "glVertex3f", S_glVertex3f, 1 },
     { -90, "glVertex3fv", S_glVertex3fv, 1 },
     { -102, "glColor3f", S_glColor3f, 1 },
     { -108, "glColor4f", S_glColor4f, 1 },
+    { -126, "glColor3ub", S_glColor3ub, 1 },
     { -150, "glNormal3f", S_glNormal3f, 1 },
     { -162, "glTexCoord2f", S_glTexCoord2f, 1 },
     { -192, "glMatrixMode", S_glMatrixMode, 1 },
@@ -2725,6 +2748,8 @@ static const qrx_mos_func_t tgl_funcs[] = {
     { -894, "glCallLists", S_glCallLists, 1 },
     { -912, "glLineWidth", S_glLineWidth, 1 },
     { -1062, "GLAInitializeContextScreen", S_GLAInitializeContextScreen, 1 },
+    { -1074, "GLAInitializeContextBitMap", S_GLAInitializeContextBitMap, 1 },
+    { -1080, "GLADestroyContextBitMap", S_GLADestroyContextBitMap, 1 },
     { -1110, "glRasterPos3f", S_glRasterPos3f, 1 },
     { -1116, "glutVisibilityFunc", 0, 1 },
     { -1122, "glFogf", S_glFogf, 1 },
@@ -2738,6 +2763,7 @@ static const qrx_mos_func_t tgl_funcs[] = {
     { -1350, "gluPickMatrix", S_gluPickMatrix, 1 },
     { -1404, "glCopyTexImage2D", S_glCopyTexImage2D, 1 },
     { -1914, "glViewport", S_glViewport, 1 },
+    { -2364, "glFinish", S_glFinish, 1 },
     { -2400, "glFogi", S_glFogi, 1 },
     { -2910, "glIndexi", S_glIndexi, 1 },
     { -3888, "glVertex2f", S_glVertex2f, 1 },

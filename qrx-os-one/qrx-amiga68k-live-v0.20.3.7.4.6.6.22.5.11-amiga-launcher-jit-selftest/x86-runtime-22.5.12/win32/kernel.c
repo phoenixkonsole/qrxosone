@@ -952,6 +952,31 @@ FN(k_GetCommandLineW) { qw_data_import(w, 0, "_wcmdln"); return RD32(g_wcmdln); 
 FN(k_GetCommandLineA) { qw_data_import(w, 0, "_acmdln"); return RD32(g_acmdln); }
 /* GetLocaleInfo values for the program's language (-l): German by default, else US English. */
 uint32_t qw_locale_for;     /* the LCID a caller asks about; 0 and the default LCIDs mean the program's language */
+/* The system's language and region (QRX Settings, Language & Region: Sys/locale.prefs, read through
+   tools/qrxlocale/qrx_syslocale.h): the default LCID of every program, and what GetLocaleInfo says
+   for it. An explicit -l or QRX_LANG that differs keeps the built-in German and English answers. */
+qrx_syslocale_t qw_sysloc;
+static int qw_sysloc_for(qwin *w, uint16_t lang) { return qw_sysloc.iso[0] && qw_sysloc.lcid == lang && lang == w->lang; }
+/* locale.library's date codes (%d.%m.%Y) as a Windows picture (dd.MM.yyyy) */
+static const char *qw_date_picture(const char *f, char *out, size_t n)
+{
+    size_t o = 0;
+    for (; *f && o + 6 < n; f++) {
+        const char *r = NULL;
+        if (*f == '%' && f[1]) {
+            switch (*++f) {
+            case 'd': r = "dd"; break; case 'e': r = "d"; break; case 'm': r = "MM"; break;
+            case 'Y': r = "yyyy"; break; case 'y': r = "yy"; break; case 'b': case 'h': r = "MMM"; break;
+            case 'B': r = "MMMM"; break; case 'A': r = "dddd"; break; case 'a': r = "ddd"; break;
+            default: r = ""; break;
+            }
+            while (*r && o + 1 < n) out[o++] = *r++;
+        } else out[o++] = *f;
+    }
+    out[o] = 0;
+    return out;
+}
+
 const char *qw_locale_str(qwin *w, uint32_t type)
 {
     static const char *dn_de[7] = { "Montag", "Dienstag", "Mittwoch", "Donnerstag", "Freitag", "Samstag", "Sonntag" };
@@ -962,8 +987,30 @@ const char *qw_locale_str(qwin *w, uint32_t type)
     uint32_t lcid = qw_locale_for & 0xFFFFu;
     uint16_t lang = (lcid == 0x407 || lcid == 0x409) ? (uint16_t)lcid : w->lang;   /* an explicit locale answers for itself: msvcrt's setlocale("English") enumerates the locales and compares their names */
     int de = (lang & 0x3FF) == 7;
+    static char pic[48];
     qw_locale_for = 0;
     type &= 0xFFFFu;
+    if (qw_sysloc_for(w, lang)) {   /* the system's choice: its region, its names */
+        const qrx_syslocale_t *l = &qw_sysloc;
+        int en = !strcmp(l->iso, "en");
+        switch (type) {
+        case 0x02: if (!de && !en) { snprintf(buf, sizeof(buf), "%s", l->english); return buf; } break;
+        case 0x04: if (!de && !en) return l->native; break;
+        case 0x1001: return l->english;
+        case 0x05: case 0x0A: snprintf(buf, sizeof(buf), "%d", l->telephone); return buf;
+        case 0x0D: return l->metric ? "0" : "1";
+        case 0x0E: case 0x16: return l->decimal;
+        case 0x0F: case 0x17: return l->group;
+        case 0x14: return !strcmp(l->currency, "EUR") ? "\x80" : l->currency_sign;
+        case 0x15: return l->currency;
+        case 0x1D: { const char *f = l->date_short; for (; *f; f++) if (*f == '%' && f[1]) f++; else { buf[0] = *f; buf[1] = 0; return buf; } return "/"; }
+        case 0x1F: return qw_date_picture(l->date_short, pic, sizeof(pic));
+        case 0x1003: return strstr(l->time_fmt, "%p") || strstr(l->time_fmt, "%I") ? "h:mm:ss tt" : "HH:mm:ss";
+        case 0x1009: return l->monday_first ? "0" : "6";   /* IFIRSTDAYOFWEEK */
+        case 0x59: return l->iso;
+        case 0x5A: return l->country;
+        }
+    }
     if (type >= 0x2A && type <= 0x30) return de ? dn_de[type - 0x2A] : dn_en[type - 0x2A];
     if (type >= 0x31 && type <= 0x37) { snprintf(buf, sizeof(buf), "%.*s", de ? 2 : 3, (de ? dn_de : dn_en)[type - 0x31]); return buf; }
     if (type >= 0x38 && type <= 0x43) return de ? mn_de[type - 0x38] : mn_en[type - 0x38];

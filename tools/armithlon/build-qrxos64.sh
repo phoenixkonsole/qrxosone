@@ -60,7 +60,7 @@ mkdir -p "$T/C" "$T/Libs" "$T/S" "$T/X86" "$T/Apps" "$T/Home" "$T/T"
 echo m68k64 > "$T/AROS.boot"
 cp "$A"/C/* "$T/C/"
 for l in crt stdlib m locale iffparse uuid gadtools workbench diskfont asl z1 coolimages \
-         muimaster rexxsyslib commodities datatypes icon png; do
+         muimaster rexxsyslib commodities datatypes icon png codesets; do
     [ -f "$A/Libs/$l.library" ] && cp "$A/Libs/$l.library" "$T/Libs/"
 done
 # Zune's classes outside muimaster.library (Balance, Virtgroup, Scrollgroup, Title, NList.mcc...):
@@ -174,6 +174,21 @@ if [ -f "$A/Tools/Commodities/Exchange" ]; then
     mkdir -p "$T/Tools/Commodities"
     cp "$A/Tools/Commodities/Exchange" "$T/Tools/Commodities/"
 fi
+# The AROS preferences editors QRX Settings opens (its sidebar: Displays, Keyboard, Mouse, Date &
+# Time, Language & Region, Fonts, Printers, Windows), and the country files for Locale; THEME: is
+# assigned in the Startup-Sequence, the editors' Zune classes come with Classes/Zune
+mkdir -p "$T/Prefs"
+for p in Time Locale Font ScreenMode Input Pointer Printer IControl; do
+    [ -f "$A/Prefs/$p" ] && cp "$A/Prefs/$p" "$T/Prefs/"
+done
+# with the languages and the catalogs of the AROS programs: the language chosen there is the one
+# of every layer (Windows, Linux, AmigaOS/MorphOS, Mac OS X read Sys/locale.prefs, tools/qrxlocale)
+for d in Countries Languages Catalogs; do
+    if [ -d "$A/Locale/$d" ]; then
+        mkdir -p "$T/Locale"
+        cp -R "$A/Locale/$d" "$T/Locale/"
+    fi
+done
 # AHI (aros-qrx/README.md "AHI"): ahi.device with qrxhost.audio, the driver for the board's sound
 # ring, its mode file, and ahi.prefs that makes its mode the default of unit 0 and of the low-level
 # API (the Startup-Sequence copies it to ENV:Sys). AHI's PCI drivers stay out: the board has no PCI.
@@ -243,6 +258,10 @@ If NOT EXISTS ENV:
     Assign >NIL: ENV: SYS:T/Env
   EndIf
 EndIf
+; LOCALE: the languages, countries and catalogs (locale.library loads the language of locale.prefs)
+If EXISTS SYS:Locale
+  Assign >NIL: LOCALE: SYS:Locale
+EndIf
 ; ENVARC: the saved settings, copied to ENV: at boot as on AmigaOS
 If NOT EXISTS ENVARC:
   If NOT EXISTS SYS:Prefs/Env-Archive
@@ -250,6 +269,11 @@ If NOT EXISTS ENVARC:
   EndIf
   Assign >NIL: ENVARC: SYS:Prefs/Env-Archive
   Copy >NIL: ENVARC: ENV: ALL QUIET
+EndIf
+; the language and region of QRX Settings for AROS itself (IPrefs needs kms.library, not here);
+; the compatibility layers read the same Sys/locale.prefs (tools/qrxlocale)
+If EXISTS ENV:Sys/locale.prefs
+  C:SetLocale ENV:Sys/locale.prefs
 EndIf
 ; CLIPS: for clipboard.device and Clip (the clipboard units 0-255 are files there)
 If NOT EXISTS CLIPS:
@@ -319,6 +343,10 @@ Echo "OpenGL: EC64GLDemo   Power off: Shutdown"
 EOF
 if [ $GUI = 1 ]; then cat >> "$T/S/Startup-Sequence" <<'EOF'
 Assign >NIL: QRX: SYS:
+; Zune programs (the Prefs editors) look for their theme in THEME:
+If EXISTS SYS:Themes/QRX
+  Assign >NIL: THEME: SYS:Themes/QRX
+EndIf
 If EXISTS C:EC64Input
   Run >NIL: C:EC64Input
 EndIf

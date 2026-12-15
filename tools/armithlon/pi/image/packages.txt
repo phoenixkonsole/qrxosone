@@ -14,6 +14,9 @@ wpasupplicant
 iw
 wireless-regdb
 bluez
+bluez-alsa-utils
+libasound2-plugin-bluez
+util-linux
 dbus-daemon
 libssl3t64
 libstdc++6

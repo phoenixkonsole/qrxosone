@@ -26,6 +26,8 @@ enum {
     QRX_VAULT_WRITE = 7,
     QRX_VAULT_PASSWD = 8,   /* "old\nnew" for the logged-in user */
     QRX_VAULT_RESET = 9,    /* admin: "name\nnew password", through the recovery key */
+    QRX_VAULT_CREATE_START = 11, /* CREATE arguments, returns 1 while starting */
+    QRX_VAULT_CREATE_POLL = 12,  /* 1..100 = 0..99 percent, 0 done, UINT32_MAX error; a[10..11] written/total MiB */
     QRX_VAULT_DELETE = 10,  /* admin: "name"; never the admin who is logged in */
 };
 enum {

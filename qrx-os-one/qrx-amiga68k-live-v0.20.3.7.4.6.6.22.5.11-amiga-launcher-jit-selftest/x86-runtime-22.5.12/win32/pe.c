@@ -125,11 +125,11 @@ uint32_t pe_export(qwin *w, qmod *m, const char *name, uint32_t ordinal)
 /* locate NAME next to the program (case-insensitive, AmigaDOS-style file systems keep case) */
 static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
 {
-    char dir[1024], want[64];
+    char dir[1024], appdir[1024], want[64];
     const char *sl = strrchr(w->exe_path, '/');
     DIR *d;
     struct dirent *e;
-    int searched_cwd = 0, sys_stage = 0;
+    int searched_cwd = 0, searched_asm = 0, sys_stage = 0;
     lower_base(want, name, sizeof(want));
     /* A full path such as C:\WINDOWS\is-XXXX.tmp\_shfoldr.dll (Inno Setup) is where the file
        manager maps it, as for CreateFile. */
@@ -191,6 +191,7 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
             L += strlen(comp);
         }
     }
+    snprintf(appdir, sizeof(appdir), "%s", dir);
     for (;;) {
     d = opendir(dir);
     if (!d && w->verbose) qw_log(w, "cannot list %s for %s", dir, want);
@@ -208,6 +209,29 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
         }
     }
     closedir(d);
+    }
+    /* Then a private side-by-side assembly below the program, as its manifest names it:
+       Microsoft.VC90.CRT\msvcr90.dll (Kaptain Brawe ships the C runtime that way). */
+    if (!searched_asm) {
+        DIR *ad = opendir(appdir);
+        int hit = 0;
+        searched_asm = 1;
+        if (ad) {
+            struct dirent *ae;
+            while (!hit && (ae = readdir(ad)) != NULL) {
+                size_t L = strlen(appdir);
+                DIR *sd;
+                struct dirent *se;
+                char sub[1200];
+                if (strncasecmp(ae->d_name, "Microsoft.VC", 12)) continue;
+                snprintf(sub, sizeof(sub), "%s%s%s", appdir, (L && appdir[L - 1] != '/' && appdir[L - 1] != ':') ? "/" : "", ae->d_name);
+                if (!(sd = opendir(sub))) continue;
+                while ((se = readdir(sd)) != NULL) if (!strcasecmp(se->d_name, want)) { snprintf(out, max, "%s/%s", sub, se->d_name); hit = 1; break; }
+                closedir(sd);
+            }
+            closedir(ad);
+        }
+        if (hit) return 1;
     }
     /* Then the current directory, as Windows does: Max Payne changes into its driver folder. */
     if (!searched_cwd) {
