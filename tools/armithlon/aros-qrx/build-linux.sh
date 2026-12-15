@@ -185,15 +185,15 @@ sed -i 's|^#ifdef HAVE_UNISTD_H .*|#if 1|; s|^#ifdef HAVE_STDARG_H .*|#if 1|' "$
 mk linklibs-z-static workbench-libs-z-quick
 # PNG pictures for C:Decoration's window themes: png.library, the datatypes and their descriptors,
 # Decoration itself and AddDataTypes (Startup-Sequence registers DEVS:DataTypes with it)
-mk workbench-libs-png-linklib-quick workbench-libs-png-quick workbench-devs-datatypes
+mk workbench-libs-png-linklib workbench-libs-png-quick workbench-devs-datatypes
 # (picture.datatype and png.datatype by name too: Zune's Dtpic.mui loads the PNG toolbar icons of
 # MUI programs through them, Amplitude and Resonance; the descriptors need their target drawers)
 mkdir -p bin/native-m68k64/AROS/Devs/DataTypes bin/native-m68k64/AROS/Storage/DataTypes
 mk workbench-datatypes-picture-quick workbench-datatypes-png-quick workbench-devs-datatypes-quick
 # WebP pictures: AROS' webp.datatype with libwebp 1.5.0 (fetched from storage.googleapis.com);
 # src/webp/config.h first, the libraries' objects include it (QRXMorphOS/QRXOS3 programs, Dtpic)
-mk linklibs-webp-fetch-quick workbench-datatypes-webp-generated-quick
-mk datatypes-webp-linklibs-sharpyuv-quick datatypes-webp-linklibs-webputils-quick datatypes-webp-linklibs-webpdsp-quick \
+mk linklibs-webp-fetch workbench-datatypes-webp-generated
+mk datatypes-webp-linklibs-sharpyuv datatypes-webp-linklibs-webputils-quick datatypes-webp-linklibs-webpdsp-quick \
    datatypes-webp-linklibs-webpdecode-quick datatypes-webp-linklibs-webpencode-quick
 mk workbench-datatypes-webp-quick workbench-devs-datatypes-quick
 mk workbench-c-decoration-quick workbench-c-adddatatypes-quick
@@ -262,6 +262,8 @@ mk classes-zune-nlist-class-quick classes-zune-nlistview-class-quick \
    classes-zune-nlisttree-class-quick classes-zune-nbitmap-class-quick
 # Listtree.mcc and Busy.mcc (RapaGUI, Hollywood's MUI plugins: Vault, Video Vortex)
 for c in listtree busy; do mk workbench-classes-zune-$c; done
+# Lamp.mcc (LumiSMB's status lamps)
+mk workbench-classes-zune-lamp-quick
 # Calltips, Aboutbox, Lamp, TextEditor and BetterString.mcc: Odyssey and Vault (OS4) ask for them
 for c in calltips aboutbox lamp; do mk workbench-classes-zune-$c-quick; done
 mk workbench-classes-zune-texteditor-class-quick workbench-classes-zune-betterstring-class-quick
