@@ -141,12 +141,17 @@ static uint32_t auto_mem_mb(uint32_t file_size)
         mb = 256;
 #ifdef __AROS__
     {
-        IPTR avail = AvailMem(MEMF_ANY | MEMF_LARGEST), largest = avail / 4u * 3u, half = avail / 2u;
-        /* The guest's memory is only reserved (qrx_mos_init): what the program does not use
-         * costs nothing, so it gets up to a gigabyte, at most half of the largest free block
-         * (Papio-Music keeps 88 decoded piano keys, more than 200 MB) */
-        if ((half >> 20) > mb)
-            mb = (half >> 20) > 1024 ? 1024 : (uint32_t)(half >> 20);
+        IPTR avail = AvailMem(MEMF_ANY | MEMF_LARGEST), largest = avail / 4u * 3u;
+        /* The guest's memory is only reserved (qrx_mos_init), but in AROS the reservation
+         * still leaves the free list: half of the free block for each program starved the
+         * next ones (four MorphOS programs at once in 512 MB hung the machine).  So with
+         * 1.5 GB free or more a third of the free block, up to a gigabyte (QRX OS One 64's
+         * 2 GB: about 570 MB; Resonance needs about 490 MB for its piano samples); with
+         * 1 GB free, 384 MB */
+        if ((avail >> 20) >= 1536 && avail / 3u > ((IPTR)mb << 20))
+            mb = avail / 3u >= (1024u << 20) ? 1024 : (uint32_t)((avail / 3u) >> 20);
+        else if ((avail >> 20) >= 1024 && mb < 384)
+            mb = 384;
         if ((largest >> 20) < mb)
             mb = (uint32_t)(largest >> 20);
         if (mb < QRX_MOS_DEFAULT_MEM >> 20)
