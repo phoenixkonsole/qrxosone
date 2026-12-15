@@ -2631,7 +2631,7 @@ static int nested_run(qrx_mos_t *m, uint32_t mask, int (*done)(qrx_mos_t *m, voi
     uint64_t ms = m->slice_ms;
     qrx_mos_task_t *t = &m->tasks[me];
 
-    if (m->cpu68_run || m->ntasks < 2 || depth <= top || m->exited || qrx_mos_env_on("QRX_MOS_NONESTWAIT"))
+    if (m->ntasks < 2 || depth <= top || m->exited || qrx_mos_env_on("QRX_MOS_NONESTWAIT"))
         return 0;
     if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
         qrx_mos_log(m, "Wait(%08x%s) of task %d at depth %u: the other tasks run meanwhile", mask,
