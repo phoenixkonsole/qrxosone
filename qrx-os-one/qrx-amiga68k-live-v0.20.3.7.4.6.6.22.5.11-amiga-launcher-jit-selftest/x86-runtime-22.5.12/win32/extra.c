@@ -512,6 +512,7 @@ FN(x_GetClassInfoA) {                    /* (hinst, name, WNDCLASSA*) via GetCla
 }
 FN(x_GetKeyboardLayoutNameA) { UNUSED; put_s(w, a[0], "00000409"); return 1; }
 FN(x_LoadKeyboardLayoutA) { UNUSED; return 0x04090409u; }
+FN(x_ActivateKeyboardLayout) { UNUSED; return a[0] ? a[0] : 0x04070407u; }   /* returns the previous HKL */
 /* (n, handles, waitall, ms, mask): an object, or n for input, as WaitForMultipleObjects plus the
    window system. Events and threads count too: the IExpress extractor of the Microsoft Soccer
    trial waits so on its extraction thread, and this said WAIT_TIMEOUT for ever. */
@@ -851,7 +852,7 @@ const qhle qw_extra[] = {
     U("EnumDisplaySettingsW", x_EnumDisplaySettingsW, 3),
     U("CreateCursor", x_CreateCursor, 7), U("CreateIcon", x_CreateCursor, 7), U("CreateIconIndirect", x_CreateIconFromResourceEx, 1), U("CreateIconFromResourceEx", x_CreateIconFromResourceEx, 7), U("GetClassInfoA", x_GetClassInfoA, 3),
     U("CopyImage", x_CopyImage, 5),
-    U("GetCursor", x_GetCursor, 0), U("GetKeyboardLayoutNameA", x_GetKeyboardLayoutNameA, 1), U("LoadKeyboardLayoutA", x_LoadKeyboardLayoutA, 2),
+    U("GetCursor", x_GetCursor, 0), U("GetKeyboardLayoutNameA", x_GetKeyboardLayoutNameA, 1), U("LoadKeyboardLayoutA", x_LoadKeyboardLayoutA, 2), U("ActivateKeyboardLayout", x_ActivateKeyboardLayout, 2),
     U("MsgWaitForMultipleObjects", x_MsgWaitForMultipleObjects, 5), U("ScrollWindowEx", x_ok0, 8),
     U("ToUnicode", x_ToUnicode, 6), U("WindowFromPoint", x_WindowFromPoint, 2), U("GetLastActivePopup", x_GetLastActivePopup, 1),
     G("CreateDIBSection", x_CreateDIBSection, 6), G("GetDIBits", x_GetDIBits, 7), G("GetDeviceGammaRamp", x_ok0, 2),
