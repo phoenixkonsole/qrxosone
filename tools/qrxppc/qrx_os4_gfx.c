@@ -1206,7 +1206,8 @@ static int g_readpixelarray(qrx_mos_t *m, uint32_t *r)
 }
 
 /* CompositeTagList(op, srcbm, dstbm, tags) between bitmaps in guest memory: COMPOSITE_Src,
- * Src_Over_Dest (with the source's alpha, SrcAlpha 16.16) and Clear; scaling by nearest pixel. */
+ * Src_Over_Dest (with the source's alpha, SrcAlpha 16.16) and Clear; a scaled rectangle or
+ * textured triangles (vertex array mode), by nearest pixel; DestX/Y/Width/Height clip. */
 /* graphics 4.1 BltBitMapTagList(tags): BLITA_* (TAG_USER + 1..20); the source as ARGB (a
  * bitmap, RastPort or a chunky/RGB24/ARGB32 buffer), mixed by its alpha with BLITA_UseSrcAlpha,
  * into a bitmap, RastPort or ARGB32 buffer */
@@ -1296,12 +1297,56 @@ static int g_blttaglist(qrx_mos_t *m, uint32_t *r)
     return 1;
 }
 
+/* one pixel of a composite: c (ARGB) onto dp by op (COMPOSITE_Clear 0, Src 1, Src_Over_Dest 3;
+ * the others as Src), with SrcAlpha (16.16) and COMPFLAG_SrcAlphaOverride */
+static void comp_px(uint8_t *dp, uint32_t dfmt, uint32_t op, uint32_t c, uint32_t flags, uint32_t salpha)
+{
+    uint32_t a;
+    if (op == 0) {
+        put_px(dp, dfmt, 0);
+        return;
+    }
+    a = (flags & 1u) ? 255u : c >> 24;
+    if (salpha < 0x10000u)
+        a = a * (salpha >> 8) >> 8;
+    if (op == 1 && salpha >= 0x10000u && !(flags & 1u)) {     /* Src */
+        put_px(dp, dfmt, c);
+    } else if (op == 1 || op == 3) {                           /* Src_Over_Dest */
+        uint32_t o = get_px(dp, dfmt), na = 255u - a, oa = o >> 24;
+        uint32_t rr = (((c >> 16) & 255u) * a + ((o >> 16) & 255u) * na) / 255u;
+        uint32_t gg = (((c >> 8) & 255u) * a + ((o >> 8) & 255u) * na) / 255u;
+        uint32_t bb = ((c & 255u) * a + (o & 255u) * na) / 255u;
+        uint32_t aa = a + oa * na / 255u;
+        put_px(dp, dfmt, aa << 24 | rr << 16 | gg << 8 | bb);
+    } else {
+        put_px(dp, dfmt, c);
+    }
+}
+
+static float rd_float(qrx_mos_t *m, uint32_t a)
+{
+    uint32_t v = RD32(a);
+    float f;
+    memcpy(&f, &v, sizeof(f));
+    return f;
+}
+
+/* ARGB times ARGB, per component (COMPFLAG_Color1Modulate) */
+static uint32_t modulate(uint32_t c, uint32_t k)
+{
+    uint32_t o = 0, sh;
+    for (sh = 0; sh < 32; sh += 8)
+        o |= ((((c >> sh) & 255u) * ((k >> sh) & 255u) + 127u) / 255u) << sh;
+    return o;
+}
+
 static int g_composite(qrx_mos_t *m, uint32_t *r)
 {
     uint32_t op = ARG(1), tags = ARG(4), g = 0;
     softbm_t *s = soft(ARG(2)), *d = soft(ARG(3));
     uint32_t sx = 0, sy = 0, sw = 0, sh = 0, flags = 0, salpha = 0x10000u, x, y;
-    int32_t dx = 0, dy = 0, dw = -1, dh = -1;
+    uint32_t scx = 0x10000u, scy = 0x10000u, va = 0, ia = 0, vf = 0, ntri = 0, col0 = 0xFFFFFFFFu, col1 = 0xFFFFFFFFu;
+    int32_t dx = 0, dy = 0, dw = -1, dh = -1, ox = 0, oy = 0, fw, fh, cx0, cy0, cx1, cy1;
     if (!d || (!s && op != 0)) {
         *r = 1;                         /* COMPERR_Incompatible */
         return 1;
@@ -1321,7 +1366,17 @@ static int g_composite(qrx_mos_t *m, uint32_t *r)
         case 0x80000006u: dw = (int32_t)v; break;
         case 0x80000007u: dh = (int32_t)v; break;
         case 0x80000008u: salpha = v; break;
+        case 0x8000000Au: scx = v; break;
+        case 0x8000000Bu: scy = v; break;
         case 0x80000012u: flags = v; break;
+        case 0x80000014u: ox = (int32_t)v; break;
+        case 0x80000015u: oy = (int32_t)v; break;
+        case 0x8000001Eu: va = v; break;            /* VertexArray */
+        case 0x8000001Fu: ia = v; break;            /* IndexArray */
+        case 0x80000020u: vf = v; break;            /* VertexFormat */
+        case 0x80000021u: ntri = v; break;          /* NumTriangles */
+        case 0x80000028u: col0 = v; break;          /* Color0 */
+        case 0x80000029u: col1 = v; break;          /* Color1 */
         default: break;
         }
         tags += 8;
@@ -1330,47 +1385,134 @@ static int g_composite(qrx_mos_t *m, uint32_t *r)
         if (!sw || sx + sw > s->w) sw = sx < s->w ? s->w - sx : 0;
         if (!sh || sy + sh > s->h) sh = sy < s->h ? s->h - sy : 0;
     }
-    if (dw <= 0) dw = (int32_t)(s ? sw : d->w);    /* (0 too: LibreSprite gives 0 for "the source's") */
-    if (dh <= 0) dh = (int32_t)(s ? sh : d->h);
+    /* DestX/Y/Width/Height only clip on the destination (none or 0: all of it) */
+    cx0 = dx < 0 ? 0 : dx; cy0 = dy < 0 ? 0 : dy;
+    cx1 = dw > 0 ? dx + dw : (int32_t)d->w;
+    cy1 = dh > 0 ? dy + dh : (int32_t)d->h;
+    if (cx1 > (int32_t)d->w) cx1 = (int32_t)d->w;
+    if (cy1 > (int32_t)d->h) cy1 = (int32_t)d->h;
+    if (va && ntri) {
+        /* VERTEX ARRAY MODE (SDL's compositing renderer draws every texture so): triangles of
+         * x,y on the destination with s,t,w on the source (STW0), three vertices each or by a
+         * uint16 index array; nearest pixel, s/w and t/w (perspective) */
+        uint32_t vsz = 8u + ((vf & 2u) ? 12u : 0u) + ((vf & 4u) ? 12u : 0u), tri;
+        int tex = (vf & 2u) && s;
+        if (getenv("QRX_OS4_GFXDEBUG"))
+            fprintf(stderr, "[gfx] Composite op %u %08x -> %08x: %u triangles (format %u) clip (%d,%d)-(%d,%d) flags %08x\n",
+                    op, ARG(2), ARG(3), ntri, vf, cx0, cy0, cx1, cy1, flags);
+        if (ntri > 65536u || !qrx_mos_valid(m, va, vsz * 3u))
+            ntri = 0;
+        for (tri = 0; tri < ntri; tri++) {
+            float vx[3], vy[3], vs[3], vt[3], vw[3], area;
+            int32_t bx0, by0, bx1, by1, X, Y;
+            int k, ok = 1;
+            for (k = 0; k < 3; k++) {
+                uint32_t idx = ia ? qrx_mos_rd16(m, ia + (tri * 3u + (uint32_t)k) * 2u) : tri * 3u + (uint32_t)k;
+                uint32_t p = va + idx * vsz;
+                if (!qrx_mos_valid(m, p, vsz)) { ok = 0; break; }
+                vx[k] = rd_float(m, p);
+                vy[k] = rd_float(m, p + 4);
+                vs[k] = tex ? rd_float(m, p + 8) : 0.0f;
+                vt[k] = tex ? rd_float(m, p + 12) : 0.0f;
+                vw[k] = tex ? rd_float(m, p + 16) : 1.0f;
+                if (vw[k] == 0.0f) vw[k] = 1.0f;
+            }
+            if (!ok)
+                break;
+            area = (vx[1] - vx[0]) * (vy[2] - vy[0]) - (vx[2] - vx[0]) * (vy[1] - vy[0]);
+            if (area == 0.0f || area != area)
+                continue;
+            {
+                float fx0 = vx[0], fy0 = vy[0], fx1 = vx[0], fy1 = vy[0];
+                for (k = 1; k < 3; k++) {
+                    if (vx[k] < fx0) fx0 = vx[k];
+                    if (vx[k] > fx1) fx1 = vx[k];
+                    if (vy[k] < fy0) fy0 = vy[k];
+                    if (vy[k] > fy1) fy1 = vy[k];
+                }
+                if (fx1 < (float)cx0 || fy1 < (float)cy0 || fx0 > (float)cx1 || fy0 > (float)cy1)
+                    continue;
+                bx0 = fx0 < (float)cx0 ? cx0 : (int32_t)fx0;
+                by0 = fy0 < (float)cy0 ? cy0 : (int32_t)fy0;
+                bx1 = fx1 >= (float)cx1 ? cx1 - 1 : (int32_t)fx1;
+                by1 = fy1 >= (float)cy1 ? cy1 - 1 : (int32_t)fy1;
+            }
+            for (Y = by0; Y <= by1; Y++) {
+                uint8_t *drow = m->mem + d->mem + (uint32_t)Y * d->bpr;
+                float py = (float)Y + 0.5f;
+                for (X = bx0; X <= bx1; X++) {
+                    float px = (float)X + 0.5f, b0, b1, b2;
+                    uint32_t c;
+                    /* barycentric; a pixel on an edge goes to one of the two triangles (its
+                     * centre exactly on the diagonal of a quad: the first one, b >= 0 there) */
+                    b0 = ((vx[1] - px) * (vy[2] - py) - (vx[2] - px) * (vy[1] - py)) / area;
+                    b1 = ((vx[2] - px) * (vy[0] - py) - (vx[0] - px) * (vy[2] - py)) / area;
+                    b2 = 1.0f - b0 - b1;
+                    if (b0 < 0.0f || b1 < 0.0f || b2 < 0.0f)
+                        continue;
+                    if (b0 == 0.0f || b1 == 0.0f || b2 == 0.0f) {
+                        /* (shared edge: only the triangle whose edge is a left or top one) */
+                        if ((b0 == 0.0f && !(vy[1] < vy[2] || (vy[1] == vy[2] && vx[2] < vx[1]))) ||
+                            (b1 == 0.0f && !(vy[2] < vy[0] || (vy[2] == vy[0] && vx[0] < vx[2]))) ||
+                            (b2 == 0.0f && !(vy[0] < vy[1] || (vy[0] == vy[1] && vx[1] < vx[0]))))
+                            if (area > 0.0f)
+                                continue;
+                    }
+                    if (tex) {
+                        float iw = b0 / vw[0] + b1 / vw[1] + b2 / vw[2];
+                        float fs = (b0 * vs[0] / vw[0] + b1 * vs[1] / vw[1] + b2 * vs[2] / vw[2]) / iw;
+                        float ft = (b0 * vt[0] / vw[0] + b1 * vt[1] / vw[1] + b2 * vt[2] / vw[2]) / iw;
+                        int32_t S = (int32_t)fs, T = (int32_t)ft;
+                        if (fs < 0.0f) S = 0;
+                        if (ft < 0.0f) T = 0;
+                        if (S >= (int32_t)s->w) S = (int32_t)s->w - 1;
+                        if (T >= (int32_t)s->h) T = (int32_t)s->h - 1;
+                        c = get_px(m->mem + s->mem + (uint32_t)T * s->bpr + (uint32_t)S * fmt_bpp(s->fmt), s->fmt);
+                    } else {
+                        c = col0;
+                    }
+                    if (flags & 0x100u)                 /* Color1Modulate */
+                        c = modulate(c, col1);
+                    comp_px(drow + (uint32_t)X * fmt_bpp(d->fmt), d->fmt, op, c, flags, salpha);
+                }
+            }
+        }
+        *r = 0;
+        return 1;
+    }
+    /* the rectangle: the source rectangle scaled by ScaleX/Y (16.16) lands at OffsetX/Y (0,0 by
+     * default), clipped as above. Read before as "DestX/Y place, DestWidth/Height the scaled
+     * size", which was right only while the clip was the quad SDL drew by triangles. */
+    if (!scx) scx = 0x10000u;
+    if (!scy) scy = 0x10000u;
+    fw = s ? (int32_t)(((uint64_t)sw * scx + 0x8000u) >> 16) : (int32_t)d->w;
+    fh = s ? (int32_t)(((uint64_t)sh * scy + 0x8000u) >> 16) : (int32_t)d->h;
+    if (!s) { ox = 0; oy = 0; }
     if (getenv("QRX_OS4_GFXDEBUG"))
-        fprintf(stderr, "[gfx] Composite op %u %08x (%u,%u %ux%u) -> %08x (%d,%d %dx%d) alpha %08x flags %08x\n", op,
-                ARG(2), sx, sy, sw, sh, ARG(3), dx, dy, dw, dh, salpha, flags);
-    for (y = 0; y < (uint32_t)dh; y++) {
-        int32_t ty = dy + (int32_t)y;
+        fprintf(stderr, "[gfx] Composite op %u %08x (%u,%u %ux%u) -> %08x at (%d,%d %dx%d) clip (%d,%d)-(%d,%d) alpha %08x flags %08x\n",
+                op, ARG(2), sx, sy, sw, sh, ARG(3), ox, oy, fw, fh, cx0, cy0, cx1, cy1, salpha, flags);
+    if (fw <= 0 || fh <= 0 || (s && (!sw || !sh))) {
+        *r = 0;
+        return 1;
+    }
+    for (y = 0; y < (uint32_t)fh; y++) {
+        int32_t ty = oy + (int32_t)y;
         uint8_t *drow;
-        if (ty < 0 || (uint32_t)ty >= d->h)
+        if (ty < cy0 || ty >= cy1)
             continue;
         drow = m->mem + d->mem + (uint32_t)ty * d->bpr;
-        for (x = 0; x < (uint32_t)dw; x++) {
-            int32_t tx = dx + (int32_t)x;
-            uint8_t *dp;
-            uint32_t c, a;
-            if (tx < 0 || (uint32_t)tx >= d->w)
+        for (x = 0; x < (uint32_t)fw; x++) {
+            int32_t tx = ox + (int32_t)x;
+            uint32_t c = 0;
+            if (tx < cx0 || tx >= cx1)
                 continue;
-            dp = drow + (uint32_t)tx * fmt_bpp(d->fmt);
-            if (op == 0) {              /* Clear */
-                put_px(dp, d->fmt, 0);
-                continue;
+            if (s) {
+                c = get_px(m->mem + s->mem + (sy + (uint32_t)((uint64_t)y * sh / (uint32_t)fh)) * s->bpr +
+                           (sx + (uint32_t)((uint64_t)x * sw / (uint32_t)fw)) * fmt_bpp(s->fmt), s->fmt);
+                if (flags & 0x100u)
+                    c = modulate(c, col1);
             }
-            if (!sw || !sh)
-                continue;
-            c = get_px(m->mem + s->mem + (sy + y * sh / (uint32_t)dh) * s->bpr +
-                       (sx + x * sw / (uint32_t)dw) * fmt_bpp(s->fmt), s->fmt);
-            a = (flags & 1u) ? 255u : c >> 24;
-            if (salpha < 0x10000u)
-                a = a * (salpha >> 8) >> 8;
-            if (op == 1 && salpha >= 0x10000u) {     /* Src */
-                put_px(dp, d->fmt, c);
-            } else if (op == 1 || op == 3) {         /* Src_Over_Dest */
-                uint32_t o = get_px(dp, d->fmt), na = 255u - a, oa = o >> 24;
-                uint32_t rr = (((c >> 16) & 255u) * a + ((o >> 16) & 255u) * na) / 255u;
-                uint32_t gg = (((c >> 8) & 255u) * a + ((o >> 8) & 255u) * na) / 255u;
-                uint32_t bb = ((c & 255u) * a + (o & 255u) * na) / 255u;
-                uint32_t aa = a + oa * na / 255u;
-                put_px(dp, d->fmt, aa << 24 | rr << 16 | gg << 8 | bb);
-            } else {
-                put_px(dp, d->fmt, c);
-            }
+            comp_px(drow + (uint32_t)tx * fmt_bpp(d->fmt), d->fmt, op, c, flags, salpha);
         }
     }
     *r = 0;                             /* COMPERR_Success */
