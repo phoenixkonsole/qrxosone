@@ -492,6 +492,29 @@ static void sync_window(qrx_mos_t *m, uint32_t gw, struct Window *w)
     WR16(gw + 114, gzh);
 }
 
+/* A plane pointer of a guest planar bitmap: NULL is a plane of 0 bits and -1 one of 1 bits, as
+ * the blitter takes them (DOpus 5 gives its images of few colours 8 planes so) */
+static PLANEPTR guest_plane(qrx_mos_t *m, uint32_t p, uint32_t size)
+{
+    static UBYTE *zeros, *ones;
+    static uint32_t have;
+    if (p && p != 0xFFFFFFFFu)
+        return (PLANEPTR)G(p);
+    if (size > have) {
+        UBYTE *z = (UBYTE *)realloc(zeros, size), *o;
+        if (!z)
+            return NULL;
+        zeros = z;
+        if (!(o = (UBYTE *)realloc(ones, size)))
+            return NULL;
+        ones = o;
+        memset(zeros, 0, size);
+        memset(ones, 0xFF, size);
+        have = size;
+    }
+    return (PLANEPTR)(p ? ones : zeros);
+}
+
 /* A guest struct BitMap the host does not know: a planar bitmap the
  * program built itself (InitBitMap, AllocRaster).  The host gets a struct
  * BitMap whose planes point into guest memory. */
@@ -509,9 +532,11 @@ static struct BitMap *wrap_planar(qrx_mos_t *m, uint32_t gbm)
     depth = qrx_mos_rd8(m, gbm + 5);
     if (!bpr || !rows || !depth || depth > 8)
         return NULL;
-    for (i = 0; i < depth; i++)
-        if (!qrx_mos_valid(m, RD32(gbm + 8 + i * 4), (uint32_t)bpr * rows))
+    for (i = 0; i < depth; i++) {
+        uint32_t p = RD32(gbm + 8 + i * 4);
+        if (p && p != 0xFFFFFFFFu && !qrx_mos_valid(m, p, (uint32_t)bpr * rows))
             return NULL;
+    }
     o = add_obj(m, K_BM, gbm, NULL);
     if (!o)
         return NULL;
@@ -535,8 +560,10 @@ static struct BitMap *host_bm(qrx_mos_t *m, uint32_t gbm)
         int i;
         bm->BytesPerRow = RD16(gbm);
         bm->Rows = RD16(gbm + 2);
+        if (qrx_mos_rd8(m, gbm + 5) && qrx_mos_rd8(m, gbm + 5) <= 8)
+            bm->Depth = qrx_mos_rd8(m, gbm + 5);   /* InitBitMap() again on the same struct */
         for (i = 0; i < bm->Depth && i < 8; i++)
-            bm->Planes[i] = (PLANEPTR)G(RD32(gbm + 8 + i * 4));
+            bm->Planes[i] = guest_plane(m, RD32(gbm + 8 + i * 4), (uint32_t)bm->BytesPerRow * bm->Rows);
         return bm;
     }
     if (o)
@@ -555,6 +582,8 @@ static void rp_from_guest(qrx_mos_t *m, uint32_t grp, struct RastPort *rp)
         SetFont(rp, (struct TextFont *)f->host);
     Move(rp, (WORD)RD16(grp + 36), (WORD)RD16(grp + 38));
 }
+
+static struct Layer *host_layer(qrx_mos_t *m, uint32_t gl);
 
 /* nobm: a RastPort without a bitmap will do (InitRastPort() and SetFont() only: the text
  * functions measure with it, as AmigaOS 3 programs do) */
@@ -582,6 +611,7 @@ static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
                 if (!bm && !(nobm && !RD32(grp + 4)))
                     return NULL;
                 rp->BitMap = bm;
+                rp->Layer = host_layer(m, RD32(grp));
             }
             return rp;
         }
@@ -592,6 +622,9 @@ static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
         (rp = (struct RastPort *)keep_alloc(o, sizeof(*rp))) != NULL) {
         InitRastPort(rp);
         rp->BitMap = bm;
+        /* a copy of a window's RastPort (DOpus 5's listers draw through one): its rp_Layer is
+         * the window's WLayer token, and the drawing goes into that window's layer */
+        rp->Layer = host_layer(m, RD32(grp));
         rp_from_guest(m, grp, rp);
         o->host = rp;
         o->flags |= OF_OWN;
@@ -4869,6 +4902,32 @@ static uint32_t g_freebitmap(qrx_mos_t *m)
     return 0;
 }
 
+/* datatypes: a 24-bit bitmap with a decoded picture (A,R,G,B bytes), for PDTA_DestBitMap */
+uint32_t qrx_mos_gui_argb_bitmap(qrx_mos_t *m, const uint8_t *argb, uint32_t w, uint32_t h)
+{
+    struct BitMap *bm;
+    struct RastPort rp;
+    uint32_t g;
+    gobj_t *o;
+    if (!libs_ok(m) || !w || !h)
+        return 0;
+    if (!(bm = AllocBitMap(w, h, 24, BMF_CLEAR, NULL)))
+        return 0;
+    InitRastPort(&rp);
+    rp.BitMap = bm;
+    WritePixelArray((APTR)argb, 0, 0, (UWORD)(w * 4), &rp, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+    g = qrx_mos_alloc(m, 40, MEMF_CLEAR);
+    if (!g || !(o = add_obj(m, K_BM, g, bm))) {
+        if (g)
+            qrx_mos_dealloc(m, g);
+        FreeBitMap(bm);
+        return 0;
+    }
+    o->flags |= OF_OWN;
+    sync_bm(m, g, bm);
+    return g;
+}
+
 /* FreeBitMap of a bitmap qrx_mos_gui_bitmap_argb made */
 void qrx_mos_gui_bitmap_free(qrx_mos_t *m, uint32_t gbm)
 {
@@ -5158,6 +5217,18 @@ static uint32_t c_writepixelarray(qrx_mos_t *m)
     return (uint32_t)WritePixelArray(G(QRX_A(0)), (UWORD)QRX_D(0), (UWORD)QRX_D(1),
                                      (UWORD)QRX_D(2), rp, (UWORD)QRX_D(3), (UWORD)QRX_D(4),
                                      (UWORD)QRX_D(5), (UWORD)QRX_D(6), fmt);
+}
+
+/* ScalePixelArray(src A0, srcw D0, srch D1, srcmod D2, rp A1, destx D3, desty D4, destw D5,
+ * desth D6, format D7): MorphUAE draws its Amiga display with it */
+static uint32_t c_scalepixelarray(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(1));
+    UWORD sw = (UWORD)QRX_D(0), sh = (UWORD)QRX_D(1), mod = (UWORD)QRX_D(2);
+    if (!rp || !QRX_A(0) || !CyberGfxBase || !sw || !sh || !qrx_mos_valid(m, QRX_A(0), (uint32_t)mod * sh))
+        return 0;
+    return (uint32_t)ScalePixelArray(G(QRX_A(0)), sw, sh, mod, rp, (WORD)QRX_D(3), (WORD)QRX_D(4),
+                                     (UWORD)QRX_D(5), (UWORD)QRX_D(6), (UBYTE)QRX_D(7));
 }
 
 /* WritePixelArrayAlpha(src A0, srcx D0, srcy D1, srcmod D2, rp A1, destx D3, desty D4, width D5,
@@ -5477,6 +5548,17 @@ static uint32_t g_clearrectregion(qrx_mos_t *m)
     return ok;
 }
 
+static uint32_t g_xorrectregion(qrx_mos_t *m)
+{
+    struct Region *r = host_reg(m, QRX_A(0));
+    BOOL ok;
+    if (!r || !QRX_A(1))
+        return 0;
+    ok = XorRectRegion(r, (struct Rectangle *)G(QRX_A(1)));
+    sync_reg(m, QRX_A(0), r);
+    return ok;
+}
+
 static uint32_t g_andregionregion(qrx_mos_t *m)
 {
     struct Region *a = host_reg(m, QRX_A(0)), *b = host_reg(m, QRX_A(1));
@@ -5666,6 +5748,7 @@ void qrx_mos_gui_chip_mouse(int *dx, int *dy) { *dx = *dy = 0; }
 void qrx_mos_gui_planar(qrx_mos_t *m) { (void)m; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_peek_foreign(qrx_mos_t *m) { (void)m; }
+uint32_t qrx_mos_gui_argb_bitmap(qrx_mos_t *m, const uint8_t *argb, uint32_t w, uint32_t h) { (void)m; (void)argb; (void)w; (void)h; return 0; }
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
 {
     free(m->gui);
@@ -5791,6 +5874,7 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_orrectregion g_true
 #define g_andrectregion i_nop
 #define g_clearrectregion g_true
+#define g_xorrectregion g_true
 #define g_andregionregion g_true
 #define g_orregionregion g_true
 #define g_bitmapscale i_nop
@@ -5830,6 +5914,7 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_getrpattrs i_nop
 #define g_writechunkypixels i_nop
 #define g_getbitmapattr i_nop
+#define c_scalepixelarray i_nop
 #define c_writepixelarray i_nop
 #define c_writepixelarrayalpha i_nop
 #define c_writelutpixelarray i_nop
@@ -6463,12 +6548,35 @@ static uint32_t g_vbeampos(qrx_mos_t *m)
     return (uint32_t)((uint64_t)(ts.tv_nsec / 1000 % 20000) * 312u / 20000u);
 }
 
+/* AskFont(rp A1, textAttr A0): the RastPort's font as a TextAttr (name, YSize, Style, Flags);
+ * the font's guest TextFont holds them (ln_Name +10, tf_YSize +20, tf_Style +22, tf_Flags +23) */
+static uint32_t g_askfont(qrx_mos_t *m)
+{
+    uint32_t rp = QRX_A(1), ta = QRX_A(0), f;
+    if (!ta)
+        return 0;
+    f = rp ? qrx_mos_rd32(m, rp + 52u) : 0;
+    if (!f) {
+        qrx_mos_wr32(m, ta, 0);
+        qrx_mos_wr16(m, ta + 4u, 8);
+        qrx_mos_wr8(m, ta + 6u, 0);
+        qrx_mos_wr8(m, ta + 7u, 0);
+        return 0;
+    }
+    qrx_mos_wr32(m, ta, qrx_mos_rd32(m, f + 10u));
+    qrx_mos_wr16(m, ta + 4u, qrx_mos_rd16(m, f + 20u));
+    qrx_mos_wr8(m, ta + 6u, qrx_mos_rd8(m, f + 22u));
+    qrx_mos_wr8(m, ta + 7u, qrx_mos_rd8(m, f + 23u));
+    return 0;
+}
+
 static const qrx_mos_func_t graphics_funcs[] = {
     { -30, "BltBitMap", g_bltbitmap, 0 },
     { -54, "TextLength", g_textlength, 0 },
     { -60, "Text", g_text, 0 },
     { -66, "SetFont", g_setfont, 0 },
     { -72, "OpenFont", g_openfont, 0 },
+    { -474, "AskFont", g_askfont, 0 },
     { -78, "CloseFont", g_closefont, 0 },
     { -180, "DrawEllipse", g_drawellipse, 0 },
     { -228, "WaitBlit", g_nop, 0 },
@@ -6550,6 +6658,7 @@ static const qrx_mos_func_t graphics_funcs[] = {
     { -510, "OrRectRegion", g_orrectregion, 0 },
     { -516, "NewRegion", g_newregion, 0 },
     { -522, "ClearRectRegion", g_clearrectregion, 0 },
+    { -558, "XorRectRegion", g_xorrectregion, 0 },
     { -528, "ClearRegion", g_clearregion, 0 },
     { -534, "DisposeRegion", g_disposeregion, 0 },
     { -612, "OrRegionRegion", g_orregionregion, 0 },
@@ -6589,6 +6698,7 @@ const qrx_mos_libdef_t qrx_mos_graphics_lib = {
 static const qrx_mos_func_t cgx_funcs[] = {
     { -54, "IsCyberModeID", c_iscybermodeid, 0 },
     { -60, "BestCModeIDTagList", c_bestcmodeidtaglist, 0 },
+    { -90, "ScalePixelArray", c_scalepixelarray, 0 },
     { -96, "GetCyberMapAttr", c_getcybermapattr, 0 },
     { -102, "GetCyberIDAttr", c_getcyberidattr, 0 },
     { -108, "ReadRGBPixel", c_readrgbpixel, 0 },
@@ -6604,7 +6714,7 @@ static const qrx_mos_func_t cgx_funcs[] = {
 };
 
 const qrx_mos_libdef_t qrx_mos_cybergraphics_lib = {
-    "cybergraphics.library", 50, 1, 64, cgx_funcs,
+    "cybergraphics.library", 50, 22, 64, cgx_funcs,
     sizeof(cgx_funcs) / sizeof(cgx_funcs[0])
 };
 
@@ -6771,7 +6881,7 @@ static const qrx_mos_func_t keymap_funcs[] = {
 };
 
 const qrx_mos_libdef_t qrx_mos_keymap_lib = {
-    "keymap.library", 51, 0, 256, keymap_funcs, sizeof(keymap_funcs) / sizeof(keymap_funcs[0])
+    "keymap.library", 51, 10, 256, keymap_funcs, sizeof(keymap_funcs) / sizeof(keymap_funcs[0])
 };
 
 /* ------------------------------------------------------------ input.device */

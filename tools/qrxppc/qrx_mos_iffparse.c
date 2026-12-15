@@ -964,7 +964,7 @@ static const qrx_mos_func_t iffparse_funcs[] = {
 };
 
 const qrx_mos_libdef_t qrx_mos_iffparse_lib = {
-    "iffparse.library", 40, 1, 64, iffparse_funcs, sizeof(iffparse_funcs) / sizeof(iffparse_funcs[0])
+    "iffparse.library", 51, 10, 64, iffparse_funcs, sizeof(iffparse_funcs) / sizeof(iffparse_funcs[0])
 };
 
 /* ------------------------------------------------------------ clipboard.device */

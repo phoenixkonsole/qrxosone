@@ -383,6 +383,7 @@ FN(m_onexit) { if (w->nonexit < 64) w->onexit[w->nonexit++] = a[0]; return a[0];
 FN(m_atexit) { if (w->nonexit < 64) w->onexit[w->nonexit++] = a[0]; return 0; }
 FN(m_dllonexit) { return m_onexit(w, a); }
 FN(m_exit) {
+    if (w->verbose) qw_log(w, "exit(%u) / ExitProcess, called from %08x", a[0], x86_rd32(&w->cpu, w->cpu.r[X86_ESP]));
     while (w->nonexit > 0) { uint32_t fn = w->onexit[--w->nonexit]; qw_call(w, fn, 0, 0, 0, 0, 0); }
     w->exit_code = a[0]; w->exiting = 1; return 0;
 }
@@ -901,6 +902,30 @@ FN(k_GetModuleHandleA) { char n[64]; if (!a[0]) return w->image_base; qw_rd_str(
 FN(k_GetModuleHandleW) { wchar16 t[64]; char n[64]; if (!a[0]) return w->image_base; qw_rd_wstr(w, a[0], t, 64); w2a(n, t, 64); return module_handle(w, n, 0); }
 FN(k_LoadLibraryA) { char n[300]; qw_rd_str(w, a[0], n, 300); return module_handle(w, n, 1); }
 FN(k_LoadLibraryW) { wchar16 t[300]; char n[300]; qw_rd_wstr(w, a[0], t, 300); w2a(n, t, 300); return module_handle(w, n, 1); }
+/* ResolveDelayLoadedAPI(base, descriptor, dll hook, system hook, thunk, flags): a delay-load
+   import on first use (Wine's DLLs bind theirs so): load the DLL, find the function, write it to
+   the import slot and return it. */
+FN(k_GetProcAddress);
+FN(k_ResolveDelayLoadedAPI) {
+    uint32_t base = a[0], d = a[1], rel = (RD32(d) & 1u) ? base : 0;
+    uint32_t iat = rel + RD32(d + 12), intab = rel + RD32(d + 16), hslot = RD32(d + 8) ? rel + RD32(d + 8) : 0;
+    uint32_t i = (a[4] - iat) / 4u, e = RD32(intab + i * 4u), h, b[2], fn;
+    char n[300];
+    qw_rd_str(w, rel + RD32(d + 4), n, sizeof(n));
+    h = hslot ? RD32(hslot) : 0;
+    if (!h) { h = module_handle(w, n, 1); if (hslot) WR32(hslot, h); }
+    if (!h) { qw_log(w, "delay-load: %s not found", n); return 0; }
+    b[0] = h; b[1] = (e & 0x80000000u) ? (e & 0xFFFFu) : rel + e + 2u;
+    fn = k_GetProcAddress(w, b);
+    if (!fn) {
+        char f[128] = "#";
+        if (!(e & 0x80000000u)) qw_rd_str(w, b[1], f, sizeof(f));
+        qw_log(w, "delay-load: %s!%s not found", n, f);
+        fn = (e & 0x80000000u) ? 0 : qw_thunk(w, n, f);   /* reports the call if it comes */
+    }
+    WR32(a[4], fn);
+    return fn;
+}
 FN(k_QrxLauncherPlay) { UNUSED; return 1; }
 FN(k_GetProcAddress) {
     char n[96];
@@ -1083,9 +1108,23 @@ FN(k_GlobalSize) { return qw_size(w, a[0]); }
 FN(k_LocalReAlloc) { uint32_t b[2]; b[0] = a[0]; b[1] = a[1]; return m_realloc(w, b); }
 FN(k_HeapCreate) { UNUSED; return 0x00150000u; }
 FN(k_GetProcessHeap) { UNUSED; return 0x00150000u; }
-FN(k_HeapAlloc) { return qw_alloc(w, a[2]); }
+/* HEAP_ZERO_MEMORY (8): the block, or what a reallocation adds, reads as zero (calloc in Wine's
+   ucrtbase counts on it; a reused block holds old data) */
+static void zero_guest(qwin *w, uint32_t p, uint32_t n)
+{
+    static const uint8_t z[4096];
+    uint32_t k;
+    for (k = 0; k < n; k += sizeof(z)) x86_write_mem(C, p + k, z, n - k < sizeof(z) ? n - k : (uint32_t)sizeof(z));
+}
+FN(k_HeapAlloc) { uint32_t p = qw_alloc(w, a[2]); if (p && (a[1] & 8u)) zero_guest(w, p, qw_size(w, p) > a[2] ? qw_size(w, p) : a[2]); return p; }
 FN(k_HeapFree) { qw_free(w, a[2]); return 1; }
-FN(k_HeapReAlloc) { uint32_t b[2]; b[0] = a[2]; b[1] = a[3]; return m_realloc(w, b); }
+FN(k_HeapReAlloc) {
+    uint32_t b[2], old = (a[1] & 8u) && a[2] ? qw_size(w, a[2]) : 0, p;
+    b[0] = a[2]; b[1] = a[3];
+    p = m_realloc(w, b);
+    if (p && (a[1] & 8u) && a[3] > old) zero_guest(w, p + old, a[3] - old);
+    return p;
+}
 FN(k_HeapSize) { return qw_size(w, a[2]); }
 /* Allocations VirtualAlloc made from the heap, so that MEM_RELEASE gives them back: Gish's
    setup runtime takes and releases 200 KB blocks thousands of times. */
@@ -1184,6 +1223,7 @@ FN(k_lstrcpynW) {
     return a[0];
 }
 FN(k_MultiByteToWideChar) {
+    if (w->trace && a[2]) { char t[200]; qw_rd_str(w, a[2], t, sizeof(t)); qw_log(w, "   MultiByteToWideChar \"%s\"", t); }
     int32_t n = (int32_t)a[3];
     uint32_t i, cnt = 0;
     if (n < 0) { n = 0; while (x86_rd8(C, a[2] + (uint32_t)n)) n++; n++; }
@@ -1586,6 +1626,8 @@ int qw_seh_cpu_fault(qwin *w)
     if (w->verbose) qw_log(w, "exception %08x at %08x (address %08x) goes to the program's handlers; esp %08x [esp] %08x %08x", code, c->fault_eip, c->fault_addr,
                            sp, x86_is_mapped(c, sp) ? RD32(sp) : 0, x86_is_mapped(c, sp + 4) ? RD32(sp + 4) : 0);
     { static int nd; fault_dump(w, rec, ++nd); }
+    /* QRX_FAULT_STACK=n: n words of the stack, to find the callers */
+    if (getenv("QRX_FAULT_STACK")) { int k, nw = atoi(getenv("QRX_FAULT_STACK")); for (k = 0; k < nw && x86_is_mapped(c, sp + 4u * (uint32_t)k); k += 8) qw_log(w, "  stack +%02x: %08x %08x %08x %08x %08x %08x %08x %08x", k * 4, RD32(sp + 4u * k), RD32(sp + 4u * k + 4), RD32(sp + 4u * k + 8), RD32(sp + 4u * k + 12), RD32(sp + 4u * k + 16), RD32(sp + 4u * k + 20), RD32(sp + 4u * k + 24), RD32(sp + 4u * k + 28)); }
     if (!head || head == SEH_NONE) { seh_unhandled(w, rec); return !w->exiting; }
     seh_dispatch(w, rec, head);
     return !w->exiting;
@@ -1935,7 +1977,7 @@ const qhle qw_kernel32[] = {
     K("GetVersion", k_GetVersion, 0), K("GetVersionExW", k_GetVersionEx, 1), K("GetVersionExA", k_GetVersionEx, 1),
     K("GetModuleHandleA", k_GetModuleHandleA, 1), K("GetModuleHandleW", k_GetModuleHandleW, 1),
     K("LoadLibraryA", k_LoadLibraryA, 1), K("LoadLibraryW", k_LoadLibraryW, 1), K("LoadLibraryExW", k_LoadLibraryW, 3), K("FreeLibrary", k_FreeLibrary, 1),
-    K("GetProcAddress", k_GetProcAddress, 2),
+    K("GetProcAddress", k_GetProcAddress, 2), { "ntdll", "LdrResolveDelayLoadedAPI", 6, k_ResolveDelayLoadedAPI }, K("ResolveDelayLoadedAPI", k_ResolveDelayLoadedAPI, 6),
     K("GetModuleFileNameW", k_GetModuleFileNameW, 3), K("GetModuleFileNameA", k_GetModuleFileNameA, 3),
     K("GetCommandLineW", k_GetCommandLineW, 0), K("GetCommandLineA", k_GetCommandLineA, 0),
     K("GetLocaleInfoW", k_GetLocaleInfoW, 4), K("GetUserDefaultLCID", k_GetUserDefaultLCID, 0), K("GetUserDefaultLangID", k_GetUserDefaultLCID, 0), K("GetUserDefaultUILanguage", k_GetUserDefaultLCID, 0), K("GetSystemDefaultUILanguage", k_GetUserDefaultLCID, 0),
@@ -2015,6 +2057,11 @@ static uint32_t nt_vDbgPrintExWithPrefix(qwin *w, uint32_t *a)
     qw_log(w, "dbgprint %s%s%s", pre, fmt, arg);
     return 0;
 }
+FN(nt_NtQuerySystemTime) { uint64_t ft = qw_wall_ft(w); WR32(a[0], (uint32_t)ft); WR32(a[0] + 4, (uint32_t)(ft >> 32)); return 0; }
+static uint32_t nt_not_implemented(qwin *w, uint32_t *a) { UNUSED; return 0xC0000002u; }
+/* Wine's own debug channels (DLLs from Wine, such as ucrtbase): every channel off */
+static uint32_t nt_wine_dbg_flags(qwin *w, uint32_t *a) { UNUSED; return 0; }
+static uint32_t nt_wine_dbg_strdup(qwin *w, uint32_t *a) { UNUSED; return a[0]; }
 uint32_t user_message_box(qwin *w, uint32_t owner, const wchar16 *text, const wchar16 *title, uint32_t type);
 static uint32_t s_ShellAboutW(qwin *w, uint32_t *a)
 {
@@ -2083,6 +2130,10 @@ const qhle qw_misc[] = {
     { "shell32", "ShellAboutW", 4, s_ShellAboutW },
     { "winmm", "PlaySoundW", 3, mm_PlaySound }, { "winmm", "#2", 3, mm_PlaySound }, { "winmm", "PlaySoundA", 3, mm_PlaySound },
     { "ntdll", "vDbgPrintExWithPrefix", -1, nt_vDbgPrintExWithPrefix }, { "ntdll", "DbgPrint", -1, nt_DbgPrint },
+    { "ntdll", "NtQuerySystemTime", 1, nt_NtQuerySystemTime }, K("GetSystemTimePreciseAsFileTime", k_GetSystemTimeAsFileTime, 1),
+    { "ntdll", "NtQueryInformationFile", 5, nt_not_implemented }, { "ntdll", "RtlUnwind", 4, k_RtlUnwind },
+    { "ntdll", "__wine_dbg_get_channel_flags", -1, nt_wine_dbg_flags }, { "ntdll", "__wine_dbg_header", -1, nt_DbgPrint },
+    { "ntdll", "__wine_dbg_output", -1, nt_DbgPrint }, { "ntdll", "__wine_dbg_strdup", -1, nt_wine_dbg_strdup },
     { NULL, NULL, 0, NULL }
 };
 

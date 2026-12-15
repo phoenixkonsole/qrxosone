@@ -960,33 +960,64 @@ static void sem_debug(qrx_mos_t *m, const char *what, uint32_t s)
                     m->cur, m->process, (unsigned)m->depth, m->ppc.cpu.lr, qrx_mos_rd16(m, s + 14), RD32(s + 40));
 }
 
+/* As exec: an exclusive holder is ss_Owner with ss_NestCount its nesting; shared holders leave
+ * ss_Owner NULL and ss_NestCount counts them, so two readers never wait for each other (DOpus 5's
+ * lister and its main task each hold the list lock shared while they message one another) */
+static int sem_taken(qrx_mos_t *m, uint32_t s, int shared)
+{
+    uint32_t owner = RD32(s + 40);
+    if (!qrx_mos_rd16(m, s + 14) || owner == m->process)
+        return 0;
+    return !(shared && !owner);
+}
+
 static int sem_free(qrx_mos_t *m, void *arg)
 {
     uint32_t s = (uint32_t)(uintptr_t)arg;
     return qrx_mos_rd16(m, s + 14) == 0;
 }
 
-static uint32_t f_obtainsemaphore(qrx_mos_t *m)
+static int sem_free_shared(qrx_mos_t *m, void *arg)
+{
+    uint32_t s = (uint32_t)(uintptr_t)arg;
+    return qrx_mos_rd16(m, s + 14) == 0 || RD32(s + 40) == 0;
+}
+
+static uint32_t sem_obtain(qrx_mos_t *m, int shared)
 {
     uint32_t s = QRX_A(0), owner = RD32(s + 40);
-    sem_debug(m, "ObtainSemaphore", s);
-    if (qrx_mos_rd16(m, s + 14) && owner && owner != m->process) {
+    sem_debug(m, shared ? "ObtainSemaphoreShared" : "ObtainSemaphore", s);
+    if (sem_taken(m, s, shared)) {
         if (qrx_mos_env_on("QRX_MOS_SCHEDDEBUG"))
-            qrx_mos_log(m, "ObtainSemaphore(0x%08x): nest %u, owner 0x%08x, this task 0x%08x", s,
-                        qrx_mos_rd16(m, s + 14), owner, m->process);
+            qrx_mos_log(m, "ObtainSemaphore%s(0x%08x): nest %u, owner 0x%08x, this task 0x%08x",
+                        shared ? "Shared" : "", s, qrx_mos_rd16(m, s + 14), owner, m->process);
         if (qrx_mos_can_block(m)) {
             m->block = QRX_MOS_BLOCK_SEM;
             m->block_arg = s;
             return 0;
         }
         /* inside a call into the program (a dispatcher): the other tasks run until it is free */
-        if (!qrx_mos_nested_until(m, sem_free, (void *)(uintptr_t)s, 0))
+        if (!qrx_mos_nested_until(m, shared ? sem_free_shared : sem_free, (void *)(uintptr_t)s, 0))
             qrx_mos_log(m, "ObtainSemaphore(0x%08x): held by another task, cannot wait here", s);
     }
+    owner = RD32(s + 40);
+    if (!shared || qrx_mos_rd16(m, s + 14) == 0 || owner)
+        /* exclusive, or shared by the exclusive holder itself (nests in its hold) */
+        owner = (shared && qrx_mos_rd16(m, s + 14) == 0) ? 0 : m->process;
     qrx_mos_wr16(m, s + 14, (uint16_t)(qrx_mos_rd16(m, s + 14) + 1));
     qrx_mos_wr16(m, s + 44, (uint16_t)(qrx_mos_rd16(m, s + 44) + 1));
-    WR32(s + 40, m->process);
+    WR32(s + 40, owner);
     return 0;
+}
+
+static uint32_t f_obtainsemaphore(qrx_mos_t *m)
+{
+    return sem_obtain(m, 0);
+}
+
+static uint32_t f_obtainsemaphoreshared(qrx_mos_t *m)
+{
+    return sem_obtain(m, 1);
 }
 
 static uint32_t f_releasesemaphore(qrx_mos_t *m)
@@ -1007,10 +1038,17 @@ static uint32_t f_releasesemaphore(qrx_mos_t *m)
 
 static uint32_t f_attemptsemaphore(qrx_mos_t *m)
 {
-    uint32_t s = QRX_A(0), owner = RD32(s + 40);
-    if (qrx_mos_rd16(m, s + 14) && owner && owner != m->process)
+    if (sem_taken(m, QRX_A(0), 0))
         return 0;
-    f_obtainsemaphore(m);
+    sem_obtain(m, 0);
+    return 1;
+}
+
+static uint32_t f_attemptsemaphoreshared(qrx_mos_t *m)
+{
+    if (sem_taken(m, QRX_A(0), 1))
+        return 0;
+    sem_obtain(m, 1);
     return 1;
 }
 
@@ -2263,6 +2301,22 @@ static uint32_t f_newgettaskattrs(qrx_mos_t *m)
     case 0x26: case 0x28: v = lo; break;                  /* SPLOWER */
     case 0x27: case 0x29: v = hi; break;                  /* SPUPPER */
     case 0x2B: v = RD32(task + 88); break;                /* USERDATA: tc_UserData */
+    case 0x14: {                                          /* TASKMSGPORT: the task's own port */
+        int k = qrx_mos_task_index(m, task);
+        if (k < 0)
+            return 0;
+        if (!m->tasks[k].msgport) {
+            if (k != m->cur)       /* its signal is allocated by the task itself */
+                return 0;
+            uint32_t d0 = QRX_D(0);
+            m->tasks[k].msgport = f_createmsgport(m);
+            qrx_mos_setreg(m, QRX_MOS_EH_D(0), d0);
+        }
+        v = m->tasks[k].msgport;
+        if (!v)
+            return 0;
+        break;
+    }
     case 0x2D: {                                          /* EMULHANDLE */
         int k = qrx_mos_task_index(m, task);
         v = k >= 0 ? m->tasks[k].emul : m->emul;
@@ -2551,14 +2605,14 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -660, "DeleteIORequest", f_deleteiorequest, 0 },
     { -666, "CreateMsgPort", f_createmsgport, 0 },
     { -672, "DeleteMsgPort", f_deletemsgport, 0 },
-    { -678, "ObtainSemaphoreShared", f_obtainsemaphore, 0 },
+    { -678, "ObtainSemaphoreShared", f_obtainsemaphoreshared, 0 },
     { -684, "AllocVec", f_allocvec, 0 },
     { -690, "FreeVec", f_freevec, 0 },
     { -696, "CreatePool", f_createpool, 0 },
     { -702, "DeletePool", f_deletepool, 0 },
     { -708, "AllocPooled", f_allocpooled, 0 },
     { -714, "FreePooled", f_freepooled, 0 },
-    { -720, "AttemptSemaphoreShared", f_attemptsemaphore, 0 },
+    { -720, "AttemptSemaphoreShared", f_attemptsemaphoreshared, 0 },
     { -738, "NewGetTaskAttrsA", f_newgettaskattrs, 0 },
     { -744, "NewSetTaskAttrsA", f_newsettaskattrs, 0 },
     { -762, "CachePreDMA", f_nop, 0 },

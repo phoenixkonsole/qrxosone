@@ -945,6 +945,39 @@ FN(c_LeaveCriticalSection) {
     if (!n) WR32(a[0] + 0xC, 0);
     return 0;
 }
+/* Condition variables: a sleeper gives up the lock, lets the other threads run once and takes
+   the lock again. Waking early is allowed (callers test their condition in a loop), so a wake
+   needs to do nothing. */
+FN(c_SleepConditionVariableCS) {
+    uint32_t n = RD32(a[1] + 8), me = qw_thread_current_id();
+    uint32_t b[1];
+    WR32(a[1] + 8, 0); WR32(a[1] + 0xC, 0);
+    qw_thread_sleep(w, a[2] == 0 ? 0 : 1);
+    b[0] = a[1];
+    c_EnterCriticalSection(w, b);
+    WR32(a[1] + 8, n ? n : 1); WR32(a[1] + 0xC, me);
+    return 1;
+}
+FN(c_SleepConditionVariableSRW) { uint32_t b[1]; b[0] = a[1]; WR32(a[1], 0); qw_thread_sleep(w, a[2] == 0 ? 0 : 1); (void)b; WR32(a[1], 1); return 1; }
+/* SRW locks: the word is 0 (free) or 1 (taken); shared takers count up from 2 */
+FN(c_AcquireSRWLockExclusive) { while (RD32(a[0])) { qw_thread_block(w, 2); if (w->exiting) return 0; } WR32(a[0], 1); return 0; }
+FN(c_ReleaseSRWLockExclusive) { WR32(a[0], 0); return 0; }
+FN(c_AcquireSRWLockShared) { while (RD32(a[0]) == 1) { qw_thread_block(w, 2); if (w->exiting) return 0; } WR32(a[0], RD32(a[0]) ? RD32(a[0]) + 1 : 2); return 0; }
+FN(c_ReleaseSRWLockShared) { uint32_t v = RD32(a[0]); WR32(a[0], v <= 2 ? 0 : v - 1); return 0; }
+FN(c_TryAcquireSRWLockExclusive) { if (RD32(a[0])) return 0; WR32(a[0], 1); return 1; }
+/* InitOnceExecuteOnce(once, fn, param, context): the first caller runs fn(once, param, context) */
+FN(c_InitOnceExecuteOnce) {
+    uint32_t r;
+    if (RD32(a[0]) == 2) return 1;
+    while (RD32(a[0]) == 1) { qw_thread_block(w, 2); if (w->exiting) return 0; if (RD32(a[0]) == 2) return 1; }
+    WR32(a[0], 1);
+    r = qw_call(w, a[1], 3, a[0], a[2], a[3], 0);
+    WR32(a[0], r ? 2 : 0);
+    return r ? 1 : 0;
+}
+FN(c_InitializeCriticalSectionEx) { return c_InitializeCriticalSection(w, a); }
+/* the clock in UTC is the local clock (no time zones) */
+FN(c_SystemTimeToTzSpecificLocalTime) { uint32_t i; for (i = 0; i < 16; i += 4) WR32(a[2] + i, RD32(a[1] + i)); return 1; }
 FN(c_TlsGetValue) { return a[0] < 64 ? RD32(qw_thread_current_teb() + 0x1000 + a[0] * 4) : 0; }
 FN(c_TlsSetValue) { if (a[0] < 64) WR32(qw_thread_current_teb() + 0x1000 + a[0] * 4, a[1]); return 1; }
 FN(c_DuplicateHandle) { qsync *s = sync_of(a[1]); if (s && !(a[6] & 1)) s->refs++;   /* DUPLICATE_CLOSE_SOURCE: the same count */ if (a[3]) WR32(a[3], a[1] == 0xFFFFFFFEu ? qw_thread_current_handle(w) : a[1]); return 1; }
@@ -4172,6 +4205,7 @@ static int ros_register(qwin *w, const char *dll)
     qw_log(w, "%s DllRegisterServer: %08x", dll, hr);
     return 1;
 }
+void qw_ros_register_loaded(qwin *w, const char *dll) { ros_register(w, dll); }
 static const char *ros_server_of_progid(const char *p)
 {
     if (!strncasecmp(p, "VBScript", 8)) return "vbscript.dll";
@@ -5015,7 +5049,13 @@ const qhle qw_compat[] = {
     K("GetCurrentThreadId", c_GetCurrentThreadId, 0),
     K("InitializeCriticalSection", c_InitializeCriticalSection, 1), K("InitializeCriticalSectionAndSpinCount", c_InitializeCriticalSection, 2),
     K("EnterCriticalSection", c_EnterCriticalSection, 1), K("LeaveCriticalSection", c_LeaveCriticalSection, 1),
-    K("TryEnterCriticalSection", c_TryEnterCriticalSection, 1),
+    K("TryEnterCriticalSection", c_TryEnterCriticalSection, 1), K("InitializeCriticalSectionEx", c_InitializeCriticalSectionEx, 3),
+    K("InitializeConditionVariable", c_ok0, 1), K("WakeConditionVariable", c_ok0, 1), K("WakeAllConditionVariable", c_ok0, 1),
+    K("SleepConditionVariableCS", c_SleepConditionVariableCS, 3), K("SleepConditionVariableSRW", c_SleepConditionVariableSRW, 4),
+    K("InitializeSRWLock", c_ok0, 1), K("AcquireSRWLockExclusive", c_AcquireSRWLockExclusive, 1), K("ReleaseSRWLockExclusive", c_ReleaseSRWLockExclusive, 1),
+    K("AcquireSRWLockShared", c_AcquireSRWLockShared, 1), K("ReleaseSRWLockShared", c_ReleaseSRWLockShared, 1), K("TryAcquireSRWLockExclusive", c_TryAcquireSRWLockExclusive, 1),
+    K("InitOnceExecuteOnce", c_InitOnceExecuteOnce, 4), K("InitOnceInitialize", c_ok0, 1),
+    K("SystemTimeToTzSpecificLocalTime", c_SystemTimeToTzSpecificLocalTime, 3),
     K("TlsGetValue", c_TlsGetValue, 1), K("TlsSetValue", c_TlsSetValue, 2), K("DuplicateHandle", c_DuplicateHandle, 7),
     /* registry */
     ADV("RegOpenKeyA", c_RegOpenKeyA, 3), ADV("RegOpenKeyExA", c_RegOpenKeyExA, 5), ADV("RegCreateKeyA", c_RegCreateKeyA, 3),

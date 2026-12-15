@@ -1,9 +1,11 @@
-/* Direct3D 8 and 9 for x86 programs on the host GPU: the fixed-function pipeline,
- * without lighting, shaders, cube or volume textures and DXT. COM objects live in x86
+/* Direct3D 8 and 9 for x86 programs on the host GPU: the fixed-function pipeline (lighting
+ * partly), vs.1.1 programs (Direct3D 8) and Direct3D 9 shader programs up to shader model 3
+ * (vertex programs here, pixel programs in the renderer); no cube or volume textures. COM objects live in x86
  * memory; their vtables point into a thunk range only the host door ever sees. A
  * method the host lacks returns D3DERR_INVALIDCALL with the right stack cleanup. */
 #include "qrx_hostapi.h"
 #include "qrx_hostgpu.h"
+#include "qrx_d3dsh.h"
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -51,9 +53,9 @@ typedef struct { const char *name; const VMethod *m; uint32_t vt; unsigned count
 static VTable vtables[]={
     {"D3D9",vt_IDirect3D9,0,0},{"Dev9",vt_IDirect3DDevice9,0,0},{"VB9",vt_IDirect3DVertexBuffer9,0,0},{"IB9",vt_IDirect3DIndexBuffer9,0,0},{"Tex9",vt_IDirect3DTexture9,0,0},{"Surf9",vt_IDirect3DSurface9,0,0},
     {"D3D8",vt_IDirect3D8,0,0},{"Dev8",vt_IDirect3DDevice8,0,0},{"VB8",vt_IDirect3DVertexBuffer8,0,0},{"IB8",vt_IDirect3DIndexBuffer8,0,0},{"Tex8",vt_IDirect3DTexture8,0,0},{"Surf8",vt_IDirect3DSurface8,0,0},
-    {"Decl9",vt_IDirect3DVertexDeclaration9,0,0},{"VS9",vt_IDirect3DVertexShader9,0,0},{"PS9",vt_IDirect3DPixelShader9,0,0},{"SB9",vt_IDirect3DStateBlock9,0,0},
+    {"Decl9",vt_IDirect3DVertexDeclaration9,0,0},{"VS9",vt_IDirect3DVertexShader9,0,0},{"PS9",vt_IDirect3DPixelShader9,0,0},{"SB9",vt_IDirect3DStateBlock9,0,0},{"Query9",vt_IDirect3DQuery9,0,0},
 };
-enum { VT_D3D9,VT_DEV9,VT_VB9,VT_IB9,VT_TEX9,VT_SURF9,VT_D3D8,VT_DEV8,VT_VB8,VT_IB8,VT_TEX8,VT_SURF8,VT_DECL9,VT_VS9,VT_PS9,VT_SB9 };
+enum { VT_D3D9,VT_DEV9,VT_VB9,VT_IB9,VT_TEX9,VT_SURF9,VT_D3D8,VT_DEV8,VT_VB8,VT_IB8,VT_TEX8,VT_SURF8,VT_DECL9,VT_VS9,VT_PS9,VT_SB9,VT_QUERY9 };
 /* An object is { vtable, handle, refs }. The first request of an interface also
  * allocates its vtable, which then persists. */
 static uint32_t ensure_vtable(x86cpu *c,unsigned which){
@@ -122,6 +124,7 @@ typedef struct {
 static D3DObj objs[OBJ_MAX];
 static uint32_t next_obj=1;
 static uint32_t stream_vb,stream_stride,stream_offset,index_ib;
+static uint32_t cur_rt;         /* the object whose texture is drawn into (qrx_hg_render_target), 0 the screen */
 static int32_t base_vertex;
 static uint32_t cur_tex_handle;
 static bool tex_stage_disable,tex_stage_replace;
@@ -170,6 +173,8 @@ DF(GetAdapterDisplayMode){
     x86_wr32(c,a[2],640);x86_wr32(c,a[2]+4,480);x86_wr32(c,a[2]+8,60);x86_wr32(c,a[2]+12,D3DFMT_X8R8G8B8);
     return D3D_OK;
 }
+/* Direct3D 9 reports shader model 3.0 (QRX_D3D9_SM=0 hides shaders: fixed function only) */
+static int d3d9_shaders(void){const char *e=getenv("QRX_D3D9_SM");return e&&*e?*e!='0':1;}
 static void fill_caps(x86cpu *c,uint32_t caps){
     /* D3DCAPS8 is 212 bytes, D3DCAPS9 304; the fields written here are the same in both. */
     uint32_t size=is8?212u:304u;
@@ -202,6 +207,21 @@ static void fill_caps(x86cpu *c,uint32_t caps){
     x86_wr32(c,caps+184,0xFFFFu);             /* MaxVertexIndex */
     x86_wr32(c,caps+188,1u);                  /* MaxStreams */
     x86_wr32(c,caps+192,256u);                /* MaxStreamStride */
+    if(!is8&&d3d9_shaders()){
+        /* Direct3D 9 with shaders: vertex shaders run on the CPU, pixel shaders in the renderer */
+        x86_wr32(c,caps+148,8u);x86_wr32(c,caps+152,8u);   /* MaxTextureBlendStages, MaxSimultaneousTextures */
+        x86_wr32(c,caps+188,4u);              /* MaxStreams */
+        x86_wr32(c,caps+196,0xFFFE0300u);     /* VertexShaderVersion 3.0 */
+        x86_wr32(c,caps+200,256u);            /* MaxVertexShaderConst */
+        x86_wr32(c,caps+204,0xFFFF0300u);     /* PixelShaderVersion 3.0 */
+        {float f=65504.0f;uint32_t u;memcpy(&u,&f,4);x86_wr32(c,caps+208,u);}
+        x86_wr32(c,caps+236,0x3FFu);          /* DeclTypes: UBYTE4 .. FLOAT16_4 */
+        x86_wr32(c,caps+240,1u);              /* NumSimultaneousRTs */
+        x86_wr32(c,caps+244,0x03000300u);     /* StretchRectFilterCaps: point, linear */
+        x86_wr32(c,caps+248,1u);x86_wr32(c,caps+252,24u);x86_wr32(c,caps+256,32u);x86_wr32(c,caps+260,4u);   /* VS20Caps */
+        x86_wr32(c,caps+264,0x1Fu);x86_wr32(c,caps+268,24u);x86_wr32(c,caps+272,32u);x86_wr32(c,caps+276,4u);x86_wr32(c,caps+280,512u);   /* PS20Caps */
+        x86_wr32(c,caps+288,65535u);x86_wr32(c,caps+292,65535u);x86_wr32(c,caps+296,512u);x86_wr32(c,caps+300,512u);
+    }
 }
 /* The depth buffer and the back buffer exist only on the host: a name for them is enough. */
 static uint32_t surface_out(x86cpu *c,uint32_t out){
@@ -255,7 +275,7 @@ DF(CreateDevice){
        Kaptain Brawe has no depth buffer, never clears one and draws every quad at z 0. */
     st.depth_test=x86_rd32(c,pp+(is8?32u:36u))!=0;st.depth_func=3;
     if(!qrx_hg_open(bb_w,bb_h))return D3DERR_NOTAVAILABLE;
-    dev_obj=dev;dev_count++;dev_frame0=lg_frame;
+    dev_obj=dev;dev_count++;dev_frame0=lg_frame;cur_rt=0;
     if(rt_log())fprintf(stderr,"d3d: frame %llu CreateDevice %ux%u -> %x\n",(unsigned long long)lg_frame,bb_w,bb_h,dev);
     x86_wr32(c,a[6],dev);
     return D3D_OK;
@@ -321,6 +341,7 @@ DF(SetRenderTarget){
     if(qrx_hg_render_target&&(!tex||objs[tex].hg)&&!rtt_on){
         /* the backend draws into the texture itself */
         if(qrx_hg_render_target(tex?objs[tex].hg:0)){
+            cur_rt=tex;
             if(tex){st.vx=0;st.vy=0;st.vw=(int)objs[tex].w;st.vh=(int)objs[tex].h;}
             else{st.vx=st.vy=st.vw=st.vh=0;}
             return D3D_OK;
@@ -340,6 +361,87 @@ DF(SetRenderTarget){
         if(rtt_on){rtt_finish();rtt_restore();rtt_on=false;}
         st.vx=st.vy=st.vw=st.vh=0;
     }
+    return D3D_OK;
+}
+
+/* StretchRect and ColorFill between the screen and textures (a texture's level 0, or a render
+   target of its own). The screen can be read only while it is the target. */
+static int surf_tex(uint32_t h){
+    if(!h||h>=OBJ_MAX)return 0;
+    D3DObj *o=&objs[h];
+    if(o->kind!=4)return -1;
+    if(o->parent){if(o->level||objs[o->parent].kind!=3||!objs[o->parent].hg)return -1;return (int)o->parent;}
+    if(!o->hg)o->hg=qrx_hg_texture(0,o->w,o->h,NULL,true,false,false);
+    return o->hg?(int)h:-1;
+}
+static void rect_of(x86cpu *c,uint32_t r,uint32_t w,uint32_t h,int *x0,int *y0,int *x1,int *y1){
+    if(!r){*x0=0;*y0=0;*x1=(int)w;*y1=(int)h;return;}
+    *x0=(int)x86_rd32(c,r);*y0=(int)x86_rd32(c,r+4);*x1=(int)x86_rd32(c,r+8);*y1=(int)x86_rd32(c,r+12);
+}
+static bool target_switch(int to){
+    if((uint32_t)to==cur_rt)return true;
+    if(!qrx_hg_render_target||rtt_on)return false;
+    if(!qrx_hg_render_target(to?objs[to].hg:0))return false;
+    return true;
+}
+static void target_back(void){if(qrx_hg_render_target&&!rtt_on)qrx_hg_render_target(cur_rt?objs[cur_rt].hg:0);}
+DF(StretchRect9){
+    /* this, source, source rect, destination, destination rect, filter */
+    int sx=surf_tex(a[1]?HANDLE(a[1]):0),dx=surf_tex(a[3]?HANDLE(a[3]):0);
+    if(rt_log())fprintf(stderr,"d3d: frame %llu StretchRect %x (%d) -> %x (%d)\n",(unsigned long long)lg_frame,a[1],sx,a[3],dx);
+    if(sx<0||dx<0||(!sx&&!dx))return D3D_OK;
+    uint32_t sw=sx?objs[sx].w:bb_w,sh=sx?objs[sx].h:bb_h,dw=dx?objs[dx].w:bb_w,dh=dx?objs[dx].h:bb_h;
+    int s0,t0,s1,t1,x0,y0,x1,y1;
+    rect_of(c,a[2],sw,sh,&s0,&t0,&s1,&t1);rect_of(c,a[4],dw,dh,&x0,&y0,&x1,&y1);
+    if(x1<=x0||y1<=y0||s1<=s0||t1<=t0)return D3D_OK;
+    bool lin=a[5]>=2;
+    if(sx){
+        if(sx==dx)return D3D_OK;
+        if(!target_switch(dx))return D3D_OK;
+        D3DObj *so=&objs[sx];
+        qrx_hg_texture_sampler(so->hg,lin,false,false);
+        QRXHGState q;qrx_hg_state_default(&q);
+        q.depth_test=false;q.depth_write=false;q.texture=so->hg;q.env=HG_ENV_REPLACE;q.cull=HG_CULL_NONE;
+        q.vx=x0;q.vy=y0;q.vw=x1-x0;q.vh=y1-y0;
+        float u0=(float)s0/(float)sw,v0=(float)t0/(float)sh,u1=(float)s1/(float)sw,v1=(float)t1/(float)sh;
+        QRXHGVertex v[6]={{-1,1,0,1,u0,v0,1,1,1,1},{1,1,0,1,u1,v0,1,1,1,1},{1,-1,0,1,u1,v1,1,1,1,1},
+                          {-1,1,0,1,u0,v0,1,1,1,1},{1,-1,0,1,u1,v1,1,1,1,1},{-1,-1,0,1,u0,v1,1,1,1,1}};
+        qrx_hg_triangles(&q,v,6);
+        qrx_hg_texture_sampler(so->hg,so->linear,so->wrap_s,so->wrap_t);
+        if((uint32_t)dx!=cur_rt)target_back();
+        return D3D_OK;
+    }
+    /* the screen into a texture */
+    if(cur_rt!=0||rtt_on)return D3D_OK;
+    unsigned fw=0,fh=0;
+    uint8_t *f=rtt_read(&fw,&fh);
+    if(!f)return D3D_OK;
+    D3DObj *d=&objs[dx];
+    uint32_t w=(uint32_t)(x1-x0),h=(uint32_t)(y1-y0);
+    uint8_t *px=malloc((size_t)w*h*4u);
+    if(px){
+        for(uint32_t y=0;y<h;y++)for(uint32_t x=0;x<w;x++){
+            unsigned fx=(unsigned)(s0+(int)((uint64_t)x*(uint32_t)(s1-s0)/w)),fy=(unsigned)(t0+(int)((uint64_t)y*(uint32_t)(t1-t0)/h));
+            if(fx>=fw)fx=fw-1;if(fy>=fh)fy=fh-1;
+            memcpy(px+((size_t)y*w+x)*4u,f+((size_t)fy*fw+fx)*4u,4);
+        }
+        if(x0==0&&y0==0&&w==d->w&&h==d->h)d->hg=qrx_hg_texture(d->hg,w,h,px,d->linear,d->wrap_s,d->wrap_t);
+        else if(x0>=0&&y0>=0&&(uint32_t)x1<=d->w&&(uint32_t)y1<=d->h)qrx_hg_texture_sub(d->hg,(unsigned)x0,(unsigned)y0,w,h,px);
+        free(px);
+    }
+    free(f);
+    return D3D_OK;
+}
+DF(ColorFill9){
+    /* this, surface, rect, colour */
+    int dx=surf_tex(a[1]?HANDLE(a[1]):0);
+    if(rt_log())fprintf(stderr,"d3d: frame %llu ColorFill %x (%d) %08x\n",(unsigned long long)lg_frame,a[1],dx,a[3]);
+    if(dx<=0)return D3D_OK;                  /* the screen: Present shows the picture drawn (see StretchRect) */
+    if(!target_switch(dx))return D3D_OK;
+    uint32_t col=a[3];
+    int x0,y0,x1,y1;rect_of(c,a[2],objs[dx].w,objs[dx].h,&x0,&y0,&x1,&y1);
+    qrx_hg_clear_rect(true,false,((col>>16)&255u)/255.f,((col>>8)&255u)/255.f,(col&255u)/255.f,(col>>24)/255.f,1.f,x0,y0,x1-x0,y1-y0);
+    if((uint32_t)dx!=cur_rt)target_back();
     return D3D_OK;
 }
 DF(Present){
@@ -437,14 +539,20 @@ DF(SetTextureStageState){
     if(is8)sampler_state(a[2],a[3],true);
     return D3D_OK;
 }
-DF(SetSamplerState){NOARGS;if(a[1]==0)sampler_state(a[2],a[3],false);return D3D_OK;}
+/* per sampler, for shader programs: the texture handle and the sampler states (D3DSAMP_*) */
+static uint32_t tex9[16];
+static uint32_t samp9[16][14]={[0 ... 15]={0,1,1,1,0,1,1,0,0,0,0,0,0,0}};
+DF(SetSamplerState){NOARGS;if(a[1]<16&&a[2]<14)samp9[a[1]][a[2]]=a[3];if(a[1]==0)sampler_state(a[2],a[3],false);return D3D_OK;}
+DF(GetSamplerState9){x86_wr32(c,a[3],a[1]<16&&a[2]<14?samp9[a[1]][a[2]]:0);return D3D_OK;}
 DF(SetTexture){
+    if(a[1]<16)tex9[a[1]]=a[2]?HANDLE(a[2]):0;
     if(a[1]!=0)return D3D_OK;
     cur_tex_obj=a[2];
     cur_tex_handle=a[2]?HANDLE(a[2]):0;
     return D3D_OK;
 }
-DF(SetFVF){NOARGS;fvf=a[1];return D3D_OK;}
+static bool decl_by_fvf;          /* Direct3D 9: SetFVF came after SetVertexDeclaration */
+DF(SetFVF){NOARGS;fvf=a[1];decl_by_fvf=true;return D3D_OK;}
 DF(GetFVF){x86_wr32(c,a[1],fvf);return D3D_OK;}
 /* Direct3D 8 vertex shaders. A declaration whose single stream has the FVF order (position,
    blend weights, normal, point size, diffuse, specular, 2-float texture sets) is that FVF; without
@@ -454,7 +562,7 @@ DF(GetFVF){x86_wr32(c,a[1],fvf);return D3D_OK;}
 typedef struct { uint8_t stream, reg, type; uint16_t off; } VsIn;
 static struct { uint32_t fvf; bool program; uint32_t *code; unsigned ncode; VsIn in[16]; unsigned nin; } vs8[VS8_MAX];
 /* streams 1..15 for the shaders' declarations (stream 0 is stream_vb/stream_stride) */
-static uint32_t stream_vbs[16],stream_strides[16];
+static uint32_t stream_vbs[16],stream_strides[16],stream_offs[16];
 static float vs_c[256][4];
 static int vs_cur=-1;              /* the shader program of the current draws, -1 none */
 static uint32_t vs_s0base;         /* stream 0's memory, to find a vertex's number from its address */
@@ -635,11 +743,13 @@ static void vs_run(x86cpu *c,uint32_t p,uint32_t stride,QRXHGVertex *vo){
     vo->u=oT[0][0];vo->v=oT[0][1];          /* with a shader each stage reads its own oT */
 }
 /* Direct3D 9 vertex declarations: a single-stream layout in FVF order is that FVF (the same
-   rule as Direct3D 8 above). Shaders get objects so the game can create and set them; their
-   programs are not run, and draws use the FVF of the current declaration. */
+   rule as Direct3D 8 above), for draws with the fixed function. The elements are kept for
+   shader programs (draw_verts_sh), which read any stream and type. */
 #define DECL9_MAX 512u
 static uint32_t decl9_fvf[DECL9_MAX];
 static unsigned decl9_n;
+typedef struct { uint8_t stream, type, usage, index; uint16_t off; } Decl9El;
+static struct { Decl9El el[16]; unsigned n; } decl9_el[DECL9_MAX];
 static uint32_t decl9_to_fvf(x86cpu *c,uint32_t el,bool *ok){
     uint32_t f=0,off=0,i;unsigned ntex=0;bool pos=false;
     static const unsigned tsz[]={4,8,12,16,4};
@@ -671,6 +781,15 @@ DF(CreateVertexDeclaration9){
     uint32_t o=new_object(c,VT_DECL9,decl9_n+1u);
     if(!o)return 0;
     if(!ok){static unsigned logged;if(logged++<20)fprintf(stderr,"[D3D] CreateVertexDeclaration: not an FVF layout (fvf %03x)\n",(unsigned)f);}
+    {   uint32_t el=a[1];unsigned n=0;
+        for(unsigned i=0;i<64&&n<16;i++,el+=8){
+            uint32_t w0=x86_rd32(c,el),w1=x86_rd32(c,el+4);
+            if((w0&0xFFFFu)==0xFFu)break;
+            if((w1&0xFFu)>=17u)continue;                         /* UNUSED */
+            decl9_el[decl9_n].el[n++]=(Decl9El){(uint8_t)(w0&0xFu),(uint8_t)(w1&0xFFu),(uint8_t)((w1>>16)&0xFFu),(uint8_t)(w1>>24),(uint16_t)(w0>>16)};
+        }
+        decl9_el[decl9_n].n=n;
+    }
     decl9_fvf[decl9_n++]=f;
     x86_wr32(c,a[2],o);
     return D3D_OK;
@@ -678,24 +797,79 @@ DF(CreateVertexDeclaration9){
 static uint32_t cur_decl9,cur_vs9,cur_ps9;
 DF(SetVertexDeclaration9){
     NOARGS;
-    cur_decl9=a[1];
+    cur_decl9=a[1];decl_by_fvf=false;
     if(a[1]){uint32_t h=HANDLE(a[1]);if(h&&h<=decl9_n)fvf=decl9_fvf[h-1u];}
     return D3D_OK;
 }
 DF(GetVertexDeclaration9){x86_wr32(c,a[1],cur_decl9);if(cur_decl9)x86_wr32(c,cur_decl9+8,x86_rd32(c,cur_decl9+8)+1);return D3D_OK;}
-DF(CreateVertexShader9){
-    uint32_t o=new_object(c,VT_VS9,1);
+/* Direct3D 9 shader programs: vertex programs run here per vertex, pixel programs in the
+   renderer (qrx_hg_program), both from include/qrx_d3dsh.h. QRX_D3D9_NOSHADERS=1: as before,
+   the fixed function with the declaration's FVF. */
+#define SH9_MAX 4096u
+static struct { QShader sh; uint32_t hg; } *sh9[SH9_MAX];
+static unsigned sh9_n;
+static bool sh9_off(void){static int v=-1;if(v<0)v=getenv("QRX_D3D9_NOSHADERS")!=NULL;return v;}
+static uint32_t create_shader9(x86cpu *c,const uint32_t *a,bool ps){
+    uint32_t o=new_object(c,ps?VT_PS9:VT_VS9,0);
     if(!o)return 0;
-    {static unsigned logged;if(logged++<5)fprintf(stderr,"[D3D] CreateVertexShader (Direct3D 9): program not run\n");}
+    unsigned h=0;
+    if(a[1]&&sh9_n+1u<SH9_MAX){
+        unsigned n=0;
+        while(n<65536u&&x86_rd32(c,a[1]+n*4u)!=0x0000FFFFu)n++;
+        uint32_t *t=malloc((n+1u)*4u);
+        if(t){
+            for(unsigned k=0;k<=n;k++)t[k]=x86_rd32(c,a[1]+k*4u);
+            sh9[sh9_n+1u]=calloc(1,sizeof(*sh9[0]));
+            if(sh9[sh9_n+1u]&&qsh_parse(&sh9[sh9_n+1u]->sh,t,n+1u)&&sh9[sh9_n+1u]->sh.ps==ps){
+                h=++sh9_n;
+                if(ps&&qrx_hg_program)sh9[h]->hg=qrx_hg_program(t,n+1u);
+            }else{
+                static unsigned logged;
+                if(logged++<20)fprintf(stderr,"[D3D] Create%sShader (Direct3D 9, version %08x): not run (%s)\n",ps?"Pixel":"Vertex",(unsigned)t[0],sh9[sh9_n+1u]?sh9[sh9_n+1u]->sh.err:"no memory");
+                free(sh9[sh9_n+1u]);sh9[sh9_n+1u]=NULL;
+            }
+            free(t);
+        }
+    }
+    x86_wr32(c,o+4,h);
     x86_wr32(c,a[2],o);
     return D3D_OK;
 }
-DF(CreatePixelShader9){
-    uint32_t o=new_object(c,VT_PS9,1);
-    if(!o)return 0;
-    x86_wr32(c,a[2],o);
+DF(CreateVertexShader9){return create_shader9(c,a,false);}
+DF(CreatePixelShader9){return create_shader9(c,a,true);}
+/* constants */
+static float ps_c9[224][4];
+static int32_t vs_i9[16][4],ps_i9[16][4];
+static uint32_t vs_b9,ps_b9;
+static uint32_t set_consts(x86cpu *c,const uint32_t *a,int which){
+    /* this, start, data, count */
+    uint32_t st0=a[1],p=a[2],n=a[3];
+    for(uint32_t i=0;i<n;i++){
+        uint32_t r=st0+i;
+        switch(which){
+        case 0:if(r<256)for(int k=0;k<4;k++)vs_c[r][k]=api_float(x86_rd32(c,p+(i*4u+(uint32_t)k)*4u));break;
+        case 1:if(r<224)for(int k=0;k<4;k++)ps_c9[r][k]=api_float(x86_rd32(c,p+(i*4u+(uint32_t)k)*4u));break;
+        case 2:if(r<16)for(int k=0;k<4;k++)vs_i9[r][k]=(int32_t)x86_rd32(c,p+(i*4u+(uint32_t)k)*4u);break;
+        case 3:if(r<16)for(int k=0;k<4;k++)ps_i9[r][k]=(int32_t)x86_rd32(c,p+(i*4u+(uint32_t)k)*4u);break;
+        case 4:if(r<32){if(x86_rd32(c,p+i*4u))vs_b9|=1u<<r;else vs_b9&=~(1u<<r);}break;
+        case 5:if(r<32){if(x86_rd32(c,p+i*4u))ps_b9|=1u<<r;else ps_b9&=~(1u<<r);}break;
+        }
+    }
     return D3D_OK;
 }
+DF(SetVSConstF9){return set_consts(c,a,0);}
+DF(SetPSConstF9){return set_consts(c,a,1);}
+DF(SetVSConstI9){return set_consts(c,a,2);}
+DF(SetPSConstI9){return set_consts(c,a,3);}
+DF(SetVSConstB9){return set_consts(c,a,4);}
+DF(SetPSConstB9){return set_consts(c,a,5);}
+static uint32_t get_constsf(x86cpu *c,const uint32_t *a,bool ps){
+    for(uint32_t i=0;i<a[3];i++){uint32_t r=a[1]+i;if(r>=(ps?224u:256u))break;
+        for(int k=0;k<4;k++){float f=ps?ps_c9[r][k]:vs_c[r][k];uint32_t u;memcpy(&u,&f,4);x86_wr32(c,a[2]+(i*4u+(uint32_t)k)*4u,u);}}
+    return D3D_OK;
+}
+DF(GetVSConstF9){return get_constsf(c,a,false);}
+DF(GetPSConstF9){return get_constsf(c,a,true);}
 DF(SetVertexShader9){NOARGS;cur_vs9=a[1];return D3D_OK;}
 DF(GetVertexShader9){x86_wr32(c,a[1],cur_vs9);if(cur_vs9)x86_wr32(c,cur_vs9+8,x86_rd32(c,cur_vs9+8)+1);return D3D_OK;}
 DF(SetPixelShader9){NOARGS;cur_ps9=a[1];return D3D_OK;}
@@ -703,6 +877,24 @@ DF(GetPixelShader9){x86_wr32(c,a[1],cur_ps9);if(cur_ps9)x86_wr32(c,cur_ps9+8,x86
 DF(GetFunction9){NOARGS;if(a[2])x86_wr32(c,a[2],0);return D3D_OK;}
 /* Direct3D 9 state blocks: objects that record nothing (as the Direct3D 8 tokens) */
 DF(EndStateBlock9){uint32_t o=new_object(c,VT_SB9,1);if(!o)return 0;x86_wr32(c,a[1],o);return D3D_OK;}
+/* Queries: the GPU here has always finished (events), and everything is visible (occlusion) */
+DF(CreateQuery9){
+    uint32_t t=a[1];
+    if(t<2u||t>16u)return D3DERR_NOTAVAILABLE;
+    if(!a[2])return D3D_OK;                   /* NULL: only whether the type is supported */
+    uint32_t o=new_object(c,VT_QUERY9,t);if(!o)return 0;x86_wr32(c,a[2],o);return D3D_OK;
+}
+DF(Query9_GetType){return HANDLE(a[0]);}
+DF(Query9_GetDataSize){uint32_t t=HANDLE(a[0]);return t==10u?8u:t==8u||t==9u?4u:t==11u||t==12u?8u:4u;}
+DF(Query9_GetData){
+    uint32_t t=HANDLE(a[0]),out=a[1],n=a[2];
+    if(out&&n>=4u){
+        x86_wr32(c,out,t==9u?640u*480u:t==10u?(uint32_t)lg_frame:1u);   /* occlusion: pixels; timestamp: a counter */
+        for(uint32_t i=4;i<n&&i<64u;i+=4)x86_wr32(c,out+i,t==11u&&i==8u?1u:0u);
+        if(t==12u&&n>=8u){x86_wr32(c,out,1000000u);x86_wr32(c,out+4,0);}   /* TIMESTAMPFREQ */
+    }
+    return D3D_OK;
+}
 DF(CreateStateBlock9){uint32_t o=new_object(c,VT_SB9,1);if(!o)return 0;x86_wr32(c,a[2],o);return D3D_OK;}
 DF(TestCooperativeLevel){NOARGS;return D3D_OK;}
 /* ---- geometry */
@@ -848,6 +1040,178 @@ static void draw_points_lines(x86cpu *c,uint32_t type,uint32_t prims,uint32_t ba
     if(out)qrx_hg_triangles(&st,scratch_tri,out);
     st.cull=cull;
 }
+
+/* ---- Direct3D 9 draws with shader programs. Each vertex once (a small cache by index), the
+   vertex program's outputs matched to the pixel program's inputs by semantics. Without a vertex
+   program the fixed-function vertex feeds the pixel program (COLOR0/1, TEXCOORD#); without a
+   pixel program the vertex program's POSITION, COLOR0 and TEXCOORD0 feed the fixed function. */
+static void fetch9(x86cpu *c,uint32_t addr,unsigned type,float *o){
+    o[0]=o[1]=o[2]=0;o[3]=1;
+    switch(type){
+    case 8:{uint32_t v=x86_rd32(c,addr);for(int k=0;k<4;k++)o[k]=((v>>(8*k))&255u)/255.f;break;}
+    case 9:for(int k=0;k<2;k++){float f=(float)(int16_t)x86_rd16(c,addr+2u*(uint32_t)k)/32767.f;o[k]=f<-1?-1:f;}break;
+    case 10:for(int k=0;k<4;k++){float f=(float)(int16_t)x86_rd16(c,addr+2u*(uint32_t)k)/32767.f;o[k]=f<-1?-1:f;}break;
+    case 11:for(int k=0;k<2;k++)o[k]=x86_rd16(c,addr+2u*(uint32_t)k)/65535.f;break;
+    case 12:for(int k=0;k<4;k++)o[k]=x86_rd16(c,addr+2u*(uint32_t)k)/65535.f;break;
+    case 13:{uint32_t v=x86_rd32(c,addr);o[0]=(float)(v&1023u);o[1]=(float)((v>>10)&1023u);o[2]=(float)((v>>20)&1023u);break;}
+    case 14:{uint32_t v=x86_rd32(c,addr);for(int k=0;k<3;k++){int32_t q=(int32_t)((v>>(10*k))&1023u);if(q&512)q-=1024;float f=q/511.f;o[k]=f<-1?-1:f;}break;}
+    case 15:case 16:{
+        for(int k=0;k<(type==15?2:4);k++){
+            uint16_t h=x86_rd16(c,addr+2u*(uint32_t)k);uint32_t sgn=(h>>15)&1u,e=(h>>10)&31u,m=h&1023u;float f;
+            if(e==0)f=ldexpf((float)m,-24);else if(e==31)f=m?NAN:INFINITY;else f=ldexpf((float)(m|1024u),(int)e-25);
+            o[k]=sgn?-f:f;
+        }
+        break;}
+    default:vs_fetch_in(c,addr,type,o);break;
+    }
+}
+/* the FVF as a declaration (stream 0) */
+static unsigned fvf_decl(uint32_t f,Decl9El *el){
+    unsigned n=0,off=0;
+    if((f&0xEu)==4){el[n++]=(Decl9El){0,3,QSH_POSITIONT,0,(uint16_t)off};off+=16;}
+    else{el[n++]=(Decl9El){0,2,QSH_POSITION,0,(uint16_t)off};off+=12;
+        unsigned nb=(f&0xEu)>=6?((f&0xEu)-6u)/2u+1u:0;
+        if(nb){el[n++]=(Decl9El){0,(uint8_t)(nb-1u),QSH_BLENDWEIGHT,0,(uint16_t)off};off+=4u*nb;}}
+    if(f&0x10u){el[n++]=(Decl9El){0,2,QSH_NORMAL,0,(uint16_t)off};off+=12;}
+    if(f&0x20u){el[n++]=(Decl9El){0,0,QSH_PSIZE,0,(uint16_t)off};off+=4;}
+    if(f&0x40u){el[n++]=(Decl9El){0,4,QSH_COLOR,0,(uint16_t)off};off+=4;}
+    if(f&0x80u){el[n++]=(Decl9El){0,4,QSH_COLOR,1,(uint16_t)off};off+=4;}
+    for(unsigned k=0;k<((f>>8)&15u)&&n<16;k++){
+        unsigned fmt=(f>>(16+2*k))&3u,cnt=fmt==0?2:fmt==1?3:fmt==2?4:1;
+        el[n++]=(Decl9El){0,(uint8_t)(cnt-1u),QSH_TEXCOORD,(uint8_t)k,(uint16_t)off};off+=4u*cnt;
+    }
+    return n;
+}
+static QShCtx sh_x;
+#define SHV_MAXF (4u+4u*QSH_MAXIO)
+static float *shv_tri;             /* the triangles' vertices, nf floats each */
+static float *shv_cache;           /* shaded vertices by cache slot */
+static int32_t shv_key[4096];
+static bool draw_verts_sh(x86cpu *c,uint32_t type,uint32_t prims,uint32_t base,uint32_t stride,uint32_t indices,bool idx32,uint32_t first,const M4 *wvp){
+    if(sh9_off())return false;
+    const QShader *vs=NULL,*ps=NULL;uint32_t ps_hg=0;
+    if(cur_vs9){uint32_t h=HANDLE(cur_vs9);if(h&&h<SH9_MAX&&sh9[h])vs=&sh9[h]->sh;}
+    if(cur_ps9&&qrx_hg_triangles_prog){uint32_t h=HANDLE(cur_ps9);if(h&&h<SH9_MAX&&sh9[h]&&sh9[h]->hg){ps=&sh9[h]->sh;ps_hg=sh9[h]->hg;}}
+    if(!vs&&!ps)return false;
+    if(vs&&vs->pos_slot<0)return false;
+    /* the declaration */
+    Decl9El fe[16];const Decl9El *el;unsigned nel;
+    if(cur_decl9&&!decl_by_fvf){uint32_t h=HANDLE(cur_decl9);if(!h||h>decl9_n)return false;el=decl9_el[h-1u].el;nel=decl9_el[h-1u].n;}
+    else{nel=fvf_decl(fvf,fe);el=fe;}
+    /* vertex program inputs -> declaration elements */
+    int in_el[QSH_MAXIO];
+    if(vs)for(unsigned k=0;k<vs->nin;k++){
+        in_el[k]=-1;
+        for(unsigned e=0;e<nel;e++){
+            unsigned u=el[e].usage;if(u==QSH_POSITIONT)u=QSH_POSITION;
+            if(u==vs->in[k].usage&&el[e].index==vs->in[k].index){in_el[k]=(int)e;break;}
+        }
+    }
+    /* pixel program inputs <- vertex program outputs */
+    unsigned nv=ps?ps->nin:0,nf=4u+4u*nv;
+    int vary_src[QSH_MAXIO];
+    for(unsigned j=0;j<nv;j++){
+        vary_src[j]=-1;
+        if(vs)for(unsigned k=0;k<vs->nout;k++)if(vs->out[k].usage==ps->in[j].usage&&vs->out[k].index==ps->in[j].index){vary_src[j]=(int)k;break;}
+    }
+    int o_col=-1,o_tex=-1;
+    if(vs&&!ps)for(unsigned k=0;k<vs->nout;k++){
+        if(vs->out[k].usage==QSH_COLOR&&vs->out[k].index==0)o_col=(int)k;
+        if(vs->out[k].usage==QSH_TEXCOORD&&vs->out[k].index==tex_coord_index)o_tex=(int)k;
+    }
+    uint32_t n=index_count(type,prims);
+    if(!n||prims*3u>MAX_PRIM_VERTS)return false;
+    unsigned of=ps?nf:10u;                         /* floats per output vertex */
+    if(!shv_tri)shv_tri=malloc((size_t)MAX_PRIM_VERTS*SHV_MAXF*sizeof(float));
+    if(!shv_cache)shv_cache=malloc(4096u*SHV_MAXF*sizeof(float));
+    if(!shv_tri||!shv_cache)return false;
+    memset(shv_key,0xFF,sizeof shv_key);
+    QShCtx *x=&sh_x;
+    x->c=(const float (*)[4])vs_c;x->nc=256;x->ci=(const int32_t (*)[4])vs_i9;x->cb=vs_b9;x->sample=NULL;
+    QRXHGVertex hv;
+    /* one vertex into dst (of floats) */
+#define SHADE(ii,dst) do{ \
+        uint32_t ii_=(ii),p_=base+ii_*stride;float *d_=(dst); \
+        if(vs){ \
+            uint32_t vn_=stride&&p_>=vs_s0base?(p_-vs_s0base)/stride:ii_; \
+            for(unsigned k_=0;k_<vs->nin;k_++){ \
+                if(in_el[k_]<0){x->in[k_][0]=x->in[k_][1]=x->in[k_][2]=0;x->in[k_][3]=1;continue;} \
+                const Decl9El *e_=&el[in_el[k_]];uint32_t a_; \
+                if(e_->stream==0)a_=p_+e_->off; \
+                else{uint32_t h_=stream_vbs[e_->stream];if(!h_||h_>=OBJ_MAX){x->in[k_][0]=x->in[k_][1]=x->in[k_][2]=0;x->in[k_][3]=1;continue;} \
+                    a_=objs[h_].mem+stream_offs[e_->stream]+vn_*stream_strides[e_->stream]+e_->off;} \
+                fetch9(c,a_,e_->type,x->in[k_]); \
+            } \
+            for(unsigned k_=0;k_<vs->nout;k_++){x->out[k_][0]=x->out[k_][1]=x->out[k_][2]=0;x->out[k_][3]=vs->out[k_].usage==QSH_COLOR?1.f:0.f;} \
+            qsh_run(vs,x); \
+            memcpy(d_,x->out[vs->pos_slot],16); \
+            if(ps){for(unsigned j_=0;j_<nv;j_++){if(vary_src[j_]>=0)memcpy(d_+4+4*j_,x->out[vary_src[j_]],16);else memset(d_+4+4*j_,0,16);}} \
+            else{QRXHGVertex *v_=(QRXHGVertex *)d_; \
+                if(o_col>=0){float *q_=x->out[o_col];v_->r=q_[0]<0?0:q_[0]>1?1:q_[0];v_->g=q_[1]<0?0:q_[1]>1?1:q_[1];v_->b=q_[2]<0?0:q_[2]>1?1:q_[2];v_->a=q_[3]<0?0:q_[3]>1?1:q_[3];} \
+                else v_->r=v_->g=v_->b=v_->a=1.f; \
+                if(o_tex>=0){v_->u=x->out[o_tex][0];v_->v=x->out[o_tex][1];}else v_->u=v_->v=0; } \
+        }else{ \
+            read_vertex(c,p_,wvp,&hv); \
+            d_[0]=hv.x;d_[1]=hv.y;d_[2]=hv.z;d_[3]=hv.w; \
+            for(unsigned j_=0;j_<nv;j_++){float *q_=d_+4+4*j_;q_[0]=q_[1]=q_[2]=0;q_[3]=0; \
+                if(ps->in[j_].usage==QSH_COLOR&&ps->in[j_].index==0){q_[0]=hv.r;q_[1]=hv.g;q_[2]=hv.b;q_[3]=hv.a;} \
+                else if(ps->in[j_].usage==QSH_TEXCOORD){ \
+                    for(unsigned e_=0;e_<nel;e_++)if(el[e_].usage==QSH_TEXCOORD&&el[e_].index==ps->in[j_].index&&el[e_].stream==0){fetch9(c,p_+el[e_].off,el[e_].type,q_);break;} } \
+                else if(ps->in[j_].usage==QSH_COLOR&&ps->in[j_].index==1){ \
+                    for(unsigned e_=0;e_<nel;e_++)if(el[e_].usage==QSH_COLOR&&el[e_].index==1&&el[e_].stream==0){fetch9(c,p_+el[e_].off,el[e_].type,q_);break;} } } \
+        } }while(0)
+#define FETCHV(i,dst) do{ \
+        uint32_t ii=(i); \
+        if(indices)ii=idx32?x86_rd32(c,indices+ii*4u):x86_rd16(c,indices+ii*2u); \
+        else ii+=first; \
+        unsigned slot_=ii&4095u; \
+        if(shv_key[slot_]!=(int32_t)ii){SHADE(ii,shv_cache+(size_t)slot_*SHV_MAXF);shv_key[slot_]=(int32_t)ii;} \
+        memcpy((dst),shv_cache+(size_t)slot_*SHV_MAXF,of*sizeof(float)); }while(0)
+    uint32_t out=0;
+    float va[SHV_MAXF],vb[SHV_MAXF],vd[SHV_MAXF];
+#define TRI(p) (shv_tri+(size_t)(p)*of)
+    if(type==4){for(uint32_t i=0;i<n;i++){FETCHV(i,TRI(out));out++;}}
+    else if(type==5){
+        FETCHV(0,va);FETCHV(1,vb);
+        for(uint32_t i=2;i<n;i++){
+            FETCHV(i,vd);
+            if(i&1u){memcpy(TRI(out),vb,of*4);memcpy(TRI(out+1),va,of*4);}else{memcpy(TRI(out),va,of*4);memcpy(TRI(out+1),vb,of*4);}
+            memcpy(TRI(out+2),vd,of*4);out+=3;
+            memcpy(va,vb,of*4);memcpy(vb,vd,of*4);
+        }
+    }else{
+        FETCHV(0,va);FETCHV(1,vb);
+        for(uint32_t i=2;i<n;i++){
+            FETCHV(i,vd);
+            memcpy(TRI(out),va,of*4);memcpy(TRI(out+1),vb,of*4);memcpy(TRI(out+2),vd,of*4);out+=3;
+            memcpy(vb,vd,of*4);
+        }
+    }
+#undef TRI
+#undef FETCHV
+#undef SHADE
+    {static int nc=-1;if(nc<0)nc=getenv("QRX_D3D_NOCULL")!=NULL;if(nc)st.cull=HG_CULL_NONE;}
+    if(qrx_d3d8_tracing()&&out)
+        fprintf(stderr,"[D3D9S] f%llu type %u prims %u vs %d ps %d nv %u blend %d %u/%u z %d%d cull %u vp %d,%d %dx%d v0 %.3g %.3g %.3g %.3g\n",(unsigned long long)lg_frame,(unsigned)type,(unsigned)prims,
+            vs?1:0,ps?1:0,nv,st.blend,st.src,st.dst,st.depth_test,st.depth_write,st.cull,st.vx,st.vy,st.vw,st.vh,shv_tri[0],shv_tri[1],shv_tri[2],shv_tri[3]);
+    if(ps){
+        static QRXHGProgState P;
+        P.s=st;P.program=ps_hg;P.nvary=nv;
+        for(int k=0;k<16;k++){
+            uint32_t h=tex9[k];
+            P.tex[k]=h&&h<OBJ_MAX?objs[h].hg:0;
+            uint32_t au=samp9[k][1],av=samp9[k][2];
+            P.samp[k]=(uint8_t)((samp9[k][5]>=2||samp9[k][6]>=2?HG_SAMP_LINEAR:0)|(au==1?HG_SAMP_WRAP_S:au==2||au==5?HG_SAMP_MIRROR_S:0)|(av==1?HG_SAMP_WRAP_T:av==2||av==5?HG_SAMP_MIRROR_T:0));
+        }
+        memcpy(P.c,ps_c9,sizeof P.c);memcpy(P.ci,ps_i9,sizeof P.ci);P.cb=ps_b9;
+        qrx_hg_triangles_prog(&P,shv_tri,out);
+    }else{
+        st.texture=0;
+        if(cur_tex_handle&&cur_tex_handle<OBJ_MAX&&!tex_stage_disable)st.texture=objs[cur_tex_handle].hg;
+        qrx_hg_triangles(&st,(const QRXHGVertex *)shv_tri,out);
+    }
+    return true;
+}
 static void draw_verts(x86cpu *c,uint32_t type,uint32_t prims,uint32_t base,uint32_t stride,uint32_t indices,bool idx32,uint32_t first){
     ensure_state();
     rv_stride=stride;
@@ -855,6 +1219,7 @@ static void draw_verts(x86cpu *c,uint32_t type,uint32_t prims,uint32_t base,uint
     M4 wv,wvp;
     mul(&wv,&m_world,&m_view);mul(&wvp,&wv,&m_proj);
     if(type>=1&&type<=3){draw_points_lines(c,type,prims,base,stride,indices,idx32,first,&wvp);return;}
+    if(!is8&&!legacy_tex_active&&(cur_vs9||cur_ps9)&&draw_verts_sh(c,type,prims,base,stride,indices,idx32,first,&wvp))return;
     uint32_t n=index_count(type,prims);
     if(!n||prims*3u>MAX_PRIM_VERTS){
         static unsigned logged;
@@ -929,6 +1294,7 @@ static void draw_indexed(x86cpu *c,uint32_t type,int32_t base_v,uint32_t start,u
 DF(DrawIndexedPrimitive9){draw_indexed(c,a[1],(int32_t)a[2],a[5],a[6]);return D3D_OK;}
 DF(DrawIndexedPrimitive8){draw_indexed(c,a[1],base_vertex,a[4],a[5]);return D3D_OK;}
 DF(SetStreamSource9){
+    if(a[1]<16){stream_vbs[a[1]]=a[2]?HANDLE(a[2]):0;stream_strides[a[1]]=a[4];stream_offs[a[1]]=a[3];}
     if(a[1]!=0)return D3D_OK;
     stream_vb=a[2]?HANDLE(a[2]):0;stream_offset=a[3];stream_stride=a[4];
     return D3D_OK;
@@ -975,7 +1341,7 @@ DF(Buffer_Lock9){
     return D3D_OK;
 }
 static unsigned fmt_bytes(uint32_t f){
-    switch(f){case 21:case 22:return 4;case 23:case 25:case 26:case 60:return 2;case 50:return 1;default:return 0;}
+    switch(f){case 21:case 22:case 32:case 33:return 4;case 23:case 25:case 26:case 51:case 60:return 2;case 28:case 50:return 1;default:return 0;}
 }
 /* DXTC: FOURCC 'DXT1'..'DXT5', 4x4 blocks of 8 (DXT1) or 16 bytes. 3DMark2001's default
    settings ask for DXT1 and DXT3; they are decoded to RGBA when they reach the GPU. */
@@ -1010,13 +1376,8 @@ DF(CreateTexture){return create_texture(c,a[1],a[2],a[3],a[5],is8?VT_TEX8:VT_TEX
 DF(GetType){
     switch(objs[HANDLE(a[0])].kind){case 1:return 6;case 2:return 7;case 3:return 3;case 4:return 1;default:return 3;}
 }
-DF(GetLevelCount){
-    const D3DObj *o=&objs[HANDLE(a[0])];
-    uint32_t n=1,big=o->w>o->h?o->w:o->h;
-    if(o->level)return o->level;
-    while(big>1u){big>>=1;n++;}          /* 0 asked for the whole chain */
-    return n;
-}
+static uint32_t level_count(const D3DObj *o);
+DF(GetLevelCount){return level_count(&objs[HANDLE(a[0])]);}
 /* What a rectangle { left, top, right, bottom } starts at. */
 static uint32_t rect_bits(x86cpu *c,const D3DObj *o,uint32_t rect){
     if(!rect)return o->mem;
@@ -1105,6 +1466,9 @@ static void texture_upload(x86cpu *c,D3DObj *o){
         case 25:{uint32_t v=x86_rd16(c,o->mem+i*2u);al=(v>>15)?255:0;r=((v>>10)&31)*255/31;g=((v>>5)&31)*255/31;b=(v&31)*255/31;break;}
         case 26:{uint32_t v=x86_rd16(c,o->mem+i*2u);al=(v>>12)*17;r=((v>>8)&15)*17;g=((v>>4)&15)*17;b=(v&15)*17;break;}
         case 50:r=g=b=x86_rd8(c,o->mem+i);break;
+        case 51:{uint32_t v=x86_rd16(c,o->mem+i*2u);r=g=b=v&255u;al=v>>8;break;}      /* A8L8 */
+        case 28:r=g=b=0;al=x86_rd8(c,o->mem+i);break;                                 /* A8: black, as D3D samples it (0,0,0,a) */
+        case 32:case 33:{uint32_t v=x86_rd32(c,o->mem+i*4u);r=v&255u;g=(v>>8)&255u;b=(v>>16)&255u;al=o->format==32?v>>24:255u;break;}
         /* V8U8, a bump map: signed du/dv. The fixed-function pipe here has no BUMPENVMAP;
            the map reaches the GPU as a normal-map-like colour (0 -> 128). */
         case 60:{uint32_t v=x86_rd16(c,o->mem+i*2u);r=(uint8_t)((int8_t)(v&255u)+128);g=(uint8_t)((int8_t)(v>>8)+128);b=255;break;}
@@ -1140,8 +1504,22 @@ static uint32_t new_surface(x86cpu *c,uint32_t parent,uint32_t level,uint32_t w,
     return D3D_OK;
 }
 static uint32_t level_size(uint32_t v,uint32_t level){v=level<31u?v>>level:0u;return v?v:1u;}
+static uint32_t level_count(const D3DObj *o){
+    uint32_t n=1,big=o->w>o->h?o->w:o->h;
+    if(o->level)return o->level;
+    while(big>1u){big>>=1;n++;}          /* 0 asked for the whole chain */
+    return n;
+}
 DF(GetSurfaceLevel){
     uint32_t t=HANDLE(a[0]);
+    /* a level past the chain does not exist (D3DX filters mipmaps until this fails); asked
+       again, a level is the same surface object, as on Windows */
+    if(!t||t>=OBJ_MAX||a[1]>=level_count(&objs[t]))return D3DERR_INVALIDCALL;
+    for(uint32_t i=1;i<next_obj;i++)
+        if(objs[i].kind==4&&objs[i].parent==t&&objs[i].level==a[1]&&objs[i].self){
+            uint32_t o=objs[i].self;
+            if(x86_rd32(c,o+4)==i){x86_wr32(c,o+8,x86_rd32(c,o+8)+1u);x86_wr32(c,a[2],o);return D3D_OK;}
+        }
     return new_surface(c,t,a[1],level_size(objs[t].w,a[1]),level_size(objs[t].h,a[1]),objs[t].format,a[2]);
 }
 DF(CreateImageSurface){return new_surface(c,0,0,a[1],a[2],a[3],a[4]);}
@@ -1254,7 +1632,9 @@ DF(ValidateDevice){if(a[1])x86_wr32(c,a[1],1);return D3D_OK;}
 DF(CheckDeviceFormat){
     NOARGS;
     if(fmt_block(a[6]))return D3D_OK;
-    switch(a[6]){case 21:case 22:case 23:case 25:case 26:case 50:case 71:case 75:case 77:case 80:return D3D_OK;default:return D3DERR_NOTAVAILABLE;}
+    switch(a[6]){case 21:case 22:case 23:case 25:case 26:case 28:case 32:case 33:case 50:case 51:case 71:case 75:case 77:case 80:return D3D_OK;default:break;}
+    {static unsigned logged;if(logged++<40)fprintf(stderr,"[D3D] CheckDeviceFormat usage %x type %u format %u: not available\n",(unsigned)a[4],(unsigned)a[5],(unsigned)a[6]);}
+    return D3DERR_NOTAVAILABLE;
 }
 /* ---- the Get side of Direct3D 8 and what D3DX asks for besides drawing */
 static uint32_t addref_out(x86cpu *c,uint32_t out,uint32_t obj){
@@ -1735,16 +2115,17 @@ static const Impl impls[]={
     {"Dev9","CreateVertexDeclaration",CreateVertexDeclaration9},{"Dev9","SetVertexDeclaration",SetVertexDeclaration9},{"Dev9","GetVertexDeclaration",GetVertexDeclaration9},
     {"Dev9","CreatePixelShader",CreatePixelShader9},{"Dev9","SetPixelShader",SetPixelShader9},{"Dev9","GetPixelShader",GetPixelShader9},
     {"Dev9","CreateRenderTarget",CreateRenderTarget9},{"Dev9","CreateDepthStencilSurface",CreateDepthStencil9},{"Dev9","CreateOffscreenPlainSurface",CreateOffscreenPlain9},
-    {"Dev9","SetDepthStencilSurface",d3d_ok},{"Dev9","StretchRect",d3d_ok},{"Dev9","ColorFill",d3d_ok},{"Dev9","GetRenderTargetData",d3d_ok},
+    {"Dev9","SetDepthStencilSurface",d3d_ok},{"Dev9","StretchRect",StretchRect9},{"Dev9","ColorFill",ColorFill9},{"Dev9","GetRenderTargetData",d3d_ok},
     {"Dev9","GetCreationParameters",GetCreationParameters},{"Dev9","SetCursorProperties",d3d_ok},{"Dev9","SetCursorPosition",d3d_ok},{"Dev9","ShowCursor",ShowCursor},
     {"Dev9","Reset",d3d_ok},{"Dev9","GetRasterStatus",GetRasterStatus},{"Dev9","SetGammaRamp",d3d_ok},{"Dev9","GetGammaRamp",GetGammaRamp},
     {"Dev9","GetTransform",GetTransform},{"Dev9","MultiplyTransform",MultiplyTransform},{"Dev9","GetViewport",GetViewport},
     {"Dev9","GetMaterial",GetMaterial8},{"Dev9","GetLight",GetLight8},{"Dev9","GetLightEnable",GetLightEnable8},
     {"Dev9","SetClipPlane",d3d_ok},{"Dev9","GetClipPlane",Zero2},{"Dev9","SetClipStatus",d3d_ok},{"Dev9","GetClipStatus",Zero1},
     {"Dev9","GetRenderState",GetRenderState8},{"Dev9","GetTexture",GetTexture8},{"Dev9","EvictManagedResources",d3d_ok},
-    {"Dev9","SetScissorRect",d3d_ok},{"Dev9","BeginStateBlock",d3d_ok},{"Dev9","EndStateBlock",EndStateBlock9},{"Dev9","CreateStateBlock",CreateStateBlock9},{"SB9","Capture",d3d_ok},{"SB9","Apply",d3d_ok},{"Dev9","SetSoftwareVertexProcessing",d3d_ok},{"Dev9","SetNPatchMode",d3d_ok},{"Dev9","SetDialogBoxMode",d3d_ok},
-    {"Dev9","SetVertexShaderConstantF",d3d_ok},{"Dev9","SetVertexShaderConstantI",d3d_ok},{"Dev9","SetVertexShaderConstantB",d3d_ok},
-    {"Dev9","SetPixelShaderConstantF",d3d_ok},{"Dev9","SetPixelShaderConstantI",d3d_ok},{"Dev9","SetPixelShaderConstantB",d3d_ok},
+    {"Dev9","SetScissorRect",d3d_ok},{"Dev9","BeginStateBlock",d3d_ok},{"Dev9","EndStateBlock",EndStateBlock9},{"Dev9","CreateStateBlock",CreateStateBlock9},{"SB9","Capture",d3d_ok},{"Dev9","CreateQuery",CreateQuery9},{"Query9","GetType",Query9_GetType},{"Query9","GetDataSize",Query9_GetDataSize},{"Query9","Issue",d3d_ok},{"Query9","GetData",Query9_GetData},{"SB9","Apply",d3d_ok},{"Dev9","SetSoftwareVertexProcessing",d3d_ok},{"Dev9","SetNPatchMode",d3d_ok},{"Dev9","SetDialogBoxMode",d3d_ok},
+    {"Dev9","SetVertexShaderConstantF",SetVSConstF9},{"Dev9","SetVertexShaderConstantI",SetVSConstI9},{"Dev9","SetVertexShaderConstantB",SetVSConstB9},
+    {"Dev9","SetPixelShaderConstantF",SetPSConstF9},{"Dev9","SetPixelShaderConstantI",SetPSConstI9},{"Dev9","SetPixelShaderConstantB",SetPSConstB9},
+    {"Dev9","GetVertexShaderConstantF",GetVSConstF9},{"Dev9","GetPixelShaderConstantF",GetPSConstF9},{"Dev9","GetSamplerState",GetSamplerState9},
     {"VS9","GetFunction",GetFunction9},{"PS9","GetFunction",GetFunction9},{"Decl9","GetDeclaration",GetFunction9},{"","TestCooperativeLevel",TestCooperativeLevel},
     {"","DrawPrimitiveUP",DrawPrimitiveUP},{"Dev9","DrawIndexedPrimitiveUP",DrawIndexedPrimitiveUP9},{"","DrawPrimitive",DrawPrimitive},
     {"Dev9","DrawIndexedPrimitive",DrawIndexedPrimitive9},{"Dev8","DrawIndexedPrimitive",DrawIndexedPrimitive8},
