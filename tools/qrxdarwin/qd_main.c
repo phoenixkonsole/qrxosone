@@ -2,6 +2,7 @@
  * native code and PowerPC code.   qrx-darwin [-t] [-s] PROGRAM-OR-APP [ARGS...] */
 #define _GNU_SOURCE
 #include "qd.h"
+#include "qd_objc.h"
 #include "qrx_ppc_a64.h"
 
 #include <errno.h>
@@ -260,6 +261,8 @@ uint32_t qd_system_symbol(qd_t *q, const char *name)
 {
     uint32_t *slot = bound_slot(name);
     if (*slot)
+        return *slot;
+    if (!strncmp(name, "_objc_", 6) && (*slot = qd_objc_jump_symbol(q, name)))
         return *slot;
     const qd_export_t *e = qd_lookup(name);
     if (e && !e->fn) {
@@ -1124,6 +1127,42 @@ static void lazy_binder(qd_t *q)
     qd_exit(q, 134);
 }
 
+/* the file of the image holding an address (NSBundle bundleForClass:), of the i-th image */
+const char *qd_image_path_for(uint32_t addr)
+{
+    for (int i = 0; i < nimages; i++)
+        if (addr >= images[i].lo && addr < images[i].hi) return images[i].path;
+    return NULL;
+}
+const char *qd_image_path_at(int i) { return i >= 0 && i < nimages ? images[i].path : NULL; }
+
+/* the image's Objective-C classes, categories and references (before its initialisers, like dyld) */
+static void map_objc(qd_t *q, image_t *im)
+{
+    qd_objc_section_t sec[32];
+    int n = 0;
+    uint32_t off = 28;
+    for (uint32_t c = 0; c < im->ncmds; c++) {
+        uint32_t cmd = mrd32(im, off), cs = mrd32(im, off + 4);
+        if (cmd == LC_SEGMENT && !strncmp((const char *)im->m + off + 8, "__OBJC", 16)) {
+            uint32_t nsects = mrd32(im, off + 48);
+            for (uint32_t s = 0; s < nsects && n < 32; s++) {
+                uint32_t so = off + 56 + 68 * s;
+                static char names[MAX_IMAGES][32][17];
+                char *nm = names[im - images][n];
+                memcpy(nm, im->m + so, 16);
+                nm[16] = 0;
+                sec[n].name = nm;
+                sec[n].addr = mrd32(im, so + 32) + im->slide;
+                sec[n].size = mrd32(im, so + 36);
+                n++;
+            }
+        }
+        off += cs;
+    }
+    if (n) qd_objc_map_image(q, sec, n);
+}
+
 /* initialisers: dylibs first (in load order, dependencies before dependants), then the program */
 static void run_initialisers(qd_t *q, int idx)
 {
@@ -1135,6 +1174,7 @@ static void run_initialisers(qd_t *q, int idx)
         if (im->dep_image[i] >= 0)
             run_initialisers(q, im->dep_image[i]);
     uint32_t argv[4] = { 0 };
+    map_objc(q, im);
     if (im->init_routine)
         qd_call(q, im->init_routine + im->slide, 0, argv);
     uint32_t off = 28, c;

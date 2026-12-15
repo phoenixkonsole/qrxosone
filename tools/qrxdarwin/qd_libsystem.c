@@ -3,6 +3,7 @@
  * memory are big-endian and use Darwin's layouts (stat, FILE, tm, ...). */
 #define _GNU_SOURCE
 #include "qd.h"
+#include "qd_objc.h"
 
 #include <ctype.h>
 #include <dirent.h>
@@ -660,8 +661,11 @@ static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
         case '%':
             tmp[0] = '%'; n = 1;
             break;
-        case '@': {     /* CFString/NSString */
-            const char *cs = qd_cf_cstr(q, next_word(a));
+        case '@': {     /* CFString/NSString, other objects by their description */
+            uint32_t ob = next_word(a);
+            const char *cs = qd_cf_cstr(q, ob);
+            if (!cs && ob && qd_objc_is_object(q, ob)) cs = qd_ns_cstr(q, qd_objc_send0(q, ob, "description"));
+            if (!ob) cs = "(null)";
             char *t;
             int m = asprintf(&t, "%s", cs ? cs : "<object>");
             if (m > 0) PUT(t, (size_t)m);
@@ -677,6 +681,15 @@ static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
     buf[len] = 0;
     *out = buf;
     return len;
+}
+
+/* Foundation: arguments from word first_word on, or from a va_list (va != 0) */
+char *qd_format_objc(qd_t *q, const char *fmt, int first_word, uint32_t va)
+{
+    args_t a = { q, first_word, va };
+    char *s;
+    format(q, fmt, &a, &s);
+    return s;
 }
 
 /* for CFStringCreateWithFormat: arguments from word first_word on */
@@ -1507,7 +1520,7 @@ const qd_export_t qd_libsystem[] = {
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
+static const qd_export_t *const tables[] = { qd_objc, qd_foundation, qd_nsservices, qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 
@@ -1539,6 +1552,11 @@ const qd_export_t *qd_lookup(const char *name)
         if (!strcmp(lk[k]->name, name))
             return lk[k];
         k = (k + 1) & (nlk - 1);
+    }
+    /* .objc_class_name_X: absolute symbols that only make the linker load the defining library */
+    if (!strncmp(name, ".objc_class_name_", 17) || !strncmp(name, ".objc_category_name_", 20)) {
+        static const qd_export_t objc_marker = { ".objc_class_name_", NULL, 4, NULL };
+        return &objc_marker;
     }
     /* SDK variants share the plain function: printf$LDBL128 (128-bit long double),
      * open$UNIX2003, fopen$DARWIN_EXTSN, ... */
