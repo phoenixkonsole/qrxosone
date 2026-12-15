@@ -14,7 +14,8 @@
  *
  * Search path for "name.library": PROGDIR:Libs/, PROGDIR:, MOSLIBS: (an
  * assign the user points at a MorphOS Libs drawer, e.g. --assign
- * MOSLIBS=/path), MOSSYS:Libs/, then LIBS:.  Nothing is decrypted or
+ * MOSLIBS=/path), MOSSYS:Libs/, SYS:LibsMOS/ (the free MorphOS libraries of QRX OS One 64,
+ * tools/armithlon/fetch-libs68.sh), then LIBS:.  Nothing is decrypted or
  * patched: a library runs exactly as its own code says.
  */
 #include "qrx_mos.h"
@@ -62,6 +63,8 @@ typedef struct {
 typedef struct {
     native_lib_t lib[MAX_NATIVE];
     int n;
+    uint32_t initing[8];   /* bases whose init routine runs now (it may call its own vectors) */
+    int ninit;
 } native_t;
 
 static native_t *nat(qrx_mos_t *m)
@@ -254,6 +257,13 @@ static uint32_t load_library(qrx_mos_t *m, const char *host, const char *name)
     st = qrx_mos_load(m, data, (uint32_t)size);
     memcpy(mine, m->sec, sizeof(m->sec));
     nsec = m->nsec;
+    if (m->trace && st == QRX_MOS_OK) {
+        uint32_t k;
+        for (k = 0; k < nsec; k++)
+            if (mine[k].base)
+                qrx_mos_log(m, "%s: %s at 0x%08x, %u bytes", name, mine[k].name, mine[k].base,
+                            mine[k].size);
+    }
     if (m->sda_base && m->sda_base != ssda)
         qrx_mos_log(m, "%s: uses small data (r13); its functions get the program's r13", name);
     memcpy(m->sec, saved, sizeof(m->sec));
@@ -332,6 +342,13 @@ static uint32_t load_library(qrx_mos_t *m, const char *host, const char *name)
     WR32(base + 24, RD32(rt + 18));         /* rt_IdString */
     if (ifunc) {
         uint32_t seg = qrx_mos_alloc(m, 16, MEMF_CLEAR), r;
+        native_t *ns = (native_t *)m->native;
+        int pushed = 0;
+        /* codesets.library calls its own functions through CodesetsBase while it initialises */
+        if (ns && ns->ninit < 8) {
+            ns->initing[ns->ninit++] = base;
+            pushed = 1;
+        }
         if (flags & RTF_PPC) {              /* LibInit(base, seglist, SysBase), SystemV */
             uint32_t args[3];
             args[0] = base;
@@ -345,6 +362,8 @@ static uint32_t load_library(qrx_mos_t *m, const char *host, const char *name)
             regs[14] = m->sysbase;
             r = qrx_mos_call_68k(m, ifunc, regs);
         }
+        if (pushed)
+            ns->ninit--;
         if (!r) {
             qrx_mos_log(m, "%s: its init routine failed", host);
             base = 0;
@@ -362,7 +381,7 @@ out:
 
 uint32_t qrx_mos_native_open(qrx_mos_t *m, const char *name, uint32_t version)
 {
-    static const char *const dirs[] = { "PROGDIR:Libs/", "PROGDIR:", "MOSLIBS:", "MOSSYS:Libs/", "LIBS:" };
+    static const char *const dirs[] = { "PROGDIR:Libs/", "PROGDIR:", "MOSLIBS:", "MOSSYS:Libs/", "SYS:LibsMOS/", "LIBS:" };
     native_t *s = nat(m);
     const char *file = strrchr(name, '/') ? strrchr(name, '/') + 1 :
                        strrchr(name, ':') ? strrchr(name, ':') + 1 : name;
@@ -409,6 +428,9 @@ int qrx_mos_native_is(qrx_mos_t *m, uint32_t base)
     int i;
     for (i = 0; s && i < s->n; i++)
         if (s->lib[i].base == base)
+            return 1;
+    for (i = 0; s && i < s->ninit; i++)
+        if (s->initing[i] == base)
             return 1;
     return 0;
 }

@@ -126,6 +126,10 @@ if [ -n "${QRX_LIBS68:-}" ] && [ -d "$QRX_LIBS68/Libs68k" ]; then
         mkdir -p "$T/Classes68k"
         cp -R "$QRX_LIBS68/Classes68k/." "$T/Classes68k/"
     fi
+    if [ -d "$QRX_LIBS68/LibsMOS" ]; then           # MorphOS PPC libraries QRXMorphOS loads
+        mkdir -p "$T/LibsMOS"                       # natively (codesets.library)
+        cp -R "$QRX_LIBS68/LibsMOS/." "$T/LibsMOS/"
+    fi
     [ -d "$QRX_LIBS68/Charsets" ] && cp -R "$QRX_LIBS68/Charsets/." "$T/Libs/Charsets/"
     if [ -d "$QRX_LIBS68/Certs" ]; then
         mkdir -p "$T/AmiSSL/Certs"

@@ -6891,10 +6891,45 @@ static uint32_t k_mapansi(qrx_mos_t *m)
 #endif
 }
 
+/* AskKeyMapDefault(): a KeyMap of eight NULL tables (the keys go through MapRawKey/MapANSI on
+ * the host's keymap); GetKeyMapCodePage(keymap A0): "ISO-8859-1", the code page of AROS'
+ * keymaps. codesets.library for MorphOS asks both while it starts. */
+static qrx_mos_t *km_m;
+static uint32_t km_default, km_codepage;
+static void km_init(qrx_mos_t *m)
+{
+    if (km_m == m && km_default)
+        return;
+    km_m = m;
+    km_default = qrx_mos_perm(m, 32, 4);
+    km_codepage = qrx_mos_perm_str(m, "ISO-8859-1");
+}
+
+static uint32_t k_askkeymapdefault(qrx_mos_t *m)
+{
+    km_init(m);
+    return km_default;
+}
+
+static uint32_t k_getkeymapcodepage(qrx_mos_t *m)
+{
+    km_init(m);
+    return km_codepage;
+}
+
+/* ToUCS4(character A0, keymap A1): the keymaps' code page is ISO-8859-1, so the byte itself */
+static uint32_t k_toucs4(qrx_mos_t *m)
+{
+    return QRX_A(0) & 0xFFu;
+}
+
 static const qrx_mos_func_t keymap_funcs[] = {
+    { -36, "AskKeyMapDefault", k_askkeymapdefault, 0 },
     { -42, "MapRawKey", k_maprawkey, 0 },
     { -48, "MapANSI", k_mapansi, 0 },
     { -54, "MapRawKeyUCS4", k_maprawkeyucs4, 0 },
+    { -72, "ToUCS4", k_toucs4, 0 },
+    { -78, "GetKeyMapCodePage", k_getkeymapcodepage, 0 },
     { -84, "", 0, 0 },
 };
 

@@ -439,6 +439,18 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
   AArch64 (OpenTyrian, yquake2, GrafX2; the archive has only an x86_64 SDL2), kernel.resource and
   mbox.resource of the Raspberry Pi (PiAROS MicroPython).
 
+### InitSemaphore writes the guest's SignalSemaphore (2026-12-15)
+- **`InitSemaphore`** (`qrx_aros86_exec.c`) now writes the guest's struct SignalSemaphore as exec
+  leaves it: `ln_Type` NT_SIGNALSEM, `ss_NestCount` 0, an empty `ss_WaitQueue`, `ss_Owner` NULL and
+  `ss_QueueCount` -1. The offsets come from the architecture's layout: the wait queue is at
+  Node_SIZE plus one pointer (20 on i386, 40 on x86_64 and AArch64).
+- **Why:** the pthread of older AROS SDKs (statically linked into CFish NNUE) treats a semaphore
+  whose `ln_Type` is not NT_SIGNALSEM, or whose wait queue's `mlh_Tail` is not NULL, as a static
+  initializer. It initialized every mutex and condition again at each lock, so a condition lost its
+  waiter list and the threads never woke one another.
+- **Result:** CFish NNUE (i386) runs `bench`: positions, search depths, nodes and nps on its own
+  search threads.
+
 ### MUI custom classes that draw, NList hooks, TextEditor (2026-12-15)
 - **MUI_AreaData in the proxy** (`qrx_aros86_mui.c`): a custom class's object now has room for
   MUI_NotifyData and MUI_AreaData in front of its instance data (256 bytes on 64-bit, 160 on i386;

@@ -1,7 +1,8 @@
 #!/bin/sh
 # 68k libraries for AmigaOS 3.x programs (QRXOS3), from Aminet, into a drawer for build-qrxos64.sh
 # (QRX_LIBS68=<drawer>): <drawer>/Libs68k goes to SYS:Libs68k, <drawer>/Charsets to LIBS:Charsets,
-# <drawer>/Certs to AmiSSL:Certs, <drawer>/Classes68k to SYS:Classes68k. These are the libraries
+# <drawer>/Certs to AmiSSL:Certs, <drawer>/Classes68k to SYS:Classes68k,
+# <drawer>/LibsMOS (MorphOS PPC libraries for QRXMorphOS) to SYS:LibsMOS. These are the libraries
 # Aminet programs ask for that QRXOS3 has no HLE of, so that users of QRX OS One need not look
 # for them; each one's licence text (or readme) goes along to SYS:Libs68k/Licenses. All of them
 # may be passed on as they are (XPK: for non-commercial use).
@@ -33,6 +34,9 @@ PY
 get util/libs/codesets-6.22.lha
 cp "$D/.dl/codesets-6.22/codesets/Libs/AmigaOS3/codesets.library" "$D/Libs68k/"
 cp -R "$D/.dl/codesets-6.22/codesets/Charsets/." "$D/Charsets/"
+# its MorphOS PPC build for QRXMorphOS programs (DOpus5 MorphOS): <drawer>/LibsMOS (SYS:LibsMOS)
+mkdir -p "$D/LibsMOS"
+cp "$D/.dl/codesets-6.22/codesets/Libs/MorphOS/codesets.library" "$D/LibsMOS/"
 lic() {   # lic <name> <file>: a licence or readme to Libs68k/Licenses/<name>
     mkdir -p "$D/Libs68k/Licenses/$1"
     cp "$2" "$D/Libs68k/Licenses/$1/"
@@ -95,4 +99,5 @@ cp "$D/.dl/html_gadget/html_gadget/Classes/Gadgets/html.gadget" "$D/Classes68k/G
 readme dev/gui/html_gadget html_gadget
 chmod -R a+rX "$D/Libs68k" "$D/Certs"
 [ -d "$D/Classes68k" ] && chmod -R a+rX "$D/Classes68k"
+[ -d "$D/LibsMOS" ] && chmod -R a+rX "$D/LibsMOS"
 echo "68k libraries in $D:"; ls -R "$D/Libs68k"

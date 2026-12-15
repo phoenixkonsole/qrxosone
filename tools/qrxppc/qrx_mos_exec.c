@@ -460,6 +460,13 @@ static uint32_t f_freepooled(qrx_mos_t *m)
     return 0;
 }
 
+/* AllocVecPooled(pool A0, size D0) and FreeVecPooled(pool A0, memory A1): a pooled block
+ * already knows its pool and size (codesets.library 6.22 for MorphOS allocates with them) */
+static uint32_t f_allocvecpooled(qrx_mos_t *m)
+{
+    return pool_alloc(m, QRX_A(0), QRX_D(0), 0);
+}
+
 /* -------------------------------------------------------- tasks, signals */
 
 static void sync_signals(qrx_mos_t *m)
@@ -2612,6 +2619,8 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -702, "DeletePool", f_deletepool, 0 },
     { -708, "AllocPooled", f_allocpooled, 0 },
     { -714, "FreePooled", f_freepooled, 0 },
+    { -894, "AllocVecPooled", f_allocvecpooled, 0 },
+    { -900, "FreeVecPooled", f_freepooled, 0 },
     { -720, "AttemptSemaphoreShared", f_attemptsemaphoreshared, 0 },
     { -738, "NewGetTaskAttrsA", f_newgettaskattrs, 0 },
     { -744, "NewSetTaskAttrsA", f_newsettaskattrs, 0 },
