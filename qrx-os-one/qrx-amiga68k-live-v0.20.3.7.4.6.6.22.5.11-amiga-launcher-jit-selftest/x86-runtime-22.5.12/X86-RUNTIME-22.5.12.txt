@@ -64,6 +64,28 @@ qrx-i386 (Linux i386)
 * Not supported: threads (clone with CLONE_VM -> ENOSYS), signals delivery
   (handlers are accepted but never called), sockets, ptrace, real file mapping
   write-back (MAP_SHARED is a private copy).
+* select/poll on host descriptors (terminal, pipe, socket) report "readable" only
+  when there is data (poll() with timeout 0; on AROS WaitForChar on the console).
+  Before, they were always ready and MPlayer blocked in read() on stdin after
+  the first frame.  pselect6 and ppoll use the same code (they used to answer
+  "everything ready", and MPlayer on a console read() from stdin and stopped).
+* ioctl TCGETS writes the i386 kernel termios (36 bytes); it wrote 60 and
+  overwrote the caller's stack: MPlayer started from a console (not with stdin
+  redirected) ended with "stack smashing detected".
+* OSS sound (linux/qrx_dsp.c): /dev/dsp and /dev/audio, write-only, U8/S16LE/S16BE,
+  mono or stereo, 4-96 kHz.  The device has half a second of buffer and drains it in
+  real time: GETOSPACE, GETODELAY, GETOPTR and a write() that waits when the buffer
+  is full keep players at their pace and A/V sync.  On QRX OS One 64 (68100EC64)
+  the PCM is resampled to 48 kHz stereo and queued on the board's sound registers
+  (as qrx-win32's win32/sound_ec64.c); elsewhere it goes to the WAV file named by
+  QRX_I386_DSP, or nowhere.  /dev/mixer does not exist (players go without a volume).
+  MPlayer's -ao oss uses it.
+* MPlayer 1.5 (Debian bookworm i386, 224 packages) with a 3 s MPEG-4/MP3 test:
+  host - real time, A-V 0.000, WAV = 3.03 s of the 440 Hz tone; QRX OS One 64 guest
+  (emulated 68100EC64) - plays to the end, the board receives 3.05 s of the 440 Hz
+  tone at 48 kHz, but decoding needs about ten times real time (MP3 alone: 1007 %
+  CPU, with MPEG-4 video: 1250 %), so the sound comes in pieces of 0.1 s.  The
+  interpreter, not the sound path, is the limit there.
 * Tested on the host: a static glibc 2.39 program and 27 BusyBox 1.36.1
   (Ubuntu busybox-static i386) command lines with pipelines, awk, sed, gzip,
   bzip2, md5/sha1/sha256, dc, factor - output identical to native execution.

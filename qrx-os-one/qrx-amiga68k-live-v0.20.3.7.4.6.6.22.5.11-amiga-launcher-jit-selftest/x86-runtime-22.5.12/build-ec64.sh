@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# QRX OS One 64 bit - build qrx-win32 for the 68100EC64 (64-bit AROS, m68k64 clang).
+# QRX OS One 64 bit - build qrx-win32, qrx-x64 and qrx-i386 for the 68100EC64 (64-bit AROS, m68k64 clang).
 #   build-ec64.sh <out-dir>
 # Environment: QRX_EC64_AROS = the AROS build's bin directory that holds native-m68k64 and
 # darwin-aarch64 (see tools/armithlon/aros-qrx/README.md on the AROS 64 branch),
 # QRX_EC64_CLANG = the m68k64 clang wrapper (tc/bin/clang of that build).
 # Windows on the AROS screen through cybergraphics (with -s SCRIPT headless, as on the 32-bit system);
-# without the x86 JIT, which emits 68040 code. Sound goes to the board (win32/sound_ec64.c).
+# without the x86 JIT, which emits 68040 code. Sound goes to the board (win32/sound_ec64.c; qrx-i386's /dev/dsp: linux/qrx_dsp.c).
 # qrx-win64 (64-bit Windows programs, e.g. Spotify) needs FreeType for DirectWrite: QRX_EC64_FREETYPE =
 # the source of FreeType 2.14 (freetype-2.14.1 from the AROS ports sources); without it qrx-win64 is
 # not built. The AROS 64 SDK has FreeType's headers but no library, so it is built here, statically,
@@ -31,6 +31,9 @@ echo "qrx-win32 for m68k64: $OUT/qrx-win32"
 "$OUT/cc64" -O2 -std=gnu99 -Wall -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function \
     -o "$OUT/qrx-x64" "$HERE/core/qrx64core.c" "$HERE"/linux64/*.c "$OUT/libqmath.a" -lcybergraphics
 echo "qrx-x64 for m68k64: $OUT/qrx-x64"
+"$OUT/cc64" -O2 -std=gnu99 -Wall -Wno-unused-parameter -Wno-sign-compare -Wno-unused-function \
+    -o "$OUT/qrx-i386" "$HERE/core/qrx86core.c" "$HERE"/linux/*.c "$OUT/libqmath.a" -lcybergraphics
+echo "qrx-i386 for m68k64: $OUT/qrx-i386"
 FT="${QRX_EC64_FREETYPE:-}"
 if [[ -n "$FT" ]]; then
   mkdir -p "$OUT/ft/cfg/freetype/config" "$OUT/ft/obj"
