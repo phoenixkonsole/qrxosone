@@ -874,6 +874,7 @@ static int datatypes(qrx_mos_t *m, const char *name, uint32_t *r)
 /* intuition GetWindowAttr(win, attr, data, size) and GetWindowAttrsA(win, taglist) of AmigaOS 4:
  * the position and sizes from the window (struct Window: LeftEdge 4, TopEdge 6, Width 8, Height 10,
  * BorderLeft..BorderBottom 54..57); SDL asks for them */
+static int scaled_size(uint32_t win, int *vw, int *vh);
 static int get_window_attrs(qrx_mos_t *m, const char *name, uint32_t *r)
 {
     uint32_t win = ARG(1);
@@ -897,6 +898,16 @@ static int get_window_attrs(qrx_mos_t *m, const char *name, uint32_t *r)
         case 0x80000076u: v = (uint32_t)((int)RD16(win + 8) - qrx_mos_rd8(m, win + 54) - qrx_mos_rd8(m, win + 56)); break;
         case 0x80000077u: v = (uint32_t)((int)RD16(win + 10) - qrx_mos_rd8(m, win + 55) - qrx_mos_rd8(m, win + 57)); break;
         default: v = 0; break;
+        }
+        {   /* a window scaled down to fit (scaled_open): the size the program asked for */
+            int vw, vh;
+            if (scaled_size(win, &vw, &vh)) {
+                int bw = qrx_mos_rd8(m, win + 54) + qrx_mos_rd8(m, win + 56), bh = qrx_mos_rd8(m, win + 55) + qrx_mos_rd8(m, win + 57);
+                if (t == 0x80000066u) v = (uint32_t)(vw + bw);
+                else if (t == 0x80000067u) v = (uint32_t)(vh + bh);
+                else if (t == 0x80000076u) v = (uint32_t)vw;
+                else if (t == 0x80000077u) v = (uint32_t)vh;
+            }
         }
         if (p)
             WR32(p, v);
@@ -1214,6 +1225,193 @@ static int g_readpixelarray(qrx_mos_t *m, uint32_t *r)
 /* CompositeTagList(op, srcbm, dstbm, tags) between bitmaps in guest memory: COMPOSITE_Src,
  * Src_Over_Dest (with the source's alpha, SrcAlpha 16.16) and Clear; a scaled rectangle or
  * textured triangles (vertex array mode), by nearest pixel; DestX/Y/Width/Height clip. */
+/* ------------------------------------------------------------ windows larger than the screen */
+/* A program that asks for a window larger than the screen (Wesnoth 1.19: at least 1280x720, the
+ * desk is 1024x768) gets one scaled down to fit, in the same proportions. It keeps seeing the size
+ * it asked for (GetWindowAttrs WA_InnerWidth/Height), its BltBitMapTagList blits into the window
+ * are scaled down (bilinear), and the mouse positions of its IDCMP messages are scaled up. */
+typedef struct { uint32_t win, rp; int vw, vh, rw, rh, bl, bt; } scaledwin_t;
+static scaledwin_t scaled[8];
+
+static scaledwin_t *scaled_by_win(uint32_t win)
+{
+    unsigned i;
+    for (i = 0; win && i < 8; i++)
+        if (scaled[i].win == win)
+            return &scaled[i];
+    return NULL;
+}
+
+static scaledwin_t *scaled_by_rp(uint32_t rp)
+{
+    unsigned i;
+    for (i = 0; rp && i < 8; i++)
+        if (scaled[i].win && scaled[i].rp == rp)
+            return &scaled[i];
+    return NULL;
+}
+
+static int scaled_size(uint32_t win, int *vw, int *vh)
+{
+    scaledwin_t *w = scaled_by_win(win);
+    if (!w)
+        return 0;
+    *vw = w->vw;
+    *vh = w->vh;
+    return 1;
+}
+
+/* the hook of qrx_mos_gui.c: a scaled window's mouse position (window coordinates) as the
+ * program sees it */
+extern void (*qrx_mos_mouse_map)(qrx_mos_t *m, uint32_t gwin, int *x, int *y);
+extern void (*qrx_mos_size_map)(qrx_mos_t *m, uint32_t gwin, int *w, int *h);
+static void scaled_wsize(qrx_mos_t *m, uint32_t gwin, int *w, int *h)
+{
+    scaledwin_t *s = scaled_by_win(gwin);
+    if (!s)
+        return;
+    *w = *w - s->rw + s->vw;
+    *h = *h - s->rh + s->vh;
+}
+static void scaled_mouse(qrx_mos_t *m, uint32_t gwin, int *x, int *y)
+{
+    scaledwin_t *w = scaled_by_win(gwin);
+    (void)m;
+    if (!w)
+        return;
+    *x = w->bl + (*x - w->bl) * w->vw / w->rw;
+    *y = w->bt + (*y - w->bt) * w->vh / w->rh;
+}
+
+/* the ARGB rectangle t (w x h) at window position (dx, dy) of a scaled window, into its RastPort */
+static void scaled_blit(qrx_mos_t *m, scaledwin_t *sw, uint32_t t, int32_t dx, int32_t dy, uint32_t w, uint32_t h)
+{
+    int32_t x0 = sw->bl + (int32_t)((int64_t)(dx - sw->bl) * sw->rw / sw->vw);
+    int32_t y0 = sw->bt + (int32_t)((int64_t)(dy - sw->bt) * sw->rh / sw->vh);
+    int32_t x1 = sw->bl + (int32_t)((int64_t)(dx + (int32_t)w - sw->bl) * sw->rw / sw->vw);
+    int32_t y1 = sw->bt + (int32_t)((int64_t)(dy + (int32_t)h - sw->bt) * sw->rh / sw->vh);
+    uint32_t ow = x1 > x0 ? (uint32_t)(x1 - x0) : 0, oh = y1 > y0 ? (uint32_t)(y1 - y0) : 0, x, y, o;
+    if (!ow || !oh || !(o = qrx_mos_alloc(m, ow * oh * 4u, 0)))
+        return;
+    for (y = 0; y < oh; y++) {
+        /* the source position of this pixel's centre, 16.16, relative to the rectangle */
+        int64_t fy = (((int64_t)(y0 + (int32_t)y - sw->bt) * 2 + 1) * sw->vh * 32768) / sw->rh - (int64_t)(dy - sw->bt) * 65536 - 32768;
+        int32_t iy = (int32_t)(fy >> 16), ay = (int32_t)(fy & 0xFFFF), iy1;
+        if (fy < 0) { iy = 0; ay = 0; }
+        if (iy >= (int32_t)h - 1) { iy = (int32_t)h - 1; ay = 0; }
+        iy1 = iy + 1 < (int32_t)h ? iy + 1 : iy;
+        for (x = 0; x < ow; x++) {
+            int64_t fx = (((int64_t)(x0 + (int32_t)x - sw->bl) * 2 + 1) * sw->vw * 32768) / sw->rw - (int64_t)(dx - sw->bl) * 65536 - 32768;
+            int32_t ix = (int32_t)(fx >> 16), ax = (int32_t)(fx & 0xFFFF), ix1, c;
+            uint32_t p00, p01, p10, p11, out = 0;
+            if (fx < 0) { ix = 0; ax = 0; }
+            if (ix >= (int32_t)w - 1) { ix = (int32_t)w - 1; ax = 0; }
+            ix1 = ix + 1 < (int32_t)w ? ix + 1 : ix;
+            p00 = RD32(t + ((uint32_t)iy * w + (uint32_t)ix) * 4u);
+            p01 = RD32(t + ((uint32_t)iy * w + (uint32_t)ix1) * 4u);
+            p10 = RD32(t + ((uint32_t)iy1 * w + (uint32_t)ix) * 4u);
+            p11 = RD32(t + ((uint32_t)iy1 * w + (uint32_t)ix1) * 4u);
+            for (c = 0; c < 32; c += 8) {
+                int64_t a = (p00 >> c) & 255, b = (p01 >> c) & 255, cc = (p10 >> c) & 255, d = (p11 >> c) & 255;
+                int64_t top = a * (65536 - ax) + b * ax, bot = cc * (65536 - ax) + d * ax;
+                out |= (uint32_t)(((top * (65536 - ay) + bot * ay) >> 32) & 255) << c;
+            }
+            WR32(o + (y * ow + x) * 4u, out);
+        }
+    }
+    argb_to_rp(m, o, ow * 4u, 0, 0, sw->rp, x0, y0, ow, oh);
+    qrx_mos_dealloc(m, o);
+}
+
+/* intuition OpenWindowTagList/OpenWindowTags: 0 when the window fits (the usual path opens it) */
+static int scaled_open(qrx_mos_t *m, const char *name, uint32_t *r)
+{
+    uint32_t TW = 0x80000063u, tags = !strcmp(name, "OpenWindowTags") ? qrx_os4_varargs(m) : ARG(2), nw = ARG(1);
+    uint32_t scr = 0, a[6] = { 0, 0, 0, 0, 0, 0 }, t, p, iwp = 0, ihp = 0, wp = 0, hp = 0, g = 0, win = 0;
+    uint32_t oiw = 0, oih = 0, ow = 0, oh = 0, locked = 0;
+    int iw = -1, ih = -1, wo = -1, ho = -1, sw, sh, bar, availw, availh, vw, vh, nwv, nhv, i;
+    scaledwin_t *slot = NULL;
+    if (nw || !tags)
+        return 0;
+    for (t = tags; g++ < 128; t += 8) {          /* the size tags and the screen */
+        uint32_t tg = RD32(t), v = RD32(t + 4);
+        if (tg == 0) break;
+        if (tg == 2) { t = v - 8; continue; }    /* TAG_MORE */
+        if (tg == TW + 0x13) { iw = (int)v; iwp = t + 4; }
+        else if (tg == TW + 0x14) { ih = (int)v; ihp = t + 4; }
+        else if (tg == TW + 3) { wo = (int)v; wp = t + 4; }
+        else if (tg == TW + 4) { ho = (int)v; hp = t + 4; }
+        else if (tg == TW + 0x0D || tg == TW + 0x16) scr = v;   /* WA_CustomScreen, WA_PubScreen */
+    }
+    if (!scr && qrx_os4_intuition_call(m, NULL, "LockPubScreen", -510, a, &scr) && scr)
+        locked = scr;
+    if (!scr)
+        return 0;
+    sw = (int)(int16_t)RD16(scr + 12);
+    sh = (int)(int16_t)RD16(scr + 14);
+    bar = qrx_mos_rd8(m, scr + 30);
+    if (locked) {
+        a[0] = 0; a[1] = locked;
+        qrx_os4_intuition_call(m, NULL, "UnlockPubScreen", -516, a, &t);
+    }
+    /* the inner area a window can have there: borders 4 left and right, a title bar a little higher
+     * than the screen's, 4 below it */
+    availw = sw - 8;
+    availh = sh - (bar + 1) - (bar + 1) - 4;
+    vw = iw >= 0 ? iw : wo >= 0 ? wo - 8 : -1;
+    vh = ih >= 0 ? ih : ho >= 0 ? ho - (bar + 1) - 4 : -1;
+    if (vw <= 0 || vh <= 0 || availw <= 0 || availh <= 0 || (vw <= availw && vh <= availh))
+        return 0;
+    for (i = 0; i < 8 && !slot; i++)
+        if (!scaled[i].win)
+            slot = &scaled[i];
+    if (!slot)
+        return 0;
+    if ((int64_t)vw * availh > (int64_t)vh * availw) { nwv = availw; nhv = (int)((int64_t)vh * availw / vw); }
+    else { nhv = availh; nwv = (int)((int64_t)vw * availh / vh); }
+    if (nwv < 1) nwv = 1;
+    if (nhv < 1) nhv = 1;
+    /* the tags with the size that fits, for the time of the call */
+    if (iwp) { oiw = RD32(iwp); WR32(iwp, (uint32_t)nwv); }
+    if (ihp) { oih = RD32(ihp); WR32(ihp, (uint32_t)nhv); }
+    if (wp) { ow = RD32(wp); WR32(wp, (uint32_t)(wo - vw + nwv)); }
+    if (hp) { oh = RD32(hp); WR32(hp, (uint32_t)(ho - vh + nhv)); }
+    a[0] = 0; a[1] = tags;
+    p = qrx_os4_intuition_call(m, NULL, "OpenWindowTagList", -606, a, &win);
+    if (iwp) WR32(iwp, oiw);
+    if (ihp) WR32(ihp, oih);
+    if (wp) WR32(wp, ow);
+    if (hp) WR32(hp, oh);
+    if (!p)
+        return 0;
+    *r = win;
+    if (win) {
+        slot->win = win;
+        slot->rp = RD32(win + 50);
+        slot->bl = qrx_mos_rd8(m, win + 54);
+        slot->bt = qrx_mos_rd8(m, win + 55);
+        slot->rw = (int)(int16_t)RD16(win + 8) - slot->bl - qrx_mos_rd8(m, win + 56);
+        slot->rh = (int)(int16_t)RD16(win + 10) - slot->bt - qrx_mos_rd8(m, win + 57);
+        slot->vw = vw;
+        slot->vh = vh;
+        if (slot->rw <= 0 || slot->rh <= 0)
+            slot->win = 0;
+        else {
+            /* the program's struct Window: the size it asked for (Width 8, Height 10, GZZWidth 112,
+             * GZZHeight 114); AROS' own window keeps the real one */
+            WR16(win + 8, RD16(win + 8) - slot->rw + vw);
+            WR16(win + 10, RD16(win + 10) - slot->rh + vh);
+            WR16(win + 112, vw);
+            WR16(win + 114, vh);
+            qrx_mos_mouse_map = scaled_mouse;
+            qrx_mos_size_map = scaled_wsize;
+        }
+        qrx_mos_log(m, "intuition: the window of %dx%d does not fit on the %dx%d screen: shown scaled to %dx%d",
+                    vw, vh, sw, sh, slot->rw, slot->rh);
+    }
+    return 1;
+}
+
 /* graphics 4.1 BltBitMapTagList(tags): BLITA_* (TAG_USER + 1..20); the source as ARGB (a
  * bitmap, RastPort or a chunky/RGB24/ARGB32 buffer), mixed by its alpha with BLITA_UseSrcAlpha,
  * into a bitmap, RastPort or ARGB32 buffer */
@@ -1283,7 +1481,9 @@ static int g_blttaglist(qrx_mos_t *m, uint32_t *r)
             qrx_mos_dealloc(m, d);
         }
     }
-    if (dtype == 1) {
+    if (dtype == 1 && scaled_by_rp(dst)) {
+        scaled_blit(m, scaled_by_rp(dst), t, dx, dy, w, h);
+    } else if (dtype == 1) {
         argb_to_rp(m, t, w * 4u, 0, 0, dst, dx, dy, w, h);
     } else if (dtype == 6) {
         for (y = 0; y < h; y++)
@@ -1867,6 +2067,10 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
         return 0;
     }
     if (!strcmp(lib, "intuition")) {
+        if ((!strcmp(name, "OpenWindowTagList") || !strcmp(name, "OpenWindowTags")) && scaled_open(m, name, r))
+            return 1;
+        if (!strcmp(name, "CloseWindow") && scaled_by_win(ARG(1)))
+            scaled_by_win(ARG(1))->win = 0;          /* and the usual path closes it */
 #ifndef __AROS__
         if (!hl_file)
             hl_file = getenv("QRX_OS4_HEADLESS") ? getenv("QRX_OS4_HEADLESS") : "";

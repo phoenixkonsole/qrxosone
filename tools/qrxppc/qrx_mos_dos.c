@@ -1274,6 +1274,20 @@ static void dl_add(qrx_mos_t *m, uint32_t *prev, const char *name, uint32_t type
     *prev = e;
 }
 
+/* StartNotify(NotifyRequest D1): accepted, but no notification is ever sent (Directory Opus
+ * watches its listers' directories and refreshes them itself as well) */
+static uint32_t d_startnotify(qrx_mos_t *m)
+{
+    (void)m;
+    return 1;
+}
+
+static uint32_t d_endnotify(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
 static uint32_t d_lockdoslist(qrx_mos_t *m)
 {
     uint32_t prev, e, k;
@@ -2219,6 +2233,47 @@ static uint32_t d_writechars(qrx_mos_t *m)
 static uint32_t d_getconsoletask(qrx_mos_t *m) { return RD32(m->process + 164); }
 static uint32_t d_getfilesystask(qrx_mos_t *m) { return RD32(m->process + 168); }
 
+/* GetDeviceProc(D1 name, D2 previous DevProc): DevProc { dvp_Port, dvp_Lock, dvp_Flags,
+ * dvp_DevNode } for the device or assign of a path, the lock on its root (DOpus 5 reads
+ * directories so). The handler is the one port of the HLE; a multi-assign gives one entry. */
+static uint32_t d_getdeviceproc(qrx_mos_t *m)
+{
+    char name[QRX_MOS_PATH], dev[QRX_MOS_PATH];
+    const char *c;
+    uint32_t dp, lock;
+    if (QRX_D(2))
+        return set_err(m, ERROR_NO_MORE_ENTRIES), 0;
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    c = strchr(name, ':');
+    if (c)
+        snprintf(dev, sizeof(dev), "%.*s", (int)(c - name + 1), name);
+    else
+        snprintf(dev, sizeof(dev), "%s", "");   /* relative: the current directory's */
+    lock = qrx_mos_dos_lock_path(m, dev);
+    if (!lock)
+        return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    dp = qrx_mos_alloc(m, 16, MEMF_CLEAR);
+    if (!dp) {
+        lock_free(m, lock);
+        return 0;
+    }
+    WR32(dp, handler_port(m));
+    WR32(dp + 4, lock);
+    return dp;
+}
+
+/* FreeDeviceProc(D1 DevProc) */
+static uint32_t d_freedeviceproc(qrx_mos_t *m)
+{
+    uint32_t dp = QRX_D(1);
+    if (!dp || !qrx_mos_valid(m, dp, 16))
+        return 0;
+    if (RD32(dp + 4))
+        lock_free(m, RD32(dp + 4));
+    qrx_mos_dealloc(m, dp);
+    return 0;
+}
+
 static uint32_t d_setconsoletask(qrx_mos_t *m)
 {
     uint32_t old = RD32(m->process + 164);
@@ -2543,9 +2598,8 @@ static uint32_t d_setstub(qrx_mos_t *m)
 /* Info(lock, InfoData): a validated DOS volume, 512-byte blocks,
  * 8 GB with 2 GB used (the host volume's real numbers do not matter to
  * programs; they only check that there is room) */
-static uint32_t d_info(qrx_mos_t *m)
+static uint32_t info_fill(qrx_mos_t *m, uint32_t id)
 {
-    uint32_t id = QRX_D(2);
     if (!id || !qrx_mos_valid(m, id, 36))
         return 0;
     WR32(id + 0, 0);                  /* id_NumSoftErrors */
@@ -2558,6 +2612,33 @@ static uint32_t d_info(qrx_mos_t *m)
     WR32(id + 28, 0);                 /* id_VolumeNode */
     WR32(id + 32, 0);                 /* id_InUse */
     return DOSTRUE;
+}
+
+static uint32_t d_info(qrx_mos_t *m)
+{
+    return info_fill(m, QRX_D(2));
+}
+
+/* DoPkt(D1 port, D2 action, D3.. args) to the HLE's handler port (GetDeviceProc's dvp_Port):
+ * the packets programs ask a file system about itself (DOpus 5 reads the disk's state so) */
+static uint32_t d_dopkt(qrx_mos_t *m)
+{
+    uint32_t action = QRX_D(2), id = 0;
+    switch (action) {
+    case 1027:                                  /* ACTION_IS_FILESYSTEM */
+        return DOSTRUE;
+    case 25:                                    /* ACTION_DISK_INFO(BPTR InfoData) */
+        id = QRX_D(3) << 2;
+        break;
+    case 26:                                    /* ACTION_INFO(lock, BPTR InfoData) */
+        id = QRX_D(4) << 2;
+        break;
+    default:
+        qrx_mos_log(m, "DoPkt: action %u not known", action);
+        set_err(m, 209);                        /* ERROR_ACTION_NOT_KNOWN */
+        return 0;
+    }
+    return info_fill(m, id);
 }
 
 static uint32_t d_checksignal(qrx_mos_t *m)
@@ -3872,6 +3953,9 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -612, "AssignLock", d_assignlock, 0 },
     { -654, "LockDosList", d_lockdoslist, 0 },
     { -660, "UnLockDosList", d_unlockdoslist, 0 },
+    { -666, "AttemptLockDosList", d_lockdoslist, 0 },   /* never busy here: as LockDosList */
+    { -888, "StartNotify", d_startnotify, 0 },
+    { -894, "EndNotify", d_endnotify, 0 },
     { -684, "FindDosEntry", d_finddosentry, 0 },
     { -690, "NextDosEntry", d_nextdosentry, 0 },
     { -672, "RemDosEntry", d_remdosentry, 0 },
@@ -3897,6 +3981,9 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -510, "GetConsoleTask", d_getconsoletask, 0 },
     { -516, "SetConsoleTask", d_setconsoletask, 0 },
     { -522, "GetFileSysTask", d_getfilesystask, 0 },
+    { -642, "GetDeviceProc", d_getdeviceproc, 0 },
+    { -240, "DoPkt", d_dopkt, 0 },
+    { -648, "FreeDeviceProc", d_freedeviceproc, 0 },
     { -528, "SetFileSysTask", d_setfilesystask, 0 },
     { -870, "FilePart", d_filepart, 0 },
     { -876, "PathPart", d_pathpart, 0 },

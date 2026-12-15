@@ -929,3 +929,27 @@ LumiSMB still stops with a bus error in the first list display after these chang
 - Ein Host-Zeiger in den Gastspeicher als Methodenergebnis (z. B. der Eintrag aus NLists Construct-Supermethode) wird als Gastadresse zurückgegeben, nicht auf 32 Bit abgeschnitten. LumiFTP zeigt damit seine lokale Dateiliste.
 - graphics `AskFont` (-474), dos `FindVar` (-918, liest die Umgebungsvariable `QRXMOS_<name>`), `strgclass`/`propgclass` als Superklassen für `MakeClass`.
 - `QRXOS3 --log DATEI` leitet die Meldungen (stderr) in eine Datei um, auch bei `Run >NIL:`.
+
+## Directory Opus 5.107: LibList, Shared-Semaphoren, RastPort-Kopien (2026-12-15)
+
+- **68k-Bibliotheken in `SysBase->LibList`:** Von Disk geladene Bibliotheken (`OpenLibrary`, `AddLibrary`) stehen jetzt in der Bibliotheksliste von exec.
+  - DOpus 5 patcht `OpenWindowTagList` per `SetFunction`. Der Patch sucht `dopus5.library` mit `FindName` in der LibList.
+  - Ohne Eintrag kehrte der Patch zurück, ohne ein Fenster zu öffnen.
+- **`OM_ADDTAIL`/`OM_REMOVE` auf MUI/BOOPSI-Proxies:** Die Gastliste übernimmt den MinNode 12 Bytes vor dem Proxy, wie bei rootclass. Das passt zu `NextObject`.
+  - Vorher bekam das Host-Objekt den Gast-Listenzeiger und schrieb an eine falsche Adresse (Absturz in QRXOS3).
+- **Neue dos-Funktionen:**
+  - `GetDeviceProc`/`FreeDeviceProc`: DevProc mit dem Handler-Port der HLE und einem Lock auf die Wurzel.
+  - `DoPkt` auf diesen Port: `ACTION_IS_FILESYSTEM`, `ACTION_DISK_INFO`, `ACTION_INFO`.
+- **Neue graphics-Funktion:** `XorRectRegion`.
+- **`ObtainSemaphoreShared` und `AttemptSemaphoreShared` sind jetzt echt shared**, auch im Fast-Path:
+  - Leser lassen `ss_Owner` auf NULL, `ss_NestCount` zählt sie.
+  - Der Lister und der Haupttask von DOpus halten dieselbe Liste shared und schicken sich dabei Nachrichten. Vorher blieb der Lister deshalb auf „BUSY“.
+- **Kopien von `Window->RPort`:** Eine solche Kopie trägt als `rp_Layer` den WLayer-Token des Fensters. Sie zeichnet jetzt in den Layer des Fensters statt in Bildschirmkoordinaten.
+- **Planare Bitmaps:**
+  - Ein Plane-Zeiger 0 gilt jetzt als Plane aus 0-Bits, -1 als Plane aus 1-Bits.
+  - `InitBitMap` auf dieselbe Struktur übernimmt die neue Tiefe.
+- **Stand:** DOpus 5.107 (OS3) läuft mit eigenem Screen, Lister (Name/Größe/Datum/Rechte), Button-Bank und Geräteleiste.
+  - Die Toolbar-Bilder des Listers sind noch verrauscht.
+- **Image2PDF 2.12 (RapaGUI):** Ein `MUIA_Cycle_Entries`, das an den Dispatcher einer Gast-Unterklasse geht (`OM_NEW`), ist jetzt wieder ein Array von Gast-Strings.
+  - Vorher bekam der Dispatcher den Zeiger auf das Host-Array. Sein `DoSuperNew` las ihn als leeres Array, und die Cycles hatten keine Beschriftung.
+  - MUILOG zeigt String-Arrays jetzt mit ihren ersten Einträgen.

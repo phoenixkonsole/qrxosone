@@ -62,7 +62,7 @@ void qrx_bt_anchor(void) {}
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--info] [--trace] [--stats] [--wb] [--mem MiB] [--root dir]\n"
+            "usage: %s [--info] [--trace] [--log file] [--stats] [--wb] [--mem MiB] [--root dir]\n"
             "          [--assign NAME=dir]... <morphos-program> [arguments...]\n",
             argv0);
 }
@@ -171,6 +171,25 @@ static int mos_time_over(qrx_mos_t *m)
     return m->deadline_ms && qrx_mos_now_ms() >= m->deadline_ms;
 }
 
+/* DOSBase->dl_Root (34): a RootNode (rn_Info 24 a BPTR to an empty DosInfo, rn_CliList 32 an
+ * empty MinList, rn_Flags 52). libnix' startup of Directory Opus 5 sets RNF_WILDSTAR in
+ * rn_Flags and stopped with a memory fault at 0x34 while dl_Root was NULL. */
+static void mos_dos_root(qrx_mos_t *m)
+{
+    uint32_t dos = qrx_mos_find_lib(m, "dos.library", 0), root, info;
+    if (!dos || qrx_mos_rd32(m, dos + 34u))
+        return;
+    root = qrx_mos_perm(m, 56, 4);
+    info = qrx_mos_perm(m, 160, 4);
+    if (!root || !info)
+        return;
+    qrx_mos_wr32(m, root + 24u, info >> 2);
+    qrx_mos_wr32(m, root + 32u, root + 36u);
+    qrx_mos_wr32(m, root + 36u, 0);
+    qrx_mos_wr32(m, root + 40u, root + 32u);
+    qrx_mos_wr32(m, dos + 34u, root);
+}
+
 int main(int argc, char **argv)
 {
     static qrx_mos_t m;
@@ -205,6 +224,15 @@ int main(int argc, char **argv)
             info = 1;
         else if (strcmp(argv[i], "--trace") == 0)
             trace = 1;
+        else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc) {
+            /* the diagnostics (and --trace) into a file: in a guest whose console keeps only
+             * the start of a long trace */
+            if (!freopen(argv[++i], "w", stderr)) {
+                fprintf(stdout, "QRXMorphOS: cannot write %s\n", argv[i]);
+                return 20;
+            }
+            setvbuf(stderr, NULL, _IOFBF, 1u << 16);   /* (flushed at exit) */
+        }
         else if (strcmp(argv[i], "--wb") == 0)
             wb = 1;
         else if (strcmp(argv[i], "--seconds") == 0 && i + 1 < argc)
@@ -366,6 +394,7 @@ int main(int argc, char **argv)
         m.deadline_ms = qrx_mos_now_ms() + (uint64_t)seconds * 1000u;
         m.time_over = mos_time_over;
     }
+    mos_dos_root(&m);
     rc = qrx_mos_run(&m, args);
     fflush(stdout);
     if (rc < 0) {

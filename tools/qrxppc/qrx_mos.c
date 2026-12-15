@@ -1023,6 +1023,7 @@ qrx_mos_status_t qrx_mos_load(qrx_mos_t *m, const uint8_t *d, uint32_t size)
     uint32_t shoff, shnum, shentsize, shstrndx, i;
     uint32_t symtab = 0, symcount = 0, strtab_off = 0, strtab_size = 0;
     uint32_t *symval = NULL;
+    uint8_t *undef = NULL;   /* undefined symbols: an error only where a relocation uses one */
     const uint8_t *sh, *shstr;
     uint32_t shstr_size;
     uint32_t first_exec = 0xFFFFFFFFu;
@@ -1133,8 +1134,13 @@ qrx_mos_status_t qrx_mos_load(qrx_mos_t *m, const uint8_t *d, uint32_t size)
     /* Symbols. */
     if (symcount) {
         symval = (uint32_t *)calloc(symcount, sizeof(uint32_t));
-        if (!symval)
+        undef = (uint8_t *)calloc(symcount, 1);
+        if (!symval || !undef) {
+            free(symval);
+    free(undef);
+            free(undef);
             return QRX_MOS_ERR_MEMORY;
+        }
     }
     for (i = 1; i < symcount; i++) {
         const uint8_t *s = d + symtab + i * 16u;
@@ -1160,9 +1166,9 @@ qrx_mos_status_t qrx_mos_load(qrx_mos_t *m, const uint8_t *d, uint32_t size)
             } else if ((info >> 4) == 2) { /* STB_WEAK */
                 symval[i] = 0;
             } else {
-                set_error(m, "undefined symbol %s", nm);
-                status = QRX_MOS_ERR_UNDEFINED;
-                goto out;
+                /* dopus5.library lists __start without referring to it */
+                symval[i] = 0;
+                undef[i] = 1;
             }
         } else if (shndx < shnum) {
             symval[i] = m->sec[shndx].base + value;
@@ -1204,6 +1210,14 @@ qrx_mos_status_t qrx_mos_load(qrx_mos_t *m, const uint8_t *d, uint32_t size)
                 set_error(m, "relocation %u of %s out of range", j,
                           m->sec[target].name);
                 status = QRX_MOS_ERR_RELOC;
+                goto out;
+            }
+            if (undef[sym] && type != 0) {
+                const uint8_t *s = d + symtab + sym * 16u;
+                uint32_t name = be32(s);
+                set_error(m, "undefined symbol %s",
+                          name < strtab_size ? (const char *)d + strtab_off + name : "");
+                status = QRX_MOS_ERR_UNDEFINED;
                 goto out;
             }
             S = symval[sym];

@@ -1364,7 +1364,9 @@ uint32_t S_SDL_GetAppState(qrx_mos_t *m) { (void)m; return S.focus ? 7 : 1; }
 uint32_t S_SDL_GL_SetAttribute(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S_SDL_GL_GetAttribute(qrx_mos_t *m)
 {
-    static const int v[] = { 8, 8, 8, 8, 32, 32, 1, 24, 8, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    /* SDL 1.2's SDL_GLattr: RED, GREEN, BLUE, ALPHA, BUFFER_SIZE, DOUBLEBUFFER, DEPTH_SIZE,
+     * STENCIL_SIZE, ACCUM_*, STEREO, MULTISAMPLE*, ACCELERATED_VISUAL, SWAP_CONTROL */
+    static const int v[] = { 8, 8, 8, 8, 32, 1, 24, 8, 0, 0, 0, 0, 0, 0, 0, 1, 0 };
     if (R(5))
         WR32(R(5), R(4) < sizeof(v) / sizeof(v[0]) ? (uint32_t)v[R(4)] : 0u);
     return 0;
@@ -5466,3 +5468,110 @@ uint32_t S_tglGetProcAddress(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S2_SDL_GL_ExtensionSupported(qrx_mos_t *m) { (void)m; return 0; }
 uint32_t S2_SDL_GL_GetCurrentContext(qrx_mos_t *m) { (void)m; return T.glctx; }
 uint32_t S2_SDL_GL_GetCurrentWindow(qrx_mos_t *m) { (void)m; return T.glctx ? T.win : 0; }
+
+/* ---------------------------------------------------------------- powersdl_net.library */
+
+/* SDL_net 1.2 (base in r12, arguments from r3 on) without a network: the library opens and its
+ * packets and UDP sockets exist, but no name resolves and nothing is sent or received. Bloboats
+ * opens a UDP socket at its start (it ends the program when that fails) and resolves its
+ * highscore server only to upload new times. UDPpacket: channel 0, data 4, len 8, maxlen 12,
+ * status 16, address (host 20, port 24). */
+const qrx_mos_libdef_t qrx_mos_powersdl_net_lib = {
+    "powersdl_net.library", 16, 0, 256, net_funcs, sizeof(net_funcs) / sizeof(net_funcs[0])
+};
+
+static uint32_t net_version;
+uint32_t S_SDLNet_Linked_Version(qrx_mos_t *m) { return lib_version(m, &net_version, 1, 2, 7); }
+uint32_t S_SDLNet_Init(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_Quit(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_ResolveHost(qrx_mos_t *m)
+{
+    uint32_t a = R(3);
+    if (!R(4) && a && qrx_mos_valid(m, a, 8)) {   /* no host: INADDR_ANY, for a server */
+        WR32(a, 0);
+        WR16(a + 4, (uint16_t)R(5));
+        return 0;
+    }
+    set_error(m, "No network: the host name cannot be resolved");
+    return (uint32_t)-1;
+}
+uint32_t S_SDLNet_ResolveIP(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_TCP_Open(qrx_mos_t *m) { set_error(m, "No network"); return 0; }
+uint32_t S_SDLNet_TCP_Accept(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_TCP_GetPeerAddress(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_TCP_Send(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_TCP_Recv(qrx_mos_t *m) { (void)m; return (uint32_t)-1; }
+uint32_t S_SDLNet_TCP_Close(qrx_mos_t *m) { (void)m; return 0; }
+static uint32_t net_packet(qrx_mos_t *m, uint32_t size)
+{
+    uint32_t p = qrx_mos_alloc(m, 28, 1u << 16), d = size ? qrx_mos_alloc(m, size, 1u << 16) : 0;
+    if (!p || (size && !d)) {
+        if (p) qrx_mos_dealloc(m, p);
+        if (d) qrx_mos_dealloc(m, d);
+        set_error(m, "Out of memory");
+        return 0;
+    }
+    WR32(p + 0, (uint32_t)-1);
+    WR32(p + 4, d);
+    WR32(p + 12, size);
+    return p;
+}
+static void net_packet_free(qrx_mos_t *m, uint32_t p)
+{
+    if (!p || !qrx_mos_valid(m, p, 28))
+        return;
+    if (RD32(p + 4))
+        qrx_mos_dealloc(m, RD32(p + 4));
+    qrx_mos_dealloc(m, p);
+}
+uint32_t S_SDLNet_AllocPacket(qrx_mos_t *m) { return net_packet(m, R(3)); }
+uint32_t S_SDLNet_ResizePacket(qrx_mos_t *m)
+{
+    uint32_t p = R(3), n = R(4), d;
+    if (!p || !qrx_mos_valid(m, p, 28) || !(d = qrx_mos_alloc(m, n ? n : 1, 1u << 16)))
+        return p ? RD32(p + 12) : 0;
+    if (RD32(p + 4))
+        qrx_mos_dealloc(m, RD32(p + 4));
+    WR32(p + 4, d);
+    WR32(p + 12, n);
+    return n;
+}
+uint32_t S_SDLNet_FreePacket(qrx_mos_t *m) { net_packet_free(m, R(3)); return 0; }
+uint32_t S_SDLNet_AllocPacketV(qrx_mos_t *m)
+{
+    uint32_t n = R(3), v, i;
+    if (n > 4096 || !(v = qrx_mos_alloc(m, (n + 1) * 4, 1u << 16)))
+        return 0;
+    for (i = 0; i < n; i++)
+        WR32(v + 4 * i, net_packet(m, R(4)));
+    return v;
+}
+uint32_t S_SDLNet_FreePacketV(qrx_mos_t *m)
+{
+    uint32_t v = R(3), i;
+    for (i = 0; v && i < 4096 && qrx_mos_valid(m, v + 4 * i, 4) && RD32(v + 4 * i); i++)
+        net_packet_free(m, RD32(v + 4 * i));
+    if (v)
+        qrx_mos_dealloc(m, v);
+    return 0;
+}
+uint32_t S_SDLNet_UDP_Open(qrx_mos_t *m)
+{
+    uint32_t s = qrx_mos_alloc(m, 16, 1u << 16);
+    if (s)
+        WR16(s, (uint16_t)R(3));
+    return s;
+}
+uint32_t S_SDLNet_UDP_Bind(qrx_mos_t *m) { return (int32_t)R(4) < 0 ? 0 : R(4); }
+uint32_t S_SDLNet_UDP_Unbind(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_UDP_GetPeerAddress(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_UDP_SendV(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_UDP_Send(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_UDP_RecvV(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_UDP_Recv(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_UDP_Close(qrx_mos_t *m) { if (R(3)) qrx_mos_dealloc(m, R(3)); return 0; }
+uint32_t S_SDLNet_AllocSocketSet(qrx_mos_t *m) { (void)m; return qrx_mos_alloc(m, 16, 1u << 16); }
+uint32_t S_SDLNet_AddSocket(qrx_mos_t *m) { (void)m; return 1; }
+uint32_t S_SDLNet_DelSocket(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_CheckSockets(qrx_mos_t *m) { (void)m; return 0; }
+uint32_t S_SDLNet_FreeSocketSet(qrx_mos_t *m) { if (R(3)) qrx_mos_dealloc(m, R(3)); return 0; }
