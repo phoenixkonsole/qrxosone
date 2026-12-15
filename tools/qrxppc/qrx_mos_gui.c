@@ -148,6 +148,12 @@ typedef struct {
     } planar[4];
 } gui_t;
 
+/* QRXOS4's windows shown scaled down (qrx_os4_gfx.c, scaled_open): a mouse position in window
+ * coordinates as the program sees it; NULL until such a window exists */
+void (*qrx_mos_mouse_map)(qrx_mos_t *m, uint32_t gwin, int *x, int *y);
+/* and its size (Width, Height) as the program sees it */
+void (*qrx_mos_size_map)(qrx_mos_t *m, uint32_t gwin, int *w, int *h);
+
 #if QRX_MOS_HAVE_GUI
 static gui_t *gui(qrx_mos_t *m)
 {
@@ -452,12 +458,24 @@ static uint32_t screen_mirror(qrx_mos_t *m, struct Screen *s)
 
 static void sync_window(qrx_mos_t *m, uint32_t gw, struct Window *w)
 {
+    int mx = w->MouseX, my = w->MouseY, gx = w->GZZMouseX, gy = w->GZZMouseY;
+    int ww = w->Width, wh = w->Height, gzw = w->GZZWidth, gzh = w->GZZHeight;
+    if (qrx_mos_mouse_map) {
+        qrx_mos_mouse_map(m, gw, &mx, &my);
+        gx = mx - w->BorderLeft;
+        gy = my - w->BorderTop;
+    }
+    if (qrx_mos_size_map) {
+        qrx_mos_size_map(m, gw, &ww, &wh);
+        gzw = ww - w->BorderLeft - w->BorderRight;
+        gzh = wh - w->BorderTop - w->BorderBottom;
+    }
     WR16(gw + 4, w->LeftEdge);
     WR16(gw + 6, w->TopEdge);
-    WR16(gw + 8, w->Width);
-    WR16(gw + 10, w->Height);
-    WR16(gw + 12, w->MouseY);
-    WR16(gw + 14, w->MouseX);
+    WR16(gw + 8, ww);
+    WR16(gw + 10, wh);
+    WR16(gw + 12, my);
+    WR16(gw + 14, mx);
     WR16(gw + 16, w->MinWidth);
     WR16(gw + 18, w->MinHeight);
     WR16(gw + 20, w->MaxWidth);
@@ -468,10 +486,10 @@ static void sync_window(qrx_mos_t *m, uint32_t gw, struct Window *w)
     WR8(gw + 56, w->BorderRight);
     WR8(gw + 57, w->BorderBottom);
     WR32(gw + 82, (uint32_t)w->IDCMPFlags);
-    WR16(gw + 108, w->GZZMouseX);
-    WR16(gw + 110, w->GZZMouseY);
-    WR16(gw + 112, w->GZZWidth);
-    WR16(gw + 114, w->GZZHeight);
+    WR16(gw + 108, gx);
+    WR16(gw + 110, gy);
+    WR16(gw + 112, gzw);
+    WR16(gw + 114, gzh);
 }
 
 /* A guest struct BitMap the host does not know: a planar bitmap the
@@ -665,8 +683,14 @@ static void deliver(qrx_mos_t *m, gobj_t *o, struct IntuiMessage *im)
             sync_gadget(m, ga);
         WR32(msg + 28, ga ? ga->guest : 0);
     }
-    WR16(msg + 32, im->MouseX);
-    WR16(msg + 34, im->MouseY);
+    {
+        int mx = im->MouseX, my = im->MouseY;
+        /* relative mouse moves (DELTAMOVE) stay as they are */
+        if (qrx_mos_mouse_map && !(im->Class == IDCMP_MOUSEMOVE && im->IDCMPWindow && (im->IDCMPWindow->IDCMPFlags & IDCMP_DELTAMOVE)))
+            qrx_mos_mouse_map(m, o->guest, &mx, &my);
+        WR16(msg + 32, mx);
+        WR16(msg + 34, my);
+    }
     WR32(msg + 36, (uint32_t)im->Seconds);
     WR32(msg + 40, (uint32_t)im->Micros);
     WR32(msg + 44, o->guest);
@@ -782,8 +806,16 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
                 m->last_key = im->Code;
             }
             if ((im->Class != IDCMP_RAWKEY && im->Class != IDCMP_MOUSEBUTTONS && im->Class != IDCMP_MOUSEMOVE) ||
-                (RD32(o->guest + 82) & im->Class))
+                (RD32(o->guest + 82) & im->Class)) {
                 deliver(m, o, im);
+                if (gui_debug && im->Class == IDCMP_MOUSEBUTTONS) {
+                    /* whether the program takes its messages: how many wait at its port */
+                    uint32_t port = RD32(o->guest + 86), nd = port ? RD32(port + 20) : 0, k = 0;
+                    while (nd && RD32(nd) && k < 100000)
+                        nd = RD32(nd), k++;
+                    qrx_mos_log(m, "gui: %u messages wait at the port of window 0x%08x", (unsigned)k, o->guest);
+                }
+            }
             if (GadToolsBase)
                 GT_ReplyIMsg(im);
             else
@@ -791,8 +823,17 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
             n++;
             sync = 1;
         }
-        if (sync)
+        if (sync) {
             sync_window(m, o->guest, w);
+            if (gui_debug && qrx_mos_mouse_map) {     /* a scaled window (QRXOS4): when it moved */
+                static int lmx = -32768, lmy;
+                if (w->MouseX != lmx || w->MouseY != lmy)
+                    qrx_mos_log(m, "gui: window mouse %d,%d, the program's %d,%d", w->MouseX, w->MouseY,
+                                (int16_t)RD16(o->guest + 14), (int16_t)RD16(o->guest + 12));
+                lmx = w->MouseX;
+                lmy = w->MouseY;
+            }
+        }
     }
     return (int)n;
 }
