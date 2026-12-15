@@ -178,6 +178,72 @@ FN(x_SetEnvironmentVariableA) {
 /* ------------------------------------------------------------------ winmm */
 FN(x_timeGetTime) { UNUSED; return (uint32_t)w->be->now(w); }
 FN(x_ok0) { UNUSED; return 0; }
+/* FormatMessage(flags, source, id, lang, buffer, size, args): system messages (a short text per
+ * error, Mono asks for one when a library does not load and stops without it) and the program's
+ * own strings, with %1..%9 from the argument list; message tables of modules are not read. */
+static int fm_text(qwin *w, const uint32_t *a, int wide, char *out, size_t n)
+{
+    uint32_t fl = a[0];
+    if (fl & 0x1000u) {                                  /* FORMAT_MESSAGE_FROM_SYSTEM */
+        static const struct { uint32_t id; const char *t; } m[] = {
+            { 0, "The operation completed successfully." }, { 2, "The system cannot find the file specified." },
+            { 3, "The system cannot find the path specified." }, { 5, "Access is denied." }, { 6, "The handle is invalid." },
+            { 8, "Not enough memory resources are available to process this command." }, { 87, "The parameter is incorrect." },
+            { 126, "The specified module could not be found." }, { 127, "The specified procedure could not be found." },
+            { 193, "%1 is not a valid Win32 application." },
+        };
+        unsigned i;
+        for (i = 0; i < sizeof(m) / sizeof(m[0]); i++) if (m[i].id == a[2]) { snprintf(out, n, "%s\r\n", m[i].t); return 1; }
+        snprintf(out, n, "Error %u.\r\n", a[2]);
+        return 1;
+    }
+    if (fl & 0x400u) {                                   /* FORMAT_MESSAGE_FROM_STRING */
+        char src[1024];
+        size_t o = 0;
+        const char *p;
+        if (wide) { char t2[1024]; int i; for (i = 0; i < 1023; i++) { uint16_t ch = x86_rd16(C, a[1] + (uint32_t)i * 2u); t2[i] = (char)ch; if (!ch) break; } t2[1023] = 0; memcpy(src, t2, sizeof(src)); }
+        else qw_rd_str(w, a[1], src, sizeof(src));
+        for (p = src; *p && o + 1 < n; p++) {
+            if (*p != '%' || (fl & 0x200u)) { out[o++] = *p; continue; }   /* IGNORE_INSERTS */
+            p++;
+            if (*p >= '1' && *p <= '9' && a[6] && (fl & 0x2000u)) {      /* ARGUMENT_ARRAY: strings */
+                char arg[256];
+                uint32_t ap = RD32(a[6] + (uint32_t)(*p - '1') * 4u);
+                if (wide) { int i; for (i = 0; i < 255; i++) { uint16_t ch = x86_rd16(C, ap + (uint32_t)i * 2u); arg[i] = (char)ch; if (!ch) break; } arg[255] = 0; }
+                else qw_rd_str(w, ap, arg, sizeof(arg));
+                o += (size_t)snprintf(out + o, n - o, "%s", arg);
+                if (o >= n) o = n - 1;
+                if (p[1] == '!') { const char *q = strchr(p + 2, '!'); if (q) p = q; }
+            } else if (*p == 'n') out[o++] = '\n';
+            else if (*p == '%') out[o++] = '%';
+            else if (*p == 0) break;
+        }
+        out[o] = 0;
+        return 1;
+    }
+    return 0;
+}
+static uint32_t fm_common(qwin *w, uint32_t *a, int wide)
+{
+    char t[2048];
+    uint32_t len, dst, i;
+    if (!fm_text(w, a, wide, t, sizeof(t))) { w->last_error = 317; return 0; }   /* ERROR_MR_MID_NOT_FOUND */
+    len = (uint32_t)strlen(t);
+    if (a[0] & 0x100u) {                                 /* FORMAT_MESSAGE_ALLOCATE_BUFFER */
+        dst = qw_alloc(w, (len + 1) * (wide ? 2u : 1u));
+        if (!dst) return 0;
+        WR32(a[4], dst);
+    } else {
+        dst = a[4];
+        if (!dst || !a[5]) return 0;
+        if (len + 1 > a[5]) len = a[5] - 1;
+    }
+    for (i = 0; i < len; i++) { if (wide) x86_wr16(C, dst + i * 2u, (uint8_t)t[i]); else x86_wr8(C, dst + i, (uint8_t)t[i]); }
+    if (wide) x86_wr16(C, dst + len * 2u, 0); else x86_wr8(C, dst + len, 0);
+    return len;
+}
+FN(x_FormatMessageA) { return fm_common(w, a, 0); }
+FN(x_FormatMessageW) { return fm_common(w, a, 1); }
 FN(x_chdrive) { UNUSED; return a[0] == 3 ? 0 : 0xFFFFFFFFu; }   /* _chdrive: there is only C: */
 FN(x_getdrive) { UNUSED; return 3; }
 static uint32_t hcall(qwin *w, const char *dll, const char *fn, uint32_t *b) { const qhle *e = qw_find_hle(dll, fn); return e ? e->fn(w, b) : 0; }
@@ -722,7 +788,7 @@ const qhle qw_extra[] = {
     W_("midiOutPrepareHeader", x_MidiFail, 3), W_("midiOutUnprepareHeader", x_ok0, 3), W_("midiOutReset", x_ok0, 1),
 
     K("ExpandEnvironmentStringsA", x_ExpandEnvironmentStringsA, 3), K("ExpandEnvironmentStringsW", x_ExpandEnvironmentStringsW, 3), K("GetEnvironmentVariableA", x_GetEnvironmentVariableA, 3), K("GetEnvironmentVariableW", x_GetEnvironmentVariableW, 3),
-    K("SetEnvironmentVariableA", x_SetEnvironmentVariableA, 2), K("SetEnvironmentVariableW", x_SetEnvironmentVariableW, 2), K("FormatMessageA", x_ok0, 7), K("GetLocaleInfoA", x_GetLocaleInfoA, 4),
+    K("SetEnvironmentVariableA", x_SetEnvironmentVariableA, 2), K("SetEnvironmentVariableW", x_SetEnvironmentVariableW, 2), K("FormatMessageA", x_FormatMessageA, 7), K("FormatMessageW", x_FormatMessageW, 7), K("GetLocaleInfoA", x_GetLocaleInfoA, 4),
     K("GetCPInfo", x_GetCPInfo, 2), K("ConvertDefaultLocale", x_ConvertDefaultLocale, 1), K("EnumResourceLanguagesA", x_EnumResourceLanguagesA, 5), K("EnumResourceLanguagesW", x_EnumResourceLanguagesW, 5), G("GetTextCharsetInfo", x_GetTextCharsetInfo, 3),
     G("GetFontData", x_gdi_error, 5), G("GetOutlineTextMetricsW", x_ok0, 3), G("GetOutlineTextMetricsA", x_ok0, 3), U("EnableScrollBar", x_ok1, 3), U("GetScrollBarInfo", x_ok0, 3),
     { "imm32", "ImmGetCompositionStringW", 4, x_ok0 }, { "imm32", "ImmIsIME", 1, x_ok0 }, { "imm32", "ImmLockIMC", 1, x_ok0 }, { "imm32", "ImmUnlockIMC", 1, x_ok0 },

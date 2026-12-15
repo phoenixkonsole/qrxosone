@@ -164,6 +164,10 @@ uint32_t win_send(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
     qwnd *x = W(w, h);
     uint32_t me;
     if (!x || w->exiting) return 0;
+    {   static int ml = -1;                          /* QRX_MSG_LOG=1: each message sent to a window */
+        if (ml < 0) ml = getenv("QRX_MSG_LOG") != NULL;
+        if (ml) qw_log(w, "send %x msg %04x wp %x lp %x", h, msg, wp, lp);
+    }
     me = qw_thread_current_id();
     if (x->tid && x->tid != me && qw_thread_guest_alive(me) && qw_thread_guest_alive(x->tid)) {
         int i;
@@ -355,11 +359,19 @@ static uint32_t create_window(qwin *w, uint32_t exstyle, qclass *cls, const wcha
     r = win_send(w, h, WM_CREATE, 0, cs);
     if (!W(w, h)) return 0;
     if (r == 0xFFFFFFFFu) { win_destroy(w, n); return 0; }
-    win_send(w, h, WM_SIZE, 0, ((uint32_t)n->ch << 16) | (uint32_t)n->cw);
+    /* As on Windows, a child or pop-up window hears its size now, an overlapped one when it is
+       first shown (Unity resizes its graphics device on that WM_SIZE, which does not exist yet). */
+    if (style & (WS_CHILD | WS_POPUP)) win_send(w, h, WM_SIZE, 0, ((uint32_t)n->ch << 16) | (uint32_t)n->cw);
+    else n->need_size = 1;
     if (style & WS_VISIBLE) {
         n->visible = 1;
         show_top(w, n);
         win_invalidate(w, n, 1);
+        if ((n = W(w, h)) != NULL && n->need_size) {
+            n->need_size = 0;
+            win_send(w, h, WM_SIZE, 0, ((uint32_t)n->ch << 16) | (uint32_t)n->cw);
+            if ((n = W(w, h)) != NULL) win_send(w, h, WM_MOVE, 0, ((uint32_t)(n->y & 0xFFFF) << 16) | (uint32_t)(n->x & 0xFFFF));
+        }
     }
     return h;
 }
@@ -2481,6 +2493,12 @@ FN(u_ShowWindow) {
         }
     }
     if (was != x->visible) win_send(w, x->h, WM_SHOWWINDOW, (uint32_t)x->visible, 0);
+    if ((x = W(w, a[0])) != NULL && x->visible && x->need_size) {
+        x->need_size = 0;
+        win_send(w, x->h, WM_SIZE, 0, ((uint32_t)x->ch << 16) | (uint32_t)x->cw);
+        if ((x = W(w, a[0])) != NULL) win_send(w, x->h, WM_MOVE, 0, ((uint32_t)(x->y & 0xFFFF) << 16) | (uint32_t)(x->x & 0xFFFF));
+    }
+    if (!(x = W(w, a[0]))) return (uint32_t)was;
     /* Showing a top-level window activates it, except SW_SHOWMINNOACTIVE, SW_SHOWNA and
      * SW_SHOWNOACTIVATE. Freddi Fish runs its game only after WM_ACTIVATEAPP and WM_SETFOCUS. */
     if (W(w, a[0]) && x->visible && !(x->style & WS_CHILD) && a[1] != 4 && a[1] != 7 && a[1] != 8) {
@@ -2913,6 +2931,8 @@ FN(u_MoveWindow) {
     ncw = ow - x->nl - x->nr; nch = oh - x->nt - x->nb;
     if (ncw < 0) ncw = 0;
     if (nch < 0) nch = 0;
+    /* a combo box's height is that of its open list: closed it stays one line high */
+    if (x->cls && x->cls->builtin == B_COMBOBOX && x->ch > 0 && nch > x->ch) nch = x->ch;
     {
     int moved = x->x != (int32_t)a[1] + x->nl || x->y != (int32_t)a[2] + x->nt, sized = ncw != x->cw || nch != x->ch;
     x->x = (int32_t)a[1] + x->nl; x->y = (int32_t)a[2] + x->nt;
