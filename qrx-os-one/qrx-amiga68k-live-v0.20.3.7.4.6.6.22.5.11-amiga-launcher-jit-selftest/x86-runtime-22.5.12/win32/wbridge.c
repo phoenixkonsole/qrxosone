@@ -189,6 +189,7 @@ WA(w_GetUserNameW, "advapi32", "GetUserNameA", "p1..")
 /* ---- kernel32 */
 WA(w_GetComputerNameW, "kernel32", "GetComputerNameA", "p1..")
 WA(w_GetDiskFreeSpaceExW, "kernel32", "GetDiskFreeSpaceExA", "s.......")
+WA(w_GetDiskFreeSpaceW, "kernel32", "GetDiskFreeSpaceA", "s.........")
 WA(w_GetLogicalDriveStringsW, "kernel32", "GetLogicalDriveStringsA", "..m0")
 WA(w_GetPrivateProfileStringW, "kernel32", "GetPrivateProfileStringA", "s.s.s.b4..s.")
 WA(w_WritePrivateProfileStringW, "kernel32", "WritePrivateProfileStringA", "s.s.s.s.")
@@ -598,7 +599,7 @@ const qhle qw_wbridge[] = {
     ADV("CreateServiceW", w_fail0, 13), ADV("StartServiceW", w_fail0, 3), ADV("QueryServiceStatusEx", w_fail0, 5),
     ADV("ChangeServiceConfig2W", w_fail0, 3), ADV("EnumDependentServicesW", w_fail0, 6), ADV("GetServiceDisplayNameW", w_fail0, 4),
     ADV("CreateProcessAsUserW", w_fail0, 11),
-    K("GetComputerNameW", w_GetComputerNameW, 2), K("GetDiskFreeSpaceExW", w_GetDiskFreeSpaceExW, 4),
+    K("GetComputerNameW", w_GetComputerNameW, 2), K("GetDiskFreeSpaceExW", w_GetDiskFreeSpaceExW, 4), K("GetDiskFreeSpaceW", w_GetDiskFreeSpaceW, 5), K("OpenProcess", w_fail0, 3), { "user32", "FindWindowExW", 4, w_fail0 },
     K("GetLogicalDriveStringsW", w_GetLogicalDriveStringsW, 2), K("GetPrivateProfileStringW", w_GetPrivateProfileStringW, 6),
     K("WritePrivateProfileStringW", w_WritePrivateProfileStringW, 4), K("GetShortPathNameW", w_GetShortPathNameW, 3), K("GetLongPathNameW", w_GetShortPathNameW, 3),
     K("GetSystemDirectoryW", w_GetSystemDirectoryW, 2), K("GetWindowsDirectoryW", w_GetWindowsDirectoryW, 2),

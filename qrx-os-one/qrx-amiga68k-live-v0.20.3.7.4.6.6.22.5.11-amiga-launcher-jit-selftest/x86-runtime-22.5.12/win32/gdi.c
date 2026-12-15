@@ -839,6 +839,7 @@ static uint32_t rop3(uint32_t rop, uint32_t s, uint32_t dd, uint32_t p)
     case 0x00F00021u: return p;
     case 0x005A0049u: return p ^ dd;
     case 0x00C000CAu: return p & s;
+    case 0x00AA0029u: return dd;
     default: return s;
     }
 }
@@ -1119,6 +1120,40 @@ FN(g_CreateDIBitmap) {
 FN(g_CreateDCA) { uint32_t b[1] = { 0 }; (void)a; return g_CreateCompatibleDC(w, b); }
 FN(g_BitBlt) { return (uint32_t)blt(w, DCP(w, a[0]), (int32_t)a[1], (int32_t)a[2], (int32_t)a[3], (int32_t)a[4], DCP(w, a[5]), (int32_t)a[6], (int32_t)a[7], (int32_t)a[3], (int32_t)a[4], a[8]); }
 FN(g_StretchBlt) { return (uint32_t)blt(w, DCP(w, a[0]), (int32_t)a[1], (int32_t)a[2], (int32_t)a[3], (int32_t)a[4], DCP(w, a[5]), (int32_t)a[6], (int32_t)a[7], (int32_t)a[8], (int32_t)a[9], a[10]); }
+/* MaskBlt: where the 1-bpp mask is 1 the foreground ROP applies, where it is 0 the background
+ * ROP from the top byte of MAKEROP4 (Empires & Dungeons 2 draws its sprites this way) */
+static uint32_t rop3_of_index(uint32_t idx)
+{
+    static const uint32_t k[] = { 0x00CC0020u, 0x00EE0086u, 0x008800C6u, 0x00660046u, 0x00440328u, 0x00330008u, 0x001100A6u,
+                                  0x00BB0226u, 0x00550009u, 0x00000042u, 0x00FF0062u, 0x00F00021u, 0x005A0049u, 0x00C000CAu };
+    unsigned i;
+    for (i = 0; i < sizeof(k) / sizeof(k[0]); i++) if ((k[i] >> 16 & 0xFFu) == idx) return k[i];
+    return 0x00AA0029u;                                    /* D: leave the destination */
+}
+FN(g_MaskBlt) {
+    qdc *d = DCP(w, a[0]), *s = DCP(w, a[5]);
+    qobj *m = a[8] ? O(w, a[8], GO_BITMAP) : NULL;
+    uint32_t fg = a[11] & 0xFFFFFFu, bg = rop3_of_index(a[11] >> 24);
+    int cw = (int32_t)a[3], ch = (int32_t)a[4], i, j;
+    if (!m || !m->bmp.pix) return (uint32_t)blt(w, d, (int32_t)a[1], (int32_t)a[2], cw, ch, s, (int32_t)a[6], (int32_t)a[7], cw, ch, fg);
+    dib_sync(w, a[8]);
+    for (j = 0; j < ch; j++) {
+        int my = (int32_t)a[10] + j;
+        for (i = 0; i < cw; ) {
+            int mx = (int32_t)a[9] + i, bit = my >= 0 && my < m->bmp.h && mx >= 0 && mx < m->bmp.w && (m->bmp.pix[(size_t)my * (size_t)m->bmp.w + (size_t)mx] & 0xFFFFFFu) != 0;
+            int n = 1;
+            while (i + n < cw) {
+                int x2 = mx + n, b2 = my >= 0 && my < m->bmp.h && x2 >= 0 && x2 < m->bmp.w && (m->bmp.pix[(size_t)my * (size_t)m->bmp.w + (size_t)x2] & 0xFFFFFFu) != 0;
+                if (b2 != bit) break;
+                n++;
+            }
+            if ((bit ? fg : bg) != 0x00AA0029u)
+                blt(w, d, (int32_t)a[1] + i, (int32_t)a[2] + j, n, 1, s, (int32_t)a[6] + i, (int32_t)a[7] + j, n, 1, bit ? fg : bg);
+            i += n;
+        }
+    }
+    return 1;
+}
 FN(g_PatBlt) { return (uint32_t)blt(w, DCP(w, a[0]), (int32_t)a[1], (int32_t)a[2], (int32_t)a[3], (int32_t)a[4], NULL, 0, 0, 0, 0, a[5]); }
 FN(g_SetPixel) { qdc *d = DCP(w, a[0]); if (d) px(d, TX(d, (int32_t)a[1]), TY(d, (int32_t)a[2]), rgb_of(a[3])); return a[3]; }
 FN(g_GetPixel) {
@@ -1621,7 +1656,7 @@ const qhle qw_gdi32[] = {
     G("GetBitmapBits", g_GetBitmapBits, 3),
     G("SelectObject", g_SelectObject, 2), G("DeleteObject", g_DeleteObject, 1), G("GetObjectW", g_GetObjectW, 3),
     G("CreateDIBitmap", g_CreateDIBitmap, 6), G("CreateDCA", g_CreateDCA, 4),
-    G("BitBlt", g_BitBlt, 9), G("StretchBlt", g_StretchBlt, 11), G("PatBlt", g_PatBlt, 6),
+    G("BitBlt", g_BitBlt, 9), G("StretchBlt", g_StretchBlt, 11), G("MaskBlt", g_MaskBlt, 12), G("PatBlt", g_PatBlt, 6),
     G("SetPixel", g_SetPixel, 4), G("SetPixelV", g_SetPixel, 4), G("GetPixel", g_GetPixel, 3),
     G("MoveToEx", g_MoveToEx, 4), G("LineTo", g_LineTo, 3), G("Rectangle", g_Rectangle, 5), G("Ellipse", g_Ellipse, 5), G("RoundRect", g_RoundRect, 7),
     G("Polygon", g_Polygon, 3), G("Polyline", g_Polyline, 3), G("GetDeviceCaps", g_GetDeviceCaps, 2), G("SetViewportOrgEx", g_SetViewportOrgEx, 4), G("SetWindowOrgEx", g_SetWindowOrgEx, 4), G("OffsetViewportOrgEx", g_OffsetViewportOrgEx, 4), G("OffsetWindowOrgEx", g_OffsetWindowOrgEx, 4), G("GetViewportOrgEx", g_GetViewportOrgEx, 2), G("GetWindowOrgEx", g_GetWindowOrgEx, 2),

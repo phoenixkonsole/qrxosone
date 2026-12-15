@@ -2691,7 +2691,17 @@ FN(u_PeekMessageW) {
     if (m.msg == WM_QUIT && (a[4] & 1)) w->quit_posted = 0;
     return 1;
 }
-FN(u_WaitMessage) { qmsg m; if (!user_pump(w, 1, &m, 0)) return 1; if (m.msg != WM_PAINT && m.msg != WM_TIMER) { int p = (w->qh - 1 + QW_MAXQ) % QW_MAXQ; w->q[p] = m; w->qh = p; } return 1; }
+FN(u_WaitMessage) {
+    qmsg m; int i;
+    if (!user_pump(w, 1, &m, 0)) return 1;
+    if (m.msg == WM_TIMER) {
+        /* the pump already moved the timer on: make it due again so the PeekMessage after
+         * WaitMessage gets this tick (the Astrum installer waits on a 100 ms timer this way) */
+        for (i = 0; i < QW_MAXTIMER; i++)
+            if (w->timer[i].used && w->timer[i].hwnd == m.hwnd && w->timer[i].id == m.wp) { w->timer[i].next = w->be->now(w); break; }
+    } else if (m.msg != WM_PAINT) { int p = (w->qh - 1 + QW_MAXQ) % QW_MAXQ; w->q[p] = m; w->qh = p; }
+    return 1;
+}
 FN(u_TranslateMessage) {
     uint32_t msg, vk;
     if (!a[0]) return 0;
