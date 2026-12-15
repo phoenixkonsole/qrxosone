@@ -481,6 +481,25 @@ FN(x_SystemTimeToTzSpecificLocalTime) {
 }
 FN(x_CreateCursor) { UNUSED; return gdi_new(w, GO_CURSOR); }
 FN(x_CreateIconFromResourceEx) { UNUSED; return gdi_new(w, GO_ICON); }
+/* CopyImage(hImage, uType, cx, cy, flags): duplicate a bitmap (keeps the pixels,
+   so an app that reloads its toolbar/key bitmaps this way still has images), or
+   hand back a fresh icon/cursor. osk loads its key glyphs through this. */
+FN(x_CopyImage) {
+    uint32_t nh;
+    qobj *src, *dst;
+    if (a[1] == 0) {                                 /* IMAGE_BITMAP */
+        if (a[4] & 0x4u) return a[0];                /* LR_COPYRETURNORG: the original */
+        src = O(w, a[0], GO_BITMAP);
+        nh = gdi_new(w, GO_BITMAP);
+        dst = O(w, nh, GO_BITMAP);
+        if (src && dst && src->bmp.pix && src->bmp.w > 0 && src->bmp.h > 0) {
+            surf_resize(&dst->bmp, src->bmp.w, src->bmp.h);
+            if (dst->bmp.pix) memcpy(dst->bmp.pix, src->bmp.pix, (size_t)src->bmp.w * (size_t)src->bmp.h * 4u);
+        }
+        return nh;
+    }
+    return gdi_new(w, a[1] == 2 ? GO_CURSOR : GO_ICON);
+}
 FN(x_GetClassInfoA) {                    /* (hinst, name, WNDCLASSA*) via GetClassInfoExW */
     const qhle *ex = qw_find_hle("user32", "GetClassInfoExA");
     uint32_t b[16], tmp = qw_alloc(w, 48), r, i;
@@ -831,6 +850,7 @@ const qhle qw_extra[] = {
     U("EnumDisplayDevicesW", x_EnumDisplayDevicesW, 4), U("EnumDisplayDevicesA", x_EnumDisplayDevicesA, 4),
     U("EnumDisplaySettingsW", x_EnumDisplaySettingsW, 3),
     U("CreateCursor", x_CreateCursor, 7), U("CreateIcon", x_CreateCursor, 7), U("CreateIconIndirect", x_CreateIconFromResourceEx, 1), U("CreateIconFromResourceEx", x_CreateIconFromResourceEx, 7), U("GetClassInfoA", x_GetClassInfoA, 3),
+    U("CopyImage", x_CopyImage, 5),
     U("GetCursor", x_GetCursor, 0), U("GetKeyboardLayoutNameA", x_GetKeyboardLayoutNameA, 1), U("LoadKeyboardLayoutA", x_LoadKeyboardLayoutA, 2),
     U("MsgWaitForMultipleObjects", x_MsgWaitForMultipleObjects, 5), U("ScrollWindowEx", x_ok0, 8),
     U("ToUnicode", x_ToUnicode, 6), U("WindowFromPoint", x_WindowFromPoint, 2), U("GetLastActivePopup", x_GetLastActivePopup, 1),
