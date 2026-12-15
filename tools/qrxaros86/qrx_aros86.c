@@ -986,6 +986,25 @@ int qa_load(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry)
 {
     return load_at(q, e, size, entry, QA_IMAGE, 0);
 }
+/* LoadSeg: the ELF's allocated sections, each a hunk as AROS' ELF loader makes them ("ULONG size,
+ * BPTR next" before the data; the BPTR is the next field's address), linked in file order */
+uint64_t qa_loadseg_mem(qa_ctx *q, const uint8_t *e, size_t size)
+{
+    uint64_t entry, start = (q->image_end + 0xFFFF) & ~(uint64_t)0xFFFF, P = q->psize;
+    int i, rc;
+    q->seg_mode = 1; q->nseg = 0; q->error[0] = 0;
+    if (!map(q, start, 0x10000)) { q->seg_mode = 0; return 0; }
+    rc = load_at(q, e, size, &entry, start, 1);
+    q->seg_mode = 0;
+    if (rc || !q->nseg) { qa_log(q, "LoadSeg: %s", q->error[0] ? q->error : "no sections"); q->error[0] = 0; return 0; }
+    for (i = 0; i < q->nseg; i++) {
+        uint64_t h = q->seg_at[i] - 2 * P;
+        qa_wr32(q, h, (uint32_t)(q->seg_size[i] + 2 * P));
+        qa_wrptr(q, h + P, i + 1 < q->nseg ? q->seg_at[i + 1] - P : 0);
+    }
+    if (q->trace) qa_log(q, "LoadSeg: %d hunks, the first's data at %llx", q->nseg, (unsigned long long)q->seg_at[0]);
+    return q->seg_at[0] - P;
+}
 
 static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, uint64_t at, int is_lib)
 {
@@ -1020,8 +1039,10 @@ static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, ui
         uint64_t al = SH_ALIGN(i), sz = SH_SIZE(i);
         if (!(SH_FLAGS(i) & 2 /* SHF_ALLOC */) || !sz) continue;
         if (al < 16) al = 16;
+        if (q->seg_mode) at += 2 * q->psize;                        /* LoadSeg: the hunk's size and next BPTR */
         at = (at + al - 1) & ~(al - 1);
         sbase[i] = at;
+        if (q->seg_mode && q->nseg < 32) { q->seg_at[q->nseg] = at; q->seg_size[q->nseg++] = sz; }
         if (getenv("QRX_AROS86_MAP")) fprintf(stderr, "[aros86] section %u at %llx size %llx\n", i, (unsigned long long)at, (unsigned long long)sz);
         if (!map(q, at & ~(uint64_t)0xFFF, ((at + sz + 0xFFF) & ~(uint64_t)0xFFF) - (at & ~(uint64_t)0xFFF))) goto fail;
         if (SH_TYPE(i) != 8 /* NOBITS */) {
