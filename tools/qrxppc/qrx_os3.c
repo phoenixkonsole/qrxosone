@@ -226,6 +226,9 @@ static void chipset_init(qrx_mos_t *m, os3_t *o)
         return;
     o->chipset = 1;
     o->cpu.amiga_chips = !getenv("QRX_OS3_NOBLITTER");   /* blitter, AGA palette, beam: qrx_amiga_chips.h */
+    /* unmapped addresses read 0 as on an Amiga, where a stray pointer read gives garbage, not a
+     * crash (EFFECT's Nix Miz Mee #14/#15 compare argv strings from registers their loader left) */
+    o->cpu.open_bus = !getenv("QRX_OS3_NOOPENBUS");
     o->cpu.amiga_clock = beam_clock;
     qrx_mos_wr8(m, 0xBFE001u, 0xFFu);       /* CIA-A PRA: /FIR1 /FIR0 up, no disk change */
     qrx_mos_wr16(m, 0xDFF016u, 0xFF00u);    /* POTGOR: right buttons up */
@@ -943,6 +946,7 @@ static int door_run(qrx_mos_t *m, qec64_cpu *c, uint64_t max)
     W(QRX_M68KD_FPU) = c->fpu68881 ? 1u : 0u;
     W(QRX_M68KD_AMMX) = c->ac68080 ? 1u : 0u;
     W(QRX_M68KD_CHIPS) = c->amiga_chips ? 1u : 0u;
+    W(QRX_M68KD_OPENBUS) = c->open_bus ? QRX_M68KD_OPENBUS_ON : 0u;
     if (c->amiga_chips && c->amiga_clock) {
         uint64_t bt = c->amiga_clock(c);
         W(QRX_M68KD_BEAMT) = (uint32_t)(bt >> 32);
@@ -1007,6 +1011,11 @@ static int door_run(qrx_mos_t *m, qec64_cpu *c, uint64_t max)
     c->fault_addr = W(QRX_M68KD_FAULT);
     c->fault_pc = W(QRX_M68KD_FAULTPC);
     c->trap_number = W(QRX_M68KD_TRAPNO);
+    if (c->open_bus && W(QRX_M68KD_OBREADS)) {
+        if (!c->open_bus_reads)
+            c->open_bus_first = W(QRX_M68KD_OBFIRST);
+        c->open_bus_reads += W(QRX_M68KD_OBREADS);
+    }
     c->status = (enum qec64_status)W(QRX_M68KD_STATUS);
     return (int)c->status;
 #undef W
@@ -1206,6 +1215,14 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
     if (os3_bp_n)
         os3_bp_arm(m, (uint32_t)c->pc);
     st = cpu_run(m, c, budget ? budget : 1u);
+    if (__builtin_expect(c->open_bus_reads != 0, 0)) {
+        static qec64_cpu *told;
+        if (told != c) {
+            told = c;
+            qrx_mos_log(m, "68k: read of unmapped 0x%08x (pc 0x%08x and later): 0, as on an Amiga",
+                        (uint32_t)c->open_bus_first, (uint32_t)c->pc);
+        }
+    }
     if (st == QEC64_BUS_FAULT && os3_bp_n && os3_bp_n != (uint32_t)-1 && os3_bp_hit(m, c))
         st = QEC64_RUNNING;
     for (i = 0; i < 8; i++) {

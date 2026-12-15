@@ -42,6 +42,10 @@
 #define QRX_M68KD_E         240   /* E0-E23 (high, low word), in and out */
 #define QRX_M68KD_B         432   /* B0-B7, in and out */
 #define QRX_M68KD_BEAMT     464   /* in, with CHIPS: the chips' beam time in us (high, low word), see amiga_clock */
-#define QRX_M68KD_SIZE      472
+#define QRX_M68KD_OPENBUS   472   /* in: QRX_M68KD_OPENBUS_ON = data reads past the memory give 0 (open_bus) */
+#define QRX_M68KD_OBREADS   476   /* out, with OPENBUS: how many such reads */
+#define QRX_M68KD_OBFIRST   480   /* out, with OPENBUS: the first one's address */
+#define QRX_M68KD_OPENBUS_ON 0x4F50454Eu   /* 'OPEN' (older guests leave other words there) */
+#define QRX_M68KD_SIZE      484
 
 #endif /* QRX_M68K_DOOR_H */
