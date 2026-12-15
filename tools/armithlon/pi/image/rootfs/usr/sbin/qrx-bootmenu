@@ -19,6 +19,8 @@ sys=$(conf system); [ "$sys" = 32 ] || sys=64
 other=$([ $sys = 64 ] && echo 32 || echo 64)
 name() { [ "$1" = 64 ] && echo 'QRX OS One 64' || echo 'QRX OS One (32-bit classic)'; }
 if [ "$wait_s" -gt 0 ] && [ -c $TTY ]; then
+    . /usr/sbin/qrx-ram
+    override=$(conf ram64)
     {
         printf '\033[2J\033[H\n  QRX ARMithlon\n\n'
         printf '    1  %s%s\n' "$(name $sys)" "$([ $mode = armithlon ] && echo '   <')"
@@ -26,13 +28,24 @@ if [ "$wait_s" -gt 0 ] && [ -c $TTY ]; then
         printf '    3  %s (this time)\n' "$(name $other)"
         prev=$(sed -n 's/^previous=//p' /data/system/state 2>/dev/null | tail -1)
         [ -n "$prev" ] && [ -d /data/system/slots/$prev ] && printf '    4  Back to the version before the update (%s)\n' "$prev"
+        if [ -z "$override" ]; then
+            printf '    R  RAM fuer QRX OS One 64 einstellen\n'
+        else
+            printf '    RAM-Vorgabe in qrx.txt: ram64=%s\n' "$override"
+        fi
         printf '\n'
         printf '  %s s, then the one marked. Default: mode= in qrx.txt on the boot partition.\n' "$wait_s"
     } > $TTY
     key=
     read -r -s -n 1 -t "$wait_s" key < $TTY 2>/dev/null
-    case "$key" in 1|a|A) mode=armithlon ;; 2|d|D) mode=dev ;; 3) mode=armithlon; echo $other > /run/qrx-system ;;
+    case "$key" in r|R|1|a|A) mode=armithlon ;; 2|d|D) mode=dev ;; 3) mode=armithlon; echo $other > /run/qrx-system ;;
                    4) mode=armithlon; [ -n "$prev" ] && /usr/sbin/qrx-update rollback >/dev/null ;; esac
+    if [ -z "$override" ] && [ "$mode" = armithlon ] && {
+        [ "$key" = r ] || [ "$key" = R ] ||
+        { [ "$(cat /run/qrx-system 2>/dev/null || echo "$sys")" = 64 ] && [ ! -s "$ram_file" ]; }
+    }; then
+        ram_setup < "$TTY" > "$TTY"
+    fi
     printf '\033[2J\033[H' > $TTY
 fi
 echo "$mode" > /run/qrx-mode

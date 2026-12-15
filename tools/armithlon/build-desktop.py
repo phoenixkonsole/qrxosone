@@ -20,6 +20,7 @@ def patch(old,new):
  global s
  assert s.count(old)==1,old
  s=s.replace(old,new)
+patch('ULONG allmem, chipmem, fastmem;', 'IPTR allmem, chipmem, fastmem;')
 patch('rp = &s->RastPort;','/* Keep wallpaper within desktop refresh/layer clipping. */\n    rp = g_desktop ? g_desktop->RPort : &s->RastPort;')
 # Game folders hold more than the 64 files the file manager listed.
 patch('#define FILE_MAX_ENTRIES 64','#define FILE_MAX_ENTRIES 256')
@@ -733,7 +734,8 @@ patch('''    if (profile.mode == RUNMODE_TAKEOVER)
 patch('''        if (qrx_look_port_handle()) {
             redraw_desktop();
             save_preferences();
-        }''','''        if (qrx_look_port_handle()) {
+        }''','''        struct Message *look_msg;
+        while ((look_msg = qrx_look_port_handle()) != NULL) {
             if (g_look_request >= 0 && g_look_request <= 3 && g_look_request != (int)g_look) {
                 set_look((enum LookFeel)g_look_request);
             } else {
@@ -742,6 +744,7 @@ patch('''        if (qrx_look_port_handle()) {
                 save_preferences();
             }
             g_look_request = -1;
+            ReplyMsg(look_msg);
         }''')
 # The window theme chosen in QRX Settings (theme= in desktop.cfg; empty: the look's own), an
 # imported AROS theme too (QRXDesktopPrefs.c, qrx_shell.c qrx_decor_apply)

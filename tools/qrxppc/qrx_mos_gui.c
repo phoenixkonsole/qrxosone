@@ -2433,10 +2433,27 @@ static uint32_t gt_freegadgets(qrx_mos_t *m)
     struct Gadget *h = host_gad(m, QRX_A(0)), *x;
     if (!h)
         return 0;
+    gui_t *g = gui(m);
+    uint32_t i;
+    LONG n = 0;
     for (x = h; x; x = x->NextGadget) {
         gobj_t *o = find_host(m, K_GAD, x);
+        n++;
         if (o)
             unmirror_gadget(m, o);
+    }
+    /* still in a window (QRXOS4 answers RemoveGList itself, and a program may free first): out
+     * of it before the memory goes, or the window's list runs on into whatever is allocated
+     * there next (Amelinium's text masks in a window's gadget list) */
+    for (i = 0; g && i < g->top; i++) {
+        struct Window *w;
+        struct Gadget *k;
+        if (g->obj[i].kind != K_WIN || !(w = (struct Window *)g->obj[i].host))
+            continue;
+        for (k = w->FirstGadget; k && k != h; k = k->NextGadget)
+            ;
+        if (k)
+            RemoveGList(w, h, n);
     }
     FreeGadgets(h);
     return 0;
@@ -2858,11 +2875,100 @@ static uint32_t g_scrollraster(qrx_mos_t *m)
     return 0;
 }
 
+/* Text() for the programs' strings. AROS' own builds the glyphs into a raster sized by
+ * TextExtent() without bounds: an italic line's last rows reach before it, a glyph wider than a
+ * fixed font's XSize past its end, and either overwrote the memory next to it (Amelinium's pages
+ * broke a window's gadget list). Here the same glyphs, every bit checked against the raster, which
+ * BltTemplate() then puts in the RastPort (clipped there to its layer or bitmap). Colour and
+ * anti-aliased fonts still go through Text(). */
+void qrx_mos_safe_text(struct RastPort *rp, CONST_STRPTR s, ULONG n)
+{
+    struct TextFont *tf = rp ? rp->Font : NULL;
+    LONG x, minx = 0x7fffffff, maxx = -0x7fffffff, w, h, bpr, base, len, row, gx, smear;
+    ULONG i, pass;
+    int bold, italic;
+    UBYTE *ras = NULL;
+    if (!tf || !n)
+        return;
+    if ((tf->tf_Style & FSF_COLORFONT) || !tf->tf_CharLoc || !tf->tf_CharData) {
+        Text(rp, s, n);
+        return;
+    }
+    bold = (rp->AlgoStyle & FSF_BOLD) != 0;
+    italic = (rp->AlgoStyle & FSF_ITALIC) != 0;
+    h = tf->tf_YSize;
+    base = tf->tf_Baseline;
+    smear = bold ? tf->tf_BoldSmear : 0;
+    len = TextLength(rp, s, n);
+    bpr = 0;
+    w = 0;
+    for (pass = 0; pass < 2; pass++) {
+        x = 0;
+        for (i = 0; i < n; i++) {
+            UBYTE c = s[i];
+            ULONG idx = (c < tf->tf_LoChar || c > tf->tf_HiChar) ? (ULONG)(tf->tf_HiChar - tf->tf_LoChar + 1)
+                                                                  : (ULONG)(c - tf->tf_LoChar);
+            ULONG loc = ((ULONG *)tf->tf_CharLoc)[idx];
+            LONG gw = loc & 0xffff, gp = loc >> 16, b;
+            if (tf->tf_CharKern)
+                x += ((WORD *)tf->tf_CharKern)[idx];
+            if (!pass) {
+                LONG l = x - (italic ? h / 2 + 1 : 0), r = x + gw - 1 + smear + (italic ? base / 2 + 1 : 0);
+                if (gw && l < minx)
+                    minx = l;
+                if (gw && r > maxx)
+                    maxx = r;
+            } else
+                for (b = 0; b <= smear; b += smear ? smear : 1)
+                    for (row = 0; row < h; row++) {
+                        const UBYTE *gd = (const UBYTE *)tf->tf_CharData + row * tf->tf_Modulo;
+                        LONG at = x + b + (italic ? (base - row) >> 1 : 0) - minx;
+                        for (gx = 0; gx < gw; gx++) {
+                            LONG bit = gp + gx, col = at + gx;
+                            if (!(gd[bit >> 3] & (0x80 >> (bit & 7))) || col < 0 || col >= w)
+                                continue;
+                            ras[row * bpr + (col >> 3)] |= (UBYTE)(0x80 >> (col & 7));
+                        }
+                    }
+            x += (tf->tf_CharSpace ? ((WORD *)tf->tf_CharSpace)[idx] : tf->tf_XSize) + rp->TxSpacing;
+        }
+        if (!pass) {
+            if (maxx < minx || maxx - minx > 16384 || h <= 0)
+                break;
+            if (rp->AlgoStyle & FSF_UNDERLINED) {
+                if (minx > 0)
+                    minx = 0;
+                if (maxx < len - 1)
+                    maxx = len - 1;
+            }
+            w = maxx - minx + 1;
+            bpr = ((w + 15) & ~15) / 8;
+            if (!(ras = AllocRaster(w, h)))
+                break;
+            memset(ras, 0, (size_t)bpr * (size_t)h);
+        }
+    }
+    if (ras) {
+        if (rp->AlgoStyle & FSF_UNDERLINED) {
+            LONG u = base + 1;
+            if (u < h - 1)
+                u++;
+            if (u < h)
+                for (gx = -minx; gx < len - minx && gx < w; gx++)
+                    if (gx >= 0)
+                        ras[u * bpr + (gx >> 3)] |= (UBYTE)(0x80 >> (gx & 7));
+        }
+        BltTemplate((PLANEPTR)ras, 0, bpr, rp, rp->cp_x + minx, rp->cp_y - base, w, h);
+        FreeRaster(ras, w, h);
+    }
+    Move(rp, rp->cp_x + len, rp->cp_y);
+}
+
 static uint32_t g_text(qrx_mos_t *m)
 {
     RP_OR_RET(rp);
     if (qrx_mos_valid(m, QRX_A(0), (QRX_D(0) & 0xffffu)))
-        Text(rp, (CONST_STRPTR)G(QRX_A(0)), (QRX_D(0) & 0xffffu));
+        qrx_mos_safe_text(rp, (CONST_STRPTR)G(QRX_A(0)), (QRX_D(0) & 0xffffu));
     WR16(QRX_A(1) + 36, rp->cp_x);
     WR16(QRX_A(1) + 38, rp->cp_y);
     return 0;
@@ -2885,7 +2991,7 @@ static uint32_t i_printitext(qrx_mos_t *m)
         SetBPen(rp, qrx_mos_rd8(m, it + 1));
         SetDrMd(rp, qrx_mos_rd8(m, it + 2));
         Move(rp, left + (int16_t)RD16(it + 4), top + (int16_t)RD16(it + 6) + rp->TxBaseline);
-        Text(rp, (CONST_STRPTR)buf, strlen(buf));
+        qrx_mos_safe_text(rp, (CONST_STRPTR)buf, strlen(buf));
         it = RD32(it + 16);
     }
     return 0;

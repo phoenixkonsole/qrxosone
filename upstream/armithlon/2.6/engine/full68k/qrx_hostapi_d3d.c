@@ -251,6 +251,9 @@ DF(CreateDevice){
     uint32_t dev=new_object(c,is8?VT_DEV8:VT_DEV9,0);
     if(!dev)return 0;
     ensure_state();
+    /* D3DRS_ZENABLE starts on only with EnableAutoDepthStencil, and D3DRS_ZFUNC as LESSEQUAL:
+       Kaptain Brawe has no depth buffer, never clears one and draws every quad at z 0. */
+    st.depth_test=x86_rd32(c,pp+(is8?32u:36u))!=0;st.depth_func=3;
     if(!qrx_hg_open(bb_w,bb_h))return D3DERR_NOTAVAILABLE;
     dev_obj=dev;dev_count++;dev_frame0=lg_frame;
     if(rt_log())fprintf(stderr,"d3d: frame %llu CreateDevice %ux%u -> %x\n",(unsigned long long)lg_frame,bb_w,bb_h,dev);
