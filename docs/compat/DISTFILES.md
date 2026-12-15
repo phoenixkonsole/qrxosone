@@ -51,7 +51,9 @@ distfiles/<Runner>/<id>/           e.g. distfiles/QRXOS3/bloboats/
   (Spotify, Steam games ...), abandonware, game demos without a redistribution clause, Mac
   programs for Executor without a free licence: the manifest line only, no file committed.
   These are never shipped.
-- **Size.** No file over 95 MB (GitHub refuses 100 MB); that is the only size limit. A larger
+- **Size.** No file over 95 MB (GitHub refuses 100 MB); that is the only size limit. In a
+  Format=files drawer a bigger file is kept in parts (`split -b 90M -d -a 2 NAME NAME.part` gives
+  `NAME.part00`, `NAME.part01` ...); the install puts them back together. Otherwise a larger
   program: `weitergabe=nein` with a note in apps.tsv.
 - **No secrets, no keys, no saved logins** in any file.
 - Run `tools/compat/check-distfiles.sh` before committing; it must print nothing.
