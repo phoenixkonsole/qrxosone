@@ -2187,7 +2187,39 @@ static uint64_t o_CoGetObjectContext(qwin *w, x64cpu *c, uint64_t *a)
     wr64(A(1), obj);
     return 0;
 }
-static uint64_t o_CoGetApartmentType(qwin *w, x64cpu *c, uint64_t *a) { wr32(A(0), g_cur == &g_thr[0] ? 3 : 1); wr32(A(1), 0); return 0; }   /* MAINSTA / MTA */
+/* COM apartments: TEB+0x1758 (ReservedForOle) points at the thread's OLE TLS block, whose flags at +0x14
+ * say STA (OLETLS_APARTMENTTHREADED 0x80) or MTA (OLETLS_MULTITHREADED|DISABLE_OLE1DDE 0x140); Chromium's
+ * base::win::GetComApartmentTypeForThread reads them directly and CHECKs them (BITS downloader, ...).
+ * The block lives in the unused tail of our 0x2000-byte TEB; +0x18 holds the CoInitialize count. */
+#define W64_OLETLS 0x1F00u
+static uint64_t ole_init(x64cpu *c, uint32_t flags)
+{
+    uint32_t teb = (uint32_t)c->gs_base, blk = teb + W64_OLETLS, cur;
+    if (!rd64(teb + 0x1758)) { wr64(teb + 0x1758, blk); wr32(blk + 0x14, 0); wr32(blk + 0x18, 0); }
+    cur = rd32(blk + 0x14) & 0x1C0u;
+    if (cur && cur != flags) return 0x80010106u;                     /* RPC_E_CHANGED_MODE */
+    wr32(blk + 0x14, (rd32(blk + 0x14) & ~0x1C0u) | flags);
+    wr32(blk + 0x18, rd32(blk + 0x18) + 1);
+    return cur ? 1 : 0;                                              /* S_FALSE when already initialised */
+}
+static uint64_t o_CoInitializeEx(qwin *w, x64cpu *c, uint64_t *a) { return ole_init(c, (A(1) & 2) ? 0x80u : 0x140u); }
+static uint64_t o_CoInitialize(qwin *w, x64cpu *c, uint64_t *a) { return ole_init(c, 0x80u); }
+static uint64_t o_CoUninitialize(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t teb = (uint32_t)c->gs_base, blk = (uint32_t)rd64(teb + 0x1758), n;
+    if (!blk || !(n = rd32(blk + 0x18))) return 0;
+    wr32(blk + 0x18, --n);
+    if (!n) wr32(blk + 0x14, rd32(blk + 0x14) & ~0x1C0u);
+    return 0;
+}
+static uint64_t o_CoGetApartmentType(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t teb = (uint32_t)c->gs_base, blk = (uint32_t)rd64(teb + 0x1758), f = blk ? rd32(blk + 0x14) : 0;
+    if (f & 0x80u) { wr32(A(0), g_cur == &g_thr[0] ? 3 : 0); wr32(A(1), 0); return 0; }   /* MAINSTA / STA */
+    if ((f & 0x140u) == 0x140u) { wr32(A(0), 1); wr32(A(1), 0); return 0; }               /* MTA */
+    wr32(A(0), g_cur == &g_thr[0] ? 3 : 1); wr32(A(1), 0);           /* never initialised: as before */
+    return 0;
+}
 /* WinRT async operations that are done at once with a null result (BluetoothAdapter.GetDefaultAsync on
  * a PC without Bluetooth): IAsyncOperation<T> { IInspectable, put_Completed, get_Completed, GetResults }
  * and its IAsyncInfo tear-off { IInspectable, get_Id, get_Status, get_ErrorCode, Cancel, Close } */
@@ -2326,6 +2358,7 @@ static uint64_t r_RoGetActivationFactory(qwin *w, x64cpu *c, uint64_t *a)
     return 0x80040154ull;                                           /* REGDB_E_CLASSNOTREG */
 }
 static uint64_t r_RoInitialize(qwin *w, x64cpu *c, uint64_t *a) { return 0; }
+static uint64_t r_RoInitializeApt(qwin *w, x64cpu *c, uint64_t *a) { return ole_init(c, A(0) ? 0x140u : 0x80u); }   /* RO_INIT_MULTITHREADED = 1 */
 static uint64_t r_WindowsCreateString(qwin *w, x64cpu *c, uint64_t *a)
 {
     uint32_t n = (uint32_t)A(1), h, i;
@@ -3794,7 +3827,8 @@ static const w64api x64_api[] = {
     { "kernel32", "GetTickCount64", k_GetTickCount64 }, { "kernel32", "GetSystemTimeAsFileTime", k_GetSystemTimeAsFileTime },
     { "kernel32", "GetStartupInfoA", k_GetStartupInfo }, { "kernel32", "GetStartupInfoW", k_GetStartupInfo },
     { "version", "VerQueryValueW", v_VerQueryValueW }, { "kernel32", "FlsGetValue2", k_FlsGetValue2 },
-    { "kernel32", "RoGetActivationFactory", r_RoGetActivationFactory }, { "kernel32", "RoInitialize", r_RoInitialize }, { "kernel32", "RoUninitialize", r_RoInitialize },
+    { "kernel32", "RoGetActivationFactory", r_RoGetActivationFactory }, { "kernel32", "RoInitialize", r_RoInitializeApt }, { "kernel32", "RoUninitialize", o_CoUninitialize },
+    { "combase", "RoInitialize", r_RoInitializeApt }, { "combase", "RoUninitialize", o_CoUninitialize },
     { "kernel32", "WindowsCreateString", r_WindowsCreateString }, { "kernel32", "WindowsCreateStringReference", r_WindowsCreateStringReference },
     { "kernel32", "WindowsDeleteString", r_WindowsDeleteString }, { "kernel32", "WindowsGetStringRawBuffer", r_WindowsGetStringRawBuffer },
     { "kernel32", "WindowsGetStringLen", r_WindowsGetStringLen }, { "kernel32", "WindowsDuplicateString", r_WindowsDuplicateString }, { "kernel32", "WindowsIsStringEmpty", r_WindowsIsStringEmpty },
@@ -3867,7 +3901,8 @@ static const w64api x64_api[] = {
     { "kernel32", "GetCurrentPackageFamilyName", k_no_package }, { "kernel32", "GetCurrentPackagePath", k_no_package },
     { "kernel32", "GetCurrentApplicationUserModelId", k_no_package }, { "kernel32", "GetPackageFamilyName", k_no_package },
     { "kernel32", "GetProcessTimes", k_GetProcessTimes }, { "ole32", "CoIncrementMTAUsage", o_CoIncrementMTAUsage },
-    { "ole32", "CoInitializeSecurity", n_ok }, { "ole32", "CoDecrementMTAUsage", n_ok },
+    { "ole32", "CoInitializeSecurity", n_ok }, { "ole32", "CoInitializeEx", o_CoInitializeEx }, { "combase", "CoInitializeEx", o_CoInitializeEx },
+    { "ole32", "CoInitialize", o_CoInitialize }, { "ole32", "CoUninitialize", o_CoUninitialize }, { "combase", "CoUninitialize", o_CoUninitialize }, { "ole32", "CoDecrementMTAUsage", n_ok },
     { "kernel32", "AppPolicyGetProcessTerminationMethod", n_ok },
     { "kernel32", "GetModuleFileNameW", k_GetModuleFileNameW }, { "kernel32", "GetModuleFileNameA", k_GetModuleFileNameA },
     { "kernel32", "CompareStringOrdinal", k_CompareStringOrdinal },
