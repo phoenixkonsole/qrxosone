@@ -15,6 +15,7 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
@@ -847,6 +848,39 @@ static void f_fsync(qd_t *q) { CHECK(fsync((int)A(0))); }
 static void f_ftruncate(qd_t *q) { CHECK(ftruncate((int)A(0), (off_t)((uint64_t)A(1) << 32 | A(2)))); }
 static void f_unlink(qd_t *q) { char b[4096]; CHECK(unlink(host(q, A(0), b))); }
 static void f_rmdir(qd_t *q) { char b[4096]; CHECK(rmdir(host(q, A(0), b))); }
+/* statfs: Darwin's 32-bit struct statfs (272 bytes): a local HFS volume with the host's sizes */
+static void put_statfs(qd_t *q, uint32_t a, const struct statvfs *v)
+{
+    memset(qd_ptr(q, a), 0, 272);
+    qd_w32(q, a + 4, (uint32_t)v->f_frsize);
+    qd_w32(q, a + 8, (uint32_t)v->f_bsize);
+    uint64_t scale = v->f_frsize ? 1 : 1;
+    qd_w32(q, a + 12, (uint32_t)(v->f_blocks * scale > 0xFFFFFFFFu ? 0xFFFFFFFFu : v->f_blocks));
+    qd_w32(q, a + 16, (uint32_t)(v->f_bfree > 0xFFFFFFFFu ? 0xFFFFFFFFu : v->f_bfree));
+    qd_w32(q, a + 20, (uint32_t)(v->f_bavail > 0xFFFFFFFFu ? 0xFFFFFFFFu : v->f_bavail));
+    qd_w32(q, a + 24, (uint32_t)(v->f_files > 0xFFFFFFFFu ? 0xFFFFFFFFu : v->f_files));
+    qd_w32(q, a + 28, (uint32_t)(v->f_ffree > 0xFFFFFFFFu ? 0xFFFFFFFFu : v->f_ffree));
+    qd_w32(q, a + 32, 0x0E000002u);
+    qd_w32(q, a + 48, 0x5000u);                     /* MNT_LOCAL | MNT_ROOTFS */
+    memcpy(qd_ptr(q, a + 60), "hfs", 3);
+    memcpy(qd_ptr(q, a + 75), "/", 1);
+    memcpy(qd_ptr(q, a + 165), "/dev/disk0s2", 12);
+}
+static void f_statfs(qd_t *q)
+{
+    char b[4096];
+    struct statvfs v;
+    if (statvfs(host(q, A(0), b), &v)) { fail(q); RET(-1); return; }
+    put_statfs(q, A(1), &v);
+    RET(0);
+}
+static void f_fstatfs(qd_t *q)
+{
+    struct statvfs v;
+    if (fstatvfs((int)A(0), &v)) { fail(q); RET(-1); return; }
+    put_statfs(q, A(1), &v);
+    RET(0);
+}
 static void f_mkdir(qd_t *q) { char b[4096]; CHECK(mkdir(host(q, A(0), b), (mode_t)A(1))); }
 static void f_rename(qd_t *q) { char b[4096], c[4096]; CHECK(rename(host(q, A(0), b), host(q, A(1), c))); }
 static void f_access(qd_t *q) { char b[4096]; CHECK(access(host(q, A(0), b), (int)A(1))); }
@@ -1203,6 +1237,30 @@ static int nkeys;
 static void f_pthread_key_create(qd_t *q) { qd_w32(q, A(0), (uint32_t)nkeys); nkeys = (nkeys + 1) & 255; RET(0); }
 static void f_pthread_getspecific(qd_t *q) { RET(pthread_keys[A(0) & 255]); }
 static void f_pthread_setspecific(qd_t *q) { pthread_keys[A(0) & 255] = A(1); RET(0); }
+static void f_pthread_main_np(qd_t *q) { qd_ret(q, 1); }
+/* a thread's stack: the main thread's is fixed, the others' are taken from the stack pointer */
+static void f_pthread_get_stackaddr_np(qd_t *q)
+{
+    uint32_t sp = q->p.cpu.gpr[1];
+    qd_ret(q, sp > QD_STACK_TOP - QD_STACK_SIZE && sp <= QD_STACK_TOP ? QD_STACK_TOP : (sp | 0xFFFFFu) + 1);
+}
+static void f_pthread_get_stacksize_np(qd_t *q)
+{
+    uint32_t sp = q->p.cpu.gpr[1];
+    qd_ret(q, sp > QD_STACK_TOP - QD_STACK_SIZE && sp <= QD_STACK_TOP ? QD_STACK_SIZE : 512u << 10);
+}
+/* confstr: the per-user temporary and cache folders */
+static void f_confstr(qd_t *q)
+{
+    const char *v = qd_arg(q, 0) == 65537 ? "/tmp/" : qd_arg(q, 0) == 65538 ? "/tmp/" : qd_arg(q, 0) == 1 ? "/usr/bin:/bin:/usr/sbin:/sbin" : NULL;
+    if (!v) { qd_ret(q, 0); return; }
+    uint32_t buf = qd_arg(q, 1), len = qd_arg(q, 2), n = (uint32_t)strlen(v) + 1;
+    if (buf && len) { uint32_t k = n < len ? n : len; memcpy(qd_ptr(q, buf), v, k); qd_ptr(q, buf)[k - 1] = 0; }
+    qd_ret(q, n);
+}
+static void f_CRCopyCrashHistory(qd_t *q) { qd_ret(q, 0); }
+/* the library versions a program was linked with and runs with: recent enough for the paths of current programs */
+static void f_NSVersionOfLinkTimeLibrary(qd_t *q) { qd_ret(q, 0x02200000); }
 static void f_pthread_self(qd_t *q) { RET(qd_thread_self(q)); }
 /* pthread_create(pthread_t *, attr, start, arg) */
 static void f_pthread_create(qd_t *q)
@@ -1394,7 +1452,11 @@ static void init_zero(qd_t *q, uint32_t a) { (void)q; (void)a; }
 
 /* the errno word: libSystem exports both errno (data) and __error() (its address) */
 static void init_errno(qd_t *q, uint32_t a) { q->errno_addr = a; }
-static void f_error(qd_t *q) { RET(q->errno_addr); }
+static void f_error(qd_t *q)
+{
+    if (!q->errno_addr) q->errno_addr = qd_data_alloc(q, 4, 4);   /* no image imported _errno */
+    RET(q->errno_addr);
+}
 
 void qd_libsystem_init(qd_t *q)
 {
@@ -1491,7 +1553,10 @@ const qd_export_t qd_libsystem[] = {
     { "_pthread_cond_init", f_zero }, { "_pthread_cond_destroy", f_zero }, { "_pthread_cond_signal", f_zero },
     { "_pthread_cond_broadcast", f_zero }, { "_pthread_key_create", f_pthread_key_create },
     { "_pthread_getspecific", f_pthread_getspecific }, { "_pthread_setspecific", f_pthread_setspecific },
-    { "_pthread_self", f_pthread_self }, { "_pthread_create", f_pthread_create }, { "_pthread_join", f_pthread_join },
+    { "_pthread_self", f_pthread_self }, { "_pthread_main_np", f_pthread_main_np }, { "_statfs", f_statfs }, { "_fstatfs", f_fstatfs },
+    { "_pthread_get_stackaddr_np", f_pthread_get_stackaddr_np }, { "_pthread_get_stacksize_np", f_pthread_get_stacksize_np },
+    { "_confstr", f_confstr }, { "_confstr$UNIX2003", f_confstr }, { "_CRCopyCrashHistory", f_CRCopyCrashHistory },
+    { "_NSVersionOfLinkTimeLibrary", f_NSVersionOfLinkTimeLibrary }, { "_NSVersionOfRunTimeLibrary", f_NSVersionOfLinkTimeLibrary }, { "_pthread_create", f_pthread_create }, { "_pthread_join", f_pthread_join },
     { "_pthread_exit", f_pthread_exit }, { "_pthread_cond_wait", f_pthread_cond_wait },
     { "_pthread_cond_timedwait", f_pthread_cond_timedwait }, { "_pthread_cond_timedwait_relative_np", f_pthread_cond_timedwait },
     { "_sched_yield", f_sched_yield }, { "_pthread_yield_np", f_sched_yield }, { "_pthread_detach", f_zero },
@@ -1520,7 +1585,7 @@ const qd_export_t qd_libsystem[] = {
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_objc, qd_foundation, qd_nsservices, qd_cxx, qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
+static const qd_export_t *const tables[] = { qd_objc, qd_foundation, qd_nsservices, qd_appkit, qd_cxx, qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 

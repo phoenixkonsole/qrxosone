@@ -284,6 +284,20 @@ static void f_CFStringCompare(qd_t *q)
     int r = (A(2) & 1) ? strcasecmp(a ? a : "", b ? b : "") : strcmp(a ? a : "", b ? b : "");
     RET(r < 0 ? -1 : r > 0);
 }
+/* CFStringCompareWithOptions(s1, s2, range (two words), options): the range of s1 against all of s2 */
+static void f_CFStringCompareWithOptions(qd_t *q)
+{
+    const char *a = qd_cf_cstr(q, A(0)), *b = qd_cf_cstr(q, A(1));
+    a = a ? a : "";
+    b = b ? b : "";
+    size_t la = strlen(a), loc = A(2), len = A(3);
+    if (loc > la) loc = la;
+    if (loc + len > la) len = la - loc;
+    size_t lb = strlen(b), n = len < lb ? len : lb;
+    int r = (A(4) & 1) ? strncasecmp(a + loc, b, n) : strncmp(a + loc, b, n);
+    if (!r) r = len < lb ? -1 : len > lb;
+    RET(r < 0 ? -1 : r > 0);
+}
 static void f_CFStringCreateCopy(qd_t *q) { RET(A(1)); }
 static void f_CFStringHasPrefix(qd_t *q)
 {
@@ -1238,8 +1252,15 @@ static void f_CFRunLoopAddSource(qd_t *q) { (void)q; }
 static void f_CFRunLoopRemoveSource(qd_t *q) { (void)q; }
 static void f_CFRunLoopContainsSource(qd_t *q) { RET(0); }
 
+/* no garbage collector: objects stay retained */
+static void f_CFMakeCollectable(qd_t *q) { RET(A(0)); }
+/* custom allocators: the default one does */
+static void f_CFAllocatorCreate(qd_t *q) { RET(0); }
+
 #define X(n) { "_" #n, f_##n }
 const qd_export_t qd_corefoundation[] = {
+    X(CFMakeCollectable), X(CFAllocatorCreate), X(CFStringCompareWithOptions),
+    { "_CFStringCreateWithCStringNoCopy", f_CFStringCreateWithCString },
     { "___CFConstantStringClassReference", NULL, 64, isa_init },
     { "_kCFAllocatorDefault", NULL, 4 }, { "_kCFAllocatorSystemDefault", NULL, 4 }, { "_kCFAllocatorMalloc", NULL, 4 },
     { "_kCFAllocatorNull", NULL, 4 }, { "_kCFBooleanTrue", NULL, 4, true_init }, { "_kCFBooleanFalse", NULL, 4, false_init }, { "_kCFNull", NULL, 4, null_init },
