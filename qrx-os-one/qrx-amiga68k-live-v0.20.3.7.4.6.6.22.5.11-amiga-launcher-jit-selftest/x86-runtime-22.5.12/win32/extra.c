@@ -349,6 +349,20 @@ FN(x_isalnum) { UNUSED; return isalnum((int)(a[0] & 0xFF)) ? 1 : 0; }
 FN(x_isxdigit) { UNUSED; return isxdigit((int)(a[0] & 0xFF)) ? 1 : 0; }
 static uint32_t put_s(qwin *w, uint32_t d, const char *s) { uint32_t i; for (i = 0; ; i++) { x86_wr8(C, d + i, (uint8_t)s[i]); if (!s[i]) break; } return d; }
 static void put_ws(qwin *w, uint32_t d, const char *s) { uint32_t i; for (i = 0; ; i++) { x86_wr16(C, d + i * 2u, (uint16_t)(uint8_t)s[i]); if (!s[i]) break; } }
+/* GetCPInfoEx(codepage, flags, CPINFOEX*): CPINFO (MaxCharSize@0, DefaultChar[2]@4,
+   LeadByte[12]@6) plus UnicodeDefaultChar WCHAR@18, CodePage@20, CodePageName@24. */
+static uint32_t cpinfoex_fill(qwin *w, uint32_t cp, uint32_t p, int wide, const char *name) {
+    uint32_t i;
+    for (i = 0; i < 24; i += 4) x86_wr32(C, p + i, 0);
+    x86_wr32(C, p, 1);                       /* MaxCharSize */
+    x86_wr8(C, p + 4, '?');                   /* DefaultChar */
+    x86_wr16(C, p + 18, '?');                 /* UnicodeDefaultChar */
+    x86_wr32(C, p + 20, cp ? cp : 1252);      /* CodePage */
+    if (wide) put_ws(w, p + 24, name); else put_s(w, p + 24, name);
+    return 1;
+}
+FN(x_GetCPInfoExW) { return cpinfoex_fill(w, a[0], a[2], 1, "1252 (ANSI - Latin I)"); }
+FN(x_GetCPInfoExA) { return cpinfoex_fill(w, a[0], a[2], 0, "1252 (ANSI - Latin I)"); }
 static void utoa_r(unsigned long v, int radix, char *b)
 {
     char t[40];
@@ -800,7 +814,7 @@ const qhle qw_extra[] = {
 
     K("ExpandEnvironmentStringsA", x_ExpandEnvironmentStringsA, 3), K("ExpandEnvironmentStringsW", x_ExpandEnvironmentStringsW, 3), K("GetEnvironmentVariableA", x_GetEnvironmentVariableA, 3), K("GetEnvironmentVariableW", x_GetEnvironmentVariableW, 3),
     K("SetEnvironmentVariableA", x_SetEnvironmentVariableA, 2), K("SetEnvironmentVariableW", x_SetEnvironmentVariableW, 2), K("FormatMessageA", x_ok0, 7), K("GetLocaleInfoA", x_GetLocaleInfoA, 4),
-    K("GetCPInfo", x_GetCPInfo, 2), K("ConvertDefaultLocale", x_ConvertDefaultLocale, 1), K("EnumResourceLanguagesA", x_EnumResourceLanguagesA, 5), K("EnumResourceLanguagesW", x_EnumResourceLanguagesW, 5), G("GetTextCharsetInfo", x_GetTextCharsetInfo, 3),
+    K("GetCPInfo", x_GetCPInfo, 2), K("GetCPInfoExW", x_GetCPInfoExW, 3), K("GetCPInfoExA", x_GetCPInfoExA, 3), K("ConvertDefaultLocale", x_ConvertDefaultLocale, 1), K("EnumResourceLanguagesA", x_EnumResourceLanguagesA, 5), K("EnumResourceLanguagesW", x_EnumResourceLanguagesW, 5), G("GetTextCharsetInfo", x_GetTextCharsetInfo, 3),
     G("GetFontData", x_gdi_error, 5), G("GetOutlineTextMetricsW", x_ok0, 3), G("GetOutlineTextMetricsA", x_ok0, 3), U("EnableScrollBar", x_ok1, 3), U("GetScrollBarInfo", x_ok0, 3),
     { "imm32", "ImmGetCompositionStringW", 4, x_ok0 }, { "imm32", "ImmIsIME", 1, x_ok0 }, { "imm32", "ImmLockIMC", 1, x_ok0 }, { "imm32", "ImmUnlockIMC", 1, x_ok0 },
     { "imm32", "ImmSetCompositionFontW", 2, x_ok0 }, { "imm32", "ImmSetCompositionWindow", 2, x_ok0 }, K("IsDBCSLeadByte", x_ok0, 1), K("GetFileInformationByHandle", x_ok0, 2),
