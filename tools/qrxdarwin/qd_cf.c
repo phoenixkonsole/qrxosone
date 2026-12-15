@@ -9,6 +9,7 @@
  * games create few of them. */
 #define _GNU_SOURCE
 #include "qd.h"
+#include "qd_objc.h"
 
 #include <dirent.h>
 #include <limits.h>
@@ -29,7 +30,7 @@ static uint32_t const_isa;      /* address of __CFConstantStringClassReference *
 static uint32_t our_isa;
 static uint32_t bool_true, bool_false;
 
-static void isa_init(qd_t *q, uint32_t a) { (void)q; const_isa = a; }
+static void isa_init(qd_t *q, uint32_t a) { const_isa = a; qd_objc_const_string_isa(q, a); }
 
 static void ensure(qd_t *q)
 {
@@ -44,7 +45,7 @@ static uint32_t new_obj(qd_t *q, uint32_t tid, uint32_t size)
     ensure(q);
     uint32_t o = qd_malloc(q, size);
     memset(qd_ptr(q, o), 0, size);
-    qd_w32(q, o, our_isa);
+    qd_w32(q, o, qd_objc_cf_isa(q, tid));      /* toll-free bridged: an Objective-C object too */
     qd_w32(q, o + 4, tid);
     return o;
 }
@@ -56,7 +57,7 @@ static uint32_t type_of(qd_t *q, uint32_t o)
     uint32_t isa = qd_r32(q, o);
     if (const_isa && isa == const_isa)
         return TID_STRING;
-    if (isa == our_isa)
+    if (isa == our_isa || qd_objc_cf_tid(q, isa) >= 0)
         return qd_r32(q, o + 4);
     return 0;
 }
@@ -367,6 +368,7 @@ static void bool_init(qd_t *q, uint32_t a, int v)
     qd_w32(q, a, v ? bool_true : bool_false);
 }
 static void true_init(qd_t *q, uint32_t a) { bool_init(q, a, 1); }
+static void null_init(qd_t *q, uint32_t a) { qd_w32(q, a, new_obj(q, TID_NULL, 8)); }
 static void false_init(qd_t *q, uint32_t a) { bool_init(q, a, 0); }
 uint32_t qd_cf_bool(qd_t *q, int v)
 {
@@ -408,6 +410,8 @@ static int cf_equal(qd_t *q, uint32_t a, uint32_t b)
 {
     if (a == b) return 1;
     uint32_t ta = type_of(q, a), tb = type_of(q, b);
+    if (!ta && !tb && qd_objc_is_object(q, a) && qd_objc_is_object(q, b))
+        return qd_objc_send1(q, a, "isEqual:", b) & 0xFF;
     if (ta != tb || !ta) return 0;
     if (ta == TID_STRING) return !strcmp(qd_cf_cstr(q, a), qd_cf_cstr(q, b));
     if (ta == TID_NUMBER) return num_value(q, a) == num_value(q, b);
@@ -449,6 +453,67 @@ uint32_t qd_cf_dict_get(qd_t *q, uint32_t d, const char *key)
     return 0;
 }
 double qd_cf_number_value(qd_t *q, uint32_t o) { return type_of(q, o) == TID_NUMBER ? num_value(q, o) : 0; }
+
+static uint32_t url_for(qd_t *q, const char *path, int dir);
+static int dict_find(qd_t *q, uint32_t d, uint32_t key);
+/* ---- accessors for Foundation (qd_foundation.c): the same objects as NSString, NSArray, ... ---- */
+int qd_cf_type(qd_t *q, uint32_t o) { return (int)type_of(q, o); }
+int qd_cf_equal(qd_t *q, uint32_t a, uint32_t b) { return cf_equal(q, a, b); }
+uint32_t qd_cf_new(qd_t *q, uint32_t tid, uint32_t size) { return new_obj(q, tid, size); }
+uint32_t qd_cf_string_n(qd_t *q, const char *s, size_t n) { return cf_string_n(q, s, n); }
+uint32_t qd_cf_string_len(qd_t *q, uint32_t s) { return type_of(q, s) == TID_STRING ? str_len(q, s) : 0; }
+/* the text of a string object, replaced in place (NSMutableString, -init... of a string from +alloc) */
+void qd_cf_string_set(qd_t *q, uint32_t o, const char *s, size_t n)
+{
+    uint32_t b = qd_malloc(q, (uint32_t)n + 1);
+    memcpy(qd_ptr(q, b), s, n);
+    *qd_ptr(q, b + n) = 0;
+    if (qd_r32(q, o) == const_isa) return;     /* constant strings stay */
+    qd_w32(q, o + 8, b);
+    qd_w32(q, o + 12, (uint32_t)n);
+}
+uint32_t qd_cf_array_count(qd_t *q, uint32_t a) { return type_of(q, a) == TID_ARRAY ? qd_r32(q, a + 8) : 0; }
+uint32_t qd_cf_array_get(qd_t *q, uint32_t a, uint32_t i)
+{
+    return type_of(q, a) == TID_ARRAY && i < qd_r32(q, a + 8) ? qd_r32(q, qd_r32(q, a + 16) + 4 * i) : 0;
+}
+void qd_cf_array_set(qd_t *q, uint32_t a, uint32_t i, uint32_t v)
+{
+    if (type_of(q, a) == TID_ARRAY && i < qd_r32(q, a + 8)) qd_w32(q, qd_r32(q, a + 16) + 4 * i, v);
+}
+void qd_cf_array_insert(qd_t *q, uint32_t a, uint32_t i, uint32_t v)
+{
+    uint32_t n = qd_r32(q, a + 8);
+    if (i > n) i = n;
+    qd_cf_array_append(q, a, v);
+    uint32_t vals = qd_r32(q, a + 16);
+    memmove(qd_ptr(q, vals + 4 * i + 4), qd_ptr(q, vals + 4 * i), 4 * (n - i));
+    qd_w32(q, vals + 4 * i, v);
+}
+void qd_cf_array_remove(qd_t *q, uint32_t a, uint32_t i)
+{
+    uint32_t n = qd_r32(q, a + 8), v = qd_r32(q, a + 16);
+    if (i >= n) return;
+    memmove(qd_ptr(q, v + 4 * i), qd_ptr(q, v + 4 * i + 4), 4 * (n - i - 1));
+    qd_w32(q, a + 8, n - 1);
+}
+uint32_t qd_cf_dict_count(qd_t *q, uint32_t d) { return type_of(q, d) == TID_DICT ? qd_r32(q, d + 8) : 0; }
+uint32_t qd_cf_dict_key(qd_t *q, uint32_t d, uint32_t i) { return qd_r32(q, qd_r32(q, d + 16) + 4 * i); }
+uint32_t qd_cf_dict_value(qd_t *q, uint32_t d, uint32_t i) { return qd_r32(q, qd_r32(q, d + 20) + 4 * i); }
+int qd_cf_dict_find(qd_t *q, uint32_t d, uint32_t key) { return type_of(q, d) == TID_DICT ? dict_find(q, d, key) : -1; }
+void qd_cf_dict_remove_at(qd_t *q, uint32_t d, uint32_t i)
+{
+    uint32_t n = qd_r32(q, d + 8), k = qd_r32(q, d + 16), v = qd_r32(q, d + 20);
+    if (i >= n) return;
+    memmove(qd_ptr(q, k + 4 * i), qd_ptr(q, k + 4 * i + 4), 4 * (n - i - 1));
+    memmove(qd_ptr(q, v + 4 * i), qd_ptr(q, v + 4 * i + 4), 4 * (n - i - 1));
+    qd_w32(q, d + 8, n - 1);
+}
+uint32_t qd_cf_data_len(qd_t *q, uint32_t o) { return type_of(q, o) == TID_DATA ? qd_r32(q, o + 8) : 0; }
+uint32_t qd_cf_data_ptr(qd_t *q, uint32_t o) { return type_of(q, o) == TID_DATA ? qd_r32(q, o + 12) : 0; }
+void qd_cf_data_set(qd_t *q, uint32_t o, uint32_t ptr, uint32_t len) { qd_w32(q, o + 8, len); qd_w32(q, o + 12, ptr); }
+uint32_t qd_cf_url(qd_t *q, const char *s, int dir) { return url_for(q, s, dir); }
+int qd_cf_bool_value(qd_t *q, uint32_t o) { return type_of(q, o) == TID_BOOLEAN && qd_r32(q, o + 8); }
 
 static void f_CFArrayCreate(qd_t *q)
 {
@@ -1021,8 +1086,17 @@ TYPEID(CFURLGetTypeID, TID_URL)
 TYPEID(CFUUIDGetTypeID, TID_UUID)
 /* Quartz objects (qd_cg.c) count their references; our CF objects live for the process */
 int qd_cg_refcount(qd_t *q, uint32_t h, int delta);
-static void f_CFRetain(qd_t *q) { qd_cg_refcount(q, A(0), 1); RET(A(0)); }
-static void f_CFRelease(qd_t *q) { qd_cg_refcount(q, A(0), -1); }
+static void f_CFRetain(qd_t *q)
+{
+    if (!type_of(q, A(0)) && qd_objc_is_object(q, A(0))) qd_objc_retain(q, A(0));
+    else qd_cg_refcount(q, A(0), 1);
+    RET(A(0));
+}
+static void f_CFRelease(qd_t *q)
+{
+    if (!type_of(q, A(0)) && qd_objc_is_object(q, A(0))) qd_objc_release(q, A(0));
+    else qd_cg_refcount(q, A(0), -1);
+}
 static void f_CFEqual(qd_t *q) { RET(cf_equal(q, A(0), A(1))); }
 static void f_CFHash(qd_t *q)
 {
@@ -1168,7 +1242,7 @@ static void f_CFRunLoopContainsSource(qd_t *q) { RET(0); }
 const qd_export_t qd_corefoundation[] = {
     { "___CFConstantStringClassReference", NULL, 64, isa_init },
     { "_kCFAllocatorDefault", NULL, 4 }, { "_kCFAllocatorSystemDefault", NULL, 4 }, { "_kCFAllocatorMalloc", NULL, 4 },
-    { "_kCFAllocatorNull", NULL, 4 }, { "_kCFBooleanTrue", NULL, 4, true_init }, { "_kCFBooleanFalse", NULL, 4, false_init },
+    { "_kCFAllocatorNull", NULL, 4 }, { "_kCFBooleanTrue", NULL, 4, true_init }, { "_kCFBooleanFalse", NULL, 4, false_init }, { "_kCFNull", NULL, 4, null_init },
     { "_kCFTypeArrayCallBacks", NULL, 32 }, { "_kCFTypeDictionaryKeyCallBacks", NULL, 32 },
     { "_kCFTypeDictionaryValueCallBacks", NULL, 32 }, { "_kCFCopyStringDictionaryKeyCallBacks", NULL, 32 },
     { "_kCFRunLoopDefaultMode", NULL, 4 }, { "_kCFRunLoopCommonModes", NULL, 4 },

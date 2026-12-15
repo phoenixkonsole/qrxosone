@@ -143,6 +143,15 @@ fi
 QRX_DISTFILES=${QRX_DISTFILES:-$(cd "$(dirname "$0")/../.." && pwd)/distfiles}
 [ "$QRX_DISTFILES" != - ] && [ -f "$QRX_DISTFILES/manifest.tsv" ] && \
     sh "$(cd "$(dirname "$0")/.." && pwd)/compat/install-distfiles.sh" "$QRX_DISTFILES" "$T"
+# our own ports (App Store packages: ThunderCat, GIMP, PawOffice, ...) installed in advance to
+# SYS:Apps/<id> as the App Store would, each only with its catalog checksum and listed in the start
+# menu's All Apps under "QRX OS One"; QRX_PORTS (default the repository's dist/appstore, parts of
+# packages over 95 MB joined) or - to leave them out
+QRX_PORTS=${QRX_PORTS:-$(cd "$(dirname "$0")/../.." && pwd)/dist/appstore}
+[ "$QRX_PORTS" != - ] && [ -d "$QRX_PORTS" ] && \
+    python3 -I "$(cd "$(dirname "$0")" && pwd)/appstore/preinstall.py" "$QRX_PORTS" \
+        "$(cd "$(dirname "$0")" && pwd)/pi/image/rootfs/qrx/appstore/catalog.tsv" "$T/Apps" \
+        --list "$T/S/QRXApps.tsv"
 # TrueType fonts for ttengine.library (QRXMorphOS: Diapos finds them as SYS:Fonts/_ttf/#?.ttf):
 # the DejaVu fonts (free licence, copied with it) from QRX_TTF_DIR, default the build host's
 QRX_TTF_DIR=${QRX_TTF_DIR:-/usr/share/fonts/truetype/dejavu}
@@ -398,7 +407,14 @@ EndIf
 Echo >SYS:T/qrx-booted "ok"
 EOF
 fi
+# QRXOS64.img is the fallback for a kernel without the hostfs system disk: without the shipped
+# programs of SYS:Apps (gigabytes, and names over FFS's 30 characters); with hostfs they are there
+APPS_ASIDE="$BU/.apps-aside.$$"
+[ -d "$T/Apps" ] && mv "$T/Apps" "$APPS_ASIDE" && mkdir "$T/Apps"
 python3 -I "$REPO/tools/armithlon/aros-qrx/boot/mkffsimg.py" "$T" "$BU/QRXOS64.img" "$MB" QRXOS64
+FFS_RC=$?
+[ -d "$APPS_ASIDE" ] && rmdir "$T/Apps" && mv "$APPS_ASIDE" "$T/Apps"
+[ $FFS_RC = 0 ] || exit $FFS_RC
 
 cat > "$APP/MacOS/launch64" <<'EOF'
 #!/bin/sh

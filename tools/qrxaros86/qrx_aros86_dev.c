@@ -213,3 +213,16 @@ const qa_libdef qa_timer_dev = { "timer.device", 50, timer_funcs, sizeof(timer_f
 static uint64_t i_peekqualifier(qa_ctx *q) { (void)q; return 0; }
 static const qa_func input_funcs[] = { { -42, "PeekQualifier", i_peekqualifier } };
 const qa_libdef qa_input_dev = { "input.device", 50, input_funcs, 1, 0, 0, NULL, 0 };
+/* amigaguide.library: opens (Hollywood's player insists on it), but no help window opens:
+ * OpenAmigaGuide fails, the rest does nothing */
+static uint64_t ag_zero(qa_ctx *q) { (void)q; return 0; }
+static const qa_func ag_funcs[] = {
+    { -36, "LockAmigaGuideBase", ag_zero }, { -42, "UnlockAmigaGuideBase", ag_zero },
+    { -54, "OpenAmigaGuideA", ag_zero }, { -60, "OpenAmigaGuideAsyncA", ag_zero }, { -66, "CloseAmigaGuide", ag_zero },
+    { -72, "AmigaGuideSignal", ag_zero }, { -78, "GetAmigaGuideMsg", ag_zero }, { -84, "ReplyAmigaGuideMsg", ag_zero },
+    { -90, "SetAmigaGuideContextA", ag_zero }, { -96, "SendAmigaGuideContextA", ag_zero },
+    { -102, "SendAmigaGuideCmdA", ag_zero }, { -108, "SetAmigaGuideAttrsA", ag_zero },
+    { -114, "GetAmigaGuideAttr", ag_zero }, { -126, "LoadXRef", ag_zero }, { -132, "ExpungeXRef", ag_zero },
+    { -138, "AddAGHostA", ag_zero }, { -144, "RemoveAGHostA", ag_zero }, { -210, "GetAmigaGuideString", ag_zero },
+};
+const qa_libdef qa_amigaguide_lib = { "amigaguide.library", 50, ag_funcs, sizeof(ag_funcs) / sizeof(ag_funcs[0]), 0, 0, NULL, 0 };
