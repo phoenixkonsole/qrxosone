@@ -538,6 +538,8 @@ static void rp_from_guest(qrx_mos_t *m, uint32_t grp, struct RastPort *rp)
     Move(rp, (WORD)RD16(grp + 36), (WORD)RD16(grp + 38));
 }
 
+static struct Layer *host_layer(qrx_mos_t *m, uint32_t gl);
+
 /* nobm: a RastPort without a bitmap will do (InitRastPort() and SetFont() only: the text
  * functions measure with it, as AmigaOS 3 programs do) */
 static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
@@ -564,6 +566,7 @@ static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
                 if (!bm && !(nobm && !RD32(grp + 4)))
                     return NULL;
                 rp->BitMap = bm;
+                rp->Layer = host_layer(m, RD32(grp));
             }
             return rp;
         }
@@ -574,6 +577,9 @@ static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
         (rp = (struct RastPort *)keep_alloc(o, sizeof(*rp))) != NULL) {
         InitRastPort(rp);
         rp->BitMap = bm;
+        /* a copy of a window's RastPort (DOpus 5's listers draw through one): its rp_Layer is
+         * the window's WLayer token, and the drawing goes into that window's layer */
+        rp->Layer = host_layer(m, RD32(grp));
         rp_from_guest(m, grp, rp);
         o->host = rp;
         o->flags |= OF_OWN;
