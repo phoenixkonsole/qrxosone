@@ -1,0 +1,64 @@
+Short:        WLA DX - Cross Macro Assembler Package
+Author:       Ville Helin & People at GitHub
+Uploader:     ville helin gmail com (Ville Helin)
+Type:         dev/cross
+Version:      10.8
+Replaces:     dev/cross/wla_dx_v10.7.lha
+Architecture: m68k-amigaos >= 2.0.4
+Distribution: Aminet
+
+WLA DX - Yet Another WLA GB-Z80/Z80/Z80N/eZ80/6502/65C02/65CE02/65816/68000/6800/6801/
+6809/8008/8080/HUC6280/SH-2/SPC-700/SuperFX/Cx4/CP1610 Multi Platform Cross Macro
+Assembler Package
+
+Included in this release are executables for 68000, 68020 and 68040, compiled
+using SAS/C v6.58. The full sources are also inside the archive.
+
+For the latest sources: https://github.com/vhelin/wla-dx
+
+CHANGELOG:
+
+Assemblers:
+
+v10.8 (25-Nov-2026) [ALL] Fixed "Assembler reported ROM use can go over 100%".
+                    [ALL] .MACRO calls should now work properly in listfiles.
+                    [ALL] WLA assembles now "WLAK" library files and "WLAo"
+                      object files.
+                    [ALL] Fixed -c to work again.
+                    [ALL] Added SPAN to .SECTIONs so a .SECTION can overflow
+                      from one ROM bank to one or more ROM banks.
+                    [ALL] Added built-in functions slotbase(slot), slot(label)
+                      and slotaddress(label, slot).
+                    [ALL] Added built-in function paword(a).
+                    [ALL] Added align() for reading the most recent .ALIGN
+                      argument (initially 1).
+                    [658] Added accu() and index() for reading the currently
+                      assumed register widths in bits.
+                    [eZ8] Added adl() for reading the current .ADL mode (0 or 1).
+                    [ALL] Added .INVOKE.
+                    [ALL] Added .length_utf8.
+                    [ALL] Fixed naked _sizeof_* references inside namespaced
+                      .INCLUDE file.
+                    [ALL] Buffer over- and underflow fixes.
+                    [658] Added .SNESEXPANDEDHEADER.
+                    [161] Added support for GI CP1610 CPU.
+                    [68k] Fixed parenthesized expressions with labels starting
+                      with A or S being truncated by address register parsing.
+
+Linker:
+
+v5.24 (25-Nov-2026) Added support for paword(a).
+                    -C removes duplicate definitions in symbol file.
+                    WLALINK now places same-size sections in a stable
+                      order (object-file order) so packing does not depend
+                      on the host C library's qsort().
+                    Fixed a namespace buffer overflow in wlalink
+                      (CVE-2026-131871, thanks to Deus Rex / Cyrex).
+                    Other Buffer over- and underflow fixes.
+                    Reject malformed source-file name tables in object and
+                      library files (thanks to jak01lr).
+                    Validate bank maps, metadata, section IDs, and data and
+                      listfile blocks when reading object and library files.
+
+v5.23 (22-Jul-2026) .MACRO calls should now work properly in listfiles.
+                    Added support for SPAN in .SECTIONs.

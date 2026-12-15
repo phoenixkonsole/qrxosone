@@ -1,0 +1,88 @@
+Short:        Editor with UTF and Syntax Highlighting
+Author:       crylicgames@gmail.com (Crylic Games, AI-Assisted)
+Uploader:     crylicgames gmail com (Crylic Games)
+Type:         text/edit
+Version:      1.5
+Architecture: m68k-amigaos >= 3.0.0
+URL:          https://crylicgames.itch.io/crylicedit
+
+CrylicEdit - Multi-File Text Editor for AmigaOS
+===============================================
+
+CrylicEdit is a high-performance Multi-File Text Editor for Amiga
+systems running AmigaOS 3.x.
+
+It supports opening ANSI, UTF-8 and UTF-16 text files and saving to
+ANSI or UTF-8. Editor features Syntax Highlighting, Word wrapping,
+Line numbering, Macros, Multi-Level Undo/Redo, Regexp and more!
+
+It's compatible with base systems (like Amiga 500 with 1 MB of RAM)
+and fast machines with RTG screens.
+
+FEATURES
+--------
+- GadTools-based, high-performance, lightweight
+- UTF-8/16 read support, UTF-8 write support
+- Codepage recognition and conversion
+- Auto-detection of Line Endings
+- Supports multiple file editing in several windows
+- Find and Find/Replace with Regexp (literal, *?%$, [a-z]/[0-9])
+- Syntax Highlighting (configurable in ENVARC:CrylicEdit-syntax.prefs)
+- Line Numbers support (per-window)
+- Word wrap (per-window)
+- Advanced Multi-Level Undo and Redo
+
+- Macro recording and playback
+- Editor can be opened on Workbench screen or on own screen
+- You can set Default Encoding/Codepage/Line Endings
+- Easily edit/reload/reset Syntax rules
+- Info and Statistics for file and selection
+- Recent files list
+- Numeric Pad Navigation
+- Auto-Indent option
+- Block and blinking cursor support
+- Insert and Overwrite mode
+
+RECENT CHANGES IN V1.5
+======================
+- Insert mode
+- Numeric Pad Navigation
+- Both Shifts can now select text
+- Ctrl+Backspace, Ctrl+Del deletes whole words
+- Append File
+- Revert File
+- Improved syntax highlighting (details in CrylicEdit.guide)
+- Added AREXX/JSON syntax highlighting
+- Shows selection length in window title
+- Updated color configuration UI
+- You can now Maximize and Restore single window
+- Faster Undo/Redo
+- Changes to the UI and to the default colors
+- Up to 16 recent files and 16 windows
+- Improved FreeWheel compatibility
+- Fixed lone spaces/tabs with Word wrap mode
+- Optimized memory and resource usage with multiple windows
+- Fixes, performance improvements and display optimizations
+
+REQUIREMENTS
+------------
+* AmigaOS 3.0 or higher
+* 68000 CPU
+* 1 MB RAM (2 MB or more recommended)
+* Custom Chipset or RTG graphics (supports multiple resolutions and fonts)
+
+INSTALLATION
+------------
+Simply extract the contents of the archive to any drawer and double-click
+the `CEdit` icon. It's also recommended to add it to your path.
+
+LICENSE & DISCLAIMER
+--------------------
+* It is licensed as Freeware (Pay-what-you-want to support development).
+* Download updates or leave a tip at: https://crylicgames.itch.io/crylicedit
+
+* This software is provided "as-is", without any express or implied warranty.
+* In no event shall the authors or copyright holders be liable for any claim,
+  damages or other liability, whether in an action of contract,
+  tort or otherwise, arising from, out of or in connection with the software
+  or the use or other dealings in the software.
