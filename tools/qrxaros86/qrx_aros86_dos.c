@@ -318,6 +318,23 @@ static uint64_t d_duplock(qa_ctx *q)
     if (i < 0) return A(0) ? 0 : make_handle(q, NULL, q->curdir[0] ? q->curdir : ".", "", 1);
     return make_handle(q, NULL, q->files[i].host, q->files[i].name, q->files[i].is_dir);
 }
+/* ParentDir(lock): the directory above; 0 at a volume's root */
+static uint64_t d_parentdir(qa_ctx *q)
+{
+    int i = slot_of(q, A(0));
+    char host[QA_PATH * 2], name[QA_PATH], *p;
+    if (i < 0) snprintf(host, sizeof(host), "%s", q->curdir[0] ? q->curdir : ".");
+    else snprintf(host, sizeof(host), "%s", q->files[i].host);
+    snprintf(name, sizeof(name), "%s", i >= 0 ? q->files[i].name : "");
+    if (name[0] && name[strlen(name) - 1] == ':') return 0;          /* a volume's root */
+    while (strlen(host) > 1 && host[strlen(host) - 1] == '/') host[strlen(host) - 1] = 0;
+    if (!(p = strrchr(host, '/')) || p == host) return 0;
+    *p = 0;
+    if ((p = strrchr(name, '/')) != NULL) *p = 0;
+    else if ((p = strchr(name, ':')) != NULL) p[1] = 0;
+    else name[0] = 0;
+    return make_handle(q, NULL, host, name, 1);
+}
 static uint64_t d_currentdir(qa_ctx *q)
 {
     int i = slot_of(q, A(0));
@@ -665,7 +682,7 @@ static uint64_t d_setconsoletask(qa_ctx *q)
 static const qa_func dos_funcs[] = {
     { -30, "Open", d_open }, { -36, "Close", d_close }, { -42, "Read", d_read }, { -48, "Write", d_write },
     { -54, "Input", d_input }, { -60, "Output", d_output }, { -66, "Seek", d_seek }, { -72, "DeleteFile", d_deletefile },
-    { -78, "Rename", d_rename }, { -84, "Lock", d_lock }, { -90, "UnLock", d_unlock }, { -96, "DupLock", d_duplock },
+    { -78, "Rename", d_rename }, { -84, "Lock", d_lock }, { -90, "UnLock", d_unlock }, { -96, "DupLock", d_duplock }, { -210, "ParentDir", d_parentdir },
     { -102, "Examine", d_examine }, { -108, "ExNext", d_exnext }, { -120, "CreateDir", d_createdir },
     { -126, "CurrentDir", d_currentdir }, { -132, "IoErr", d_ioerr }, { -144, "Exit", d_exit },
     { -192, "DateStamp", d_datestamp }, { -654, "LockDosList", d_lockdoslist }, { -888, "StartNotify", d_startnotify }, { -894, "EndNotify", d_endnotify }, { -660, "UnLockDosList", d_unlockdoslist },

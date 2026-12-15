@@ -54,11 +54,16 @@ struct Library *MUIMasterBase;
 
 typedef struct { uint64_t g; Object *h; } omap_t;
 
+enum { HK_GENERIC, HK_CALLHOOK, HK_POOLENTRY, HK_DISPLAY, HK_NDISPLAY, HK_RAW };
 struct ghook {                 /* a host hook that calls a hook of the program */
     struct Hook hook;
     qa_ctx *q;
     uint64_t guest;            /* the program's struct Hook */
-    int callhook;              /* MUIM_CallHook: the message is an argument array */
+    int mode;                  /* HK_CALLHOOK: the message is MUIM_CallHook's argument array;
+                                * HK_POOLENTRY: (pool, entry) of a list's construct/destruct hook;
+                                * HK_DISPLAY/HK_NDISPLAY: (char **array, entry) of a (N)List display hook;
+                                * HK_RAW: both as they are (a compare hook's entries) */
+    char *col[128];            /* the display hook's strings, host copies until the next call */
 };
 
 static struct {
@@ -75,10 +80,14 @@ static struct {
     int guest_bit;             /* the program's signal for its application */
     ULONG host_mask, received;
     int logged_generic;
+    uint64_t gpool;            /* a pool of the program for its lists' construct hooks */
+    Object *rawlist[64];       /* (N)Lists whose entries are the program's own data (a construct hook) */
     struct { void *h; uint64_t g; } rev[1024];   /* host copies of the program's strings and tag lists */
     int revpos;
     struct gcc *classes;       /* the program's custom classes */
-    struct { uint64_t gmsg; Msg hmsg; Object *hobj; } frame[64];   /* host -> program dispatcher calls */
+    struct { uint64_t gmsg; Msg hmsg; Object *hobj; uint64_t gmm; } frame[64];   /* host -> program dispatcher calls */
+    struct { struct MUI_RenderInfo *h; uint64_t g; } mri[16];   /* Zune's render infos as the program sees them */
+    APTR clip[64];             /* MUI_AddClipping handles */
     int nframe;
     uint64_t ggi;              /* a MUI_GlobalInfo in the program's memory (mgi_ApplicationObject) */
 } M;
@@ -88,6 +97,7 @@ struct gcc {
     struct gcc *next;
     uint64_t gmcc, gclass, gsuper, disp;
     unsigned total;            /* instance size up to and with this class */
+    int area;                  /* a subclass of Area.mui: the object has MUI_AreaData */
     struct MUI_CustomClass *hmcc;
 };
 
@@ -155,7 +165,12 @@ static uint64_t proxy_if_known(Object *h)
     for (i = 0; i < M.nmap; i++) if (M.map[i].h == h) return M.map[i].g;
     return 0;
 }
-#define HDR (8 * P)                /* in front of a custom class's data: MUI_NotifyData */
+/* in front of a custom class's data: MUI_NotifyData and MUI_AreaData (the program's _mleft(obj),
+ * _rp(obj) ... read them there); the instance data follows (cl_InstOffset is this layer's) */
+#define HDR (q->is64 ? 256 : 160)
+/* where MUI_AreaData starts: AArch64 SDKs align it to 16 (CLASS_INSTANCE_ALIGN), the x86 ones
+ * do not (right after the 7 fields of MUI_NotifyData) */
+#define AREA (q->arm ? 64 : 7 * P)
 /* struct _Object in front of an object: MinNode and o_Class, CLASS_INSTANCE_ALIGN'ed; on AArch64
  * AROS_WORSTALIGN is 16, so the header is 32 bytes and o_Class sits 16 bytes before the object */
 #define OHDR (q->arm ? 32 : 3 * P)
@@ -251,6 +266,22 @@ static uint64_t str_to_guest(qa_ctx *q, const char *s)
 }
 
 /* ------------------------------------------------------------------- hooks */
+#define RAW(x) (q->is64 ? (uint64_t)(IPTR)(x) : (uint64_t)(uint32_t)(IPTR)(x))
+
+/* a guest string as a malloc'ed host copy (the caller frees it) */
+static char *gstr_tmp(qa_ctx *q, uint64_t g)
+{
+    char buf[1024];
+    size_t n = 0;
+    while (n + 1 < sizeof(buf)) {
+        uint8_t c;
+        if (!qa_read(q, g + n, &c, 1) || !c) break;
+        buf[n++] = (char)c;
+    }
+    buf[n] = 0;
+    return strdup(buf);
+}
+
 static uint64_t guest_tmp(qa_ctx *q, size_t n)
 {
     uint64_t g = qa_alloc(q, n, 1);
@@ -269,10 +300,40 @@ AROS_UFH3(IPTR, ghook_entry,
     AROS_USERFUNC_INIT
     struct ghook *gh = (struct ghook *)h;
     qa_ctx *q = gh->q;
-    uint64_t args[3], gm = 0, fn = qa_rdptr(q, gh->guest + 2 * P);
+    uint64_t args[3], gm = 0, fn = qa_rdptr(q, gh->guest + 2 * P), r;
     int ok = 0, i;
     if (!fn) return 0;
-    if (gh->callhook && msg) {
+    args[0] = gh->guest;
+    if (gh->mode == HK_POOLENTRY || gh->mode == HK_RAW) {
+        if (gh->mode == HK_POOLENTRY) {
+            if (!M.gpool) M.gpool = qa_exec_newpool(q, 0x10000);
+            args[1] = M.gpool;
+        } else args[1] = RAW(obj);
+        args[2] = RAW(msg);
+        return (IPTR)qa_call_guest(q, fn, 3, args, &ok);
+    }
+    if (gh->mode == HK_DISPLAY || gh->mode == HK_NDISPLAY) {
+        /* the program fills a guest array; its strings go back as host copies */
+        STRPTR *ha = (STRPTR *)obj;
+        unsigned n = gh->mode == HK_NDISPLAY ? 128 : 64;
+        uint64_t ga = guest_tmp(q, (n + 2) * P);
+        if (!ga || !ha) return 0;
+        for (i = 0; i < (int)(n + 2); i++) qa_wrptr(q, ga + (uint64_t)i * P, 0);
+        qa_wrptr(q, ga + P, RAW(ha[-1]));                               /* the entry's position */
+        args[1] = ga + 2 * P;
+        args[2] = RAW(msg);
+        r = qa_call_guest(q, fn, 3, args, &ok);
+        for (i = 0; i < (int)n; i++) {
+            uint64_t v = qa_rdptr(q, ga + (uint64_t)(i + 2) * P);
+            free(gh->col[i]);
+            gh->col[i] = NULL;
+            if (!v) continue;
+            gh->col[i] = (char *)gstr_tmp(q, v);
+            if (gh->col[i]) ha[i] = (STRPTR)gh->col[i];
+        }
+        return (IPTR)r;
+    }
+    if (gh->mode == HK_CALLHOOK && msg) {
         /* MUIM_CallHook's arguments: objects back to their proxies, the rest as they are */
         IPTR *a = (IPTR *)msg;
         gm = guest_tmp(q, 8 * P);
@@ -281,14 +342,13 @@ AROS_UFH3(IPTR, ghook_entry,
             qa_wrptr(q, gm + (uint64_t)i * P, p ? p : (uint64_t)a[i]);
         }
     }
-    args[0] = gh->guest;
     args[1] = proxy_if_known(obj);
     args[2] = gm;
     return (IPTR)qa_call_guest(q, fn, 3, args, &ok);
     AROS_USERFUNC_EXIT
 }
 
-static struct Hook *host_hook(qa_ctx *q, uint64_t g, int callhook)
+static struct Hook *host_hook(qa_ctx *q, uint64_t g, int mode)
 {
     struct ghook *gh;
     if (!g) return NULL;
@@ -297,14 +357,37 @@ static struct Hook *host_hook(qa_ctx *q, uint64_t g, int callhook)
     gh->hook.h_Entry = (HOOKFUNC)ghook_entry;
     gh->q = q;
     gh->guest = g;
-    gh->callhook = callhook;
+    gh->mode = mode;
     return &gh->hook;
 }
 
 /* ------------------------------------------------------------- translation */
+/* the hooks of List.mui and NList.mcc and how they are called */
+static int list_hook_mode(uint32_t attr)
+{
+    switch (attr) {
+    case 0x8042894Fu: case 0x804297CEu: case 0x9d510051u: case 0x9d510052u: return HK_POOLENTRY;
+    case 0x8042B4D5u: return HK_DISPLAY;
+    case 0x9d510053u: return HK_NDISPLAY;
+    case 0x80425C14u: case 0x9d510050u: return HK_RAW;
+    default: return -1;
+    }
+}
+static int is_rawlist(Object *h)
+{
+    int i;
+    for (i = 0; h && i < 64; i++) if (M.rawlist[i] == h) return 1;
+    return 0;
+}
+
 static IPTR value_to_host(qa_ctx *q, uint32_t attr, uint64_t v)
 {
     Object *o;
+    int hm = list_hook_mode(attr);
+    if (hm >= 0) {
+        if (v < 0x1000u || num(q, v) >= (IPTR)-0x1000) return num(q, v);   /* MUIV_..._Hook_String etc. */
+        return (IPTR)host_hook(q, v, hm);
+    }
     switch (attr_kind(attr)) {
     case MT_SINT: return q->is64 ? (IPTR)v : (IPTR)(SIPTR)(int32_t)(uint32_t)v;
     case MT_UINT: return (IPTR)v;
@@ -388,7 +471,7 @@ static void method_to_host(qa_ctx *q, uint64_t mp, unsigned n, IPTR *out)
         uint64_t v = word(q, mp, i);
         IPTR h;
         if (i == 0) h = (IPTR)v;
-        else if (method == MUIM_CallHook && i == 1) h = (IPTR)host_hook(q, v, 1);
+        else if (method == MUIM_CallHook && i == 1) h = (IPTR)host_hook(q, v, HK_CALLHOOK);
         else if (v == MUIV_TriggerValue || v == MUIV_NotTriggerValue) h = (IPTR)v;
         else if ((method == MUIM_Set || method == MUIM_NoNotifySet) && i == 2) h = value_to_host(q, (uint32_t)word(q, mp, 1), v);
         else if (host_obj(v)) h = (IPTR)host_obj(v);
@@ -406,6 +489,9 @@ static uint64_t ret_to_guest(qa_ctx *q, IPTR r)
 }
 
 /* ----------------------------------------------------------------- methods */
+static void minmax_to_guest(qa_ctx *q, uint64_t g, struct MUI_MinMax *m);
+static void minmax_to_host(qa_ctx *q, uint64_t g, struct MUI_MinMax *m);
+static struct MUI_RenderInfo *mri_to_host(uint64_t g);
 #define CALL(o, a) (super ? DoSuperMethodA(super, (o), (Msg)(a)) : DoMethodA((o), (Msg)(a)))
 static IPTR do_method(qa_ctx *q, Object *o, uint64_t msg, Class *super)
 {
@@ -489,7 +575,7 @@ static IPTR do_method(qa_ctx *q, Object *o, uint64_t msg, Class *super)
         break;
     }
     case MUIM_CallHook:
-        a[1] = (IPTR)host_hook(q, word(q, msg, 1), 1);
+        a[1] = (IPTR)host_hook(q, word(q, msg, 1), HK_CALLHOOK);
         for (i = 2; i < 10; i++) {
             uint64_t v = word(q, msg, i);
             a[i] = host_obj(v) ? (IPTR)host_obj(v) : num(q, v);
@@ -520,30 +606,85 @@ static IPTR do_method(qa_ctx *q, Object *o, uint64_t msg, Class *super)
             if (!v) break;
         }
         break;
-    case MUIM_List_InsertSingle:          /* Entry, Pos: entries are text here */
-        a[1] = (IPTR)gstr(q, word(q, msg, 1));
-        a[2] = num(q, word(q, msg, 2));
+    /* list entries: text, or the program's own data when it has a construct or display hook */
+    case MUIM_List_InsertSingle:          /* Entry, Pos */
+    case 0x9d510076u:                     /* MUIM_NList_InsertSingle: Entry, Pos */
+    case 0x9d510081u:                     /* MUIM_NList_ReplaceSingle: Entry, Pos, Seltype, Flags */
+    case 0x9d510083u:                     /* MUIM_NList_InsertSingleWrap: Entry, Pos, Wrapcol, Align */
+        a[1] = is_rawlist(o) ? num(q, word(q, msg, 1)) : (IPTR)gstr(q, word(q, msg, 1));
+        for (i = 2; i < 5; i++) a[i] = num(q, word(q, msg, i));
         break;
-    case MUIM_List_Insert: {              /* Entries, Count, Pos */
+    case MUIM_List_Insert:                /* Entries, Count, Pos */
+    case 0x9d510075u:                     /* MUIM_NList_Insert: Entries, Count, Pos, Flags */
+    case 0x9d510082u: {                   /* MUIM_NList_InsertWrap: Entries, Count, Pos, Wrapcol, Align */
         uint64_t ents = word(q, msg, 1);
         int64_t cnt = q->is64 ? (int64_t)word(q, msg, 2) : (int64_t)(int32_t)word(q, msg, 2);
         unsigned k, n = cnt < 0 ? 0 : (unsigned)cnt;
+        int raw = is_rawlist(o);
         IPTR *arr;
         if (cnt < 0) while (n < 65536 && word(q, ents, n)) n++;
         arr = (IPTR *)keep((n + 1) * sizeof(IPTR));
-        for (k = 0; arr && k < n; k++) arr[k] = (IPTR)gstr(q, word(q, ents, k));
+        for (k = 0; arr && k < n; k++) arr[k] = raw ? num(q, word(q, ents, k)) : (IPTR)gstr(q, word(q, ents, k));
         a[1] = (IPTR)arr;
         a[2] = (IPTR)(SIPTR)cnt;
-        a[3] = num(q, word(q, msg, 3));
+        for (i = 3; i < 6; i++) a[i] = num(q, word(q, msg, i));
         break;
     }
-    case MUIM_List_GetEntry: {            /* Pos, APTR *Entry */
+    case 0xad000030u: {                   /* MUIM_TextEditor_BlockInfo: ULONG *x1, *y1, *x2, *y2 */
+        ULONG v[4] = { 0, 0, 0, 0 };
+        IPTR r;
+        for (i = 0; i < 4; i++) a[i + 1] = (IPTR)&v[i];
+        r = CALL(o, a);
+        for (i = 0; i < 4; i++) if (word(q, msg, i + 1)) qa_wr32(q, word(q, msg, i + 1), (uint32_t)v[i]);
+        return r;
+    }
+    case MUIM_FindUData:                  /* UData: a number of the program */
+        a[1] = num(q, word(q, msg, 1));
+        break;
+    case MUIM_SetUData:                   /* UData, Attr, Value */
+    case MUIM_SetUDataOnce:
+        a[1] = num(q, word(q, msg, 1));
+        a[2] = (IPTR)(uint32_t)word(q, msg, 2);
+        a[3] = value_to_host(q, (uint32_t)a[2], word(q, msg, 3));
+        break;
+    case MUIM_GetUData: {                 /* UData, Attr, Storage */
+        IPTR v = 0, r;
+        uint64_t store = word(q, msg, 3);
+        a[1] = num(q, word(q, msg, 1));
+        a[2] = (IPTR)(uint32_t)word(q, msg, 2);
+        a[3] = (IPTR)&v;
+        r = CALL(o, a);
+        if (store && r) qa_wrptr(q, store, value_to_guest(q, (uint32_t)a[2], v));
+        return r;
+    }
+    case MUIM_AskMinMax: {                /* a message of the program's own: sizes in its memory */
+        struct MUI_MinMax mm;
+        uint64_t gm = word(q, msg, 1);
+        IPTR r;
+        if (!gm) return 0;
+        minmax_to_host(q, gm, &mm);
+        a[1] = (IPTR)&mm;
+        r = CALL(o, a);
+        minmax_to_guest(q, gm, &mm);
+        return r;
+    }
+    case MUIM_Setup:
+        a[1] = (IPTR)mri_to_host(word(q, msg, 1));
+        if (!a[1]) return 0;
+        break;
+    case MUIM_HandleEvent:
+    case MUIM_HandleInput:
+        a[1] = 0;
+        a[2] = num(q, word(q, msg, 2));
+        break;
+    case MUIM_List_GetEntry:              /* Pos, APTR *Entry */
+    case 0x9d510074u: {                   /* MUIM_NList_GetEntry */
         IPTR e = 0, r;
         uint64_t store = word(q, msg, 2);
         a[1] = num(q, word(q, msg, 1));
         a[2] = (IPTR)&e;
         r = CALL(o, a);
-        if (store) qa_wrptr(q, store, e ? str_to_guest(q, (const char *)e) : 0);
+        if (store) qa_wrptr(q, store, !e ? 0 : is_rawlist(o) ? RAW(e) : str_to_guest(q, (const char *)e));
         return r;
     }
     default:
@@ -632,13 +773,95 @@ static uint64_t tags_to_guest(qa_ctx *q, struct TagItem *t)
 
 #define STORE_MARK 0x51525853u
 
+/* Zune's MUI_RenderInfo as the program sees it: window object, screen, DrawInfo, pens, window,
+ * RastPort, flags (the guest pens are colours of the program's palette) */
+static uint64_t mri_to_guest(qa_ctx *q, struct MUI_RenderInfo *h)
+{
+    uint64_t g = 0;
+    int i, k = -1;
+    if (!h) return 0;
+    for (i = 0; i < 16; i++) { if (M.mri[i].h == h) { g = M.mri[i].g; break; } if (k < 0 && !M.mri[i].h) k = i; }
+    if (!g) {
+        if (k < 0) k = 0;
+        g = M.mri[k].g ? M.mri[k].g : qa_alloc(q, 16 * P + 64, 1);
+        if (!g) return 0;
+        M.mri[k].h = h; M.mri[k].g = g;
+        qa_wrptr(q, g + 3 * P, g + 16 * P);                              /* mri_Pens */
+    }
+    qa_wrptr(q, g, h->mri_WindowObject ? proxy(q, h->mri_WindowObject) : 0);
+    qa_wrptr(q, g + P, qa_gui_screen(q));
+    qa_wrptr(q, g + 2 * P, qa_gui_dri(q));
+    if (h->mri_Pens) for (i = 0; i < MPEN_COUNT; i++) qa_wr16(q, g + 16 * P + 2 * i, (uint16_t)qa_gui_native_pen(q, h->mri_Pens[i]));
+    qa_wrptr(q, g + 4 * P, h->mri_Window ? qa_gui_native_win(q, h->mri_Window) : 0);
+    qa_wrptr(q, g + 5 * P, h->mri_RastPort ? qa_gui_native_rp(q, h->mri_RastPort) : 0);
+    qa_wr32(q, g + 6 * P, (uint32_t)h->mri_Flags);
+    return g;
+}
+static struct MUI_RenderInfo *mri_to_host(uint64_t g)
+{
+    int i;
+    for (i = 0; g && i < 16; i++) if (M.mri[i].g == g) return M.mri[i].h;
+    return NULL;
+}
+
+/* the public part of the object's MUI_AreaData, copied into the proxy */
+static void area_sync(qa_ctx *q, struct gcc *c, Object *h, uint64_t g)
+{
+    struct MUI_AreaData *ad;
+    uint64_t a = g + AREA;
+    if (!c || !c->area || !h || !g) return;
+    ad = muiAreaData(h);
+    qa_wrptr(q, a, mri_to_guest(q, ad->mad_RenderInfo));
+    qa_wrptr(q, a + P, 0);                                              /* mad_Background: private */
+    qa_wrptr(q, a + 2 * P, ad->mad_Font ? qa_gui_native_font(q, ad->mad_Font) : 0);
+    a += 3 * P;
+    qa_wr16(q, a, ad->mad_MinMax.MinWidth);   qa_wr16(q, a + 2, ad->mad_MinMax.MinHeight);
+    qa_wr16(q, a + 4, ad->mad_MinMax.MaxWidth); qa_wr16(q, a + 6, ad->mad_MinMax.MaxHeight);
+    qa_wr16(q, a + 8, ad->mad_MinMax.DefWidth); qa_wr16(q, a + 10, ad->mad_MinMax.DefHeight);
+    qa_wr16(q, a + 12, (uint16_t)ad->mad_Box.Left); qa_wr16(q, a + 14, (uint16_t)ad->mad_Box.Top);
+    qa_wr16(q, a + 16, (uint16_t)ad->mad_Box.Width); qa_wr16(q, a + 18, (uint16_t)ad->mad_Box.Height);
+    qa_wr8(q, a + 20, (uint8_t)ad->mad_addleft); qa_wr8(q, a + 21, (uint8_t)ad->mad_addtop);
+    qa_wr8(q, a + 22, (uint8_t)ad->mad_subwidth); qa_wr8(q, a + 23, (uint8_t)ad->mad_subheight);
+    qa_wr32(q, a + 24, (uint32_t)ad->mad_Flags);
+}
+
+static void minmax_to_guest(qa_ctx *q, uint64_t g, struct MUI_MinMax *m)
+{
+    qa_wr16(q, g, m->MinWidth); qa_wr16(q, g + 2, m->MinHeight); qa_wr16(q, g + 4, m->MaxWidth);
+    qa_wr16(q, g + 6, m->MaxHeight); qa_wr16(q, g + 8, m->DefWidth); qa_wr16(q, g + 10, m->DefHeight);
+}
+static void minmax_to_host(qa_ctx *q, uint64_t g, struct MUI_MinMax *m)
+{
+    m->MinWidth = qa_rd16(q, g); m->MinHeight = qa_rd16(q, g + 2); m->MaxWidth = qa_rd16(q, g + 4);
+    m->MaxHeight = qa_rd16(q, g + 6); m->DefWidth = qa_rd16(q, g + 8); m->DefHeight = qa_rd16(q, g + 10);
+}
+
+/* an IntuiMessage of MUIM_HandleEvent/HandleInput in the program's memory */
+static uint64_t imsg_to_guest(qa_ctx *q, struct IntuiMessage *im)
+{
+    const aros86_layout *L_ = q->L;
+    uint64_t g;
+    if (!im || !(g = guest_tmp(q, L_->IntuiMessage_SIZE))) return 0;
+    qa_wr32(q, g + L_->IntuiMessage_Class, (uint32_t)im->Class);
+    qa_wr16(q, g + L_->IntuiMessage_Code, im->Code);
+    qa_wr16(q, g + L_->IntuiMessage_Qualifier, im->Qualifier);
+    qa_wrptr(q, g + L_->IntuiMessage_IAddress, 0);
+    qa_wr16(q, g + L_->IntuiMessage_MouseX, (uint16_t)im->MouseX);
+    qa_wr16(q, g + L_->IntuiMessage_MouseY, (uint16_t)im->MouseY);
+    qa_wr32(q, g + L_->IntuiMessage_Seconds, (uint32_t)im->Seconds);
+    qa_wr32(q, g + L_->IntuiMessage_Micros, (uint32_t)im->Micros);
+    qa_wrptr(q, g + L_->IntuiMessage_IDCMPWindow, im->IDCMPWindow ? qa_gui_native_win(q, im->IDCMPWindow) : 0);
+    return g;
+}
+
 /* a host message for the program's dispatcher */
-static uint64_t msg_to_guest(qa_ctx *q, Msg msg, uint64_t *store)
+static uint64_t msg_to_guest(qa_ctx *q, Msg msg, uint64_t *store, uint64_t *gmm)
 {
     IPTR *m = (IPTR *)msg;
     uint64_t g = guest_tmp(q, 12 * P);
     unsigned i;
     *store = 0;
+    *gmm = 0;
     if (!g) return 0;
     qa_wrptr(q, g, (uint32_t)m[0]);
     switch ((uint32_t)m[0]) {
@@ -653,6 +876,26 @@ static uint64_t msg_to_guest(qa_ctx *q, Msg msg, uint64_t *store)
         qa_wrptr(q, g + 2 * P, *store);
         break;
     case OM_DISPOSE:
+        break;
+    case MUIM_AskMinMax:
+        if (m[1] && (*gmm = guest_tmp(q, 16)) != 0) minmax_to_guest(q, *gmm, (struct MUI_MinMax *)m[1]);
+        qa_wrptr(q, g + P, *gmm);
+        break;
+    case MUIM_Setup:
+        qa_wrptr(q, g + P, mri_to_guest(q, (struct MUI_RenderInfo *)m[1]));
+        break;
+    case MUIM_GetConfigItem:              /* ID, IPTR *Storage: storage in the program's memory */
+        qa_wrptr(q, g + P, (uint32_t)m[1]);
+        if (m[2] && (*gmm = guest_tmp(q, P)) != 0) qa_wrptr(q, *gmm, 0);
+        qa_wrptr(q, g + 2 * P, *gmm);
+        break;
+    case MUIM_HandleEvent:
+    case MUIM_HandleInput:
+        qa_wrptr(q, g + P, imsg_to_guest(q, (struct IntuiMessage *)m[1]));
+        qa_wrptr(q, g + 2 * P, (uint64_t)(int64_t)(LONG)m[2]);
+        break;
+    case MUIM_Draw: case MUIM_Show: case MUIM_Hide: case MUIM_Cleanup:
+        qa_wrptr(q, g + P, (uint32_t)m[1]);
         break;
     default:
         for (i = 1; i < 9; i++) qa_wrptr(q, g + (uint64_t)i * P, value_to_guest(q, 0, m[i]));
@@ -670,7 +913,7 @@ AROS_UFH3(IPTR, cc_dispatch,
     AROS_USERFUNC_INIT
     qa_ctx *q = M.q;
     struct gcc *c = gcc_host(cl), *tc;
-    uint64_t gobj, gmsg, store, args[3], r;
+    uint64_t gobj, gmsg, store, gmm, args[3], r;
     IPTR res;
     int ok = 0;
     if (!c || !q || M.nframe >= 64) return DoSuperMethodA(cl, obj, msg);
@@ -679,11 +922,14 @@ AROS_UFH3(IPTR, cc_dispatch,
         gobj = (tc ? tc : c)->gclass;
     } else if (!(gobj = proxy_if_known(obj)))
         return DoSuperMethodA(cl, obj, msg);
-    gmsg = msg_to_guest(q, msg, &store);
+    gmsg = msg_to_guest(q, msg, &store, &gmm);
     if (!gmsg) return DoSuperMethodA(cl, obj, msg);
+    if (msg->MethodID != OM_NEW) area_sync(q, c, obj, gobj);
+    if (q->trace) qa_log(q, "MUI custom class method 0x%08x", (unsigned)msg->MethodID);
     M.frame[M.nframe].gmsg = gmsg;
     M.frame[M.nframe].hmsg = msg;
     M.frame[M.nframe].hobj = obj;
+    M.frame[M.nframe].gmm = gmm;
     M.nframe++;
     args[0] = c->gclass;
     args[1] = gobj;
@@ -691,6 +937,8 @@ AROS_UFH3(IPTR, cc_dispatch,
     r = qa_call_guest(q, c->disp, 3, args, &ok);
     M.nframe--;
     if (!ok) qa_log(q, "MUI: the dispatcher of a custom class stopped (method 0x%08x)", (unsigned)msg->MethodID);
+    if (gmm && msg->MethodID == MUIM_AskMinMax && ((IPTR *)msg)[1]) minmax_to_host(q, gmm, (struct MUI_MinMax *)((IPTR *)msg)[1]);
+    if (gmm && msg->MethodID == MUIM_GetConfigItem && ((IPTR *)msg)[2]) *(IPTR *)((IPTR *)msg)[2] = num(q, qa_rdptr(q, gmm));
     if (msg->MethodID == OM_GET && store) {
         uint64_t v = qa_rdptr(q, store);
         IPTR *m = (IPTR *)msg;
@@ -700,6 +948,24 @@ AROS_UFH3(IPTR, cc_dispatch,
     res = (IPTR)host_obj(r);
     return res ? res : num(q, r);
     AROS_USERFUNC_EXIT
+}
+
+/* a method's result for the program: objects of the tree as proxies (also one Zune made itself),
+ * TextEditor's exported text as an AllocVec'ed copy in its memory */
+static uint64_t result_to_guest(qa_ctx *q, uint32_t id, IPTR r)
+{
+    if (r && (id == MUIM_FindUData || id == MUIM_Family_GetChild))
+        return proxy(q, (Object *)r);
+    if (id == 0xad000025u || id == 0xad000037u) {    /* MUIM_TextEditor_ExportText/ExportBlock */
+        uint64_t g = 0;
+        if (r) {
+            size_t n = strlen((const char *)r);
+            if ((g = qa_alloc(q, n + 1, 0)) != 0) qa_write(q, g, (const void *)r, n + 1);
+            FreeVec((APTR)r);
+        }
+        return g;
+    }
+    return ret_to_guest(q, r);
 }
 
 /* the program's DoSuperMethod: cl_Super of its class is a class whose dispatcher is the gate */
@@ -714,14 +980,21 @@ static uint64_t super_call(qa_ctx *q, struct gcc *c)
     if (id == OM_NEW) ho = f >= 0 ? M.frame[f].hobj : (Object *)hcl;    /* the class made */
     else ho = host_obj(A(1));
     if (!ho) return 0;
-    if (f >= 0 && M.frame[f].gmsg == gm) r = DoSuperMethodA(hcl, ho, M.frame[f].hmsg);
-    else r = do_method(q, ho, gm, hcl);
+    if (q->trace) qa_log(q, "MUI super method 0x%08x%s", (unsigned)id, f >= 0 && M.frame[f].gmsg == gm ? " (as received)" : "");
+    if (f >= 0 && M.frame[f].gmsg == gm) {
+        r = DoSuperMethodA(hcl, ho, M.frame[f].hmsg);
+        if (M.frame[f].gmm && id == MUIM_AskMinMax && ((IPTR *)M.frame[f].hmsg)[1])   /* the super class's sizes */
+            minmax_to_guest(q, M.frame[f].gmm, (struct MUI_MinMax *)((IPTR *)M.frame[f].hmsg)[1]);
+        if (M.frame[f].gmm && id == MUIM_GetConfigItem && ((IPTR *)M.frame[f].hmsg)[2])
+            qa_wrptr(q, M.frame[f].gmm, RAW(*(IPTR *)((IPTR *)M.frame[f].hmsg)[2]));
+        if (id != OM_NEW && id != OM_DISPOSE) area_sync(q, c, ho, A(1));
+    } else r = do_method(q, ho, gm, hcl);
     if (id == OM_NEW) {
         struct gcc *tc = gcc_host((Class *)ho);
         return r ? proxy_cc(q, (Object *)r, tc ? tc : c) : 0;
     }
     if (id == OM_DISPOSE) forget(ho);
-    return ret_to_guest(q, r);
+    return result_to_guest(q, id, r);
 }
 
 /* the proxies' dispatcher: (class, object, message) as the program's DoMethod calls it */
@@ -736,7 +1009,7 @@ static uint64_t mui_dispatch(qa_ctx *q)
                (unsigned)word(q, A(2), 0), (unsigned long long)A(1));
         return 0;
     }
-    return ret_to_guest(q, do_method(q, h, A(2), NULL));
+    return result_to_guest(q, (uint32_t)word(q, A(2), 0), do_method(q, h, A(2), NULL));
 }
 
 static const qa_func gate_funcs[] = { { -6, "Dispatch", mui_dispatch } };
@@ -772,9 +1045,32 @@ static uint64_t mm_newobject(qa_ctx *q)
     Object *h;
     if (!ready(q)) return 0;
     cls = gstr(q, A(0));
+    if (q->trace) {
+        uint64_t l = A(1);
+        int n = 0;
+        while (l && n++ < 64) {
+            uint64_t tg = qa_rdptr(q, l) & 0xFFFFFFFFu, d = qa_rdptr(q, l + P);
+            if (tg == TAG_DONE) break;
+            qa_log(q, "  tag %08llx = %llx", (unsigned long long)tg, (unsigned long long)d);
+            l += 2 * P;
+        }
+    }
     t = tags_to_host(q, A(1));
     if (!cls || !t) { free(t); return 0; }
     h = MUI_NewObjectA((ClassID)cls, t);
+    if (h) {                              /* a list of the program's own data */
+        struct TagItem *x;
+        int k;
+        for (x = t; x->ti_Tag != TAG_DONE; x++) {
+            int hm = list_hook_mode((uint32_t)x->ti_Tag);
+            if ((hm == HK_POOLENTRY || hm == HK_DISPLAY || hm == HK_NDISPLAY)
+                && x->ti_Data >= 0x1000 && x->ti_Data < (IPTR)-0x1000
+                && ((struct Hook *)x->ti_Data)->h_Entry == (HOOKFUNC)ghook_entry) {
+                for (k = 0; k < 64; k++) if (!M.rawlist[k]) { M.rawlist[k] = h; break; }
+                break;
+            }
+        }
+    }
     tags_free(t);
     if (!h) { qa_log(q, "MUI_NewObject(\"%s\") failed", (char *)cls); return 0; }
     if (q->trace) qa_log(q, "MUI_NewObject(\"%s\") = %p", (char *)cls, (void *)h);
@@ -869,6 +1165,12 @@ static uint64_t mm_createcc(qa_ctx *q)
     c->hmcc = MUI_CreateCustomClass(NULL, (ClassID)sup, parent ? parent->hmcc : NULL, 0, (APTR)cc_dispatch);
     if (!c->hmcc) { qa_log(q, "MUI_CreateCustomClass(\"%s\") failed", sup ? (char *)sup : "(custom)"); return 0; }
     off = parent ? parent->total : HDR;
+    if (parent) c->area = parent->area;
+    else {
+        Class *k;
+        for (k = c->hmcc->mcc_Super; k; k = k->cl_Super)
+            if (k->cl_ID && !strcmp((const char *)k->cl_ID, MUIC_Area)) c->area = 1;
+    }
     c->total = off + ((size + 7u) & ~7u);
     c->disp = A(4);
     c->gmcc = qa_alloc(q, 12 * P, 1);
@@ -895,6 +1197,59 @@ static uint64_t mm_deletecc(qa_ctx *q)
     if (!c || c->gmcc != A(0)) return 0;
     for (pp = &M.classes; *pp; pp = &(*pp)->next) if (*pp == c) { *pp = c->next; break; }
     return MUI_DeleteCustomClass(c->hmcc) ? 1 : 0;
+}
+
+/* drawing helpers of custom classes */
+static uint64_t mm_redraw(qa_ctx *q)
+{
+    Object *h = host_obj(A(0));
+    if (h) MUI_Redraw(h, (ULONG)A(1));
+    return 0;
+}
+static uint64_t mm_addclipping(qa_ctx *q)
+{
+    struct MUI_RenderInfo *ri = mri_to_host(A(0));
+    APTR hd;
+    int i;
+    if (!ri) return 0;
+    hd = MUI_AddClipping(ri, (WORD)A(1), (WORD)A(2), (WORD)A(3), (WORD)A(4));
+    for (i = 0; i < 64; i++) if (!M.clip[i]) { M.clip[i] = hd; return (uint64_t)(i + 1); }
+    MUI_RemoveClipping(ri, hd);
+    return 0;
+}
+static uint64_t mm_removeclipping(qa_ctx *q)
+{
+    struct MUI_RenderInfo *ri = mri_to_host(A(0));
+    uint64_t i = A(1);
+    if (!ri || !i || i > 64 || !M.clip[i - 1]) return 0;
+    MUI_RemoveClipping(ri, M.clip[i - 1]);
+    M.clip[i - 1] = NULL;
+    return 0;
+}
+static uint64_t mm_obtainpen(qa_ctx *q)
+{
+    struct MUI_RenderInfo *ri = mri_to_host(A(0));
+    struct MUI_PenSpec ps;
+    LONG pen;
+    if (!ri || !A(1)) return (uint64_t)-1;
+    memset(&ps, 0, sizeof(ps));
+    qa_read(q, A(1), &ps, sizeof(ps));
+    pen = MUI_ObtainPen(ri, &ps, (ULONG)A(2));
+    return pen < 0 ? (uint64_t)-1 : qa_gui_native_pen(q, (uint32_t)pen);
+}
+static uint64_t mm_idcmp(qa_ctx *q, int req)
+{
+    Object *h = host_obj(A(0));
+    if (!h) return 0;
+    if (req) MUI_RequestIDCMP(h, (ULONG)A(1)); else MUI_RejectIDCMP(h, (ULONG)A(1));
+    return 0;
+}
+static uint64_t mm_requestidcmp(qa_ctx *q) { return mm_idcmp(q, 1); }
+static uint64_t mm_rejectidcmp(qa_ctx *q) { return mm_idcmp(q, 0); }
+static uint64_t mm_layout(qa_ctx *q)
+{
+    Object *h = host_obj(A(0));
+    return h ? (uint64_t)MUI_Layout(h, (LONG)A(1), (LONG)A(2), (LONG)A(3), (LONG)A(4), (ULONG)A(5)) : 0;
 }
 
 static uint64_t mm_error(qa_ctx *q) { return ready(q) ? (uint64_t)(uint32_t)MUI_Error() : 0; }
@@ -970,6 +1325,12 @@ const qa_func qa_mui_impl[] = {
     { 0, "SetAttrsA", i_setattrsa }, { 0, "GetAttr", i_getattr }, { 0, "DisposeObject", i_disposeobject },
     { 0, "NewObjectA", i_newobjecta },
     { 0, "MUI_CreateCustomClass", mm_createcc }, { 0, "MUI_DeleteCustomClass", mm_deletecc },
+    { 0, "MUI_Redraw", mm_redraw }, { 0, "MUI_AddClipping", mm_addclipping },
+    { 0, "MUI_RemoveClipping", mm_removeclipping }, { 0, "MUI_AddClipRegion", mm_zero },
+    { 0, "MUI_RemoveClipRegion", mm_zero }, { 0, "MUI_BeginRefresh", mm_zero }, { 0, "MUI_EndRefresh", mm_zero },
+    { 0, "MUI_ObtainPen", mm_obtainpen }, { 0, "MUI_ReleasePen", mm_zero },
+    { 0, "MUI_RequestIDCMP", mm_requestidcmp }, { 0, "MUI_RejectIDCMP", mm_rejectidcmp },
+    { 0, "MUI_Layout", mm_layout },
 };
 const size_t qa_mui_nimpl = sizeof(qa_mui_impl) / sizeof(qa_mui_impl[0]);
 

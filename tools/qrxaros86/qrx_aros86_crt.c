@@ -525,6 +525,28 @@ static uint64_t c_strrchr(qa_ctx *q)
     uint8_t want = (uint8_t)A(1);
     for (i = 0;; i++) { uint8_t c = qa_rd8(q, A(0) + i); if (c == want) r = A(0) + i; if (!c) return r; }
 }
+/* strspn/strcspn(s, set), strpbrk(s, set) */
+static int in_set(qa_ctx *q, uint64_t set, uint8_t c)
+{
+    uint64_t i;
+    for (i = 0; i < 256; i++) { uint8_t k = qa_rd8(q, set + i); if (!k) return 0; if (k == c) return 1; }
+    return 0;
+}
+static uint64_t c_strspn(qa_ctx *q)
+{
+    uint64_t i;
+    for (i = 0;; i++) { uint8_t c = qa_rd8(q, A(0) + i); if (!c || !in_set(q, A(1), c)) return i; }
+}
+static uint64_t c_strcspn(qa_ctx *q)
+{
+    uint64_t i;
+    for (i = 0;; i++) { uint8_t c = qa_rd8(q, A(0) + i); if (!c || in_set(q, A(1), c)) return i; }
+}
+static uint64_t c_strpbrk(qa_ctx *q)
+{
+    uint64_t i;
+    for (i = 0;; i++) { uint8_t c = qa_rd8(q, A(0) + i); if (!c) return 0; if (in_set(q, A(1), c)) return A(0) + i; }
+}
 static uint64_t c_strstr(qa_ctx *q)
 {
     char *h = gstr(q, A(0)), *n = gstr(q, A(1)), *p;
@@ -995,7 +1017,7 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
     { "memcpy", c_memcpy }, { "memmove", c_memcpy }, { "memset", c_memset }, { "memcmp", c_memcmp }, { "memchr", c_memchr },
     { "strlen", c_strlen }, { "strcpy", c_strcpy }, { "strncpy", c_strncpy }, { "strcat", c_strcat },
     { "strncat", c_strncat }, { "strcmp", c_strcmp }, { "strncmp", c_strncmp }, { "strcasecmp", c_strcasecmp },
-    { "strncasecmp", c_strncasecmp }, { "strchr", c_strchr }, { "strrchr", c_strrchr }, { "strstr", c_strstr },
+    { "strncasecmp", c_strncasecmp }, { "strchr", c_strchr }, { "strrchr", c_strrchr }, { "strstr", c_strstr }, { "strspn", c_strspn }, { "strcspn", c_strcspn }, { "strpbrk", c_strpbrk },
     { "strdup", c_strdup }, { "strtol", c_strtol }, { "strtoul", c_strtoul }, { "atoi", c_atoi }, { "atol", c_atoi },
     { "strtok", c_strtok }, { "toupper", c_toupper }, { "tolower", c_tolower }, { "strcoll", c_strcmp },
     { "getenv", c_getenv }, { "exit", c_exit }, { "_exit", c_exit }, { "abort", c_abort }, { "atexit", c_atexit },
