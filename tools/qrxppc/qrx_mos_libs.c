@@ -908,6 +908,8 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_reggae_memory_stream_lib,
     &qrx_mos_reggae_file_stream_lib,
     &qrx_mos_reggae_rawaudio_lib,
+    &qrx_mos_reggae_rawvideo_lib,
+    &qrx_mos_reggae_file_output_lib,
     &qrx_mos_jfif_lib,
     &qrx_mos_png_lib,
     &qrx_mos_vorbisfile_lib,

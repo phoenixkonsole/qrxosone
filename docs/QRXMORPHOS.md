@@ -1060,8 +1060,8 @@ ergänzt):
 
 | Programm | Art | Ergebnis |
 |---|---|---|
-| RoadFighter 1.0 (game/race) | SDL 1.2, powersdl_image (BMP, JPEG), powersdl_ttf, powersdl_mixer | Vorspann und Menü mit TrueType-Schrift ([Bild](screenshots/qrxmos-roadfighter.png)) |
-| abombniball 0.2b (game/think) | SDL 1.2 mit eingebautem SDL_mixer (`SDL_OpenAudio`, `SDL_MixAudio`) | Titelbild, Menü, Musik ([Bild](screenshots/qrxmos-abombniball.png)) |
+| RoadFighter 1.0 (game/race) | SDL 1.2, powersdl_image (BMP, JPEG), powersdl_ttf, powersdl_mixer | Vorspann und Menü mit TrueType-Schrift ([QRXDesktop](compat/screenshots/roadfighter-1.0-mos-qrxdesktop.png)) |
+| abombniball 0.2b (game/think) | SDL 1.2 mit eingebautem SDL_mixer (`SDL_OpenAudio`, `SDL_MixAudio`) | Titelbild, Menü, Musik ([QRXDesktop](compat/screenshots/abombniball-0.2b-mos-qrxdesktop.png)) |
 | AmiReplace 1.2 (text/edit) | MUI mit NList, NListtree, TextEditor, BetterString | startet bis zur Abfrage von ImageButton.mcc (Drittanbieter-Klasse, die auch unter MorphOS nachinstalliert wird; das Readme nennt sie) |
 
 Dafür neu:
@@ -1162,3 +1162,36 @@ builds it after png.datatype. `src/webp/config.h` (target `workbench-datatypes-w
 first, because the parallel library builds otherwise compile before it exists. A test program in the
 guest (NewDTObject, PDTA_DestBitMap, ReadPixelArray) reads a 400x300 WebP with the same pixels as the
 PNG made from it, so Zune's Dtpic shows WebP pictures to MorphOS and OS3 programs.
+
+## amiga-news-Releases (13.11.–10.12.2026), getestet 2026-12-15
+
+Im QRXDesktop (QRX OS One 64, 2 EC64-Kerne, 2 GB), Programm über seinen Namen gestartet. Bilder in
+`docs/compat/screenshots/*-mos-qrxdesktop.png`.
+
+| Programm | Ergebnis |
+|---|---|
+| LumiGram 0.5 (Aminet `comm/net/LumiGram_MOS.lha`) | Hauptfenster („Select a chat“); ohne Konto und Netz keine Anmeldung; `codesets.library` fehlt (Programm läuft weiter) |
+| Amelinium/Emalinium 2.0.0 (Aminet `comm/www/Amelinium.lha`, neuer als die gemeldete 1.7.6) | Sprachwahl, dann Browser mit seiner `amelinium://about`-Seite; Emalinium mit Postfach-Fenster |
+| RodLegacy 0.7.1 (GitHub-Release `rodlegacy-0.7.1-morphos.lha`) | SDL2-Setup-Bildschirm; das Spiel braucht die Street-Rod-Disketten (`sr1amiga.zip` usw., streetrodonline.com) |
+| MorphUAE 2.0 (Aminet `misc/emu/MorphUAE.lha`, neuer als die gemeldete 1.3) | startet bis zum Aufbau der MUI-Oberfläche, dann Speicherfehler in einer eigenen MUI-Klasse bei `SetAttrs` (offen) |
+
+Dafür neu:
+
+- **sdl2.library, Surfaces**: `SDL_UpperBlit`/`LowerBlit` (Clipping, Farbschlüssel, Alpha,
+  Farb-/Alpha-Modulation, Formatumwandlung, INDEX8 über die Palette), `SDL_UpperBlitScaled`/
+  `LowerBlitScaled`, `SDL_FillRect(s)`, `SDL_Set/GetClipRect`, `SDL_Set/GetColorKey`,
+  `SDL_Set/GetSurfaceBlendMode`, `SDL_SetSurfaceColorMod/AlphaMod/RLE`, `SDL_ConvertSurface`,
+  `SDL_DuplicateSurface`. **Renderer**: `SDL_CreateTextureFromSurface`, `SDL_Lock/UnlockTexture`,
+  `SDL_RenderDrawPoint(s)/Line(s)/Rect(s)`, `SDL_RenderFillRects`, `SDL_RenderCopyEx`
+  (Spiegeln; eine Drehung wird ungedreht gezeichnet).
+- **timer.device**: `GetUpTime` (-72) und die MorphOS-Einheiten `UNIT_CPUCLOCK` (5) und
+  `UNIT_WAITCPUCLOCK` (6) in Zeitbasis-Takten (33 MHz, wie `TBCLOCKFREQUENCY`). Vorher galten
+  33 000 000 Takte (eine Sekunde) als 33 Sekunden: MorphUAE wartete beim Messen der CPU endlos.
+- **Reggae**: `rawvideo.filter` und `file.output` lassen sich öffnen (MorphUAE verlangt sie beim
+  Start für seine Videoaufnahme; Objekte davon gibt es nicht).
+- MorphUAE.lha hat leere Verzeichniseinträge, an denen `lha` und `lhasa` aufhören (21 von 75
+  Dateien); eintragsweise entpackt ist es vollständig.
+
+Nicht getestet: Wayfarer 13.1 (bleibt „läuft nicht“, siehe Abschnitt Wayfarer: der verschlüsselte
+Container braucht MorphOS' eigene `objdata.library`); BlueFox: getestet ist 57.4.2, neuer als die
+gemeldete 57.4.1.
