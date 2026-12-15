@@ -279,6 +279,32 @@ including its second task and the stacking order, on i386, x86_64 and AArch64 on
 x86_64 in QRX OS One 64. WhatsAmi (AArch64) shows its full main window in QRX OS One 64
 ([picture](aminet/whatsami-arosrpi-qrxaros86.png)).
 
+### 32-bit ARM (arm-aros, armhf) as the third CPU (2026-12-15)
+
+`qrxarmcore.c` is an A32 interpreter (ARM state only, ARMv6/ARMv7-A integer set with the v6 media
+and DSP instructions, SDIV/UDIV, VFPv2/VFPv3-D32 scalar; no Thumb, no NEON). Its test,
+`tests/armcore/test_armcore.sh`, builds the same C functions for ARMv6+VFPv2, ARMv7 VFPv3-D16 and
+VFPv3-D32 and compares each against the host (4468 checks).
+
+QRXAROS86 loads ELF32 `EM_ARM` (40) programs as a third architecture (`QA_ARM`, `q->arm32`):
+
+- Structures as on i386 (AROS ARM aligns 64-bit fields to 4), 4-byte JumpVec, library vectors
+  numbered as on i386; a vector's stub is `svc #lib<<16|vec ; bx lr`.
+- REL relocations with the addend in place: ABS32, REL32, CALL/JUMP24/PC24, PREL31, MOVW/MOVT, V4BX.
+- The old SDK's arosc.library (ABI v0): the vectors come from the program's stubs
+  `ldr ip,[pc,#4] ; ldr ip,[ip] ; ldr pc,[ip,#-vec*4] ; .word aroscbase`, as for i386.
+- pr_CLI of the older layout (0xB8): found after `ldr rX,[rY,#-0xc4] ; blx rX` (FindTask), as for i386.
+- AAPCS: r0-r3 then the stack; doubles and long long on even registers / 8-byte stack slots;
+  va_list a plain pointer. m.library is hard-float: doubles in d0-d7, floats in s0-s15 with
+  back-filling, results in d0/s0. setjmp/longjmp keep r4-r11, sp, lr and d8-d15.
+- dos ErrorOutput (-852), GetArgStr (-534) and GetProgramDir (-600), which FreePascal's startup
+  asks for.
+- MUI custom classes: FreePascal creates them with no dispatcher and writes `h_Entry` into the
+  class's hook afterwards; the bridge takes the dispatcher from the guest's hook at each call.
+
+Tested in QRX OS One 64: Hex2 0.2 (FreePascal, MUI; calculates, the variable list's columns
+overlap) and InstallerLG (C, arosc; welcome and target directory pages).
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.

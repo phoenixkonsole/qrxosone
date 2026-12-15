@@ -209,6 +209,15 @@ static uint64_t d_write(qa_ctx *q)
 static uint64_t d_input(qa_ctx *q) { return qa_rdptr(q, q->process + L->Process_pr_CIS); }
 static uint64_t d_output(qa_ctx *q) { return qa_rdptr(q, q->process + L->Process_pr_COS); }
 static uint64_t d_selectinput(qa_ctx *q) { uint64_t o = d_input(q); qa_wrptr(q, q->process + L->Process_pr_CIS, A(0)); return o; }
+/* ErrorOutput (FPC's arm-aros startup asks for it after Input and Output): pr_CES, else Output */
+static uint64_t d_erroroutput(qa_ctx *q) { uint64_t e = qa_rdptr(q, q->process + L->Process_pr_CES); return e ? e : d_output(q); }
+static uint64_t d_getargstr(qa_ctx *q) { return q->argstr; }
+static uint64_t d_getprogramdir(qa_ctx *q)
+{
+    static uint64_t dir;
+    if (!dir) dir = qa_dos_lock_path(q, "PROGDIR:");
+    return dir;
+}
 static uint64_t d_selectoutput(qa_ctx *q) { uint64_t o = d_output(q); qa_wrptr(q, q->process + L->Process_pr_COS, A(0)); return o; }
 static uint64_t d_seek(qa_ctx *q)
 {
@@ -693,7 +702,7 @@ static const qa_func dos_funcs[] = {
     { -324, "FRead", d_fread }, { -330, "FWrite", d_fwrite }, { -336, "FGets", d_fgets }, { -342, "FPuts", d_fputs },
     { -354, "VFPrintf", d_vfprintf }, { -360, "Flush", d_flush }, { -366, "SetVBuf", d_setvbuf }, { -390, "ExamineFH", d_examinefh },
     { -402, "NameFromLock", d_namefromlock }, { -462, "SetIoErr", d_setioerr }, { -474, "PrintFault", d_printfault },
-    { -492, "Cli", d_cli }, { -516, "SetConsoleTask", d_setconsoletask }, { -564, "GetCurrentDirName", d_getcurrentdirname }, { -576, "GetProgramName", d_getprogramname },
+    { -492, "Cli", d_cli }, { -516, "SetConsoleTask", d_setconsoletask }, { -564, "GetCurrentDirName", d_getcurrentdirname }, { -576, "GetProgramName", d_getprogramname }, { -852, "ErrorOutput", d_erroroutput }, { -534, "GetArgStr", d_getargstr }, { -600, "GetProgramDir", d_getprogramdir },
     { -798, "ReadArgs", d_readargs }, { -858, "FreeArgs", d_freeargs },
     { -870, "FilePart", d_filepart }, { -876, "PathPart", d_pathpart }, { -882, "AddPart", d_addpart },
     { -900, "SetVar", d_setvar }, { -906, "GetVar", d_getvar }, { -912, "DeleteVar", d_deletevar },

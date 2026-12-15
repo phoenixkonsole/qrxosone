@@ -61,12 +61,14 @@ static sched_t *S(qa_ctx *q) { return (sched_t *)q->sched; }
 static size_t regs_size(qa_ctx *q)
 {
     if (q->arm) return offsetof(a64cpu, l1);
+    if (q->arm32) return offsetof(armcpu, l1);
     if (q->is64) return offsetof(x64cpu, simd_live);
     return offsetof(x86cpu, dir) + (offsetof(x86cpu, simd_live) - offsetof(x86cpu, xmm));
 }
 static void regs_save(qa_ctx *q, uint8_t *b)
 {
     if (q->arm) memcpy(b, &q->ca, offsetof(a64cpu, l1));
+    else if (q->arm32) memcpy(b, &q->cr, offsetof(armcpu, l1));
     else if (q->is64) memcpy(b, &q->c64, offsetof(x64cpu, simd_live));
     else {
         memcpy(b, &q->c32, offsetof(x86cpu, dir));
@@ -76,6 +78,7 @@ static void regs_save(qa_ctx *q, uint8_t *b)
 static void regs_load(qa_ctx *q, const uint8_t *b)
 {
     if (q->arm) memcpy(&q->ca, b, offsetof(a64cpu, l1));
+    else if (q->arm32) memcpy(&q->cr, b, offsetof(armcpu, l1));
     else if (q->is64) {
         memcpy(&q->c64, b, offsetof(x64cpu, simd_live));
         q->c64.cur_eip = q->c64.eip;
@@ -92,6 +95,7 @@ static uint64_t *pc_of(qa_ctx *q, uint8_t *b, uint32_t **pc32)
 {
     *pc32 = NULL;
     if (q->arm) return (uint64_t *)(b + offsetof(a64cpu, pc));
+    if (q->arm32) { *pc32 = (uint32_t *)(b + offsetof(armcpu, r)) + 15; return NULL; }
     if (q->is64) return (uint64_t *)(b + offsetof(x64cpu, eip));
     *pc32 = (uint32_t *)(b + offsetof(x86cpu, eip));
     return NULL;
@@ -99,11 +103,12 @@ static uint64_t *pc_of(qa_ctx *q, uint8_t *b, uint32_t **pc32)
 static void set_ret(qa_ctx *q, uint8_t *b, uint64_t v)
 {
     if (q->arm) ((uint64_t *)(b + offsetof(a64cpu, x)))[0] = v;
+    else if (q->arm32) ((uint32_t *)(b + offsetof(armcpu, r)))[0] = (uint32_t)v;
     else if (q->is64) ((uint64_t *)(b + offsetof(x64cpu, r)))[X64_RAX] = v;
     else ((uint32_t *)(b + offsetof(x86cpu, r)))[X86_EAX] = (uint32_t)v;
 }
-static int cpu_depth(qa_ctx *q) { return q->arm ? q->ca.depth : q->is64 ? q->c64.depth : q->c32.depth; }
-static void cpu_stop(qa_ctx *q, int v) { if (q->arm) q->ca.stop = v; else if (q->is64) q->c64.stop = v; else q->c32.stop = v; }
+static int cpu_depth(qa_ctx *q) { return q->arm ? q->ca.depth : q->arm32 ? q->cr.depth : q->is64 ? q->c64.depth : q->c32.depth; }
+static void cpu_stop(qa_ctx *q, int v) { if (q->arm) q->ca.stop = v; else if (q->arm32) q->cr.stop = v; else if (q->is64) q->c64.stop = v; else q->c32.stop = v; }
 
 /* ---------------------------------------------------------- signals */
 static int task_of(sched_t *s, uint64_t proc)
@@ -142,7 +147,7 @@ static int block(qa_ctx *q, int kind, uint32_t mask, int64_t until, uint64_t obj
     if (redo) {
         uint32_t *pc32;
         uint64_t *pc = pc_of(q, t->regs, &pc32);
-        if (pc) *pc -= q->arm ? 4 : 2; else *pc32 -= 2;          /* svc #0xA0 / int 0xA0 */
+        if (pc) *pc -= q->arm ? 4 : 2; else *pc32 -= q->arm32 ? 4 : 2;          /* svc #0xA0 / int 0xA0 */
     }
     t->state = kind; t->mask = mask; t->until = until; t->obj = obj; t->redo = redo;
     s->req = 1;
@@ -244,6 +249,7 @@ static int idle(qa_ctx *q)
 static int cpu_run(qa_ctx *q)
 {
     if (q->arm) return a64_run(&q->ca, SENTINEL64);
+    if (q->arm32) return arm_run(&q->cr, (uint32_t)SENTINEL64);
     if (q->is64) return x64_run(&q->c64, SENTINEL64);
     return x86_run(&q->c32, X86_CALL_SENTINEL);
 }
@@ -257,6 +263,13 @@ static void frame(qa_ctx *q, uint64_t fn, int nargs, const uint64_t *args, uint6
         for (i = 0; i < nargs && i < 8; i++) c->x[i] = args[i];
         c->x[30] = ret;
         c->pc = fn;
+    } else if (q->arm32) {
+        armcpu *c = &q->cr;
+        uint32_t s32 = (uint32_t)sp & ~7u;
+        for (i = 0; i < nargs && i < 4; i++) c->r[i] = (uint32_t)args[i];
+        c->r[13] = s32;
+        c->r[14] = (uint32_t)ret;
+        c->r[15] = (uint32_t)fn;
     } else if (q->is64) {
         static const int regs[6] = { X64_RDI, X64_RSI, X64_RDX, X64_RCX, X64_R8, X64_R9 };
         x64cpu *c = &q->c64;
@@ -276,8 +289,8 @@ static void frame(qa_ctx *q, uint64_t fn, int nargs, const uint64_t *args, uint6
     }
 }
 
-static uint64_t ret_reg(qa_ctx *q) { return q->arm ? q->ca.x[0] : q->is64 ? q->c64.r[X64_RAX] : q->c32.r[X86_EAX]; }
-static uint64_t sp_reg(qa_ctx *q) { return q->arm ? q->ca.sp : q->is64 ? q->c64.r[X64_RSP] : q->c32.r[X86_ESP]; }
+static uint64_t ret_reg(qa_ctx *q) { return q->arm ? q->ca.x[0] : q->arm32 ? q->cr.r[0] : q->is64 ? q->c64.r[X64_RAX] : q->c32.r[X86_EAX]; }
+static uint64_t sp_reg(qa_ctx *q) { return q->arm ? q->ca.sp : q->arm32 ? q->cr.r[13] : q->is64 ? q->c64.r[X64_RSP] : q->c32.r[X86_ESP]; }
 
 /* runs the program (entry with its arguments) and any tasks it makes, until the program ends */
 uint64_t qa_task_run(qa_ctx *q, uint64_t entry, int nargs, const uint64_t *args, int *ok)
@@ -285,8 +298,8 @@ uint64_t qa_task_run(qa_ctx *q, uint64_t entry, int nargs, const uint64_t *args,
     sched_t *s = S(q);
     int f;
     if (!s) return qa_call_guest(q, entry, nargs, args, ok);
-    if (q->arm) q->ca.depth++; else if (q->is64) q->c64.depth++; else q->c32.depth++;
-    frame(q, entry, nargs, args, sp_reg(q) - 256, q->is64 || q->arm ? SENTINEL64 : X86_CALL_SENTINEL);
+    if (q->arm) q->ca.depth++; else if (q->arm32) q->cr.depth++; else if (q->is64) q->c64.depth++; else q->c32.depth++;
+    frame(q, entry, nargs, args, sp_reg(q) - 256, q->is64 || q->arm || q->arm32 ? SENTINEL64 : X86_CALL_SENTINEL);
     for (;;) {
         f = cpu_run(q);
         if (q->exited) break;
@@ -295,9 +308,10 @@ uint64_t qa_task_run(qa_ctx *q, uint64_t entry, int nargs, const uint64_t *args,
             {   /* another task faulted: it ends, the others go on */
                 char buf[400];
                 if (q->arm) a64_describe_fault(&q->ca, buf, sizeof(buf));
+                else if (q->arm32) arm_describe_fault(&q->cr, buf, sizeof(buf));
                 else if (q->is64) x64_describe_fault(&q->c64, buf, sizeof(buf)); else x86_describe_fault(&q->c32, buf, sizeof(buf));
                 qa_log(q, "task %d stopped: %s", s->cur, buf);
-                if (q->arm) q->ca.fault = 0; else if (q->is64) q->c64.fault = 0; else q->c32.fault = 0;
+                if (q->arm) q->ca.fault = 0; else if (q->arm32) q->cr.fault = 0; else if (q->is64) q->c64.fault = 0; else q->c32.fault = 0;
                 s->t[s->cur].state = T_DEAD;
             }
         }
@@ -316,7 +330,7 @@ uint64_t qa_task_run(qa_ctx *q, uint64_t entry, int nargs, const uint64_t *args,
         }
         if (q->exited) break;
     }
-    if (q->arm) q->ca.depth--; else if (q->is64) q->c64.depth--; else q->c32.depth--;
+    if (q->arm) q->ca.depth--; else if (q->arm32) q->cr.depth--; else if (q->is64) q->c64.depth--; else q->c32.depth--;
     if (s->cur != 0 && s->t[0].regs) {   /* the program ended from another task: main's state back */
         park(q);
         q->process = s->t[0].proc;
@@ -324,7 +338,7 @@ uint64_t qa_task_run(qa_ctx *q, uint64_t entry, int nargs, const uint64_t *args,
         q->sig_alloc = s->t[0].sig_alloc;
         s->cur = 0;
     }
-    if (ok) *ok = (f == 0 && !(q->arm ? q->ca.stop : q->is64 ? q->c64.stop : q->c32.stop));
+    if (ok) *ok = (f == 0 && !(q->arm ? q->ca.stop : q->arm32 ? q->cr.stop : q->is64 ? q->c64.stop : q->c32.stop));
     return ret_reg(q);
 }
 

@@ -934,9 +934,13 @@ AROS_UFH3(IPTR, cc_dispatch,
     args[0] = c->gclass;
     args[1] = gobj;
     args[2] = gmsg;
-    r = qa_call_guest(q, c->disp, 3, args, &ok);
+    r = qa_call_guest(q, qa_rdptr(q, c->gclass + 2 * P) ? qa_rdptr(q, c->gclass + 2 * P) : c->disp, 3, args, &ok);   /* FPC sets h_Entry after MUI_CreateCustomClass */
     M.nframe--;
-    if (!ok) qa_log(q, "MUI: the dispatcher of a custom class stopped (method 0x%08x)", (unsigned)msg->MethodID);
+    if (!ok) {
+        char fb[300] = "";
+        if (q->arm32) arm_describe_fault(&q->cr, fb, sizeof(fb));
+        qa_log(q, "MUI: the dispatcher of a custom class stopped (method 0x%08x) %s", (unsigned)msg->MethodID, fb);
+    }
     if (gmm && msg->MethodID == MUIM_AskMinMax && ((IPTR *)msg)[1]) minmax_to_host(q, gmm, (struct MUI_MinMax *)((IPTR *)msg)[1]);
     if (gmm && msg->MethodID == MUIM_GetConfigItem && ((IPTR *)msg)[2]) *(IPTR *)((IPTR *)msg)[2] = num(q, qa_rdptr(q, gmm));
     if (msg->MethodID == OM_GET && store) {
