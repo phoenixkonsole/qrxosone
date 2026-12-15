@@ -893,6 +893,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_powersdl_mixer_lib,
     &qrx_mos_powersdl_image_lib,
     &qrx_mos_powersdl_ttf_lib,
+    &qrx_mos_powersdl_net_lib,
     &qrx_mos_sdl2_lib,
     &qrx_mos_sdl2_image_lib,
     &qrx_mos_sdl2_mixer_lib,

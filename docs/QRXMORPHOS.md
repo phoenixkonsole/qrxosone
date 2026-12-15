@@ -1175,6 +1175,8 @@ Im QRXDesktop (QRX OS One 64, 2 EC64-Kerne, 2 GB), Programm über seinen Namen g
 | RodLegacy 0.7.1 (GitHub-Release `rodlegacy-0.7.1-morphos.lha`) | SDL2-Setup-Bildschirm; das Spiel braucht die Street-Rod-Disketten (`sr1amiga.zip` usw., streetrodonline.com) |
 | MorphUAE 2.0 (Aminet `misc/emu/MorphUAE.lha`, neuer als die gemeldete 1.3) | Fenster „MorphUAE [AGA]“ mit seinem Logo in der Emulatoranzeige; mit dem beiliegenden AROS-Kickstart ist nach 7 Minuten kein Amiga-Bild zu sehen (die 68k-Emulation läuft in der PPC-Emulation, sehr langsam) |
 | Medusa 1.1.0 (medusa4morphos.netlify.app) | Splash mit Logo und Fortschritt, eingebettetes Python 3.14 startet, dann das Fenster „first settings“: die Nutzung braucht einen eigenen YouTube-API-Schlüssel, MorphOS-Ports von MPlayer und ffmpeg und das Netz (`C:QRXHostSocket`) |
+| AmiNonogram 1.0 (Aminet) | läuft: Profil anlegen, Rätselpaket wählen, Gitter; Klicks markieren Felder |
+| Bloboats 1.0.1-2 (Aminet, PowerSDL + TinyGL) | läuft: Menü, Spielername, Levelwahl, Tutorial 1 mit den Pfeiltasten spielbar |
 | Iris 1.58 (iris-morphos.com) | läuft nicht: das Programm ist ein verschlüsselter MorphOS-Container wie Wayfarer und verlangt ICU-Dateien von MorphOS |
 
 Dafür neu:
@@ -1207,6 +1209,10 @@ Dafür neu:
   Anzeigeklasse liest `_rp(obj)` über ein noch leeres `_ri(obj)`, bevor ihr Fenster offen ist.
   Der PPC-Door des Boards kennt unter der Grenze nur „Fehler“: dieser eine Befehl läuft dann im
   Interpreter.
+- **powersdl_net.library** (SDL_net 1.2.7): `SDLNet_Init`, `ResolveHost` für INADDR_ANY, UDP-Pakete
+  und -Sockets ohne Verkehr, TCP schlägt sauber fehl (Bloboats öffnet sie für sein Netzspiel).
+  `SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER)` meldet 1 („No double buffer support!“ in Bloboats);
+  TinyGL -390 `glTexEnvfv`.
 - **cybergraphics**: `ScalePixelArray` (-90), mit dem MorphUAE seine Anzeige zeichnet.
 - MorphUAE.lha hat leere Verzeichniseinträge, an denen `lha` und `lhasa` aufhören (21 von 75
   Dateien); eintragsweise entpackt ist es vollständig.

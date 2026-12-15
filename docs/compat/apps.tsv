@@ -581,8 +581,8 @@ MorphUAE	2.0	Emulator	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	neuer als 
 RoadFighter	1.0	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	Vorspann und Menü, JPEG, TrueType (powersdl_image/powersdl_ttf neu)	Aminet game/race	docs/compat/screenshots/roadfighter-1.0-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
 A Bomb'n'Ball (abombniball)	0.2b	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	Titelbild, Menü, Musik (SDL-1.2-Audio neu)	Aminet game/think	docs/compat/screenshots/abombniball-0.2b-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
 AmiReplace	1.2	Texteditor	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	braucht ImageButton.mcc (Drittanbieter-Klasse)	Aminet text/edit		MorphOS PPC	2026-12-15
-AmiNonogram	-	Spiel	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	MUI-Fenster öffnet, bleibt leer	Aminet		MorphOS PPC	2026-12-15
-Bloboats	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft nicht	braucht powersdl_net.library	Aminet		MorphOS PPC	2026-12-15
+AmiNonogram	1.0	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	Profil anlegen, Paketwahl, Rätselgitter; Klicks markieren Felder	Aminet	docs/compat/screenshots/aminonogram-1.0-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
+Bloboats	1.0.1-2	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	PowerSDL + TinyGL: Menü, Spielername, Levelwahl, Tutorial spielbar (Pfeiltasten); neu: powersdl_net.library, GL-Doppelpuffer-Attribut, glTexEnvfv	Aminet	docs/compat/screenshots/bloboats-1.0.1-2-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
 2PicPuzzle (MorphOS)	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft nicht	Hollywood-Programm, braucht Hollywood-Bibliotheken	Aminet		MorphOS PPC	2026-12-15
 FireFront (MorphOS)	-	Spiel	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	keine erreichbare Quelle	amiga-news 12-00035		MorphOS PPC	2026-12-15
 Medusa (YouTube)	1.1.0	Video	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	"Splash, eingebettetes Python 3.14, Fenster ""first settings""; braucht eigenen YouTube-API-Schlüssel, MorphOS-MPlayer/ffmpeg und Netz; neu dafür: Bild-Datatypes, MUIA_Bitmap_Bitmap u.a. (9f28c0c6)"	medusa4morphos.netlify.app; amiga-news 12-00019	docs/compat/screenshots/medusa-1.1.0-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
