@@ -140,6 +140,15 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
         ff->forbid = W(QRX_PPCD_FORBID);
         ff->calls = W(QRX_PPCD_FASTN);
     }
+    /* below the floor the host only knows "fault"; the access policy may allow it (QRXMorphOS
+     * reads page zero as MorphOS does): that one instruction here, then on */
+    if (p->status == QRX_PPC_FAULT && p->access && p->access_floor && p->fault_addr < p->access_floor) {
+        uint32_t n = p->insns;
+        if (qrx_ppc_run(p, 1) == QRX_PPC_OK) {
+            p->insns = n + 1u;
+            p->status = QRX_PPC_OK;
+        }
+    }
     return p->status;
 }
 

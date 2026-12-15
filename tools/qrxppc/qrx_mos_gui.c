@@ -5145,6 +5145,18 @@ static uint32_t c_writepixelarray(qrx_mos_t *m)
                                      (UWORD)QRX_D(5), (UWORD)QRX_D(6), fmt);
 }
 
+/* ScalePixelArray(src A0, srcw D0, srch D1, srcmod D2, rp A1, destx D3, desty D4, destw D5,
+ * desth D6, format D7): MorphUAE draws its Amiga display with it */
+static uint32_t c_scalepixelarray(qrx_mos_t *m)
+{
+    struct RastPort *rp = host_rp(m, QRX_A(1));
+    UWORD sw = (UWORD)QRX_D(0), sh = (UWORD)QRX_D(1), mod = (UWORD)QRX_D(2);
+    if (!rp || !QRX_A(0) || !CyberGfxBase || !sw || !sh || !qrx_mos_valid(m, QRX_A(0), (uint32_t)mod * sh))
+        return 0;
+    return (uint32_t)ScalePixelArray(G(QRX_A(0)), sw, sh, mod, rp, (WORD)QRX_D(3), (WORD)QRX_D(4),
+                                     (UWORD)QRX_D(5), (UWORD)QRX_D(6), (UBYTE)QRX_D(7));
+}
+
 /* WritePixelArrayAlpha(src A0, srcx D0, srcy D1, srcmod D2, rp A1, destx D3, desty D4, width D5,
  * height D6, globalalpha D7): ARGB pixels blended into the RastPort (Accord's buttons, icons) */
 static uint32_t c_writepixelarrayalpha(qrx_mos_t *m)
@@ -5816,6 +5828,7 @@ static uint32_t g_true(qrx_mos_t *m)
 #define g_getrpattrs i_nop
 #define g_writechunkypixels i_nop
 #define g_getbitmapattr i_nop
+#define c_scalepixelarray i_nop
 #define c_writepixelarray i_nop
 #define c_writepixelarrayalpha i_nop
 #define c_writelutpixelarray i_nop
@@ -6598,6 +6611,7 @@ const qrx_mos_libdef_t qrx_mos_graphics_lib = {
 static const qrx_mos_func_t cgx_funcs[] = {
     { -54, "IsCyberModeID", c_iscybermodeid, 0 },
     { -60, "BestCModeIDTagList", c_bestcmodeidtaglist, 0 },
+    { -90, "ScalePixelArray", c_scalepixelarray, 0 },
     { -96, "GetCyberMapAttr", c_getcybermapattr, 0 },
     { -102, "GetCyberIDAttr", c_getcyberidattr, 0 },
     { -108, "ReadRGBPixel", c_readrgbpixel, 0 },
