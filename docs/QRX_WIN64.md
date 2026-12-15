@@ -50,8 +50,10 @@ Spotify für Windows ist ein CEF-Programm (Chromium) und braucht weit mehr:
 * **Weitere Strukturen:** Die Umsetzung muss Funktion für Funktion erweitert werden
   (Dateisuche, Registry, Prozesse, Sockets, Shell, Dialoge, Nachrichten mit Zeigern im
   `lParam`).
-* **Ausnahmen:** SEH für x64 (Unwind-Tabellen, `RtlUnwindEx`, `__C_specific_handler`).
-  Chromium und CEF nutzen das.
+* **Ausnahmen:** SEH für x64 (Unwind-Tabellen, `RtlUnwindEx`, `__C_specific_handler`) ist umgesetzt
+  und per Test abgesichert (`tests/x64/seh.c`): `__try/__except` fängt Access Violations, Division
+  durch 0 und `RaiseException`, `__try/__finally` läuft beim Unwind, Cross-Frame-Unwind über mehrere
+  Rahmen und verschachtelte Blöcke stimmen mit Windows überein. Chromium und CEF nutzen das intensiv.
 * **Threads, Netz, Grafik:** Echte Parallelität, Named Pipes für Mojo, Netz über Winsock/TLS
   und Grafik über D3D11 oder ANGLE/SwiftShader.
 
@@ -216,3 +218,25 @@ lockern, löst stattdessen Chromiums `IMMEDIATE_CRASH` (`INT3`/`UD2`) aus und is
 (`docs/qrx-x64-spotify-linux-login.png`). Die Windows-Variante erreicht `login.spa` + Hauptfenster, bricht
 aber vor dem gerenderten Login ab. Ein belastbarer Zeitvergleich ist erst möglich, wenn der
 CEF-Renderer (Single-Process-Thread, SEH/Unwind) trägt.
+
+## x64-SEH: `__C_specific_handler` (Stand 2026-12-15)
+
+Die SEH-Maschinerie (`.pdata`/UNWIND_INFO, `RtlVirtualUnwind`, `RtlUnwindEx`, Suche über die Rahmen,
+`g_seh_ctx`/`W64_CALLRET`-Brücke zwischen Host-Dispatch und dem auslösenden Rahmen) war vorhanden, aber
+der **Sprach-Handler `__C_specific_handler` war ein No-op-Stub** (`m_one`, liefert
+`ExceptionContinueSearch`). Statisch gelinkte CRTs (wie bei Chromium) tragen ihre eigene Kopie, die als
+Gastcode läuft; Programme, die den Handler aber aus `msvcrt`/`vcruntime*`/`ntdll` **importieren** (mingw,
+viele MSVC-Programme), liefen auf den Stub und fingen damit **kein** `__try/__except` — jede geschützte
+Exception lief unbehandelt durch.
+
+Behoben durch eine echte Umsetzung `k___C_specific_handler` (`win64/qrx_win64.c`): sie liest die Scope-
+Tabelle hinter dem UNWIND_INFO, wertet in der Suchphase den passenden `__except`-Filter aus
+(`EXCEPTION_EXECUTE_HANDLER` → `RtlUnwindEx` zum Handler, `EXCEPTION_CONTINUE_EXECUTION` → Fortsetzen an
+der Fault-Stelle) und ruft in der Unwind-Phase die `__finally`-Blöcke auf dem Weg. Registriert unter
+`msvcrt` und `kernel32` (Letzteres deckt `ntdll`-Importe ab), plus `vcruntime*` → `msvcrt` in
+`find_x64_api`.
+
+Abgesichert durch `tests/x64/seh.c` (in `run-host-tests.sh`): Access Violation, Division durch 0 und
+`RaiseException` werden gefangen, `__try/__finally` läuft beim Unwind, ein Cross-Frame-Unwind über drei
+Rahmen ruft die `__finally`-Blöcke in der richtigen Reihenfolge, und ein verschachteltes
+`__except (… CONTINUE_SEARCH)` reicht an den äußeren Block weiter — alles wie unter Windows.
