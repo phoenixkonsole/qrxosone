@@ -1083,6 +1083,10 @@ static IPTR value_to_host(qrx_mos_t *m, uint32_t attr, uint32_t v)
         if (c)
             return (IPTR)c->host->mcc_Class;
     }
+    /* Bitmap.mui's picture (Medusa's splash: a datatype's PDTA_DestBitMap): Zune blits from the
+     * host bitmap behind the guest's struct BitMap, not from the guest's copy of its fields */
+    if (attr == QRX_MUIA_Bitmap_Bitmap)
+        return v ? (IPTR)qrx_mos_gui_host_of(m, v, 3) : 0;
     /* a mirror of a host window, screen or font: the host object itself */
     if (attr == QRX_MUIA_Window_Window || attr == QRX_MUIA_Window_Screen || attr == QRX_MUIA_Font) {
         void *h = qrx_mos_gui_host_of(m, v, attr == QRX_MUIA_Window_Window ? 0 :
@@ -2510,6 +2514,8 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
     uint32_t rr;
     if (qrx_mos_reggae_dispatch(m, obj, msg, &rr))
         return rr;
+    if (qrx_mos_dtpic_dispatch(m, obj, msg, &rr))
+        return rr;
     if (!libs(m))
         return 0;
     if (log < 0)
@@ -2563,7 +2569,11 @@ static void log_new_tags(qrx_mos_t *m, const char *how, const char *cls, Object 
             k = -1;
             continue;
         }
-        qrx_mos_log(m, "MUI:   tag %08lx = %08lx", (unsigned long)t[k].ti_Tag, (unsigned long)t[k].ti_Data);
+        if ((attr_kind((uint32_t)t[k].ti_Tag) == MT_STR || attr_kind((uint32_t)t[k].ti_Tag) == MT_MIXED) &&
+            t[k].ti_Data >= 0x100000u && t[k].ti_Data < (IPTR)-0x100000)
+            qrx_mos_log(m, "MUI:   tag %08lx = \"%.60s\"", (unsigned long)t[k].ti_Tag, (const char *)t[k].ti_Data);
+        else
+            qrx_mos_log(m, "MUI:   tag %08lx = %08lx", (unsigned long)t[k].ti_Tag, (unsigned long)t[k].ti_Data);
     }
 }
 
@@ -3671,7 +3681,11 @@ static uint32_t mm_newobject(qrx_mos_t *m)
     if (m->trace && t) {
         int k;
         for (k = 0; k < 64 && t[k].ti_Tag != TAG_DONE; k++)
-            qrx_mos_log(m, "  %s tag %08lx = %08lx", cls, (unsigned long)t[k].ti_Tag, (unsigned long)t[k].ti_Data);
+            if ((attr_kind((uint32_t)t[k].ti_Tag) == MT_STR || attr_kind((uint32_t)t[k].ti_Tag) == MT_MIXED) &&
+                t[k].ti_Data >= 0x100000u && t[k].ti_Data < (IPTR)-0x100000)
+                qrx_mos_log(m, "  %s tag %08lx = \"%.60s\"", cls, (unsigned long)t[k].ti_Tag, (const char *)t[k].ti_Data);
+            else
+                qrx_mos_log(m, "  %s tag %08lx = %08lx", cls, (unsigned long)t[k].ti_Tag, (unsigned long)t[k].ti_Data);
     }
     if (strcmp(cls, "Listtree.mcc") == 0 && lt_class(m))
         o = (Object *)NewObjectA(lt_class(m)->mcc_Class, NULL, t);
@@ -3884,6 +3898,8 @@ uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
     Object *o;
     struct TagItem *t;
     IPTR r;
+    if (qrx_mos_dtpic_owns(QRX_A(0)))
+        return 0;
     if (qrx_mos_reggae_owns(QRX_A(0)))
         return qrx_mos_reggae_setattrs(m, QRX_A(0), QRX_A(1));
     o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
@@ -3918,6 +3934,8 @@ uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
 {
     Object *o;
     IPTR v = 0, r;
+    if (qrx_mos_dtpic_owns(QRX_A(0)))
+        return qrx_mos_dtpic_getattr(m, QRX_D(0), QRX_A(0), QRX_A(1));
     if (qrx_mos_reggae_owns(QRX_A(0)))
         return qrx_mos_reggae_getattr(m, QRX_D(0), QRX_A(0), QRX_A(1));
     o = libs(m) ? host_obj(m, QRX_A(0)) : NULL;
@@ -3950,6 +3968,10 @@ uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
 uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m)
 {
     Object *o;
+    if (qrx_mos_dtpic_owns(QRX_A(0))) {
+        qrx_mos_dtpic_dispose(m, QRX_A(0));
+        return 0;
+    }
     if (qrx_mos_reggae_owns(QRX_A(0))) {
         qrx_mos_reggae_dispose(m, QRX_A(0));
         return 0;
@@ -4010,6 +4032,8 @@ uint32_t qrx_mos_boopsi_dispatch(qrx_mos_t *m, uint32_t cls, uint32_t obj, uint3
     uint32_t rr;
     if (qrx_mos_reggae_dispatch(m, obj, msg, &rr))
         return rr;
+    if (qrx_mos_dtpic_dispatch(m, obj, msg, &rr))
+        return rr;
     (void)cls;
     qrx_mos_log(m, "DoMethod: no BOOPSI on this host");
     return 0;
@@ -4055,18 +4079,26 @@ static uint32_t mm_none(qrx_mos_t *m)
 #define mm_removeclipregion mm_none
 uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
 {
+    if (qrx_mos_dtpic_owns(QRX_A(0)))
+        return 0;
     if (qrx_mos_reggae_owns(QRX_A(0)))
         return qrx_mos_reggae_setattrs(m, QRX_A(0), QRX_A(1));
     return mm_none(m);
 }
 uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
 {
+    if (qrx_mos_dtpic_owns(QRX_A(0)))
+        return qrx_mos_dtpic_getattr(m, QRX_D(0), QRX_A(0), QRX_A(1));
     if (qrx_mos_reggae_owns(QRX_A(0)))
         return qrx_mos_reggae_getattr(m, QRX_D(0), QRX_A(0), QRX_A(1));
     return mm_none(m);
 }
 uint32_t qrx_mos_boopsi_dispose(qrx_mos_t *m)
 {
+    if (qrx_mos_dtpic_owns(QRX_A(0))) {
+        qrx_mos_dtpic_dispose(m, QRX_A(0));
+        return 0;
+    }
     if (qrx_mos_reggae_owns(QRX_A(0))) {
         qrx_mos_reggae_dispose(m, QRX_A(0));
         return 0;
@@ -4111,6 +4143,6 @@ static const qrx_mos_func_t muimaster_funcs[] = {
 };
 
 const qrx_mos_libdef_t qrx_mos_muimaster_lib = {
-    "muimaster.library", 20, 0, 64, muimaster_funcs,
+    "muimaster.library", 20, 6400, 64, muimaster_funcs,
     sizeof(muimaster_funcs) / sizeof(muimaster_funcs[0])
 };

@@ -502,5 +502,5 @@ static const qrx_mos_func_t icon_funcs[] = {
     { -204, "", 0, 0 },
 };
 const qrx_mos_libdef_t qrx_mos_icon_lib = {
-    "icon.library", 51, 0, 256, icon_funcs, sizeof(icon_funcs) / sizeof(icon_funcs[0])
+    "icon.library", 51, 20, 256, icon_funcs, sizeof(icon_funcs) / sizeof(icon_funcs[0])
 };

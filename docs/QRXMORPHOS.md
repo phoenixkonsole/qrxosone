@@ -1174,6 +1174,8 @@ Im QRXDesktop (QRX OS One 64, 2 EC64-Kerne, 2 GB), Programm über seinen Namen g
 | Amelinium/Emalinium 2.0.0 (Aminet `comm/www/Amelinium.lha`, neuer als die gemeldete 1.7.6) | Sprachwahl, dann Browser mit seiner `amelinium://about`-Seite; Emalinium mit Postfach-Fenster |
 | RodLegacy 0.7.1 (GitHub-Release `rodlegacy-0.7.1-morphos.lha`) | SDL2-Setup-Bildschirm; das Spiel braucht die Street-Rod-Disketten (`sr1amiga.zip` usw., streetrodonline.com) |
 | MorphUAE 2.0 (Aminet `misc/emu/MorphUAE.lha`, neuer als die gemeldete 1.3) | startet bis zum Aufbau der MUI-Oberfläche, dann Speicherfehler in einer eigenen MUI-Klasse bei `SetAttrs` (offen) |
+| Medusa 1.1.0 (medusa4morphos.netlify.app) | Splash mit Logo und Fortschritt, eingebettetes Python 3.14 startet, dann das Fenster „first settings“: die Nutzung braucht einen eigenen YouTube-API-Schlüssel, MorphOS-Ports von MPlayer und ffmpeg und das Netz (`C:QRXHostSocket`) |
+| Iris 1.58 (iris-morphos.com) | läuft nicht: das Programm ist ein verschlüsselter MorphOS-Container wie Wayfarer und verlangt ICU-Dateien von MorphOS |
 
 Dafür neu:
 
@@ -1189,6 +1191,17 @@ Dafür neu:
   33 000 000 Takte (eine Sekunde) als 33 Sekunden: MorphUAE wartete beim Messen der CPU endlos.
 - **Reggae**: `rawvideo.filter` und `file.output` lassen sich öffnen (MorphUAE verlangt sie beim
   Start für seine Videoaufnahme; Objekte davon gibt es nicht).
+- **datatypes.library, Bildobjekte**: `NewDTObjectA` auf PNG, JPEG und ILBM (Datei oder Speicher),
+  `GetDTAttrsA` (`PDTA_BitMapHeader`, `PDTA_BitMap`/`PDTA_DestBitMap` als 24-Bit-Bitmap,
+  `DTA_Nominal*`/`Total*`), `DoDTMethodA`/`DoMethod` (`DTM_PROCLAYOUT`, `PDTM_READPIXELARRAY`,
+  `OM_GET`), `DisposeDTObject`. Vorher scheiterte jedes `NewDTObjectA`.
+- **MUI-Bridge**: `MUIA_Bitmap_Bitmap` reicht Zune die Bitmap hinter der `struct BitMap` des
+  Programms; vorher blittete Bitmap.mui aus der Gastkopie und hängte (Medusas Splash).
+- **exec**: `NewGetTaskAttrsA(TASKINFOTYPE_TASKMSGPORT)`, der eigene Port eines Tasks (Pythons
+  Threads in Medusa). **z.library** direkt über -30 `zlibVersion()`; **lzma.library**, **bz2.library**
+  und **zstd.library** als Platzhalter, die sich öffnen lassen (Medusas Python verlangt sie);
+  zstd beantwortet die Versionsabfragen -30/-36 von Pythons `_zstd` beim Import. Revisionen von muimaster (6400), cybergraphics (22), iffparse (51.10) und
+  weiteren angehoben: Medusa prüft Mindestrevisionen.
 - MorphUAE.lha hat leere Verzeichniseinträge, an denen `lha` und `lhasa` aufhören (21 von 75
   Dateien); eintragsweise entpackt ist es vollständig.
 

@@ -4682,6 +4682,40 @@ static uint32_t g_freebitmap(qrx_mos_t *m)
     return 0;
 }
 
+/* datatypes: a 24-bit bitmap with a decoded picture (A,R,G,B bytes), for PDTA_DestBitMap */
+uint32_t qrx_mos_gui_argb_bitmap(qrx_mos_t *m, const uint8_t *argb, uint32_t w, uint32_t h)
+{
+    struct BitMap *bm;
+    struct RastPort rp;
+    uint32_t g;
+    gobj_t *o;
+    if (!libs_ok(m) || !w || !h)
+        return 0;
+    if (!(bm = AllocBitMap(w, h, 24, BMF_CLEAR, NULL)))
+        return 0;
+    InitRastPort(&rp);
+    rp.BitMap = bm;
+    WritePixelArray((APTR)argb, 0, 0, (UWORD)(w * 4), &rp, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+    g = qrx_mos_alloc(m, 40, MEMF_CLEAR);
+    if (!g || !(o = add_obj(m, K_BM, g, bm))) {
+        if (g)
+            qrx_mos_dealloc(m, g);
+        FreeBitMap(bm);
+        return 0;
+    }
+    o->flags |= OF_OWN;
+    sync_bm(m, g, bm);
+    return g;
+}
+
+void qrx_mos_gui_free_bitmap(qrx_mos_t *m, uint32_t g)
+{
+    uint32_t a0 = QRX_A(0);
+    qrx_mos_setreg(m, QRX_MOS_EH_A(0), g);
+    g_freebitmap(m);
+    qrx_mos_setreg(m, QRX_MOS_EH_A(0), a0);
+}
+
 static uint32_t g_initbitmap(qrx_mos_t *m)
 {
     uint32_t bm = QRX_A(0);
@@ -5468,6 +5502,8 @@ void qrx_mos_gui_chip_mouse(int *dx, int *dy) { *dx = *dy = 0; }
 void qrx_mos_gui_planar(qrx_mos_t *m) { (void)m; }
 int qrx_mos_gui_wait(qrx_mos_t *m) { (void)m; return 0; }
 void qrx_mos_gui_peek_foreign(qrx_mos_t *m) { (void)m; }
+uint32_t qrx_mos_gui_argb_bitmap(qrx_mos_t *m, const uint8_t *argb, uint32_t w, uint32_t h) { (void)m; (void)argb; (void)w; (void)h; return 0; }
+void qrx_mos_gui_free_bitmap(qrx_mos_t *m, uint32_t g) { (void)m; (void)g; }
 void qrx_mos_gui_cleanup(qrx_mos_t *m)
 {
     free(m->gui);
@@ -6392,7 +6428,7 @@ static const qrx_mos_func_t cgx_funcs[] = {
 };
 
 const qrx_mos_libdef_t qrx_mos_cybergraphics_lib = {
-    "cybergraphics.library", 50, 1, 64, cgx_funcs,
+    "cybergraphics.library", 50, 22, 64, cgx_funcs,
     sizeof(cgx_funcs) / sizeof(cgx_funcs[0])
 };
 
@@ -6559,7 +6595,7 @@ static const qrx_mos_func_t keymap_funcs[] = {
 };
 
 const qrx_mos_libdef_t qrx_mos_keymap_lib = {
-    "keymap.library", 51, 0, 256, keymap_funcs, sizeof(keymap_funcs) / sizeof(keymap_funcs[0])
+    "keymap.library", 51, 10, 256, keymap_funcs, sizeof(keymap_funcs) / sizeof(keymap_funcs[0])
 };
 
 /* ------------------------------------------------------------ input.device */
