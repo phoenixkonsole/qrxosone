@@ -1,0 +1,87 @@
+name: V-MPlayer
+description: Modern Mediaplayer with ReAction GUI Spectra
+version: 1.6.6
+date: 20261115-17.27
+author: Maijestro
+submitter: Maijestro
+donateurl: https://www.paypal.com/paypalme/Maijetsro
+category: video/media
+replaces: video/media/v-mplayer.lha
+requirements: AmigaOS 4.1 Final Edition, curl or wget, mesa, Vaapi GFX
+license: GPL
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14272
+hend:
+
+
+V-MPlayer v1.6.6 for AmigaOS 4.1
+
+Native media player. Two programs, one folder: Spectra (ReAction GUI
+1.2) and V-MPlayer (engine 1.6.6, FFmpeg 9.0.1). Replaces Hollywood
+V-MPlayer 1.4.1. No Hollywood runtime. Start Spectra, not the old
+Hollywood binary.
+
+Everything is free of charge. No key, no demo, no locked features.
+Donations would help a lot so I can continue working on V-MPlayer,
+including the Spectra GUI.
+PayPal: https://www.paypal.com/paypalme/Maijetsro
+Email: ReneEngel80()emailn.de
+In Spectra: menu V-MPlayer -> Donate...
+
+WHAT'S NEW
+
+New in 1.6.6:
+- OSD in the Play menu is now a simple on/off switch. It no longer
+opens the file requester. Unchecking it also turns the toolbar OSD
+button off. The OSD button and key O still cycle off / seek / timer /
+time.
+- VA-API: one display per playback. The engine used to call
+vaInitialize twice but vaTerminate only once, so va.library never
+closed the second driver. Fixed on X5000, X1000 and A1222.
+- Playlists on A1222: the next clip now works like on X1000 / X5000.
+File 2 no longer plays audio only or shows a frozen picture
+(VA rebind for same-size H.264, leftover child signals cleared).
+
+Also in this pack:
+- Language: Spectra and standalone V-MPlayer follow SYS:Prefs/Locale
+(first language only). Catalogs: deutsch, francais, italiano, polski,
+russian, espanol. English is built-in.
+- Spectra GUI spacing: lists, tabs, buttons and sliders line up.
+- Resize / shrink on X5000 and X1000 no longer crashes while the size
+gadget is held (RadeonRX).
+- A1222 extra (V-MPlayer.a1222) is included. Standalone is tested on
+real hardware (window, fullscreen, MPEG-4/Xvid, H.264 MP4). Spectra
+on A1222 is still untested. MPEG-4 is software + yuv2. H.264 uses
+VA-API when the VO is vaapi.
+- CPU detect: Spectra starts V-MPlayer (X5000), V-MPlayer.x1000
+(X1000 / AltiVec), V-MPlayer.g3 (Pegasos2 / Sam460, untested) or
+V-MPlayer.a1222. Leave all four files in the folder. Do not copy one
+over another. Do not double-click V-MPlayer on X1000, A1222 or G3;
+start Spectra.
+- Audio through AHI (ahi_dev2), not SDL.
+- Video overlay on standalone V-MPlayer (YouTube, CLI, own window):
+play, seek, clock, mute, volume, 640/800/1024, letterbox or fill,
+fullscreen. VA-API and yuv2. Not on the Spectra stage.
+- Streaming: a new stream stops the running engine, then starts.
+DualPlay and all video outputs.
+- AmiDock miniplayer. Closing the dock tile restores the Spectra
+window; it does not quit Spectra.
+
+INSTALL
+
+Copy the whole drawer. Double-click Spectra. Needs AmigaOS 4.1 Final
+Edition, ReAction, graphics compositor for the GUI, AHI.
+Radio search needs curl from OS4Depot:
+https://os4depot.net/?function=showfile&file=network/misc/curl.lha
+Visualizer needs SYS:Libs/mesa.library (free Mesa by kas1e, not in
+this archive):
+https://os4depot.net/?function=showfile&file=development/library/graphics/mesa.lha
+HTTPS / DualPlay: AmiSSL. VA-API: Radeon HD/RX + va.library.
+
+Engine is GNU GPL v2. Spectra GUI is freeware. Details: Spectra.guide
+and Spectra.de.guide in the archive.
+
+Author: Rene Engel (Maijestro).
+
