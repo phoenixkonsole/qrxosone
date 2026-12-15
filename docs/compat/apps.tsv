@@ -203,7 +203,7 @@ FileBrowser (Demo)	-	Bibliothek (ListBrowser-Klasse)	AmigaOS 4 (PPC)	QRXOS4	läu
 SFTPHandler	-	Dateisystem-Handler	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	QRXOS4 lädt keine Handler	docs/AMIGANEWS_2026-12-02.md			
 WebDAVHandler	-	Dateisystem-Handler	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	QRXOS4 lädt keine Handler	docs/AMIGANEWS_2026-12-02.md			
 a1222_audioctrl	-	Werkzeug (Mixer)	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	braucht A1222-Hardware	docs/AMIGANEWS_2026-12-02.md			
-LumiGram (MorphOS)	0.4	Kommunikation (Telegram)	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	Hauptfenster; Anmeldung nicht prüfbar	docs/AMINET_2026-11-28.md (comm/net)			
+LumiGram (MorphOS)	0.5	Kommunikation (Telegram)	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	"ersetzt 0.4; Hauptfenster ""Select a chat""; Anmeldung nicht prüfbar; codesets.library fehlt, Programm läuft weiter; vorher getestet: 0.4 (läuft mit Einschränkungen)"	Aminet comm/net/LumiGram_MOS.lha; amiga-news 12-00030	docs/compat/screenshots/lumigram-0.5-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
 Amigram (MorphOS)	0.7	Kommunikation (Telegram)	MorphOS (PPC)	QRXMorphOS	läuft	bis Login-Seite	docs/AMINET_2026-11-28.md (comm/tcp)	docs/aminet/amigram-mos-0.7-qrxdesktop.png		
 Papio-Design (Folios, Pixelios, Graphos, Momento)	-	Grafik/DTP-Suite	MorphOS (PPC)	QRXMorphOS	läuft	Startleiste und Komponenten laden Demodateien	docs/AMINET_2026-11-28.md (gfx); docs/QRXMORPHOS.md	docs/screenshots/qrxmos-pixelios.png		
 Papio-Music (Amplitude, Arrangio, Composito, Pulsio, Resonance)	2026	Musik-Suite	MorphOS (PPC)	QRXMorphOS	läuft	Amplitude: WAV/AIFF/8SVX/Ogg/MP3/FLAC (Reggae mit dr_mp3/dr_flac), Wiedergabecursor läuft (dcce893f, a264f9ce)	Aminet mus/misc/Papio-Music.lha	docs/screenshots/qrxmos-amplitude.png	Aminet/QRXMorphOS	2026-12-15
@@ -225,8 +225,8 @@ MorphOS-CDPlayer	-	Multimedia	MorphOS (PPC)	QRXMorphOS	läuft	Oberfläche; ohne 
 neatvi	-	Texteditor	MorphOS (PPC)	QRXMorphOS	läuft	im Konsolenfenster, ixemul als HLE	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/screenshots/qrxmos-neatvi.png		
 EdgeSnap (MorphOS)	-	Werkzeug (Commodity)	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	Prefs ok; Einrasten fremder Fenster nicht möglich, 7 Stapeltests scheitern	docs/AMINET_2026-11-28.md (Liste bis 21.11.)	docs/aminet/edgesnapprefs-3arch-qrxaros86.png		
 webp.datatype (MorphOS)	-	Datatype	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	-	docs/AMINET_2026-11-28.md (Liste bis 21.11.)			
-Wayfarer	13.1	Browser	MorphOS (PPC)	QRXMorphOS	läuft nicht	Starter läuft; verschlüsselter Container braucht MorphOS objdata.library	docs/QRXMORPHOS.md (Wayfarer)			
-BlueFox	-	Browser (UXP/Gecko)	MorphOS (PPC)	QRXMorphOS	läuft	Oberfläche, Startseite, Eingaben, WebAudio; langsam	docs/QRXMORPHOS.md (BlueFox)	docs/screenshots/qrxmorphos-bluefox-by-name.png		
+Wayfarer	13.1	Browser	MorphOS (PPC)	QRXMorphOS	läuft nicht	verschlüsselter Container braucht MorphOS' objdata.library; keine Kopierschutz-Umgehung	wayfarer.icu; amiga-news 11-00143		MorphOS PPC	2026-12-15
+BlueFox	57.4.2	Browser	MorphOS (PPC)	QRXMorphOS	läuft	neuer als gemeldete 57.4.1; Start dauert lange	bluefox.morphos.me; amiga-news 11-00164	docs/screenshots/qrxmorphos-bluefox-by-name.png	MorphOS PPC	2026-12-15
 WhatsAmi (AROS x86_64)	-	Kommunikation (WhatsApp)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	Hauptfenster; Verbindung nicht prüfbar (DNS)	docs/AMINET_2026-11-28.md (comm/misc); docs/QRXAROS86.md	docs/aminet/whatsami-aros64-qrxaros86.png		
 WhatsAmi (AROS AArch64)	-	Kommunikation (WhatsApp)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	bis DNS-Abfrage	docs/AMINET_2026-11-28.md (comm/misc)	docs/aminet/whatsami-aros64-qrxaros86.png		
 Amigram (AROS AArch64)	-	Kommunikation (Telegram)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft mit Einschränkungen	in Arbeit: Fenster und Login-Bild, Verbindung nicht prüfbar	docs/AMINET_2026-11-28.md (comm/tcp)			
@@ -549,3 +549,20 @@ yquake2 (aarch64-aros)	-	Spiel	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft nich
 GrafX2 (aarch64-aros)	-	Grafik	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	läuft nicht	braucht png.library v52 für AArch64	AROS-Archives (arosarchives.os4depot.net) grafx2.aarch64-aros.lha		friendly-newton	2026-12-15
 32-Bit-ARM-Kern (armhf) für QRXAROS86	-	Laufzeit	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	ungetestet-geplant	zurückgestellt: kein armhf-Programm unter den Uploads als Testfall	-		friendly-newton	2026-12-15
 MilkyTracker (aarch64-aros)	-	Musik (Tracker)	AROS (i386/x86_64/ARM/m68k)	QRXAROS86	startet, nicht nutzbar	"Fenster ""MilkyTracker"" öffnet (Lader: R_AARCH64_NONE, kurzes Task-Layout erkannt), Inhalt bleibt leer; kein ahi.device"	AROS-Archives (arosarchives.os4depot.net) milkytracker.aarch64-aros.lha		friendly-newton	2026-12-15
+Amelinium (MorphOS)	2.0.0	Browser	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	neuer als gemeldete 1.7.6; Sprachwahl, Browser mit amelinium://about; Netzabruf nicht geprüft	Aminet comm/www/Amelinium.lha; amiga-news 11-00098	docs/compat/screenshots/amelinium-2.0.0-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
+Emalinium (MorphOS)	2.0.0	Kommunikation (E-Mail)	MorphOS (PPC)	QRXMorphOS	läuft mit Einschränkungen	im Amelinium-Archiv; Postfach-Fenster; Konto/Abruf nicht geprüft	Aminet comm/www/Amelinium.lha; amiga-news 11-00098	docs/compat/screenshots/emalinium-2.0.0-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
+RodLegacy	0.7.1	Spiel	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	SDL2-Setup-Bildschirm läuft; Spiel braucht die Street-Rod-Disketten	GitHub grovdata/RodLegacy v0.7.1; amiga-news 12-00028	docs/compat/screenshots/rodlegacy-0.7.1-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
+MorphUAE	2.0	Emulator	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	neuer als gemeldete 1.3; Speicherfehler in eigener MUI-Klasse (SetAttrs), kein Fenster; unterwegs behoben: timer.device UNIT_CPUCLOCK, GetUpTime, Reggae rawvideo/file.output	Aminet misc/emu/MorphUAE.lha; amiga-news 12-00025	docs/compat/screenshots/morphuae-2.0-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
+RoadFighter	1.0	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	Vorspann und Menü, JPEG, TrueType (powersdl_image/powersdl_ttf neu)	Aminet game/race	docs/compat/screenshots/roadfighter-1.0-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
+A Bomb'n'Ball (abombniball)	0.2b	Spiel	MorphOS (PPC)	QRXMorphOS	läuft	Titelbild, Menü, Musik (SDL-1.2-Audio neu)	Aminet game/think	docs/compat/screenshots/abombniball-0.2b-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
+AmiReplace	1.2	Texteditor	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	braucht ImageButton.mcc (Drittanbieter-Klasse)	Aminet text/edit		MorphOS PPC	2026-12-15
+AmiNonogram	-	Spiel	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	MUI-Fenster öffnet, bleibt leer	Aminet		MorphOS PPC	2026-12-15
+Bloboats	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft nicht	braucht powersdl_net.library	Aminet		MorphOS PPC	2026-12-15
+2PicPuzzle (MorphOS)	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft nicht	Hollywood-Programm, braucht Hollywood-Bibliotheken	Aminet		MorphOS PPC	2026-12-15
+FireFront (MorphOS)	-	Spiel	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	keine erreichbare Quelle	amiga-news 12-00035		MorphOS PPC	2026-12-15
+Medusa (YouTube)	-	Video	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	Host noch nicht freigegeben	amiga-news 12-00019		MorphOS PPC	2026-12-15
+Iris	1.58	Kommunikation (E-Mail)	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	Host noch nicht freigegeben	amiga-news 11-00142		MorphOS PPC	2026-12-15
+The Abbey of Crime (MorphOS)	-	Spiel	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	Host noch nicht freigegeben	amiga-news 11-00087		MorphOS PPC	2026-12-15
+Pragtical (MorphOS)	neu	Editor	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	Host noch nicht freigegeben	amiga-news 12-00032		MorphOS PPC	2026-12-15
+YAM (Nightly, MorphOS)	nightly	Kommunikation (E-Mail)	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	GitHub-Release-Seite 403	amiga-news 11-00096		MorphOS PPC	2026-12-15
+Kyvos (QEMU-Frontend)	2.5.0	Werkzeug	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	nur über ko-fi (kostenpflichtig)	amiga-news 12-00024		MorphOS PPC	2026-12-15
