@@ -15,6 +15,7 @@
 #include "qrx86core.h"
 #include "qrx64core.h"
 #include "qrxa64core.h"
+#include "qrxarmcore.h"
 #include "aros86_layout.h"
 
 #define QA_MAX_LIBS 48
@@ -77,6 +78,8 @@ typedef struct {
 struct qa_ctx {
     int is64;             /* 64-bit pointers: x86_64 or AArch64 (else i386) */
     int arm;              /* AArch64 (Raspberry Pi AROS): the a64 core, the AAPCS64 */
+    int arm32;            /* 32-bit ARM (arm-aros, ARMv6 + VFP, hard float): the arm core, the AAPCS;
+                           * structures as on i386 (AROS_DOUBLEALIGN 4), arosc.library (ABI v0) */
     qa_armstub *armstub;  /* AArch64: the C library vectors of the program's own stubs */
     uint32_t narmstub;
     uint32_t ctype_off;
@@ -87,6 +90,7 @@ struct qa_ctx {
     x86cpu c32;
     x64cpu c64;
     a64cpu ca;
+    armcpu cr;
     const aros86_layout *L;
     unsigned psize;       /* pointer size: 4 or 8 */
     /* heap (first fit, a free list kept on the host) */
@@ -186,8 +190,10 @@ uint64_t qa_dos_lock_path(qa_ctx *q, const char *name);
 #define QA_X86_64 1
 #define QA_AARCH64 2
 #define QA_AARCH64_SHORTTASK 3   /* AArch64 built against a struct Task of x86_64's size (176) */
+#define QA_ARM 4                 /* 32-bit ARM (EM_ARM) */
 int      qa_arm_short_task(const uint8_t *elf, size_t size);
 uint32_t qa_i386_cli_offset(const uint8_t *elf, size_t size);
+uint32_t qa_arm32_cli_offset(const uint8_t *elf, size_t size);
 int      qa_init(qa_ctx *q, int arch);
 int      qa_load(qa_ctx *q, const uint8_t *elf, size_t size, uint64_t *entry);
 int      qa_run(qa_ctx *q, uint64_t entry, const char *args);

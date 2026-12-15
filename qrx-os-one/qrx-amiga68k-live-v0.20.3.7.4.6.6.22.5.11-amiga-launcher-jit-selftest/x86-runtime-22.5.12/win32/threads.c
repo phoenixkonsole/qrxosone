@@ -224,6 +224,21 @@ void qw_thread_block(qwin *w, uint32_t max_rest_ms)
     qevent ev;
     g_t[g_cur].waiting = 1;
     g_st_block++;
+    {   /* QRX_THREAD_DUMP=1: every 5 s, where each thread is (waits that never end) */
+        static int dump = -1;
+        static uint64_t last;
+        if (dump < 0) dump = getenv("QRX_THREAD_DUMP") != NULL;
+        if (dump && w->be->now(w) - last >= 5000) {
+            last = w->be->now(w);
+            for (i = 0; i < QT_MAX; i++) {
+                const qthread *t = &g_t[i];
+                uint32_t eip = i == g_cur ? C->eip : t->eip, esp = i == g_cur ? C->r[X86_ESP] : t->r[X86_ESP];
+                if (!t->used || t->done) continue;
+                qw_log(w, "thread %d (id %u)%s%s eip %08x [esp] %08x %08x %08x", i, t->id, t->waiting ? " waiting" : "", t->suspended ? " suspended" : "",
+                       eip, x86_is_mapped(C, esp) ? x86_rd32(C, esp) : 0, x86_is_mapped(C, esp + 4) ? x86_rd32(C, esp + 4) : 0, x86_is_mapped(C, esp + 8) ? x86_rd32(C, esp + 8) : 0);
+            }
+        }
+    }
     for (i = 0; i < QT_MAX; i++) {
         if (g_t[i].used && !g_t[i].done && !g_t[i].suspended && !g_t[i].waiting) { all = 0; break; }
     }

@@ -1175,6 +1175,8 @@ Im QRXDesktop (QRX OS One 64, 2 EC64-Kerne, 2 GB), Programm über seinen Namen g
 | RodLegacy 0.7.1 (GitHub-Release `rodlegacy-0.7.1-morphos.lha`) | SDL2-Setup-Bildschirm; das Spiel braucht die Street-Rod-Disketten (`sr1amiga.zip` usw., streetrodonline.com) |
 | MorphUAE 2.0 (Aminet `misc/emu/MorphUAE.lha`, neuer als die gemeldete 1.3) | Fenster „MorphUAE [AGA]“ mit seinem Logo in der Emulatoranzeige; mit dem beiliegenden AROS-Kickstart ist nach 7 Minuten kein Amiga-Bild zu sehen (die 68k-Emulation läuft in der PPC-Emulation, sehr langsam) |
 | Medusa 1.1.0 (medusa4morphos.netlify.app) | Splash mit Logo und Fortschritt, eingebettetes Python 3.14 startet, dann das Fenster „first settings“: die Nutzung braucht einen eigenen YouTube-API-Schlüssel, MorphOS-Ports von MPlayer und ffmpeg und das Netz (`C:QRXHostSocket`) |
+| AmiNonogram 1.0 (Aminet) | läuft: Profil anlegen, Rätselpaket wählen, Gitter; Klicks markieren Felder |
+| Bloboats 1.0.1-2 (Aminet, PowerSDL + TinyGL) | läuft: Menü, Spielername, Levelwahl, Tutorial 1 mit den Pfeiltasten spielbar |
 | Iris 1.58 (iris-morphos.com) | läuft nicht: das Programm ist ein verschlüsselter MorphOS-Container wie Wayfarer und verlangt ICU-Dateien von MorphOS |
 
 Dafür neu:
@@ -1207,6 +1209,10 @@ Dafür neu:
   Anzeigeklasse liest `_rp(obj)` über ein noch leeres `_ri(obj)`, bevor ihr Fenster offen ist.
   Der PPC-Door des Boards kennt unter der Grenze nur „Fehler“: dieser eine Befehl läuft dann im
   Interpreter.
+- **powersdl_net.library** (SDL_net 1.2.7): `SDLNet_Init`, `ResolveHost` für INADDR_ANY, UDP-Pakete
+  und -Sockets ohne Verkehr, TCP schlägt sauber fehl (Bloboats öffnet sie für sein Netzspiel).
+  `SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER)` meldet 1 („No double buffer support!“ in Bloboats);
+  TinyGL -390 `glTexEnvfv`.
 - **cybergraphics**: `ScalePixelArray` (-90), mit dem MorphUAE seine Anzeige zeichnet.
 - MorphUAE.lha hat leere Verzeichniseinträge, an denen `lha` und `lhasa` aufhören (21 von 75
   Dateien); eintragsweise entpackt ist es vollständig.
@@ -1236,3 +1242,34 @@ to the bridge; Zune's objects stay with QRXMorphOS.
   leaves it; AmiArcadia checks it.
 
 Build lists: `build64.sh` (QRXMorphOS) and `test_mos.sh` have the eight files too.
+
+## Directory Opus 5 (MorphOS) (2026-12-15)
+
+DOpus 5.107 for MorphOS (Aminet util/dopus/DOpus5_mos.lha) opens its screen, a lister and the
+button bank. What it needed:
+
+- `DOSBase->dl_Root` (qrx-mos.c, `mos_dos_root`): a RootNode with a DosInfo and an empty
+  `rn_CliList`. libnix' startup sets RNF_WILDSTAR in `rn_Flags`; without a root that was a write
+  to 0x34.
+- The ELF loader (qrx_mos.c) accepts an undefined symbol that no relocation uses
+  (dopus5.library has an unused `__start`).
+- Native libraries are also looked for in `SYS:LibsMOS/`. The distribution puts the MorphOS
+  build of codesets.library 6.22 (LGPL, from the same Aminet archive as the 68k one) there:
+  `fetch-libs68.sh` → `<drawer>/LibsMOS`, `build-qrxos64.sh` → `SYS:LibsMOS`.
+- A native library's base counts as known while its init routine runs (codesets calls its own
+  vectors through CodesetsBase during init).
+- exec `AllocVecPooled`/`FreeVecPooled`; keymap `AskKeyMapDefault`, `GetKeymapCodepage`
+  ("ISO-8859-1"), `ToUCS4`; locale `UCS4ToUTF8` (SysV); dos `AttemptLockDosList` (as
+  LockDosList), `StartNotify`/`EndNotify` (accepted, nothing is ever sent).
+- The guest BOOPSI's strgclass and propgclass (qrx_os4_boopsi.c, shared with QRXOS3) give their
+  gadgets a StringInfo or PropInfo in `SpecialInfo`; dopusstrgclass reads it after OM_NEW.
+
+The lister reads directories (Examine64/ExNext64 in a "dopus_function" process). An empty
+lister on RAM: in a fresh guest is right: RAM: is empty there. Still open: the lister's status
+stays "BUSY" instead of "SRCE". One process waits for a signal nobody sends ("Wait(0x20000000)
+would block forever"), and one finds a semaphore held by another task while inside a nested
+call. With --trace (slower) neither happens. The lister toolbar images have wrong colours, as
+in the OS3 version.
+
+`--log FILE` (qrx-mos.c) sends the diagnostics and `--trace` to a file. In the guest the
+console keeps only the start of a long trace.

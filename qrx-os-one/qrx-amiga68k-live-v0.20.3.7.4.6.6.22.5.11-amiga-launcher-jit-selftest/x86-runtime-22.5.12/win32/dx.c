@@ -408,8 +408,16 @@ copy:
 
 /* ------------------------------------------------------------------ IUnknown helpers */
 static uint32_t addref(dxobj *o) { if (!o) return 0; return (uint32_t)++o->refs; }
+/* The objects waits look at: DirectInput devices with an event (SetEventNotification) and
+   sound buffers with notification positions. A wait tests them on every poll; going through all
+   slots (1024 and more, over 1 KB each) for that made Allegro's input thread, which waits in
+   MsgWaitForMultipleObjects, take nearly all the time (Wretcher, AGS 3.2). */
+static int g_watch[64], g_nwatch;
+static void watch_add(int i) { int k; for (k = 0; k < g_nwatch; k++) if (g_watch[k] == i) return; if (g_nwatch < 64) g_watch[g_nwatch++] = i; }
+static void watch_del(int i) { int k; for (k = 0; k < g_nwatch; k++) if (g_watch[k] == i) { g_watch[k] = g_watch[--g_nwatch]; return; } }
 static void obj_free(qwin *w, dxobj *o)
 {
+    watch_del(idx_of(o));
     if (o->rtg) fb_detach(w, 1);                      /* back to ordinary memory first */
     free(o->dcorig);
     if (o->ownmem) { qw_free(w, o->ownmem); o->ownmem = 0; }
@@ -1497,6 +1505,7 @@ FN(n_SetNotificationPositions) {
     uint32_t i;
     if (!b || (a[1] && !a[2])) return DDERR_INVALIDPARAMS;
     b->nn = a[1] > 16 ? 16 : a[1];
+    if (b->nn) watch_add(idx_of(b));
     for (i = 0; i < b->nn; i++) { b->noff[i] = RD32(a[2] + 8 * i); b->nev[i] = RD32(a[2] + 8 * i + 4); b->npend[i] = 0; }
     b->nlast = play_pos(w, b); b->nplay = b->playing;
     return DD_OK;
@@ -1505,11 +1514,10 @@ FN(n_SetNotificationPositions) {
    passed its offset (DSBPN_OFFSETSTOP: once the buffer stopped) */
 int qw_ds_notify_pending(qwin *w, uint32_t h)
 {
-    int k;
     uint32_t i;
     if (!h) return 0;
-    for (k = 0; k < g_onum; k++) {
-        dxobj *b = &DXO(k);
+    for (int j = 0; j < g_nwatch; j++) {
+        dxobj *b = &DXO(g_watch[j]);
         uint32_t cur;
         if (b->type != OB_DSB || !b->nn) continue;
         for (i = 0; i < b->nn && b->nev[i] != h; i++) ;
@@ -1678,7 +1686,7 @@ FN(dv_SetProperty) {
     }
     return DD_OK;
 }
-FN(dv_SetEventNotification) { dxobj *d = ob(w, a[0], OB_DID); if (d) d->event = a[1]; return DD_OK; }
+FN(dv_SetEventNotification) { dxobj *d = ob(w, a[0], OB_DID); if (d) { d->event = a[1]; if (a[1]) watch_add(idx_of(d)); } return DD_OK; }
 static int dev_pending(qwin *w, dxobj *d);
 static void mq_latch(int b) { int k; for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_DID && DXO(k).kind == 2) DXO(k).mlatch[b] = 0x80; }
 /* compat.c's waits: an event handed to SetEventNotification is signalled while its device has
@@ -1687,7 +1695,7 @@ int qw_di_event_pending(qwin *w, uint32_t h)
 {
     int k;
     if (!h) return 0;
-    for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_DID && DXO(k).event == h && dev_pending(w, &DXO(k))) return 1;
+    for (int j = 0; j < g_nwatch; j++) { k = g_watch[j]; if (DXO(k).type == OB_DID && DXO(k).event == h && dev_pending(w, &DXO(k))) return 1; }
     return 0;
 }
 static int dev_pending(qwin *w, dxobj *d)
@@ -1706,7 +1714,8 @@ int qw_dinput_ready(qwin *w, uint32_t handles, uint32_t n)
     int k;
     for (i = 0; i < n && i < 64; i++) {
         uint32_t h = RD32(handles + i * 4);
-        for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_DID && DXO(k).event == h && h && dev_pending(w, &DXO(k))) return (int)i;
+        if (!h) continue;
+        for (int j = 0; j < g_nwatch; j++) { k = g_watch[j]; if (DXO(k).type == OB_DID && DXO(k).event == h && dev_pending(w, &DXO(k))) return (int)i; }
     }
     return -1;
 }
