@@ -527,6 +527,7 @@ FN(g_SetBkColor) { qdc *d = DCP(w, a[0]); uint32_t o; if (!d) return 0xFFFFFFFFu
 FN(g_GetTextColor) { qdc *d = DCP(w, a[0]); return d ? d->textcol : 0; }
 FN(g_GetBkColor) { qdc *d = DCP(w, a[0]); return d ? d->bkcol : 0; }
 FN(g_SetTextAlign) { qdc *d = DCP(w, a[0]); int o; if (!d) return 0; o = d->ta; d->ta = (int)a[1]; return (uint32_t)o; }
+FN(g_GetROP2) { qdc *d = DCP(w, a[0]); return d ? (uint32_t)d->rop2 : 0; }
 FN(g_SetROP2) { qdc *d = DCP(w, a[0]); int o; if (!d) return 0; o = d->rop2; d->rop2 = (int)a[1]; return (uint32_t)o; }
 FN(g_GetTextExtentPoint32W) {
     qdc *d = DCP(w, a[0]);
@@ -607,6 +608,39 @@ FN(g_GetTextExtentExPointW) {            /* (hdc, str, n, max extent, *fit, *wid
     b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; b[3] = a[6];
     return g_GetTextExtentPoint32W(w, b);
 }
+/* GetObjectType: OBJ_PEN 1, BRUSH 2, DC 3, PAL 5, FONT 6, BITMAP 7, REGION 8 */
+FN(g_GetObjectType) {
+    qobj *o = O(w, a[0], 0);
+    if (!o) return 0;
+    switch (o->type) { case GO_PEN: return 1; case GO_BRUSH: return 2; case GO_DC: return 3; case GO_PALETTE: return 5; case GO_FONT: return 6; case GO_BITMAP: return 7; case GO_RGN: return 8; default: return 0; }
+}
+/* GetTextFace: our fonts are the UI face and a fixed one */
+static uint32_t text_face(qwin *w, const uint32_t *a, int wide)
+{
+    qdc *d = DCP(w, a[0]);
+    int bold = 0, fi = d ? font_of(w, d, &bold) : 0;
+    const char *face = fi == F_FIXED13 ? "Courier New" : "MS Sans Serif";
+    uint32_t n = (uint32_t)strlen(face), i;
+    if (!a[2]) return n + 1;
+    if (!a[1]) return 0;
+    if (n > a[1] - 1) n = a[1] - 1;
+    for (i = 0; i < n; i++) { if (wide) x86_wr16(C, a[2] + i * 2, (uint8_t)face[i]); else x86_wr8(C, a[2] + i, (uint8_t)face[i]); }
+    if (wide) x86_wr16(C, a[2] + n * 2, 0); else x86_wr8(C, a[2] + n, 0);
+    return n;
+}
+static uint32_t g_GetTextMetricsW(qwin *w, uint32_t *a);
+/* GdiGetCharDimensions(hdc, TEXTMETRICW *, height): the average width of a-z A-Z */
+FN(g_GdiGetCharDimensions) {
+    qdc *d = DCP(w, a[0]);
+    int bold = 0, fi = d ? font_of(w, d, &bold) : 0, i;
+    wchar16 abc[52];
+    for (i = 0; i < 26; i++) { abc[i] = (wchar16)('a' + i); abc[26 + i] = (wchar16)('A' + i); }
+    if (a[1]) g_GetTextMetricsW(w, a);
+    if (a[2]) WR32(a[2], (uint32_t)FD(fi)->height);
+    return (uint32_t)((gdi_text_width(fi, abc, 52) / 26 + 1) / 2);
+}
+FN(g_GetTextFaceA) { return text_face(w, a, 0); }
+FN(g_GetTextFaceW) { return text_face(w, a, 1); }
 FN(g_GetTextMetricsW) {
     qdc *d = DCP(w, a[0]);
     int bold = 0, fi = d ? font_of(w, d, &bold) : 0, i;
@@ -1643,12 +1677,12 @@ FN(u_DrawIconEx) { UNUSED; return 1; }
 const qhle qw_gdi32[] = {
     G("GetStockObject", g_GetStockObject, 1), G("SetBkMode", g_SetBkMode, 2), G("SetTextColor", g_SetTextColor, 2),
     G("SetBkColor", g_SetBkColor, 2), G("GetTextColor", g_GetTextColor, 1), G("GetBkColor", g_GetBkColor, 1),
-    G("SetTextAlign", g_SetTextAlign, 2), G("SetROP2", g_SetROP2, 2),
+    G("SetTextAlign", g_SetTextAlign, 2), G("SetROP2", g_SetROP2, 2), G("GetROP2", g_GetROP2, 1),
     G("GetCharABCWidthsW", g_GetCharABCWidthsW, 4), G("GetCharABCWidthsA", g_GetCharABCWidthsW, 4), G("GetCharABCWidthsI", g_GetCharABCWidthsI, 5), G("GetCharWidthI", g_GetCharWidthI, 5),
     G("GetCharWidth32W", g_GetCharWidth32W, 4), G("GetCharWidth32A", g_GetCharWidth32W, 4), G("GetCharWidthW", g_GetCharWidth32W, 4),
     G("GetGlyphIndicesW", g_GetGlyphIndicesW, 5), G("GetGlyphIndicesA", g_GetGlyphIndicesA, 5),
     G("GetTextExtentPoint32W", g_GetTextExtentPoint32W, 4), G("GetTextExtentPointW", g_GetTextExtentPoint32W, 4), G("GetTextExtentExPointW", g_GetTextExtentExPointW, 7), G("StretchDIBits", g_StretchDIBits, 13), G("SetDIBitsToDevice", g_SetDIBitsToDevice, 12), G("SetDIBits", g_SetDIBits, 7),
-    G("GetTextMetricsW", g_GetTextMetricsW, 2), G("TextOutW", g_TextOutW, 5), G("ExtTextOutW", g_ExtTextOutW, 8),
+    G("GetTextMetricsW", g_GetTextMetricsW, 2), G("GetObjectType", g_GetObjectType, 1), G("GetTextFaceA", g_GetTextFaceA, 3), G("GetTextFaceW", g_GetTextFaceW, 3), G("GdiGetCharDimensions", g_GdiGetCharDimensions, 3), G("TextOutW", g_TextOutW, 5), G("ExtTextOutW", g_ExtTextOutW, 8),
     G("CreateCompatibleDC", g_CreateCompatibleDC, 1), G("DeleteDC", g_DeleteDC, 1),
     G("CreateCompatibleBitmap", g_CreateCompatibleBitmap, 3), G("CreateBitmap", g_CreateBitmap, 5),
     G("CreatePen", g_CreatePen, 3), G("CreatePenIndirect", g_CreatePenIndirect, 1), G("CreateSolidBrush", g_CreateSolidBrush, 1), G("CreateBrushIndirect", g_CreateBrushIndirect, 1),

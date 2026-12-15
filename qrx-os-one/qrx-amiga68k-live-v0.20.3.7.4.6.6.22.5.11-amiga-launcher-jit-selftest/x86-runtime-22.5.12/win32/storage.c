@@ -439,6 +439,17 @@ FN(st_CreateStreamOnHGlobal) {
     snode *n = calloc(1, sizeof(snode));
     vtables(w);
     n->is_stream = 1;
+    /* over the block's bytes: OleLoadPicture and the VB6 runtime hand over pictures this way */
+    if (a[0]) {
+        const qhle *gs = qw_find_hle("kernel32", "GlobalSize"), *gl = qw_find_hle("kernel32", "GlobalLock"), *gu = qw_find_hle("kernel32", "GlobalUnlock");
+        uint32_t b[1] = { a[0] }, sz = gs ? gs->fn(w, b) : 0, p, i;
+        b[0] = a[0]; p = sz && gl ? gl->fn(w, b) : 0;
+        if (p && sz && (n->data = malloc(sz)) != NULL) {
+            for (i = 0; i < sz; i++) n->data[i] = x86_rd8(C, p + i);
+            n->size = n->cap = sz;
+        }
+        if (p && gu) { b[0] = a[0]; gu->fn(w, b); }
+    }
     WR32(a[2], so_new(w, n, 1));
     return 0;
 }
