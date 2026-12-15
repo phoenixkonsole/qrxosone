@@ -607,6 +607,47 @@ FN(g_GetTextExtentExPointW) {            /* (hdc, str, n, max extent, *fit, *wid
     b[0] = a[0]; b[1] = a[1]; b[2] = a[2]; b[3] = a[6];
     return g_GetTextExtentPoint32W(w, b);
 }
+/* Font families QRX offers to a font picker. The runner maps any requested face to its built-in
+ * glyph set by size/pitch, so these are the standard names apps expect to find and select. */
+static const struct { const char *name; int fixed; } g_fontfam[] = {
+    { "Arial", 0 }, { "Times New Roman", 0 }, { "Courier New", 1 }, { "MS Sans Serif", 0 },
+    { "MS Serif", 0 }, { "Tahoma", 0 }, { "Small Fonts", 0 }, { "System", 0 },
+    { "Fixedsys", 1 }, { "Terminal", 1 },
+};
+/* EnumFontFamilies[Ex][A/W]: call the guest callback once per family with an ENUMLOGFONTEX and a
+ * TEXTMETRIC, continuing while it returns non-zero. Enough for WordPad/Write and any font combo. */
+static uint32_t enum_font_families(qwin *w, uint32_t proc, uint32_t lparam, int wide, uint32_t want_face)
+{
+    char fn[64]; uint32_t lf = qw_alloc(w, 356), tm = qw_alloc(w, 76), ret = 1;
+    unsigned fam; int j;
+    for (fam = 0; fam < sizeof(g_fontfam) / sizeof(g_fontfam[0]); fam++) {
+        const char *nm = g_fontfam[fam].name;
+        int cs = g_fontfam[fam].fixed ? 0x30 : 0x20;   /* FIXED_PITCH|FF_MODERN vs VARIABLE_PITCH */
+        if (want_face) {
+            if (wide) { wchar16 wf[64]; qw_rd_wstr(w, want_face, wf, 64); w2a(fn, wf, sizeof(fn)); }
+            else qw_rd_str(w, want_face, fn, sizeof(fn));
+            if (fn[0] && strcmp(fn, nm)) continue;
+        }
+        for (j = 0; j < 356; j += 4) WR32(lf + (uint32_t)j, 0);
+        for (j = 0; j < 76; j += 4) WR32(tm + (uint32_t)j, 0);
+        WR32(lf + 0, (uint32_t)(-13)); WR32(lf + 16, 400);              /* lfHeight, lfWeight */
+        x86_wr8(C, lf + 23, (uint8_t)cs);                              /* lfPitchAndFamily */
+        /* lfFaceName (offset 28) + ENUMLOGFONTEX.elfFullName (offset 28+64=92), wide or ANSI */
+        for (j = 0; nm[j] && j < 31; j++) { if (wide) x86_wr16(C, lf + 28 + (uint32_t)j * 2, (uint8_t)nm[j]); else x86_wr8(C, lf + 28 + (uint32_t)j, (uint8_t)nm[j]); }
+        for (j = 0; nm[j] && j < 63; j++) { if (wide) x86_wr16(C, lf + 92 + (uint32_t)j * 2, (uint8_t)nm[j]); else x86_wr8(C, lf + 92 + (uint32_t)j, (uint8_t)nm[j]); }
+        WR32(tm + 0, 16); WR32(tm + 4, 13); WR32(tm + 8, 3);           /* tmHeight, tmAscent, tmDescent */
+        WR32(tm + 20, 7); WR32(tm + 24, 14); WR32(tm + 28, 400);       /* tmAveCharWidth, tmMaxCharWidth, tmWeight */
+        x86_wr8(C, tm + 55, (uint8_t)(g_fontfam[fam].fixed ? 0x30 : 0x21));   /* tmPitchAndFamily */
+        ret = qw_call(w, proc, 4, lf, tm, 4u /* TRUETYPE_FONTTYPE */, lparam);
+        if (!ret) break;
+    }
+    qw_free(w, tm); qw_free(w, lf);
+    return ret;
+}
+FN(g_EnumFontFamiliesExW) { return enum_font_families(w, a[2], a[3], 1, a[1] ? a[1] + 28 : 0); }   /* (hdc, LOGFONT*, proc, lParam, flags) */
+FN(g_EnumFontFamiliesExA) { return enum_font_families(w, a[2], a[3], 0, a[1] ? a[1] + 28 : 0); }
+FN(g_EnumFontFamiliesW)   { return enum_font_families(w, a[2], a[3], 1, a[1]); }                   /* (hdc, lpszFamily, proc, lParam) */
+FN(g_EnumFontFamiliesA)   { return enum_font_families(w, a[2], a[3], 0, a[1]); }
 FN(g_GetTextMetricsW) {
     qdc *d = DCP(w, a[0]);
     int bold = 0, fi = d ? font_of(w, d, &bold) : 0, i;
@@ -1614,6 +1655,8 @@ const qhle qw_gdi32[] = {
     G("GetGlyphIndicesW", g_GetGlyphIndicesW, 5), G("GetGlyphIndicesA", g_GetGlyphIndicesA, 5),
     G("GetTextExtentPoint32W", g_GetTextExtentPoint32W, 4), G("GetTextExtentPointW", g_GetTextExtentPoint32W, 4), G("GetTextExtentExPointW", g_GetTextExtentExPointW, 7), G("StretchDIBits", g_StretchDIBits, 13), G("SetDIBitsToDevice", g_SetDIBitsToDevice, 12), G("SetDIBits", g_SetDIBits, 7),
     G("GetTextMetricsW", g_GetTextMetricsW, 2), G("TextOutW", g_TextOutW, 5), G("ExtTextOutW", g_ExtTextOutW, 8),
+    G("EnumFontFamiliesExW", g_EnumFontFamiliesExW, 5), G("EnumFontFamiliesExA", g_EnumFontFamiliesExA, 5),
+    G("EnumFontFamiliesW", g_EnumFontFamiliesW, 4), G("EnumFontFamiliesA", g_EnumFontFamiliesA, 4),
     G("CreateCompatibleDC", g_CreateCompatibleDC, 1), G("DeleteDC", g_DeleteDC, 1),
     G("CreateCompatibleBitmap", g_CreateCompatibleBitmap, 3), G("CreateBitmap", g_CreateBitmap, 5),
     G("CreatePen", g_CreatePen, 3), G("CreatePenIndirect", g_CreatePenIndirect, 1), G("CreateSolidBrush", g_CreateSolidBrush, 1), G("CreateBrushIndirect", g_CreateBrushIndirect, 1),
