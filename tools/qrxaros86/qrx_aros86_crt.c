@@ -35,6 +35,7 @@ typedef struct {
     uint64_t errno_addr;
     uint64_t strtok_last;
     uint32_t rand_state;
+    uint64_t arosc_ud, arosc_ctype;   /* old i386 arosc.library: its userdata (stdin/out/err) and ctype block */
 } crt_t;
 
 static crt_t *crt(qa_ctx *q)
@@ -848,6 +849,25 @@ static uint64_t c_nixmain(qa_ctx *q)
     return r;
 }
 static uint64_t c_zero(qa_ctx *q) { (void)q; return 0; }
+/* arosc.library (old i386 SDK): __get_arosc_userdata()->stdin/stdout/stderr at 0/4/8 */
+static uint64_t c_arosc_userdata(qa_ctx *q)
+{
+    crt_t *c = crt(q);
+    std_files(q);
+    if (!c->arosc_ud && (c->arosc_ud = qa_alloc(q, 256, 1))) {
+        qa_wrptr(q, c->arosc_ud, c->stdin_);
+        qa_wrptr(q, c->arosc_ud + q->psize, c->stdout_);
+        qa_wrptr(q, c->arosc_ud + 2 * q->psize, c->stderr_);
+    }
+    return c->arosc_ud;
+}
+/* __get_arosc_ctype(): the class table and case maps' pointers, read by the program's __ctype_init */
+static uint64_t c_arosc_ctype(qa_ctx *q)
+{
+    crt_t *c = crt(q);
+    if (!c->arosc_ctype && (c->arosc_ctype = qa_alloc(q, 3 * q->psize, 1))) qa_crt_ctype(q, c->arosc_ctype);
+    return c->arosc_ctype;
+}
 static uint64_t c_getuid(qa_ctx *q) { (void)q; return 0; }   /* AROS: one user, root-like ids 0 */
 
 void qa_crt_exit(qa_ctx *q)
@@ -953,6 +973,8 @@ static const struct { const char *name; qa_fn fn; } impl[] = {
     { "__progonly_program_startup", c_program_startup }, { "__progonly_program_end", c_zero },
     { "__progonly_nixmain", c_nixmain }, { "__progonly_allow_shareable", c_zero },
     { "getuid", c_getuid }, { "geteuid", c_getuid }, { "getgid", c_getuid }, { "getegid", c_getuid },
+    { "__arosc_program_startup", c_program_startup }, { "__arosc_program_end", c_zero },
+    { "__get_arosc_userdata", c_arosc_userdata }, { "__get_arosc_ctype", c_arosc_ctype },
     { "__stdc_program_startup", c_program_startup }, { "__stdc_program_end", c_zero },   /* AArch64 stdc */
     { "__stdc_threaderrnoptr", c_errno }, { "unlink", c_remove }, { "mkdir", c_mkdir },
     { "__modonly_exit", c_exit }, { "__modonly_abort", c_abort },
@@ -1030,6 +1052,7 @@ static crtlib_t libs[] = {
     { "stdcio.library", aros86_vec_stdcio_library, AROS86_NVEC_stdcio_library },
     { "posixc.library", aros86_vec_posixc_library, AROS86_NVEC_posixc_library },
     { "m.library", aros86_vec_m_library, AROS86_NVEC_m_library },
+    { "arosc.library", NULL, 0 },   /* old i386 SDK: numbered by the program's stubs only */
 };
 
 /* AArch64: the library as the program's own stubs number it (qa_load read them) */

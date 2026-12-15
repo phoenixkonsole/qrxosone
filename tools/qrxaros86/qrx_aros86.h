@@ -98,6 +98,7 @@ struct qa_ctx {
     uint32_t nlibs;
     uint64_t stub_next;
     uint64_t sysbase, process, cli;
+    uint32_t cli_alias;   /* i386 programs of an older SDK read pr_CLI here (0: none) */
     uint64_t argstr;
     /* dos */
     qa_file files[QA_MAX_FILES];
@@ -186,6 +187,7 @@ uint64_t qa_dos_lock_path(qa_ctx *q, const char *name);
 #define QA_AARCH64 2
 #define QA_AARCH64_SHORTTASK 3   /* AArch64 built against a struct Task of x86_64's size (176) */
 int      qa_arm_short_task(const uint8_t *elf, size_t size);
+uint32_t qa_i386_cli_offset(const uint8_t *elf, size_t size);
 int      qa_init(qa_ctx *q, int arch);
 int      qa_load(qa_ctx *q, const uint8_t *elf, size_t size, uint64_t *entry);
 int      qa_run(qa_ctx *q, uint64_t entry, const char *args);

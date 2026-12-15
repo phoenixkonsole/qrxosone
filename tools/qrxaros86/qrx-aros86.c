@@ -65,6 +65,10 @@ int main(int argc, char **argv)
     }
     if (qa_init(&q, elf[4] != 2 ? QA_I386 : (size > 20 && elf[18] == 183) ? (qa_arm_short_task(elf, size) ? QA_AARCH64_SHORTTASK : QA_AARCH64) : QA_X86_64)) { fprintf(stderr, "QRXAROS86: no memory for the guest\n"); return 20; }
     q.trace = trace;
+    if (elf[4] != 2) {   /* i386 of an older SDK: pr_CLI where its startup reads it, too */
+        uint32_t co = qa_i386_cli_offset(elf, size);
+        if (co && co != q.L->Process_pr_CLI) { q.cli_alias = co; qa_wrptr(&q, q.process + co, q.cli); }
+    }
     q.shot = shot ? shot : getenv("QRX_AROS86_SHOT");
     q.wb = wb || getenv("QRX_AROS86_WB") != NULL;
     slash = strrchr(path, '/');

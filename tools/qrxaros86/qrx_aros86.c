@@ -713,6 +713,53 @@ static void arm_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff, 
 #undef SYM_NAME
 }
 
+/* i386 programs of the old SDK call arosc.library through named stubs, "printf: movl ArosCBase,%eax;
+ * jmp *-vec*4(%eax)": its vector numbers come from them (no .conf of that library is at hand) */
+static void i386_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff, uint32_t shentsz,
+                       uint32_t shnum, uint32_t symsec, const uint64_t *sbase)
+{
+    const uint8_t *sh = e + shoff + (uint64_t)symsec * shentsz, *strsh;
+    uint64_t off = le32(sh + 16), n = le32(sh + 20) / 16, k, j, stroff, strsz, arosc = 0;
+    uint32_t link = le32(sh + 24);
+    if (link >= shnum || off + n * 16 > size) return;
+    strsh = e + shoff + (uint64_t)link * shentsz;
+    stroff = le32(strsh + 16); strsz = le32(strsh + 20);
+    if (stroff + strsz > size) return;
+#define SYM_ADDR(p) (le16((p) + 14) && le16((p) + 14) < shnum && sbase[le16((p) + 14)] ? sbase[le16((p) + 14)] + le32((p) + 4) : 0)
+#define SYM_NAME(p) (le32(p) < strsz ? (const char *)e + stroff + le32(p) : "")
+    for (j = 1; j < n && !arosc; j++) {   /* aroscbase is a COMMON symbol: its address from __aros_getbase_aroscbase */
+        const uint8_t *sy = e + off + j * 16;
+        uint64_t a = SYM_ADDR(sy);
+        if (a && !strcmp(SYM_NAME(sy), "__aros_getbase_aroscbase")) {
+            if (qa_rd8(q, a) == 0x55 && qa_rd8(q, a + 1) == 0xA1) arosc = qa_rd32(q, a + 2);
+            else if (qa_rd8(q, a) == 0xA1) arosc = qa_rd32(q, a + 1);
+        }
+    }
+    if (!arosc) return;
+    for (k = 1; k < n; k++) {
+        const uint8_t *sy = e + off + k * 16;
+        uint64_t a = SYM_ADDR(sy);
+        const char *nm = SYM_NAME(sy);
+        int32_t disp;
+        qa_armstub *t;
+        if (((sy[12] & 15) != 2 && (sy[12] & 15) != 0) /* FUNC, or NOTYPE (the SDK's asm stubs) */ || !a || !*nm) continue;
+        if (qa_rd8(q, a) != 0xA1 || qa_rd32(q, a + 1) != (uint32_t)arosc || qa_rd8(q, a + 5) != 0xFF) continue;
+        if (qa_rd8(q, a + 6) == 0x60) disp = (int8_t)qa_rd8(q, a + 7);
+        else if (qa_rd8(q, a + 6) == 0xA0) disp = (int32_t)qa_rd32(q, a + 7);
+        else continue;
+        if (disp >= 0 || (-disp) % 4) continue;
+        t = (qa_armstub *)realloc(q->armstub, (q->narmstub + 1) * sizeof(*t));
+        if (!t) return;
+        q->armstub = t;
+        t += q->narmstub++;
+        strcpy(t->lib, "arosc.library");
+        t->v.vec = (unsigned short)((-disp) / 4);
+        t->v.name = strdup(nm);
+    }
+#undef SYM_ADDR
+#undef SYM_NAME
+}
+
 static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, uint64_t at, int is_lib);
 int qa_load(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry)
 {
@@ -815,6 +862,7 @@ static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, ui
         }
     }
     if ((q->arm || q->is64) && symsec && !is_lib) arm_stubs(q, e, size, shoff, shentsz, shnum, symsec, sbase);
+    else if (symsec && !is_lib) i386_stubs(q, e, size, shoff, shentsz, shnum, symsec, sbase);
     if (!q->arm && !is64 && symsec && !is_lib) {   /* i386: where __ctype_init stores StdlibBase's tables */
         uint64_t so = SH_OFF(symsec), sn = SH_SIZE(symsec) / 16, k;
         uint32_t lk = SH_LINK(symsec);
@@ -832,6 +880,17 @@ static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, ui
                         q->ctype_off = qa_rd8(q, a + o + 2);
                 break;
             }
+    }
+    if (q->arm && !q->ctype_off) {
+        /* an unnamed __ctype_init (faedit): "add xA, x0, #o; add xB, x0, #o+8; add xC, x0, #o+16",
+         * the addresses of StdCBase's __ctype_b, __ctype_toupper and __ctype_tolower */
+        size_t i;
+        for (i = 0; i + 12 <= size && !q->ctype_off; i += 4) {
+            uint32_t a0 = le32(e + i), a1 = le32(e + i + 4), a2 = le32(e + i + 8), o;
+            if ((a0 & 0xFFC003E0u) != 0x91000000u || (a1 & 0xFFC003E0u) != 0x91000000u || (a2 & 0xFFC003E0u) != 0x91000000u) continue;
+            o = (a0 >> 10) & 0xFFF;
+            if (o >= 0x20 && o < 512 && ((a1 >> 10) & 0xFFF) == o + 8 && ((a2 >> 10) & 0xFFF) == o + 16) q->ctype_off = o;
+        }
     }
     q->image_end = common > q->image_end ? common : q->image_end;
     free(sbase);
@@ -857,6 +916,24 @@ int qa_arm_short_task(const uint8_t *e, size_t size)
             uint32_t v = (uint32_t)e[k] | (uint32_t)e[k + 1] << 8 | (uint32_t)e[k + 2] << 16 | (uint32_t)e[k + 3] << 24;
             if ((v & 0xFFFFFFE0u) == 0xF940B800u) return 1;       /* ldr xN, [x0, #0x170] */
             if ((v & 0xFFFFFFE0u) == 0xF940C000u) return 0;       /* ldr xN, [x0, #0x180] */
+        }
+    }
+    return 0;
+}
+
+/* i386: the startup's __startup_fromwb_prelibopen reads pr_CLI right after FindTask(NULL)
+ * ("call *-0xc4(%reg)", then "mov disp32(%eax),%reg"); older SDKs have it at 0xB8, not 0xC0 */
+uint32_t qa_i386_cli_offset(const uint8_t *e, size_t size)
+{
+    size_t i;
+    for (i = 0; i + 14 <= size; i++) {
+        uint32_t d;
+        if (e[i] != 0xFF || (e[i + 1] & 0xF8) != 0x90 || e[i + 2] != 0x3C || e[i + 3] != 0xFF || e[i + 4] != 0xFF || e[i + 5] != 0xFF) continue;
+        if (e[i + 6] != 0x8B || (e[i + 7] & 0xC7) != 0x80) continue;          /* mov disp32(%eax),%r32 */
+        d = le32(e + i + 8);
+        if (d == 0xB8 || d == 0xC0) {   /* the two layouts seen; then test/cmp within the next instructions */
+            size_t k;
+            for (k = i + 12; k < i + 18 && k < size; k++) if (e[k] == 0x85 || e[k] == 0x83) return d;
         }
     }
     return 0;
@@ -940,6 +1017,7 @@ int qa_run(qa_ctx *q, uint64_t entry, const char *args)
         qa_wrptr(q, arg + Lt->WBArg_wa_Lock, qa_dos_lock_path(q, "PROGDIR:"));
         qa_wrptr(q, arg + Lt->WBArg_wa_Name, qa_strdup(q, q->progname));
         qa_wrptr(q, q->process + Lt->Process_pr_CLI, 0);
+        if (q->cli_alias) qa_wrptr(q, q->process + q->cli_alias, 0);
         qa_addtail(q, port + Lt->MsgPort_mp_MsgList, wb);
         q->sig_recvd |= 1u << 8;                                   /* SIGF_DOS */
         a[0] = 0; a[1] = 0;
