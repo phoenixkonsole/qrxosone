@@ -1,0 +1,86 @@
+--- a/workbench/libs/muimaster/classes/scrollgroup_private.h
++++ b/workbench/libs/muimaster/classes/scrollgroup_private.h
+@@ -13,6 +13,7 @@
+     struct Hook hook;
+     struct Hook *layout_hook;
+     BOOL usewinborder;
++    BOOL freehoriz, freevert;   /* QRX OS One 64: MUIA_Scrollgroup_FreeHoriz/FreeVert */
+ };
+ 
+ #endif /* _SCROLLGROUP_PRIVATE_H_ */
+--- a/workbench/libs/muimaster/classes/scrollgroup.c
++++ b/workbench/libs/muimaster/classes/scrollgroup.c
+@@ -86,6 +86,37 @@
+ 
+                 lm->lm_MinMax.MaxWidth = MUI_MAXMAX;
+                 lm->lm_MinMax.MaxHeight = MUI_MAXMAX;
++
++                /* QRX OS One 64: MUIA_Scrollgroup_FreeVert/FreeHoriz FALSE: no
++                 * scrolling in that direction, the group takes the contents'
++                 * size there (a tab bar that only scrolls sideways stays one
++                 * line high) */
++                if (!data->freevert)
++                {
++                    WORD extra = data->freehoriz ? _minheight(data->horiz) : 0;
++                    WORD h = _defheight(data->contents);
++
++                    if (h > _maxheight(data->contents))
++                        h = _maxheight(data->contents);
++                    lm->lm_MinMax.MinHeight = h + extra;
++                    lm->lm_MinMax.DefHeight = h + extra;
++                    lm->lm_MinMax.MaxHeight = _maxheight(data->contents) + extra;
++                }
++                if (!data->freehoriz)
++                {
++                    WORD extra = data->freevert ? _minwidth(data->vert) : 0;
++                    WORD w = _defwidth(data->contents);
++
++                    if (w > _maxwidth(data->contents))
++                        w = _maxwidth(data->contents);
++                    lm->lm_MinMax.MinWidth = w + extra;
++                    lm->lm_MinMax.DefWidth = w + extra;
++                    lm->lm_MinMax.MaxWidth = _maxwidth(data->contents) + extra;
++                }
++                if (lm->lm_MinMax.MaxWidth > MUI_MAXMAX)
++                    lm->lm_MinMax.MaxWidth = MUI_MAXMAX;
++                if (lm->lm_MinMax.MaxHeight > MUI_MAXMAX)
++                    lm->lm_MinMax.MaxHeight = MUI_MAXMAX;
+             }
+ 
+             //kprintf("scrollgroup minmax: min %d x %d  def %d x %d\n",
+@@ -147,7 +178,7 @@
+                 virt_height =
+                     CLAMP(cont_height, virt_minheight, virt_maxheight);
+ 
+-                if (virt_width > cont_width)
++                if (data->freehoriz && virt_width > cont_width)
+                 {
+                     cont_height -= horiz_height;
+                     virt_height =
+@@ -157,7 +188,7 @@
+                 //kprintf("      1: %d x %d   hbar %d  vbar %d\n",
+                 //    cont_width, cont_height, hbar, vbar);
+ 
+-                if (virt_height > cont_height)
++                if (data->freevert && virt_height > cont_height)
+                 {
+                     cont_width -= vert_width;
+                     virt_width =
+@@ -168,7 +199,7 @@
+                 //    cont_width, cont_height, hbar, vbar);
+ 
+                 /* We need to check this a 2nd time!! */
+-                if (!hbar && (virt_width > cont_width))
++                if (!hbar && data->freehoriz && (virt_width > cont_width))
+                 {
+                     cont_height -= horiz_height;
+                     virt_height =
+@@ -341,6 +372,8 @@
+     data->button = button;
+     data->contents = contents;
+     data->usewinborder = usewinborder;
++    data->freehoriz = GetTagData(MUIA_Scrollgroup_FreeHoriz, TRUE, msg->ops_AttrList) ? TRUE : FALSE;
++    data->freevert = GetTagData(MUIA_Scrollgroup_FreeVert, TRUE, msg->ops_AttrList) ? TRUE : FALSE;
+ 
+     data->hook.h_Entry = (HOOKFUNC) Scrollgroup_Function;
+     data->hook.h_Data = data;

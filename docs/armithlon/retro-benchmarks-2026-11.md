@@ -995,6 +995,95 @@ Was dafür in qrx-win32 dazukam:
 Offen sind Kudos (Texte/Hintergrund, Maus), Mad Tracks (Ausnahme nach dem D3D9-Start), ÜberPong
 (letzte Datei) und MX vs ATV (Absturz im ersten Dialog, dann der eigentliche MSI-Lauf).
 
+## Windows-Spieledemos 2007/2008 und MSI-Pakete (Stand 2026-12-10)
+
+Kopiergeschützte Titel (Armadillo und ähnliche Wrapper) werden nicht umgangen und sind hier
+weggelassen.
+
+| Demo | Setup | Installation | Spiel |
+|---|---|---|---|
+| Sam & Max Season One (2007) | NSIS | vollständig | Büro und Figuren werden korrekt gezeichnet (D3D8, vs.1.1) |
+| Delicious 2 Deluxe (2007) | eigenes Setup | vollständig | braucht ein eingebettetes IE-WebBrowser-Control (offen) |
+| Dumbass Drivers! (2008) | Zip | – | spielbar, Fahren funktioniert |
+| Noitu Love 2 (2008) | Zip | – | spielbar, Level 1 startet |
+| World of Goo (2008) | NSIS | vollständig | Titelbild mit Maus-Hover; Einstieg in ein Level noch offen |
+| BC Kings (2008) | Bootstrapper + MSI | vollständig über ReactOS-`msiexec` (Welcome, Lizenz, Zielordner, Kopieren, Fertig) | Profil anlegen, Hauptmenü, Kampagnenkarte mit etwa 40 fps |
+
+Was dafür in qrx-win32 dazukam:
+
+- **MSI-Pakete laufen durch.** `ShellExecute` auf eine `.msi` startet `msiexec /i` aus ReactOS.
+  - `storage.c` liest OLE-Verbunddateien von der Platte (FAT, Mini-FAT, Verzeichnisbaum,
+    `EnumElements`, `Stat` mit Namen und CLSID).
+  - Alle msvcrt-Einträge in `wbridge.c` sind jetzt cdecl. Vorher räumten sie den Stapel des
+    Aufrufers ab, und der Vergleich in `bsearch` sprang in den falschen Rahmen zurück.
+  - `apphelp` ist HLE (keine Kompatibilitäts-Shims). Dazu kommen `RtlCreateHeap`, die
+    `Rtl…UnicodeString`-Familie, Bitmaps, `CompareStringW`, `GetCurrentObject`,
+    `ExtSelectClipRgn` und `EnumResourceLanguages`.
+  - Im Skript sind Mauskoordinaten relativ zum Dialogfenster. Der Lizenzdialog (riched20)
+    braucht etwa eine Minute.
+- **Fensterklassen:** `cbClsExtra`-Bytes werden gespeichert, `GetClassLong`/`SetClassLong` mit
+  positivem Index lesen und schreiben sie. BC Kings legt dort seinen Objektzeiger ab.
+- **Direct3D 8:** `PrimitiveMiscCaps`, `ShadeCaps`, Mipmap-Bit in `TextureCaps` und das Format
+  V8U8.
+
+Offen bei BC Kings: Im Profilmenü zeigen zwei Vordergrund-Texturen ihre grüne Schlüsselfarbe,
+und der Text der Dialoge ist sehr dunkel. Nach dem Start der ersten Mission lädt das Spiel die
+Intro-Zwischensequenz und bleibt dann auf dem Ladebild stehen.
+
+## Windows-Spieledemos 2009 (Stand 2026-12-10)
+
+| Demo (2009) | Setup | Installation | Spiel |
+|---|---|---|---|
+| Space Quest 5.5 (AGS) | Zip | – | läuft: Intro, Dialoge, kyrillische Schrift |
+| Time Gentlemen, Please! (AGS) | Inno Setup 5.2 | vollständig | Titel und Lade-Menü mit dem DirectDraw-Treiber von AGS; der D3D9-Treiber verlangt Pixel-Shader, die qrx-win32 noch nicht ausführt |
+| Machinarium (Flash-Projektor) | NSIS 2.45 | vollständig | Fenster öffnet sich, Inhalt bleibt schwarz (offen) |
+| Peggle World of Warcraft Edition | PopCap-Installer | vollständig | startet und zeigt den Ladebildschirm; das Laden (JPEG 2000 im Interpreter) dauert auf dem Testrechner über 15 Minuten (offen) |
+| Emotigeddon | MSI | Dialoge laufen durch, dann Abbruch in `SxsInstallCA`: Custom Actions laufen bei ReactOS-`msi.dll` in einem zweiten Prozess über Named Pipes, die qrx-win32 noch nicht hat (offen) | – |
+
+Fehler, die diese Demos aufgedeckt haben:
+
+- `BeginPaint` löscht das Erase-Flag jetzt vor `WM_ERASEBKGND`, wie Windows. Machinariums Handler
+  ruft dort selbst `BeginPaint`, das endete in einer Rekursion bis zum Stapelüberlauf.
+- `GetLocaleInfo` antwortet für eine ausdrücklich genannte LCID (0x407, 0x409) mit deren Namen.
+  `setlocale("English")` der msvcrt zählt die Locales auf und vergleicht die Namen. Vorher kam
+  für 0x409 „German“ zurück, und Peggle brach mit `std::runtime_error` ab. `LOCALE_SENGCOUNTRY`
+  liefert „Germany“ statt „Deutschland“.
+- Neu sind `IsWindowUnicode`, `SetLayeredWindowAttributes`, `UpdateLayeredWindow` und
+  `GetConsoleCP`.
+- Bekannt: Im PopCap-Installer reagiert „I Agree“ nicht auf einen Mausklick des Testskripts, nur
+  auf `clickid 1014`. Die Buttons sind im Dialog ohne `WS_VISIBLE` angelegt und werden später
+  eingeblendet.
+
+## Windows-Spieledemos 2010 (Stand 2026-12-15)
+
+| Demo (2010) | Setup | Installation | Spiel |
+|---|---|---|---|
+| Kaptain Brawe: A Brawe New World | NSIS 2.46 | vollständig (56 MB, ~4 min) | Logos und Hauptmenü mit Direct3D 9, 12–18 Bilder/s; Spielstart noch nicht geprüft |
+| King's Quest IX VGA Demo (AGS) | Zip | – | läuft: Intro, Titel, erste Szene |
+| Indiana Jones and the Seven Cities of Gold (AGS) | Zip | – | läuft: Logo, Hauptmenü |
+| The Way Back (Multimedia Fusion 2) | einzelne EXE, entpackt sich selbst | – | spielbar: Titel, Start mit E, Figur läuft |
+
+![Kaptain Brawe](screenshots/kaptainbrawe-qrxwin32.png)
+![The Way Back](screenshots/thewayback-qrxwin32.png)
+
+Fehler, die diese Demos aufgedeckt haben:
+
+- Direct3D 8/9: `D3DRS_ZENABLE` ist nach `CreateDevice` nur an, wenn `EnableAutoDepthStencil`
+  gesetzt ist, und `D3DRS_ZFUNC` beginnt mit `LESSEQUAL`. Vorher war der Tiefentest immer an und
+  stand auf `LESS`. Kaptain Brawe hat keinen Tiefenpuffer, löscht ihn nie und zeichnet alles bei
+  z = 0: ab dem zweiten Bild blieb der Schirm schwarz.
+- Der Lader findet DLLs einer privaten Side-by-Side-Assembly im Unterordner des Programms
+  (`Microsoft.VC90.CRT\msvcr90.dll`).
+- Prozesse haben jetzt die übliche Umgebung (`APPDATA`, `LOCALAPPDATA`, `USERPROFILE`, `TEMP`,
+  `SystemRoot` …), und `GetEnvironmentStrings` liefert sie. Eine echte `msvcr90.dll` liest
+  `getenv` aus diesem Block; Kaptain Brawe übergab das `NULL` an `std::string`.
+- Neu in `shlwapi`: `PathCanonicalize`, `PathStripToRootA`, `PathIsRootA`, `PathSkipRootA`,
+  `PathIsUNCA`, `PathIsFileSpecA`, `PathGetDriveNumberA`, `PathAddExtensionA`, `PathMatchSpecA`,
+  `StrStrA`, `StrStrIA`, `StrChrA`, `StrRChrA`, `StrToIntA`, `StrCmpNA`, `StrCmpNIA`.
+- Neu in `ole32`: `RegisterDragDrop`, `RevokeDragDrop` (Peggle). `QueryInterface(IID_IDirectDraw)`
+  auf einem Objekt aus `DirectDrawCreateEx` liefert die v1-Schnittstelle (`SetDisplayMode` mit
+  drei Argumenten).
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die

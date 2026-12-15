@@ -43,6 +43,135 @@ static uint32_t wr_str(qwin *w, uint32_t p, uint32_t max, const char *s)
     return i;
 }
 extern const qhle qw_files[];
+/* shlwapi path and string helpers (ANSI) */
+static int path_root_len(const char *s)
+{
+    if (s[0] && s[1] == ':') return s[2] == '\\' ? 3 : 2;
+    if (s[0] == '\\' && s[1] == '\\') { int i = 2, n = 0; for (; s[i]; i++) if (s[i] == '\\' && ++n == 2) break; return i; }
+    return s[0] == '\\' ? 1 : 0;
+}
+static uint32_t c_PathStripToRootA(qwin *w, uint32_t *a)
+{
+    char s[1024]; int r; rd_str(w, a[0], s, sizeof(s)); r = path_root_len(s);
+    WR8(a[0] + (uint32_t)r, 0); return r > 0;
+}
+static uint32_t c_PathIsRootA(qwin *w, uint32_t *a)
+{
+    char s[1024]; int r; rd_str(w, a[0], s, sizeof(s)); r = path_root_len(s);
+    return r > 0 && !s[r] && !(r == 2 && s[1] == ':');
+}
+static uint32_t c_PathSkipRootA(qwin *w, uint32_t *a)
+{
+    char s[1024]; int r; rd_str(w, a[0], s, sizeof(s)); r = path_root_len(s);
+    if (r && s[r] == '\\') r++;
+    return r ? a[0] + (uint32_t)r : 0;
+}
+static uint32_t c_PathIsUNCA(qwin *w, uint32_t *a) { return a[0] && RD8(a[0]) == '\\' && RD8(a[0] + 1) == '\\'; }
+static uint32_t c_PathIsFileSpecA(qwin *w, uint32_t *a)
+{
+    char s[1024]; rd_str(w, a[0], s, sizeof(s)); return !strpbrk(s, "\\:");
+}
+static uint32_t c_PathGetDriveNumberA(qwin *w, uint32_t *a)
+{
+    uint8_t c = a[0] ? RD8(a[0]) : 0; (void)w;
+    if (c && RD8(a[0] + 1) == ':') { c |= 0x20; if (c >= 'a' && c <= 'z') return (uint32_t)(c - 'a'); }
+    return (uint32_t)-1;
+}
+static uint32_t c_PathAddExtensionA(qwin *w, uint32_t *a)
+{
+    char s[1024], e[64]; const char *b, *d;
+    rd_str(w, a[0], s, sizeof(s)); rd_str(w, a[1], e, sizeof(e));
+    b = strrchr(s, '\\'); b = b ? b + 1 : s; d = strrchr(b, '.');
+    if (d) return 0;
+    if (strlen(s) + strlen(e[0] ? e : ".exe") >= 260) return 0;
+    strcat(s, e[0] ? e : ".exe"); wr_str(w, a[0], 260, s); return 1;
+}
+static int spec_match(const char *n, const char *m)
+{
+    for (; *m; m++, n++) {
+        if (*m == '*') { for (m++; ; n++) { if (spec_match(n, m)) return 1; if (!*n) return 0; } }
+        if (!*n) return 0;
+        if (*m != '?' && tolower((unsigned char)*m) != tolower((unsigned char)*n)) return 0;
+    }
+    return !*n;
+}
+static uint32_t c_PathMatchSpecA(qwin *w, uint32_t *a)
+{
+    char s[1024], m[1024], *t, *sv = NULL;
+    rd_str(w, a[0], s, sizeof(s)); rd_str(w, a[1], m, sizeof(m));
+    for (t = strtok_r(m, ";", &sv); t; t = strtok_r(NULL, ";", &sv)) { while (*t == ' ') t++; if (spec_match(s, t)) return 1; }
+    return 0;
+}
+static uint32_t shl_strstr(qwin *w, uint32_t *a, int nocase)
+{
+    char s[4096], f[1024]; size_t i, ls, lf;
+    rd_str(w, a[0], s, sizeof(s)); rd_str(w, a[1], f, sizeof(f)); ls = strlen(s); lf = strlen(f);
+    if (!lf || lf > ls) return 0;
+    for (i = 0; i + lf <= ls; i++) if (!(nocase ? strncasecmp(s + i, f, lf) : strncmp(s + i, f, lf))) return a[0] + (uint32_t)i;
+    return 0;
+}
+static uint32_t c_StrStrA(qwin *w, uint32_t *a) { return shl_strstr(w, a, 0); }
+static uint32_t c_StrStrIA(qwin *w, uint32_t *a) { return shl_strstr(w, a, 1); }
+static uint32_t c_StrChrA(qwin *w, uint32_t *a)
+{
+    uint32_t p = a[0]; uint8_t c;
+    for (; p && (c = RD8(p)); p++) if (c == (uint8_t)a[1]) return p;
+    return 0;
+}
+static uint32_t c_StrRChrA(qwin *w, uint32_t *a)
+{
+    uint32_t p = a[0], r = 0; uint8_t c;
+    for (; p && (!a[1] || p < a[1]) && (c = RD8(p)); p++) if (c == (uint8_t)a[2]) r = p;
+    return r;
+}
+static uint32_t c_StrToIntA(qwin *w, uint32_t *a) { char s[64]; rd_str(w, a[0], s, sizeof(s)); return (uint32_t)atoi(s); }
+static uint32_t shl_cmpn(qwin *w, uint32_t *a, int nocase)
+{
+    char s[1024], t[1024]; int r, n = (int)a[2];
+    rd_str(w, a[0], s, sizeof(s)); rd_str(w, a[1], t, sizeof(t));
+    if (n < 0) n = 0;
+    r = nocase ? strncasecmp(s, t, (size_t)n) : strncmp(s, t, (size_t)n);
+    return (uint32_t)(r < 0 ? -1 : r > 0);
+}
+static uint32_t c_StrCmpNA(qwin *w, uint32_t *a) { return shl_cmpn(w, a, 0); }
+static uint32_t c_StrCmpNIA(qwin *w, uint32_t *a) { return shl_cmpn(w, a, 1); }
+/* PathCanonicalize: drop "." parts and resolve ".." parts (never above the root) */
+static void path_canon(char *s)
+{
+    char out[1024]; int o = 0, root = 0, i = 0;
+    if (s[0] && s[1] == ':') { out[o++] = s[0]; out[o++] = ':'; i = 2; }
+    if (s[i] == '\\') { out[o++] = '\\'; i++; }
+    root = o;
+    while (s[i] && o < 1000) {
+        int j = i, len;
+        while (s[j] && s[j] != '\\') j++;
+        len = j - i;
+        if (len == 1 && s[i] == '.') { }
+        else if (len == 2 && s[i] == '.' && s[i + 1] == '.') {
+            if (o > root) { o--; while (o > root && out[o - 1] != '\\') o--; }
+        } else if (len > 0) {
+            if (o + len >= 1000) break;
+            memcpy(out + o, s + i, (size_t)len); o += len;
+            if (s[j] == '\\') out[o++] = '\\';
+        }
+        i = s[j] ? j + 1 : j;
+    }
+    if (o > root + 0 && o > 1 && out[o - 1] == '\\' && !(o == 3 && out[1] == ':') && s[0] && s[strlen(s) - 1] != '\\') o--;
+    if (!o) out[o++] = '\\';
+    out[o] = 0; strcpy(s, out);
+}
+static uint32_t c_PathCanonicalizeA(qwin *w, uint32_t *a)
+{
+    char s[1024]; rd_str(w, a[1], s, sizeof(s)); path_canon(s); wr_str(w, a[0], 260, s); return 1;
+}
+static uint32_t c_PathCanonicalizeW(qwin *w, uint32_t *a)
+{
+    char s[1024]; uint32_t i = 0;
+    for (; i < 1023; i++) { uint16_t c = RD16(a[1] + i * 2); if (!c) break; s[i] = c < 256 ? (char)c : '?'; }
+    s[i] = 0; path_canon(s);
+    for (i = 0; s[i] && i < 259; i++) WR16(a[0] + i * 2, (uint8_t)s[i]);
+    WR16(a[0] + i * 2, 0); return 1;
+}
 static uint32_t call_api(qwin *w, const char *dll, const char *name, uint32_t *a)
 {
     const qhle *e = NULL;
@@ -4862,6 +4991,6 @@ const qhle qw_compat[] = {
     { "ole32", "CoRevokeClassObject", 1, c_ok0 },
     /* ole32 */
     { "ole32", "CoLoadLibrary", 2, c_CoLoadLibrary }, { "ole32", "CoFreeLibrary", 1, c_CoFreeLibrary },
-    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "OleInitialize", 1, c_ok0 }, { "ole32", "OleCreate", 7, c_OleCreate }, { "ole32", "OleSetContainedObject", 2, c_ok0 }, { "ole32", "OleUninitialize", 0, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
+    { "ole32", "CoInitialize", 1, c_ok0 }, { "ole32", "RegisterDragDrop", 2, c_ok0 }, { "shlwapi", "PathCanonicalizeA", 2, c_PathCanonicalizeA }, { "shlwapi", "PathStripToRootA", 1, c_PathStripToRootA }, { "shlwapi", "PathIsRootA", 1, c_PathIsRootA }, { "shlwapi", "PathSkipRootA", 1, c_PathSkipRootA }, { "shlwapi", "PathIsUNCA", 1, c_PathIsUNCA }, { "shlwapi", "PathIsFileSpecA", 1, c_PathIsFileSpecA }, { "shlwapi", "PathGetDriveNumberA", 1, c_PathGetDriveNumberA }, { "shlwapi", "PathAddExtensionA", 2, c_PathAddExtensionA }, { "shlwapi", "PathMatchSpecA", 2, c_PathMatchSpecA }, { "shlwapi", "StrStrA", 2, c_StrStrA }, { "shlwapi", "StrStrIA", 2, c_StrStrIA }, { "shlwapi", "StrChrA", 2, c_StrChrA }, { "shlwapi", "StrRChrA", 3, c_StrRChrA }, { "shlwapi", "StrToIntA", 1, c_StrToIntA }, { "shlwapi", "StrCmpNA", 3, c_StrCmpNA }, { "shlwapi", "StrCmpNIA", 3, c_StrCmpNIA }, { "shlwapi", "PathCanonicalizeW", 2, c_PathCanonicalizeW }, { "ole32", "RevokeDragDrop", 1, c_ok0 }, { "ole32", "OleInitialize", 1, c_ok0 }, { "ole32", "OleCreate", 7, c_OleCreate }, { "ole32", "OleSetContainedObject", 2, c_ok0 }, { "ole32", "OleUninitialize", 0, c_ok0 }, { "ole32", "CoUninitialize", 0, c_ok0 }, { "ole32", "CoCreateInstance", 5, c_CoCreateInstance },
     { NULL, NULL, 0, NULL }
 };

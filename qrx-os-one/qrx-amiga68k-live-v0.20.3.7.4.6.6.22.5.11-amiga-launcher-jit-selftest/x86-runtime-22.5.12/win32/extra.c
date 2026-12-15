@@ -20,10 +20,14 @@
 static char g_env[QW_MAXENV][1024];
 static uint32_t g_envguest[QW_MAXENV];     /* getenv() results live in guest memory */
 
+/* What every Windows process finds in its environment; -e and the program's own
+   SetEnvironmentVariable win over these. */
+static void env_defaults(void);
 static int env_find(const char *name)
 {
     int i;
     size_t n = strlen(name);
+    env_defaults();
     for (i = 0; i < QW_MAXENV; i++)
         if (g_env[i][0] && !strncasecmp(g_env[i], name, n) && g_env[i][n] == '=') return i;
     return -1;
@@ -36,6 +40,38 @@ void qw_env_set(const char *name, const char *value)      /* value NULL: remove 
     if (!value) { g_env[i][0] = 0; return; }
     snprintf(g_env[i], sizeof(g_env[i]), "%s=%s", name, value);
     g_envguest[i] = 0;
+}
+static void env_defaults(void)
+{
+    static const char *const def[][2] = {
+        { "ALLUSERSPROFILE", "C:\\ProgramData" }, { "APPDATA", "C:\\users\\qrx\\AppData\\Roaming" },
+        { "CommonProgramFiles", "C:\\Program Files\\Common Files" }, { "COMPUTERNAME", "QRX" },
+        { "ComSpec", "C:\\WINDOWS\\system32\\cmd.exe" }, { "HOMEDRIVE", "C:" }, { "HOMEPATH", "\\users\\qrx" },
+        { "LOCALAPPDATA", "C:\\users\\qrx\\AppData\\Local" }, { "NUMBER_OF_PROCESSORS", "1" }, { "OS", "Windows_NT" },
+        { "Path", "C:\\WINDOWS\\system32;C:\\WINDOWS" }, { "ProgramFiles", "C:\\Program Files" },
+        { "SystemDrive", "C:" }, { "SystemRoot", "C:\\WINDOWS" }, { "TEMP", "C:\\WINDOWS\\TEMP" }, { "TMP", "C:\\WINDOWS\\TEMP" },
+        { "USERNAME", "qrx" }, { "USERPROFILE", "C:\\users\\qrx" }, { "windir", "C:\\WINDOWS" } };
+    static int done;
+    size_t k;
+    if (done) return;
+    done = 1;
+    for (k = 0; k < sizeof(def) / sizeof(def[0]); k++) if (env_find(def[k][0]) < 0) qw_env_set(def[k][0], def[k][1]);
+}
+/* The block GetEnvironmentStrings hands out: NAME=value strings, an empty one ends it. */
+static uint32_t env_block(qwin *w, int wide)
+{
+    uint32_t n = 0, p, at;
+    int i;
+    env_defaults();
+    for (i = 0; i < QW_MAXENV; i++) if (g_env[i][0]) n += (uint32_t)strlen(g_env[i]) + 1;
+    p = at = qw_alloc(w, (n + 2) << wide);
+    if (!p) return qw_data(w, 8);
+    for (i = 0; i < QW_MAXENV; i++) if (g_env[i][0]) {
+        const char *v = g_env[i];
+        do { if (wide) { x86_wr16(C, at, (uint8_t)*v); at += 2; } else x86_wr8(C, at++, (uint8_t)*v); } while (*v++);
+    }
+    if (wide) { x86_wr16(C, at, 0); x86_wr16(C, at + 2, 0); } else { x86_wr8(C, at, 0); x86_wr8(C, at + 1, 0); }
+    return p;
 }
 static const char *env_get(const char *name) { int i = env_find(name); return i < 0 ? NULL : strchr(g_env[i], '=') + 1; }
 
@@ -344,7 +380,8 @@ FN(x_mktemp) { UNUSED; return a[0]; }
 
 /* ------------------------------------------------------------------ kernel32 */
 FN(x_GetLocaleInfoA) {
-    const char *v = qw_locale_str(w, a[1]);
+    extern uint32_t qw_locale_for;
+    const char *v = (qw_locale_for = a[0], qw_locale_str(w, a[1]));
     uint32_t L = (uint32_t)strlen(v);
     if (a[1] & 0x20000000u) { if (a[3] < 4) return 0; WR32(a[2], (uint32_t)strtoul(v, NULL, 10)); return 4; }   /* LOCALE_RETURN_NUMBER */
     if (!a[3]) return L + 1;
@@ -487,8 +524,7 @@ FN(x_GetSystemPaletteEntries) {
 }
 FN(x_SetPaletteEntries) { UNUSED; return a[2]; }
 
-/* Environment block for GetEnvironmentStrings: one empty variable list. */
-FN(x_GetEnvironmentStrings) { UNUSED; return qw_data(w, 8); }
+FN(x_GetEnvironmentStrings) { (void)a; return env_block(w, 0); }
 FN(x_WriteConsoleA) {
     char buf[512]; uint32_t i, n = a[2] < sizeof(buf) - 1 ? a[2] : (uint32_t)sizeof(buf) - 1;
     for (i = 0; i < n; i++) buf[i] = (char)x86_rd8(C, a[1] + i);
@@ -499,7 +535,7 @@ FN(x_WriteConsoleA) {
 FN(x_FileTimeToDosDateTime) { if (a[1]) x86_wr16(C, a[1], 0x2821); if (a[2]) x86_wr16(C, a[2], 0); return 1; }
 FN(x_DosDateTimeToFileTime) { if (a[2]) { x86_wr32(C, a[2], 0); x86_wr32(C, a[2] + 4, 0); } return 1; }
 FN(x_FileTimeCopy) { x86_wr32(C, a[1], x86_rd32(C, a[0])); x86_wr32(C, a[1] + 4, x86_rd32(C, a[0] + 4)); return 1; }
-FN(x_GetEnvironmentStringsW) { UNUSED; return qw_data(w, 8); }
+FN(x_GetEnvironmentStringsW) { (void)a; return env_block(w, 1); }
 FN(x_SetHandleCount) { UNUSED; return a[0]; }
 FN(x_GetOEMCP) { UNUSED; return 437; }
 /* GetStringTypeA(lcid, type, src, n, out) / W(type, src, n, out): C1 classes for plain ASCII */
@@ -643,7 +679,7 @@ const qhle qw_extra[] = {
     K("GetEnvironmentStringsW", x_GetEnvironmentStringsW, 0), K("FreeEnvironmentStringsW", x_ok1, 1), K("FreeEnvironmentStringsA", x_ok1, 1),
     K("SetHandleCount", x_SetHandleCount, 1), K("GetOEMCP", x_GetOEMCP, 0), K("GetStringTypeA", x_GetStringTypeA, 5),
     K("GetStringTypeW", x_GetStringTypeW, 4), K("LCMapStringA", x_LCMapStringA, 6), K("LCMapStringW", x_LCMapStringW, 6),
-    K("CompareStringA", x_CompareStringA, 6), K("CompareStringW", x_CompareStringW, 6), K("IsBadCodePtr", x_ok0, 1), K("IsBadWritePtr", x_ok0, 2),
+    K("CompareStringA", x_CompareStringA, 6), K("CompareStringW", x_CompareStringW, 6), K("IsBadCodePtr", x_ok0, 1), U("IsWindowUnicode", x_ok0, 1), U("SetLayeredWindowAttributes", x_ok1, 4), U("UpdateLayeredWindow", x_ok1, 9), K("GetConsoleCP", x_ok0, 0), K("IsBadWritePtr", x_ok0, 2),
     K("DebugBreak", x_ok0, 0), K("lstrcatA", x_lstrcatA, 2), K("FileTimeToSystemTime", x_FileTimeToSystemTime, 2),
     K("CreateThread", x_CreateThread, 6), K("ExitThread", x_ExitThread, 1),
     ADV("GetUserNameA", x_GetUserNameA, 2), ADV("RegDeleteKeyA", x_ok0, 2), ADV("RegEnumKeyExA", x_RegNotFound, 8),

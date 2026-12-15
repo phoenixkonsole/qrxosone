@@ -1097,3 +1097,68 @@ Dafür neu:
   anderen mit `-quick`). Zune findet Klassen unter `LIBS:Zune/`, daher
   `Assign LIBS: SYS:Classes ADD` in der Startup-Sequence.
 
+
+## Papio-3D: TinyGL bitmaps and the method ID (2026-12-10)
+
+- Modulo renders its 3D view with TinyGL into a bitmap: `GLAInitializeContextBitMap` (LVO -1074)
+  attaches a context of the bitmap's size, `glFinish`/`glFlush` copy the frame into it
+  (WritePixelArray, ARGB), `GLADestroyContextBitMap` (-1080) detaches. The bitmap comes from
+  `qrx_mos_gui_host_of` kind 3. Also new: glPolygonMode (-60), glColor3ub (-126), glFinish (-2364).
+- Zune builds some messages field by field (Group's MUIM_AskMinMax to its children). On the
+  big-endian 64-bit host a STACKED_ULONG MethodID is in the low half of its slot and the high half
+  holds stack garbage. `msg_id` now reads the low half first. Before, Stratos' model view got
+  method 0x000000ff instead of MUIM_AskMinMax, Zune laid it out at 0x0 pixels and never drew it.
+- Zune's Dtpic.mui blended alpha with a ULONG whose low byte it took as alpha (little-endian).
+  It now works on bytes (A, R, G, B in memory): tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-dtpic-be.patch,
+  applied by build-linux.sh.
+
+## TheBar methods and notifications (2026-12-10)
+
+- TheBar's method structures used `STACKED ULONG`, the high half of the slot that DoMethod()
+  fills, so every TheBar method read ID 0 (MUIM_TheBar_GetObject gave the same button for every
+  ID). build-linux.sh turns them into STACKED_ULONG/STACKED_LONG when it fetches TheBar.
+- TheButton forwards a notification itself (MUIM_TheButton_SendNotify). It took the parameters
+  from the slot after FollowParams' own address, 4 bytes off on this CPU, and cloned them into a
+  ULONG array. It now takes them after struct MUIP_Notify, as IPTRs (also in build-linux.sh).
+- The MUI bridge turns MUIM_TheBar_Notify/KillNotify into MUIM_Notify/KillNotify(Obj) on the
+  button (MUIM_TheBar_GetObject), so the destination and the method are translated like any
+  notification. LumiSnap's "Screen" button now takes a screenshot.
+- Diagnostics (QRX_MOS_MUILOG): the guest's event handlers, HandleEvent results, NewInput return
+  IDs; QRX_MOS_MUITREE also prints each object's input mode.
+
+## Zune Scrollgroup: FreeHoriz/FreeVert (2026-12-10)
+
+- Zune ignored MUIA_Scrollgroup_FreeHoriz/FreeVert. oybED's tab bar, a Scrollgroup that only
+  scrolls sideways around a Virtgroup at most 12 pixels high, took half the window. In a direction
+  that is not free, the Scrollgroup now takes the contents' default size, at most their maximum
+  (plus the other direction's scroller), and never shows a scroller there. Both stay TRUE by
+  default. Patch: tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-zune-scrollgroup-free.patch, applied by
+  build-linux.sh.
+
+## MUI timer input handlers while other timers run (2026-12-15)
+
+Amplitude adds a MUI timer input handler (50 ms) that moves the play cursor. Its wake-up came only
+from the windows' wait (`qrx_mos_gui_wait`) and the scheduler's idle path (`qrx_mos_mui_poll`). While
+Reggae plays, the program's `Wait()` sleeps in `sleep_for_timer` instead, because the Reggae pump
+reports its next due time, so the handler ran only after input. `qrx_mos_timers` now looks at the
+MUI timer handlers too: a due one signals the application's bit (`qrx_mos_mui_timer_wake`), and the
+next due time counts for the sleep. `qrx_mos_mui_poll` also checks the timers when no Zune signal is
+allocated.
+
+## Reggae: MP3 and FLAC (2026-12-15)
+
+`MediaNewObjectTagList()` on a file or memory stream now also decodes MP3 (an ID3v2 tag or an MPEG
+audio frame header) and FLAC (`fLaC`). The decoders are dr_mp3 and dr_flac from mackron/dr_libs
+(public domain or MIT No Attribution), unchanged in `tools/qrxppc/third_party/dr_libs` and compiled
+into `qrx_mos_reggae.c` (no stdio, no SIMD), so the build lists stay as they are. Amplitude shows
+an MP3 and a FLAC file of Guitare.wav with the same 448055 frames.
+
+## WebP pictures: AROS webp.datatype (2026-12-15)
+
+The MorphOS WebP datatype on Aminet (webpdt.ppc-morphos) is a PPC class for MorphOS' datatypes.library;
+QRXMorphOS' datatypes.library recognizes WebP files but makes no datatype objects. QRX OS One 64
+itself now has AROS' webp.datatype (workbench/classes/datatypes/webp, libwebp 1.5.0): build-linux.sh
+builds it after png.datatype. `src/webp/config.h` (target `workbench-datatypes-webp-generated`) comes
+first, because the parallel library builds otherwise compile before it exists. A test program in the
+guest (NewDTObject, PDTA_DestBitMap, ReadPixelArray) reads a 400x300 WebP with the same pixels as the
+PNG made from it, so Zune's Dtpic shows WebP pictures to MorphOS and OS3 programs.

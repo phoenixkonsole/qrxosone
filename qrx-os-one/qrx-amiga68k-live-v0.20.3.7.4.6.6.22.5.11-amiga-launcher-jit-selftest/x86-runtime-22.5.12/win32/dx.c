@@ -468,7 +468,16 @@ FN(dd_QueryInterface) {
         int ver = guid_is(w, a[1], 0xF5049E77u) ? 7 : guid_is(w, a[1], 0xBB223240u) ? 3 : guid_is(w, a[1], 0x6AAE1EC1u) ? 2 : guid_is(w, a[1], 0x3BBA0080u) ? 1 : 0;
         if (ver) { uint32_t r = d3d_new_root(w, ver); WR32(r + 16, a[0]); WR32(a[2], r); return DD_OK; }   /* +16: its DirectDraw */
     }
-    if (guid_is(w, a[1], 0x6C14DB80u)) { addref(o); WR32(a[2], a[0]); return DD_OK; }   /* IID_IDirectDraw */
+    if (guid_is(w, a[1], 0x6C14DB80u)) {                 /* IID_IDirectDraw */
+        if (RD32(a[0]) != g_vt[VT_DD]) {                 /* asked of a later version: the version 1 table (SetDisplayMode takes three values there) */
+            uint32_t g = qw_alloc(w, 12);
+            WR32(g, g_vt[VT_DD]); WR32(g + 4, (uint32_t)idx_of(o)); WR32(g + 8, DD_VER_TAG | 1u);
+            o->refs++;
+            WR32(a[2], g);
+            return DD_OK;
+        }
+        addref(o); WR32(a[2], a[0]); return DD_OK;
+    }
     if (w->verbose) qw_log(w, "IDirectDraw::QueryInterface(%08x-...): not supported", a[1] ? RD32(a[1]) : 0);
     WR32(a[2], 0);
     return E_NOINTERFACE;

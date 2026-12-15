@@ -2828,8 +2828,12 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
         /* started from the Workbench: no CLI, and the WBStartup message waits on pr_MsgPort, as
          * the Workbench sends it (libnix' startup WaitPort()s for it when pr_CLI is 0).
          * WBStartup: Message (20), sm_Process 20, sm_Segment 24, sm_NumArgs 28, sm_ToolWindow 32,
-         * sm_ArgList 36; its one WBArg (wa_Lock, wa_Name) is the program: its drawer and its name */
-        uint32_t wb = qrx_mos_alloc(m, 64, MEMF_CLEAR), arg = qrx_mos_alloc(m, 16, MEMF_CLEAR);
+         * sm_ArgList 36; the first WBArg (wa_Lock, wa_Name) is the program: its drawer and its
+         * name. Arguments after the program are project icons (a double click on a project, or
+         * files dropped on the tool): each one more WBArg, its drawer's lock and its name */
+        char proj[8][256];
+        uint32_t nproj = 0, k;
+        uint32_t wb = qrx_mos_alloc(m, 64, MEMF_CLEAR), arg = qrx_mos_alloc(m, 8u * 9u, MEMF_CLEAR);
         const char *base = strrchr(m->progname, '/');
         const char *colon = strrchr(m->progname, ':');
         uint32_t name;
@@ -2839,12 +2843,50 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
         base = base ? base + 1 : m->progname;
         nl = strlen(base);
         name = qrx_mos_alloc(m, (uint32_t)nl + 1u, MEMF_CLEAR);
+        if (args) {
+            const char *a = args;
+            while (*a && nproj < 8) {
+                size_t n = 0;
+                char q = 0;
+                while (*a == ' ' || *a == '\t' || *a == '\n')
+                    a++;
+                if (*a == '"')
+                    q = *a++;
+                while (*a && (q ? *a != q : (*a != ' ' && *a != '\t' && *a != '\n'))) {
+                    if (n + 1 < sizeof(proj[0]))
+                        proj[nproj][n++] = *a;
+                    a++;
+                }
+                if (q && *a)
+                    a++;
+                proj[nproj][n] = 0;
+                if (n)
+                    nproj++;
+            }
+        }
         if (wb && arg && name) {
             memcpy(m->mem + name, base, nl);
+            for (k = 0; k < nproj; k++) {
+                char dir[256];
+                const char *pb = strrchr(proj[k], '/'), *pc = strrchr(proj[k], ':');
+                const char *pn;
+                uint32_t pl, pname;
+                if (pc && (!pb || pc > pb))
+                    pb = pc;
+                pn = pb ? pb + 1 : proj[k];
+                snprintf(dir, sizeof(dir), "%.*s", pb ? (int)(pb - proj[k] + (pb == pc)) : 0, proj[k]);
+                pl = (uint32_t)strlen(pn);
+                pname = qrx_mos_alloc(m, pl + 1u, MEMF_CLEAR);
+                if (!pname)
+                    break;
+                memcpy(m->mem + pname, pn, pl);
+                qrx_mos_wr32(m, arg + 8u * (k + 1u), qrx_mos_dos_lock_path(m, dir[0] ? dir : ""));
+                qrx_mos_wr32(m, arg + 8u * (k + 1u) + 4, pname);
+            }
             qrx_mos_wr8(m, wb + 8, 5);                          /* NT_MESSAGE */
             qrx_mos_wr16(m, wb + 18, 40);                       /* mn_Length */
             qrx_mos_wr32(m, wb + 20, m->process + 92);          /* sm_Process: the program's port */
-            qrx_mos_wr32(m, wb + 28, 1);
+            qrx_mos_wr32(m, wb + 28, 1u + k);
             qrx_mos_wr32(m, wb + 36, arg);
             qrx_mos_wr32(m, arg, qrx_mos_dos_lock_path(m, "PROGDIR:"));
             qrx_mos_wr32(m, arg + 4, name);

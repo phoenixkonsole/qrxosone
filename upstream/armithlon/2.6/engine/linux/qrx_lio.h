@@ -32,6 +32,7 @@ typedef struct {
 int qrx_lio_open(void);
 void qrx_lio_close(void);
 /* The screen's mode in pixels */
+int qrx_lio_screen_changed(void);  /* consume a confirmed HDMI change, never a preview */
 void qrx_lio_screen(unsigned *w, unsigned *h);
 /* The frame: w x h XRGB8888 pixels (bits 23-0 R G B), shown scaled to the screen. begin returns
  * the buffer to write and its pitch in bytes; it holds the last frame, so only changed rows need
