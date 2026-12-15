@@ -185,7 +185,7 @@ sed -i 's|^#ifdef HAVE_UNISTD_H .*|#if 1|; s|^#ifdef HAVE_STDARG_H .*|#if 1|' "$
 mk linklibs-z-static workbench-libs-z-quick
 # PNG pictures for C:Decoration's window themes: png.library, the datatypes and their descriptors,
 # Decoration itself and AddDataTypes (Startup-Sequence registers DEVS:DataTypes with it)
-mk workbench-libs-png-linklib-quick workbench-libs-png-quick workbench-devs-datatypes
+mk workbench-libs-png-linklib workbench-libs-png-quick workbench-devs-datatypes
 # (picture.datatype and png.datatype by name too: Zune's Dtpic.mui loads the PNG toolbar icons of
 # MUI programs through them, Amplitude and Resonance; the descriptors need their target drawers)
 mkdir -p bin/native-m68k64/AROS/Devs/DataTypes bin/native-m68k64/AROS/Storage/DataTypes
