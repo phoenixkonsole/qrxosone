@@ -1219,6 +1219,10 @@ const qrx_mos_libdef_t qrx_mos_reggae_audio_output_lib = { "audio.output", 53, 0
 const qrx_mos_libdef_t qrx_mos_reggae_memory_stream_lib = { "memory.stream", 53, 0, 256, cls_funcs, 1 };
 const qrx_mos_libdef_t qrx_mos_reggae_file_stream_lib = { "file.stream", 53, 0, 256, cls_funcs, 1 };
 const qrx_mos_libdef_t qrx_mos_reggae_rawaudio_lib = { "rawaudio.filter", 53, 0, 256, cls_funcs, 1 };
+/* rawvideo.filter and file.output: open as libraries (MorphUAE needs them at start for its video
+ * recording); NewObjectA of them gives no object, so recording is not there */
+const qrx_mos_libdef_t qrx_mos_reggae_rawvideo_lib = { "rawvideo.filter", 53, 0, 256, cls_funcs, 1 };
+const qrx_mos_libdef_t qrx_mos_reggae_file_output_lib = { "file.output", 53, 0, 256, cls_funcs, 1 };
 
 void qrx_mos_reggae_cleanup(qrx_mos_t *m)
 {

@@ -1943,7 +1943,10 @@ static const qrx_mos_func_t z_direct[] = {
 /* a function for a direct SysV jump through a vector whose library function is a 68k one */
 const qrx_mos_func_t *qrx_mos_direct_func(const char *lib, int32_t lvo)
 {
+    static const qrx_mos_func_t uptime = { -72, "GetUpTime", qrx_mos_t_getuptime, 0 };
     unsigned k;
+    if (strcmp(lib, "timer.device") == 0 && lvo == -72)
+        return &uptime;   /* MorphUAE */
     if (strcmp(lib, "z.library") == 0)
         for (k = 0; k < sizeof(z_direct) / sizeof(z_direct[0]); k++)
             if (z_direct[k].lvo == lvo)

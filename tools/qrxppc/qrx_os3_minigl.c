@@ -31,6 +31,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <unistd.h>
 
 void gluPerspective(double fovy, double aspect, double zNear, double zFar);
 void gluLookAt(double ex, double ey, double ez, double cx, double cy, double cz, double ux, double uy, double uz);
@@ -117,6 +118,8 @@ static struct {
     uint32_t argb_n;
     uint32_t s_vendor, s_renderer, s_version, s_ext, s_empty;
     unsigned long frames;
+    uint32_t idle_fn, key_fn;      /* MGLMainLoop's callbacks (68k C functions) */
+    int exit_loop;
 } G;
 
 static int debug(void)
@@ -595,16 +598,74 @@ static uint32_t H_MGLTexMemStat(qrx_mos_t *m, uint32_t sp)
     return 0;
 }
 
-static uint32_t H_MGLMainLoop(qrx_mos_t *m, uint32_t sp)
+/* a 68k C function of the program with one stack argument (gcc's ABI): call_m68 puts its return
+ * address at ((A7 - 64) & ~3) - 4, so the argument goes right above it */
+static void call_c(qrx_mos_t *m, uint32_t fn, int nargs, uint32_t arg)
 {
-    (void)sp;
-    qrx_mos_log(m, "minigl: MGLMainLoop is not supported");
+    uint32_t regs[15] = { 0 }, a7 = m->ppc.cpu.gpr[QRX_M68_A(7)];
+    if (nargs)
+        WR32((a7 - 64u) & ~3u, arg);
+    regs[14] = m->sysbase;
+    qrx_mos_call_68k(m, fn, regs);
+}
+static uint32_t libcall(qrx_mos_t *m, const char *lib, int32_t lvo, uint32_t a0, uint32_t a1, uint32_t d0)
+{
+    uint32_t i;
+    for (i = 0; i < m->nlibs; i++)
+        if (!strcmp(m->libs[i].def->name, lib)) {
+            qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[i].base);
+            qrx_mos_setreg(m, QRX_MOS_EH_A(0), a0);
+            qrx_mos_setreg(m, QRX_MOS_EH_A(1), a1);
+            qrx_mos_setreg(m, QRX_MOS_EH_D(0), d0);
+            return qrx_mos_lib_call(m, i, lvo);
+        }
     return 0;
 }
 
+/* MGLMainLoop(ctx): MiniGL's GLUT-like loop until MGLExit, the close gadget or Esc (with no key
+ * function): the window's keys go to the key function, then the idle function draws a frame */
+static uint32_t H_MGLMainLoop(qrx_mos_t *m, uint32_t sp)
+{
+    (void)sp;
+    if (!G.ctx || !G.gwin)
+        return 0;
+    libcall(m, "intuition.library", -150, G.gwin, 0, 0x00000200u | 0x00200000u);   /* ModifyIDCMP */
+    G.exit_loop = 0;
+    while (!G.exit_loop && !m->exited) {
+        uint32_t port = RD32(G.gwin + 86u), msg;
+        qrx_mos_gui_pump(m);
+        if (m->deadline_ms && qrx_mos_now_ms() >= m->deadline_ms) {
+            qrx_mos_stop(m, "time limit (--seconds)");
+            break;
+        }
+        while (port && (msg = libcall(m, "exec.library", -372, port, 0, 0))) {   /* GetMsg */
+            uint32_t cls = RD32(msg + 20u), code = qrx_mos_rd16(m, msg + 24u);
+            libcall(m, "exec.library", -378, 0, msg, 0);                        /* ReplyMsg */
+            if (cls == 0x00000200u)
+                G.exit_loop = 1;
+            else if (cls == 0x00200000u) {
+                if (G.key_fn)
+                    call_c(m, G.key_fn, 1, code & 0xFFu);
+                else if (code == 27)
+                    G.exit_loop = 1;
+            }
+        }
+        if (G.exit_loop || m->exited)
+            break;
+        if (G.idle_fn)
+            call_c(m, G.idle_fn, 0, 0);
+        else
+            usleep(10000);
+    }
+    return 0;
+}
+static uint32_t H_MGLIdleFunc(qrx_mos_t *m, uint32_t sp) { G.idle_fn = AI(8); return 0; }
+static uint32_t H_MGLKeyFunc(qrx_mos_t *m, uint32_t sp) { G.key_fn = AI(8); return 0; }
+static uint32_t H_MGLExit(qrx_mos_t *m, uint32_t sp) { (void)m; (void)sp; G.exit_loop = 1; return 0; }
+
 #define NOP(name) static uint32_t H_##name(qrx_mos_t *m, uint32_t sp) { (void)m; (void)sp; return 0; }
-NOP(MGLClearPointer) NOP(MGLDrawMultitexBuffer) NOP(MGLEnableSync) NOP(MGLExit) NOP(MGLIdleFunc)
-NOP(MGLKeyFunc) NOP(MGLLockMode) NOP(MGLMinTriArea) NOP(MGLMouseFunc) NOP(MGLPrintMatrix)
+NOP(MGLClearPointer) NOP(MGLDrawMultitexBuffer) NOP(MGLEnableSync)
+NOP(MGLLockMode) NOP(MGLMinTriArea) NOP(MGLMouseFunc) NOP(MGLPrintMatrix)
 NOP(MGLPrintMatrixStack) NOP(MGLSetPointer) NOP(MGLSpecialFunc) NOP(MGLWriteShotPPM)
 NOP(mglChooseGuardBand) NOP(mglChooseMtexBufferSize) NOP(mglChooseNumberOfBuffers) NOP(mglChoosePixelDepth)
 NOP(mglChooseTextureBufferSize) NOP(mglChooseVertexBufferSize) NOP(mglGetSupportedScreenModes)

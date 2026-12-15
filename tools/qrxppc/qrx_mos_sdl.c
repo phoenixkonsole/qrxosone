@@ -2511,6 +2511,8 @@ typedef struct {
     uint32_t *px;               /* 0xAARRGGBB */
     int blend;
     uint8_t mod[4];             /* color and alpha modulation */
+    uint32_t lock;              /* SDL_LockTexture: the guest buffer, its rectangle */
+    int lx, ly, lw, lh;
 } tex2_t;
 
 static struct {
@@ -3147,6 +3149,7 @@ uint32_t S2_SDL_CreateRGBSurfaceFrom(qrx_mos_t *m)
     mk[0] = tgl_i(&a); mk[1] = tgl_i(&a); mk[2] = tgl_i(&a); mk[3] = tgl_i(&a);
     return surface2(m, (int)w, (int)h, pf_of_masks((int)d, mk), px, (int)pitch);
 }
+static void surfx_drop(uint32_t s);
 uint32_t S2_SDL_FreeSurface(qrx_mos_t *m)
 {
     uint32_t s = R(3);
@@ -3158,6 +3161,7 @@ uint32_t S2_SDL_FreeSurface(qrx_mos_t *m)
     }
     if (!(RD32(s) & 1u) && RD32(s + 20))
         qrx_mos_dealloc(m, RD32(s + 20));
+    surfx_drop(s);
     if (RD32(s + 4))
         qrx_mos_dealloc(m, RD32(s + 4));
     qrx_mos_dealloc(m, s);
@@ -3368,6 +3372,8 @@ uint32_t S2_SDL_DestroyTexture(qrx_mos_t *m)
     tex2_t *t = tex_of(R(3));
     if (t) {
         free(t->px);
+        if (t->lock)
+            qrx_mos_dealloc(m, t->lock);
         qrx_mos_dealloc(m, t->g);
         memset(t, 0, sizeof(*t));
     }
@@ -3459,35 +3465,35 @@ uint32_t S2_SDL_UpdateTexture(qrx_mos_t *m)
     return 0;
 }
 
-/* SDL_RenderCopy(renderer, texture, srcrect, dstrect): nearest neighbour */
-uint32_t S2_SDL_RenderCopy(qrx_mos_t *m)
+/* SDL_RenderCopy(renderer, texture, srcrect, dstrect): nearest neighbour; flip: 1 horizontal,
+ * 2 vertical (SDL_RenderCopyEx) */
+static uint32_t rcopy(qrx_mos_t *m, tex2_t *t, uint32_t srect, uint32_t drect, uint32_t flip)
 {
-    tex2_t *t = tex_of(R(4));
     int sx = 0, sy = 0, sw, sh, dx = 0, dy = 0, dw, dh, i, j;
     if (!t || !frame2())
         return (uint32_t)-1;
     sw = t->w;
     sh = t->h;
-    if (R(5)) {
-        sx = (int)RD32(R(5)); sy = (int)RD32(R(5) + 4); sw = (int)RD32(R(5) + 8); sh = (int)RD32(R(5) + 12);
+    if (srect) {
+        sx = (int)RD32(srect); sy = (int)RD32(srect + 4); sw = (int)RD32(srect + 8); sh = (int)RD32(srect + 12);
     }
     dw = T.lw > 0 ? T.lw : T.fw;
     dh = T.lh > 0 ? T.lh : T.fh;
-    if (R(6)) {
-        dx = (int)RD32(R(6)); dy = (int)RD32(R(6) + 4); dw = (int)RD32(R(6) + 8); dh = (int)RD32(R(6) + 12);
+    if (drect) {
+        dx = (int)RD32(drect); dy = (int)RD32(drect + 4); dw = (int)RD32(drect + 8); dh = (int)RD32(drect + 12);
     }
     to_window(&dx, &dy, &dw, &dh);
     if (dw <= 0 || dh <= 0 || sw <= 0 || sh <= 0)
         return 0;
     for (j = dy < 0 ? 0 : dy; j < dy + dh && j < T.fh; j++) {
-        int ty = sy + (int)((int64_t)(j - dy) * sh / dh);
+        int ty = sy + (int)((int64_t)((flip & 2u) ? dy + dh - 1 - j : j - dy) * sh / dh);
         uint32_t *o = T.frame + (size_t)j * T.fw;
         const uint32_t *row;
         if (ty < 0 || ty >= t->h)
             continue;
         row = t->px + (size_t)ty * t->w;
         for (i = dx < 0 ? 0 : dx; i < dx + dw && i < T.fw; i++) {
-            int tx = sx + (int)((int64_t)(i - dx) * sw / dw);
+            int tx = sx + (int)((int64_t)((flip & 1u) ? dx + dw - 1 - i : i - dx) * sw / dw);
             uint32_t c;
             if (tx < 0 || tx >= t->w)
                 continue;
@@ -3505,6 +3511,18 @@ uint32_t S2_SDL_RenderCopy(qrx_mos_t *m)
         }
     }
     return 0;
+}
+
+uint32_t S2_SDL_RenderCopy(qrx_mos_t *m) { return rcopy(m, tex_of(R(4)), R(5), R(6), 0); }
+/* SDL_RenderCopyEx(renderer, texture, srcrect, dstrect, angle (f1), center, flip): flips; a
+ * rotation is drawn unrotated */
+uint32_t S2_SDL_RenderCopyEx(qrx_mos_t *m)
+{
+    static int said;
+    double ang = tgl_f(&(tgl_args_t){ .m = m, .f = 1 });
+    if (ang != 0.0 && !said++)
+        qrx_mos_log(m, "sdl2: SDL_RenderCopyEx draws without its rotation (%g degrees)", ang);
+    return rcopy(m, tex_of(R(4)), R(5), R(6), R(8));
 }
 
 uint32_t S2_SDL_RenderPresent(qrx_mos_t *m)
@@ -4252,6 +4270,549 @@ uint32_t S2_SDL_ConvertSurfaceFormat(qrx_mos_t *m)
             from_argb(m->mem + dp + (uint32_t)y * dpitch + (uint32_t)(x * dB), f,
                       to_argb(m->mem + sp + (uint32_t)y * spitch + (uint32_t)(x * sB), sf));
     return dst;
+}
+
+/* SDL2 surface state the guest structure has no public room for: colour key, blend mode and
+ * colour/alpha modulation, by surface address */
+typedef struct {
+    uint32_t s, key;
+    int keyed, blend, blend_set;
+    uint8_t mod[4];
+} surfx_t;
+static surfx_t surfx[512];
+
+static surfx_t *surfx_of(qrx_mos_t *m, uint32_t s, int make)
+{
+    unsigned i, free_i = 512;
+    for (i = 0; i < 512; i++) {
+        if (surfx[i].s == s)
+            return &surfx[i];
+        if (!surfx[i].s && free_i == 512)
+            free_i = i;
+    }
+    if (!make || free_i == 512)
+        return NULL;
+    memset(&surfx[free_i], 0, sizeof(surfx[free_i]));
+    surfx[free_i].s = s;
+    memset(surfx[free_i].mod, 255, 4);
+    (void)m;
+    return &surfx[free_i];
+}
+static void surfx_drop(uint32_t s)
+{
+    unsigned i;
+    for (i = 0; i < 512; i++)
+        if (surfx[i].s == s)
+            surfx[i].s = 0;
+}
+/* SDL_BLENDMODE_BLEND for a surface with an alpha mask unless the program set another */
+static int surf_blend(qrx_mos_t *m, uint32_t s)
+{
+    surfx_t *x = surfx_of(m, s, 0);
+    if (x && x->blend_set)
+        return x->blend;
+    return RD32(RD32(s + 4) + 24) ? 1 : 0;
+}
+
+static uint32_t px_rd(const uint8_t *p, int B)
+{
+    switch (B) {
+    case 1: return p[0];
+    case 2: return (uint32_t)p[0] << 8 | p[1];
+    case 3: return (uint32_t)p[0] << 16 | (uint32_t)p[1] << 8 | p[2];
+    }
+    return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3];
+}
+static void px_wr(uint8_t *p, int B, uint32_t v)
+{
+    switch (B) {
+    case 1: p[0] = (uint8_t)v; return;
+    case 2: p[0] = (uint8_t)(v >> 8); p[1] = (uint8_t)v; return;
+    case 3: p[0] = (uint8_t)(v >> 16); p[1] = (uint8_t)(v >> 8); p[2] = (uint8_t)v; return;
+    }
+    p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v;
+}
+
+/* the surface's pixel at (x,y) as 0xAARRGGBB; INDEX8 through its palette (grey without one) */
+static uint32_t surf_argb(qrx_mos_t *m, uint32_t s, uint32_t f, int B, const uint8_t *p)
+{
+    if (B == 1) {
+        uint32_t pal = RD32(RD32(s + 4) + 4), n, c;
+        if (pal && (n = RD32(pal)) && p[0] < n) {
+            c = RD32(pal + 4) + 4u * p[0];        /* SDL_Color r, g, b, a */
+            return (uint32_t)RD8(c + 3) << 24 | (uint32_t)RD8(c) << 16 | (uint32_t)RD8(c + 1) << 8 | RD8(c + 2);
+        }
+        return 0xFF000000u | (uint32_t)p[0] * 0x010101u;
+    }
+    return to_argb(p, f);
+}
+
+static int clip_get(qrx_mos_t *m, uint32_t s, int *x, int *y, int *w, int *h)
+{
+    *x = (int)RD32(s + 36); *y = (int)RD32(s + 40); *w = (int)RD32(s + 44); *h = (int)RD32(s + 48);
+    return *w > 0 && *h > 0;
+}
+
+/* blit src rectangle (sx,sy,w,h) to dst at (dx,dy), all inside both surfaces */
+static void blit2(qrx_mos_t *m, uint32_t src, int sx, int sy, uint32_t dst, int dx, int dy, int w, int h)
+{
+    uint32_t sf = RD32(RD32(src + 4)), df = RD32(RD32(dst + 4));
+    int sB = RD8(RD32(src + 4) + 9), dB = RD8(RD32(dst + 4) + 9), i, j;
+    uint32_t sp = RD32(src + 20), dp = RD32(dst + 20), spitch = RD32(src + 16), dpitch = RD32(dst + 16);
+    surfx_t *x = surfx_of(m, src, 0);
+    int keyed = x && x->keyed, blend = surf_blend(m, src);
+    uint8_t mod[4] = { 255, 255, 255, 255 };
+    if (x)
+        memcpy(mod, x->mod, 4);
+    if (!sp || !dp || w <= 0 || h <= 0)
+        return;
+    if (sf == df && !keyed && !blend && sB == dB && mod[0] == 255 && mod[1] == 255 && mod[2] == 255) {
+        for (j = 0; j < h; j++)
+            memmove(m->mem + dp + (uint32_t)(dy + j) * dpitch + (uint32_t)(dx * dB),
+                    m->mem + sp + (uint32_t)(sy + j) * spitch + (uint32_t)(sx * sB), (size_t)w * (size_t)sB);
+        return;
+    }
+    for (j = 0; j < h; j++) {
+        const uint8_t *s = m->mem + sp + (uint32_t)(sy + j) * spitch + (uint32_t)(sx * sB);
+        uint8_t *d = m->mem + dp + (uint32_t)(dy + j) * dpitch + (uint32_t)(dx * dB);
+        for (i = 0; i < w; i++, s += sB, d += dB) {
+            uint32_t c, a, o, r, g, b;
+            if (keyed && px_rd(s, sB) == x->key)
+                continue;
+            c = surf_argb(m, src, sf, sB, s);
+            if (mod[0] != 255 || mod[1] != 255 || mod[2] != 255)
+                c = (c & 0xFF000000u) | ((c >> 16 & 255) * mod[0] / 255) << 16 | ((c >> 8 & 255) * mod[1] / 255) << 8 |
+                    (c & 255) * mod[2] / 255;
+            if (blend) {
+                a = (c >> 24) * mod[3] / 255;
+                if (!a)
+                    continue;
+                if (a < 255) {
+                    o = dB == 1 ? 0 : to_argb(d, df);
+                    r = ((c >> 16 & 255) * a + (o >> 16 & 255) * (255 - a)) / 255;
+                    g = ((c >> 8 & 255) * a + (o >> 8 & 255) * (255 - a)) / 255;
+                    b = ((c & 255) * a + (o & 255) * (255 - a)) / 255;
+                    c = ((o >> 24) + a * (255 - (o >> 24)) / 255) << 24 | r << 16 | g << 8 | b;
+                }
+            }
+            if (dB == 1)
+                d[0] = (uint8_t)((c >> 16 & 255) * 30 / 100 + (c >> 8 & 255) * 59 / 100 + (c & 255) * 11 / 100);
+            else
+                from_argb(d, df, c);
+        }
+    }
+}
+
+/* SDL_UpperBlit(src, srcrect, dst, dstrect): clips to src and to dst's clip rectangle, writes the
+ * rectangle drawn back to dstrect */
+uint32_t S2_SDL_UpperBlit(qrx_mos_t *m)
+{
+    uint32_t src = R(3), sr = R(4), dst = R(5), dr = R(6);
+    int sx = 0, sy = 0, w, h, dx = 0, dy = 0, cx, cy, cw, ch;
+    if (!src || !dst) {
+        set_error2(m, "SDL_UpperBlit: passed a NULL surface");
+        return (uint32_t)-1;
+    }
+    w = (int)RD32(src + 8);
+    h = (int)RD32(src + 12);
+    if (sr) {
+        sx = (int)RD32(sr); sy = (int)RD32(sr + 4); w = (int)RD32(sr + 8); h = (int)RD32(sr + 12);
+    }
+    if (dr) {
+        dx = (int)RD32(dr); dy = (int)RD32(dr + 4);
+    }
+    if (sx < 0) { dx -= sx; w += sx; sx = 0; }
+    if (sy < 0) { dy -= sy; h += sy; sy = 0; }
+    if (sx + w > (int)RD32(src + 8)) w = (int)RD32(src + 8) - sx;
+    if (sy + h > (int)RD32(src + 12)) h = (int)RD32(src + 12) - sy;
+    clip_get(m, dst, &cx, &cy, &cw, &ch);
+    if (dx < cx) { sx += cx - dx; w -= cx - dx; dx = cx; }
+    if (dy < cy) { sy += cy - dy; h -= cy - dy; dy = cy; }
+    if (dx + w > cx + cw) w = cx + cw - dx;
+    if (dy + h > cy + ch) h = cy + ch - dy;
+    if (w < 0) w = 0;
+    if (h < 0) h = 0;
+    if (dr) {
+        WR32(dr, (uint32_t)dx); WR32(dr + 4, (uint32_t)dy); WR32(dr + 8, (uint32_t)w); WR32(dr + 12, (uint32_t)h);
+    }
+    blit2(m, src, sx, sy, dst, dx, dy, w, h);
+    return 0;
+}
+/* SDL_LowerBlit: the rectangles are already clipped */
+uint32_t S2_SDL_LowerBlit(qrx_mos_t *m)
+{
+    uint32_t src = R(3), sr = R(4), dst = R(5), dr = R(6);
+    if (!src || !dst || !sr || !dr)
+        return S2_SDL_UpperBlit(m);
+    blit2(m, src, (int)RD32(sr), (int)RD32(sr + 4), dst, (int)RD32(dr), (int)RD32(dr + 4), (int)RD32(sr + 8),
+          (int)RD32(sr + 12));
+    return 0;
+}
+
+/* SDL_UpperBlitScaled(src, srcrect, dst, dstrect): nearest neighbour */
+uint32_t S2_SDL_UpperBlitScaled(qrx_mos_t *m)
+{
+    uint32_t src = R(3), sr = R(4), dst = R(5), dr = R(6);
+    int sx = 0, sy = 0, sw, sh, dx = 0, dy = 0, dw, dh, cx, cy, cw, ch, i, j;
+    uint32_t sf, df;
+    int sB, dB;
+    if (!src || !dst)
+        return (uint32_t)-1;
+    sw = (int)RD32(src + 8); sh = (int)RD32(src + 12);
+    dw = (int)RD32(dst + 8); dh = (int)RD32(dst + 12);
+    if (sr) { sx = (int)RD32(sr); sy = (int)RD32(sr + 4); sw = (int)RD32(sr + 8); sh = (int)RD32(sr + 12); }
+    if (dr) { dx = (int)RD32(dr); dy = (int)RD32(dr + 4); dw = (int)RD32(dr + 8); dh = (int)RD32(dr + 12); }
+    if (sw == dw && sh == dh)
+        return S2_SDL_UpperBlit(m);
+    if (sw <= 0 || sh <= 0 || dw <= 0 || dh <= 0)
+        return 0;
+    sf = RD32(RD32(src + 4)); df = RD32(RD32(dst + 4));
+    sB = RD8(RD32(src + 4) + 9); dB = RD8(RD32(dst + 4) + 9);
+    clip_get(m, dst, &cx, &cy, &cw, &ch);
+    for (j = dy < cy ? cy : dy; j < dy + dh && j < cy + ch; j++) {
+        int ty = sy + (int)((int64_t)(j - dy) * sh / dh);
+        if (ty < 0 || ty >= (int)RD32(src + 12))
+            continue;
+        for (i = dx < cx ? cx : dx; i < dx + dw && i < cx + cw; i++) {
+            int tx = sx + (int)((int64_t)(i - dx) * sw / dw);
+            uint8_t *s, *d;
+            uint32_t c;
+            if (tx < 0 || tx >= (int)RD32(src + 8))
+                continue;
+            s = m->mem + RD32(src + 20) + (uint32_t)ty * RD32(src + 16) + (uint32_t)(tx * sB);
+            d = m->mem + RD32(dst + 20) + (uint32_t)j * RD32(dst + 16) + (uint32_t)(i * dB);
+            c = surf_argb(m, src, sf, sB, s);
+            if (surf_blend(m, src) && (c >> 24) < 128)
+                continue;
+            from_argb(d, df, c);
+        }
+    }
+    return 0;
+}
+uint32_t S2_SDL_LowerBlitScaled(qrx_mos_t *m) { return S2_SDL_UpperBlitScaled(m); }
+
+static void fill2(qrx_mos_t *m, uint32_t dst, uint32_t rect, uint32_t color)
+{
+    int x, y, w, h, cx, cy, cw, ch, i, j, B = RD8(RD32(dst + 4) + 9);
+    uint32_t dp = RD32(dst + 20), pitch = RD32(dst + 16);
+    clip_get(m, dst, &cx, &cy, &cw, &ch);
+    x = cx; y = cy; w = cw; h = ch;
+    if (rect) {
+        x = (int)RD32(rect); y = (int)RD32(rect + 4); w = (int)RD32(rect + 8); h = (int)RD32(rect + 12);
+    }
+    if (x < cx) { w -= cx - x; x = cx; }
+    if (y < cy) { h -= cy - y; y = cy; }
+    if (x + w > cx + cw) w = cx + cw - x;
+    if (y + h > cy + ch) h = cy + ch - y;
+    if (!dp || w <= 0 || h <= 0)
+        return;
+    for (j = 0; j < h; j++) {
+        uint8_t *d = m->mem + dp + (uint32_t)(y + j) * pitch + (uint32_t)(x * B);
+        for (i = 0; i < w; i++, d += B)
+            px_wr(d, B, color);
+    }
+}
+/* SDL_FillRect(dst, rect, color): color is a pixel value of dst's format */
+uint32_t S2_SDL_FillRect(qrx_mos_t *m)
+{
+    if (!R(3))
+        return (uint32_t)-1;
+    fill2(m, R(3), R(4), R(5));
+    return 0;
+}
+uint32_t S2_SDL_FillRects(qrx_mos_t *m)
+{
+    uint32_t i;
+    if (!R(3) || !R(4))
+        return (uint32_t)-1;
+    for (i = 0; i < R(5); i++)
+        fill2(m, R(3), R(4) + 16u * i, R(6));
+    return 0;
+}
+
+/* SDL_SetClipRect(surface, rect): SDL_TRUE when the rectangle meets the surface */
+uint32_t S2_SDL_SetClipRect(qrx_mos_t *m)
+{
+    uint32_t s = R(3), r = R(4);
+    int sw, sh, x = 0, y = 0, w, h;
+    if (!s)
+        return 0;
+    sw = (int)RD32(s + 8); sh = (int)RD32(s + 12);
+    w = sw; h = sh;
+    if (r) {
+        x = (int)RD32(r); y = (int)RD32(r + 4); w = (int)RD32(r + 8); h = (int)RD32(r + 12);
+        if (x < 0) { w += x; x = 0; }
+        if (y < 0) { h += y; y = 0; }
+        if (x + w > sw) w = sw - x;
+        if (y + h > sh) h = sh - y;
+        if (w < 0) w = 0;
+        if (h < 0) h = 0;
+    }
+    WR32(s + 36, (uint32_t)x); WR32(s + 40, (uint32_t)y); WR32(s + 44, (uint32_t)w); WR32(s + 48, (uint32_t)h);
+    return w > 0 && h > 0;
+}
+uint32_t S2_SDL_GetClipRect(qrx_mos_t *m)
+{
+    uint32_t s = R(3), r = R(4), i;
+    if (s && r)
+        for (i = 0; i < 16; i += 4)
+            WR32(r + i, RD32(s + 36 + i));
+    return 0;
+}
+
+/* SDL_SetColorKey(surface, flag, key) */
+uint32_t S2_SDL_SetColorKey(qrx_mos_t *m)
+{
+    surfx_t *x;
+    if (!R(3) || !(x = surfx_of(m, R(3), 1)))
+        return (uint32_t)-1;
+    x->keyed = R(4) != 0;
+    x->key = R(5);
+    return 0;
+}
+uint32_t S2_SDL_GetColorKey(qrx_mos_t *m)
+{
+    surfx_t *x = R(3) ? surfx_of(m, R(3), 0) : NULL;
+    if (!x || !x->keyed)
+        return (uint32_t)-1;
+    if (R(4))
+        WR32(R(4), x->key);
+    return 0;
+}
+uint32_t S2_SDL_SetSurfaceBlendMode(qrx_mos_t *m)
+{
+    surfx_t *x;
+    if (!R(3) || !(x = surfx_of(m, R(3), 1)))
+        return (uint32_t)-1;
+    x->blend = R(4) != 0;               /* BLEND, ADD and MOD are drawn as BLEND */
+    x->blend_set = 1;
+    return 0;
+}
+uint32_t S2_SDL_GetSurfaceBlendMode(qrx_mos_t *m)
+{
+    if (R(3) && R(4))
+        WR32(R(4), surf_blend(m, R(3)) ? 1u : 0u);
+    return R(3) ? 0 : (uint32_t)-1;
+}
+uint32_t S2_SDL_SetSurfaceColorMod(qrx_mos_t *m)
+{
+    surfx_t *x;
+    if (!R(3) || !(x = surfx_of(m, R(3), 1)))
+        return (uint32_t)-1;
+    x->mod[0] = (uint8_t)R(4); x->mod[1] = (uint8_t)R(5); x->mod[2] = (uint8_t)R(6);
+    return 0;
+}
+uint32_t S2_SDL_SetSurfaceAlphaMod(qrx_mos_t *m)
+{
+    surfx_t *x;
+    if (!R(3) || !(x = surfx_of(m, R(3), 1)))
+        return (uint32_t)-1;
+    x->mod[3] = (uint8_t)R(4);
+    return 0;
+}
+uint32_t S2_SDL_SetSurfaceRLE(qrx_mos_t *m) { (void)m; return 0; }
+/* SDL_ConvertSurface(src, fmt, flags): fmt is an SDL_PixelFormat */
+uint32_t S2_SDL_ConvertSurface(qrx_mos_t *m)
+{
+    if (!R(4))
+        return 0;
+    R(4) = RD32(R(4));
+    return S2_SDL_ConvertSurfaceFormat(m);
+}
+uint32_t S2_SDL_DuplicateSurface(qrx_mos_t *m)
+{
+    if (!R(3))
+        return 0;
+    R(4) = RD32(RD32(R(3) + 4));
+    return S2_SDL_ConvertSurfaceFormat(m);
+}
+
+/* ----------------------------------------------------------------- renderer, continued */
+
+/* SDL_CreateTextureFromSurface(renderer, surface): ARGB8888; the colour key becomes alpha 0 */
+uint32_t S2_SDL_CreateTextureFromSurface(qrx_mos_t *m)
+{
+    uint32_t s = R(4), g, sf, sp, pitch;
+    int w, h, B, x, y, keyed;
+    surfx_t *sx;
+    tex2_t *t;
+    if (!s)
+        return 0;
+    w = (int)RD32(s + 8);
+    h = (int)RD32(s + 12);
+    sf = RD32(RD32(s + 4));
+    B = RD8(RD32(s + 4) + 9);
+    sp = RD32(s + 20);
+    pitch = RD32(s + 16);
+    sx = surfx_of(m, s, 0);
+    keyed = sx && sx->keyed;
+    R(4) = PF_ARGB8888;
+    R(5) = 0;
+    R(6) = (uint32_t)w;
+    R(7) = (uint32_t)h;
+    g = S2_SDL_CreateTexture(m);
+    if (!g || !(t = tex_of(g)) || !sp)
+        return g;
+    for (y = 0; y < h; y++) {
+        const uint8_t *p = m->mem + sp + (uint32_t)y * pitch;
+        for (x = 0; x < w; x++, p += B) {
+            uint32_t c = surf_argb(m, s, sf, B, p);
+            if (keyed && px_rd(p, B) == sx->key)
+                c &= 0x00FFFFFFu;
+            t->px[(size_t)y * w + x] = c;
+        }
+    }
+    t->blend = keyed || surf_blend(m, s);
+    if (sx)
+        memcpy(t->mod, sx->mod, 4);
+    return g;
+}
+
+/* SDL_LockTexture(texture, rect, &pixels, &pitch): a guest buffer in the texture's format,
+ * written back by SDL_UnlockTexture */
+uint32_t S2_SDL_LockTexture(qrx_mos_t *m)
+{
+    tex2_t *t = tex_of(R(3));
+    int x = 0, y = 0, w, h, i, j, bpp, B;
+    uint32_t mk[4], pitch;
+    if (!t)
+        return (uint32_t)-1;
+    w = t->w; h = t->h;
+    if (R(4)) { x = (int)RD32(R(4)); y = (int)RD32(R(4) + 4); w = (int)RD32(R(4) + 8); h = (int)RD32(R(4) + 12); }
+    pf_masks(t->fmt, &bpp, mk);
+    B = bpp == 15 ? 2 : bpp / 8;
+    pitch = (uint32_t)(w * B);
+    if (t->lock)
+        qrx_mos_dealloc(m, t->lock);
+    t->lock = qrx_mos_alloc(m, pitch * (uint32_t)h + 4u, 0);
+    if (!t->lock)
+        return (uint32_t)-1;
+    t->lx = x; t->ly = y; t->lw = w; t->lh = h;
+    for (j = 0; j < h; j++)
+        for (i = 0; i < w; i++)
+            if (x + i >= 0 && x + i < t->w && y + j >= 0 && y + j < t->h)
+                from_argb(m->mem + t->lock + (uint32_t)j * pitch + (uint32_t)(i * B), t->fmt,
+                          t->px[(size_t)(y + j) * t->w + x + i]);
+    if (R(5)) WR32(R(5), t->lock);
+    if (R(6)) WR32(R(6), pitch);
+    return 0;
+}
+uint32_t S2_SDL_UnlockTexture(qrx_mos_t *m)
+{
+    tex2_t *t = tex_of(R(3));
+    int bpp, B;
+    uint32_t mk[4], rect;
+    if (!t || !t->lock)
+        return 0;
+    pf_masks(t->fmt, &bpp, mk);
+    B = bpp == 15 ? 2 : bpp / 8;
+    rect = qrx_mos_alloc(m, 16, 0);
+    if (rect) {
+        WR32(rect, (uint32_t)t->lx); WR32(rect + 4, (uint32_t)t->ly);
+        WR32(rect + 8, (uint32_t)t->lw); WR32(rect + 12, (uint32_t)t->lh);
+        R(4) = rect;
+        R(5) = t->lock;
+        R(6) = (uint32_t)(t->lw * B);
+        S2_SDL_UpdateTexture(m);
+        qrx_mos_dealloc(m, rect);
+    }
+    qrx_mos_dealloc(m, t->lock);
+    t->lock = 0;
+    return 0;
+}
+
+static void dot2(int x, int y, uint32_t c)
+{
+    int w = 1, h = 1, i, j;
+    to_window(&x, &y, &w, &h);
+    if (w < 1) w = 1;
+    if (h < 1) h = 1;
+    for (j = y; j < y + h; j++)
+        for (i = x; i < x + w; i++)
+            if (i >= 0 && j >= 0 && i < T.fw && j < T.fh)
+                T.frame[(size_t)j * T.fw + i] = c;
+}
+static void line2(int x1, int y1, int x2, int y2, uint32_t c)
+{
+    int dx = abs(x2 - x1), dy = -abs(y2 - y1), sx = x1 < x2 ? 1 : -1, sy = y1 < y2 ? 1 : -1, e = dx + dy, n = 0;
+    for (;;) {
+        dot2(x1, y1, c);
+        if ((x1 == x2 && y1 == y2) || ++n > 20000)
+            break;
+        if (2 * e >= dy) { e += dy; x1 += sx; }
+        if (2 * e <= dx) { e += dx; y1 += sy; }
+    }
+}
+static uint32_t dcolor(void) { return 0xFF000000u | (uint32_t)T.dc[0] << 16 | (uint32_t)T.dc[1] << 8 | T.dc[2]; }
+uint32_t S2_SDL_RenderDrawPoint(qrx_mos_t *m)
+{
+    if (!frame2())
+        return (uint32_t)-1;
+    dot2((int)R(4), (int)R(5), dcolor());
+    return 0;
+}
+uint32_t S2_SDL_RenderDrawPoints(qrx_mos_t *m)
+{
+    uint32_t i;
+    if (!frame2() || !R(4))
+        return (uint32_t)-1;
+    for (i = 0; i < R(5); i++)
+        dot2((int)RD32(R(4) + 8 * i), (int)RD32(R(4) + 8 * i + 4), dcolor());
+    return 0;
+}
+uint32_t S2_SDL_RenderDrawLine(qrx_mos_t *m)
+{
+    if (!frame2())
+        return (uint32_t)-1;
+    line2((int)R(4), (int)R(5), (int)R(6), (int)R(7), dcolor());
+    return 0;
+}
+uint32_t S2_SDL_RenderDrawLines(qrx_mos_t *m)
+{
+    uint32_t i;
+    if (!frame2() || !R(4))
+        return (uint32_t)-1;
+    for (i = 1; i < R(5); i++)
+        line2((int)RD32(R(4) + 8 * (i - 1)), (int)RD32(R(4) + 8 * (i - 1) + 4), (int)RD32(R(4) + 8 * i),
+              (int)RD32(R(4) + 8 * i + 4), dcolor());
+    return 0;
+}
+static void rect2(qrx_mos_t *m, uint32_t r)
+{
+    int x = 0, y = 0, w = T.lw > 0 ? T.lw : T.fw, h = T.lh > 0 ? T.lh : T.fh;
+    uint32_t c = dcolor();
+    if (r) { x = (int)RD32(r); y = (int)RD32(r + 4); w = (int)RD32(r + 8); h = (int)RD32(r + 12); }
+    if (w <= 0 || h <= 0)
+        return;
+    line2(x, y, x + w - 1, y, c);
+    line2(x, y + h - 1, x + w - 1, y + h - 1, c);
+    line2(x, y, x, y + h - 1, c);
+    line2(x + w - 1, y, x + w - 1, y + h - 1, c);
+}
+uint32_t S2_SDL_RenderDrawRect(qrx_mos_t *m)
+{
+    if (!frame2())
+        return (uint32_t)-1;
+    rect2(m, R(4));
+    return 0;
+}
+uint32_t S2_SDL_RenderDrawRects(qrx_mos_t *m)
+{
+    uint32_t i;
+    if (!frame2() || !R(4))
+        return (uint32_t)-1;
+    for (i = 0; i < R(5); i++)
+        rect2(m, R(4) + 16 * i);
+    return 0;
+}
+uint32_t S2_SDL_RenderFillRects(qrx_mos_t *m)
+{
+    uint32_t i, rects = R(4), n = R(5);
+    for (i = 0; rects && i < n; i++) {
+        R(4) = rects + 16 * i;
+        S2_SDL_RenderFillRect(m);
+    }
+    return 0;
 }
 
 /* ---------------------------------------------------------------------- sdl2_image.library */
