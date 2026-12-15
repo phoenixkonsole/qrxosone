@@ -44,12 +44,29 @@ stehen QRX, WIN, MAC und AMI (AMI ist nacktes Intuition).
   - Die Auswahl erreicht das Programm als normales `IDCMP_MENUPICK` mit dem
     `FULLMENUNUM`-Code. `ItemAddress()` und `NextSelect` funktionieren wie gewohnt.
   - Haken und gegenseitiger Ausschluss werden so gesetzt, wie Intuition es tut.
+- **Wechseln:** Ist ein Menü offen, genügt es, mit der Maus auf einen anderen Leisteneintrag zu
+  fahren; dessen Menü klappt ohne weiteren Klick auf.
+- **Ohne Flackern:** Leiste, Menüs, Startmenü, Taskleiste (mit der RAM-Anzeige), Mixer und
+  Übersicht zeichnen zuerst in eine Bitmap außerhalb des Bildschirms und kopieren sie dann in einem
+  Schritt ins Fenster.
 - **Weiterhin nutzbar:** Rechtsklick-Menüs und Amiga-Tasten-Kürzel der Programme bleiben
   unverändert.
 - **Wo der Look gewählt wird:** Die früheren Look-Knöpfe QRX/WIN/MAC/AMI sind aus der Leiste
   verschwunden. Der Look wird jetzt in den Einstellungen gewählt.
 
 ![Writer im Mac-Look, sein Menü in der Leiste](qrx-desktop-topbar-menus-mac.png)
+
+## Schriften (QRX OS One 64)
+
+- Die AROS-Bitmap-Schriften `arial`, `ttcourier`, `fixed`, `XEN` und `stop` liegen in `FONTS:`, jeweils mit
+  ihrer `.font`-Datei (`tools/armithlon/make-font-contents.py`).
+- Zune-Programme (MUI) nutzen `arial/13` als Normalschrift: `ENV:zune/global.prefs` (`make-zune-prefs.py`), statt
+  topaz/8.
+- **Voraussetzung im AROS-Kern:** `dos.library` reicht 68k-HUNK-Dateien an QRXOS3 weiter. Bitmap-Schriften sind
+  ebenfalls HUNK-Dateien, die `diskfont.library` mit `LoadSeg()` lädt. `aros-5b5fd4c-qrx-foreign-fonts.patch`
+  nimmt sie aus: Der erste Hunk mit der `DiskFontHeader`-Kennung `0x0f80` wird normal geladen.
+
+![Zune-Fenster mit arial 13 im QRXDesktop](armithlon/screenshots/zune-arial13-qrxdesktop.png)
 
 ## Einstellungen
 

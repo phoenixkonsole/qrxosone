@@ -585,9 +585,9 @@ AmiNonogram	-	Spiel	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	MUI-Fenster 
 Bloboats	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft nicht	braucht powersdl_net.library	Aminet		MorphOS PPC	2026-12-15
 2PicPuzzle (MorphOS)	-	Spiel	MorphOS (PPC)	QRXMorphOS	läuft nicht	Hollywood-Programm, braucht Hollywood-Bibliotheken	Aminet		MorphOS PPC	2026-12-15
 FireFront (MorphOS)	-	Spiel	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	keine erreichbare Quelle	amiga-news 12-00035		MorphOS PPC	2026-12-15
-Medusa (YouTube)	-	Video	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	Host noch nicht freigegeben	amiga-news 12-00019		MorphOS PPC	2026-12-15
-Iris	1.58	Kommunikation (E-Mail)	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	Host noch nicht freigegeben	amiga-news 11-00142		MorphOS PPC	2026-12-15
-The Abbey of Crime (MorphOS)	-	Spiel	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	Host noch nicht freigegeben	amiga-news 11-00087		MorphOS PPC	2026-12-15
-Pragtical (MorphOS)	neu	Editor	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	Host noch nicht freigegeben	amiga-news 12-00032		MorphOS PPC	2026-12-15
+Medusa (YouTube)	1.1.0	Video	MorphOS (PPC)	QRXMorphOS	startet, nicht nutzbar	"Splash, eingebettetes Python 3.14, Fenster ""first settings""; braucht eigenen YouTube-API-Schlüssel, MorphOS-MPlayer/ffmpeg und Netz; neu dafür: Bild-Datatypes, MUIA_Bitmap_Bitmap u.a. (9f28c0c6)"	medusa4morphos.netlify.app; amiga-news 12-00019	docs/compat/screenshots/medusa-1.1.0-mos-qrxdesktop.png	MorphOS PPC	2026-12-15
+Iris	1.58	Kommunikation (E-Mail)	MorphOS (PPC)	QRXMorphOS	läuft nicht	verschlüsselter MorphOS-Container (wie Wayfarer), verlangt MorphOS-ICU-Dateien; wird nicht umgangen	iris-morphos.com; amiga-news 11-00142		MorphOS PPC	2026-12-15
+The Abbey of Crime (MorphOS)	-	Spiel	MorphOS (PPC)	-	ungetestet-geplant	auf abbeyofcrime.com kein MorphOS-Download (nur C64/C128/Plus4/PC/MS-DOS)	abbeyofcrime.com; amiga-news 11-00087		MorphOS PPC	2026-12-15
+Pragtical (MorphOS)	neu	Editor	MorphOS (PPC)	-	ungetestet-geplant	Download nur auf morphos-storage.net (hier gesperrt)	pms.walkero.gr; amiga-news 12-00032		MorphOS PPC	2026-12-15
 YAM (Nightly, MorphOS)	nightly	Kommunikation (E-Mail)	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	GitHub-Release-Seite 403	amiga-news 11-00096		MorphOS PPC	2026-12-15
 Kyvos (QEMU-Frontend)	2.5.0	Werkzeug	MorphOS (PPC)	QRXMorphOS	ungetestet-geplant	nur über ko-fi (kostenpflichtig)	amiga-news 12-00024		MorphOS PPC	2026-12-15

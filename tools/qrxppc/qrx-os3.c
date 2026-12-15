@@ -4,6 +4,7 @@
  *
  *   --info            print the loaded image and stop
  *   --trace           log every library call to stderr
+ *   --log file        write those messages (stderr) into a file
  *   --stats           print instruction and call counts at exit
  *   --heartbeat <s>   every s seconds: counts and every task's state and pc
  *   --nojit           QRX OS One 64: interpret all PPC code (no 68100EC64 JIT)
@@ -54,7 +55,7 @@ void qrx_bt_anchor(void) {}
 static void usage(const char *argv0)
 {
     fprintf(stderr,
-            "usage: %s [--info] [--trace] [--stats] [--wb] [--cx-popup] [--mem MiB] [--root dir] [--seconds s [--hold]] [--start-at s]\n"
+            "usage: %s [--info] [--trace] [--log file] [--stats] [--wb] [--cx-popup] [--mem MiB] [--root dir] [--seconds s [--hold]] [--start-at s]\n"
             "          [--assign NAME=dir]... <amigaos-68k-program> [arguments...]\n"
             "       %s [options] --mount DEV: DOSDriver   (a 68k file system handler as an AROS device)\n",
             argv0, argv0);
@@ -118,7 +119,12 @@ int main(int argc, char **argv)
     for (i = 1; i < argc && argv[i][0] == '-' && argv[i][1] == '-'; i++) {
         if (strcmp(argv[i], "--info") == 0)
             info = 1;
-        else if (strcmp(argv[i], "--trace") == 0)
+        else if (strcmp(argv[i], "--log") == 0 && i + 1 < argc) {
+            /* the messages (stderr) into a file: in a guest run's script, where Run gives only stdout */
+            if (!freopen(argv[++i], "w", stderr))
+                fprintf(stdout, "QRXOS3: cannot write %s\n", argv[i]);
+            setvbuf(stderr, NULL, _IOLBF, 0);
+        } else if (strcmp(argv[i], "--trace") == 0)
             trace = 1;
         else if (strcmp(argv[i], "--wb") == 0)
             wb = 1;   /* a Workbench start (also QRX_MOS_WB=1), see qrx_mos_run */

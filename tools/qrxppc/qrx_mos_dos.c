@@ -2659,6 +2659,48 @@ static uint32_t d_setvar(qrx_mos_t *m)
     return setenv(key, val, 1) == 0 ? DOSTRUE : 0;
 }
 
+/* FindVar(name D1, type D2): a struct LocalVar for a set variable (lv_Node with ln_Type LV_VAR and
+ * ln_Name +10, lv_Flags +14, lv_Value +16, lv_Len +20), kept per name; 0 when it is not set */
+static uint32_t d_findvar(qrx_mos_t *m)
+{
+    static struct { char name[128]; uint32_t lv, val, cap; } fv[32];
+    char name[128], key[160];
+    const char *v;
+    uint32_t n;
+    int i, k = -1, fr = -1;
+    qrx_mos_str(m, QRX_D(1), name, sizeof(name));
+    if ((QRX_D(2) & 0xFF) != 0)                  /* LV_ALIAS: none here */
+        return 0;
+    snprintf(key, sizeof(key), "QRXMOS_%s", name);
+    if (!(v = getenv(key)))
+        return 0;
+    n = (uint32_t)strlen(v);
+    for (i = 0; i < 32 && k < 0; i++) {
+        if (fv[i].lv && !strcasecmp(fv[i].name, name)) k = i;
+        else if (!fv[i].lv && fr < 0) fr = i;
+    }
+    if (k < 0) {
+        if (fr < 0) return 0;                /* the table is full */
+        k = fr;
+        if (!(fv[k].lv = qrx_mos_alloc(m, 24u + 128u, MEMF_CLEAR)))
+            return 0;
+        snprintf(fv[k].name, sizeof(fv[k].name), "%s", name);
+        qrx_mos_put(m, fv[k].lv + 24u, name, (uint32_t)strlen(name) + 1u);
+        qrx_mos_wr32(m, fv[k].lv + 10u, fv[k].lv + 24u);
+    }
+    if (n + 1u > fv[k].cap) {
+        if (fv[k].val)
+            qrx_mos_dealloc(m, fv[k].val);
+        fv[k].cap = n + 64u;
+        if (!(fv[k].val = qrx_mos_alloc(m, fv[k].cap, MEMF_CLEAR)))
+            return fv[k].cap = 0, 0;
+    }
+    qrx_mos_put(m, fv[k].val, v, n + 1u);
+    qrx_mos_wr32(m, fv[k].lv + 16u, fv[k].val);
+    qrx_mos_wr32(m, fv[k].lv + 20u, n);
+    return fv[k].lv;
+}
+
 static uint32_t d_deletevar(qrx_mos_t *m)
 {
     char name[128], key[160];
@@ -3792,6 +3834,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -900, "SetVar", d_setvar, 0 },
     { -906, "GetVar", d_getvar, 0 },
     { -912, "DeleteVar", d_deletevar, 0 },
+    { -918, "FindVar", d_findvar, 0 },
     { -942, "WriteChars", d_writechars, 0 },
     { -948, "PutStr", d_putstr, 0 },
     { -954, "VPrintf", d_vprintf, 0 },

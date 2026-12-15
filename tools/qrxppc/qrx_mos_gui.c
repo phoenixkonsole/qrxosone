@@ -6462,12 +6462,35 @@ static uint32_t g_vbeampos(qrx_mos_t *m)
     return (uint32_t)((uint64_t)(ts.tv_nsec / 1000 % 20000) * 312u / 20000u);
 }
 
+/* AskFont(rp A1, textAttr A0): the RastPort's font as a TextAttr (name, YSize, Style, Flags);
+ * the font's guest TextFont holds them (ln_Name +10, tf_YSize +20, tf_Style +22, tf_Flags +23) */
+static uint32_t g_askfont(qrx_mos_t *m)
+{
+    uint32_t rp = QRX_A(1), ta = QRX_A(0), f;
+    if (!ta)
+        return 0;
+    f = rp ? qrx_mos_rd32(m, rp + 52u) : 0;
+    if (!f) {
+        qrx_mos_wr32(m, ta, 0);
+        qrx_mos_wr16(m, ta + 4u, 8);
+        qrx_mos_wr8(m, ta + 6u, 0);
+        qrx_mos_wr8(m, ta + 7u, 0);
+        return 0;
+    }
+    qrx_mos_wr32(m, ta, qrx_mos_rd32(m, f + 10u));
+    qrx_mos_wr16(m, ta + 4u, qrx_mos_rd16(m, f + 20u));
+    qrx_mos_wr8(m, ta + 6u, qrx_mos_rd8(m, f + 22u));
+    qrx_mos_wr8(m, ta + 7u, qrx_mos_rd8(m, f + 23u));
+    return 0;
+}
+
 static const qrx_mos_func_t graphics_funcs[] = {
     { -30, "BltBitMap", g_bltbitmap, 0 },
     { -54, "TextLength", g_textlength, 0 },
     { -60, "Text", g_text, 0 },
     { -66, "SetFont", g_setfont, 0 },
     { -72, "OpenFont", g_openfont, 0 },
+    { -474, "AskFont", g_askfont, 0 },
     { -78, "CloseFont", g_closefont, 0 },
     { -180, "DrawEllipse", g_drawellipse, 0 },
     { -228, "WaitBlit", g_nop, 0 },
