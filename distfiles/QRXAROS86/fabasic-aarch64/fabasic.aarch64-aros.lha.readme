@@ -1,0 +1,14 @@
+Readme from The AROS Archives (fabasic.aarch64-aros.lha)
+Source: https://arosarchives.os4depot.net/download.php?file=development/language/fabasic.aarch64-aros.lha
+
+Description:   BASIC with GUI, gpio, games, sound and network
+Version:       0.9.5
+Date:          06 Dec 26
+Author:        Rhun
+Homepage:      http://www.rhun.pl
+Requirements:  piAROS (AROS AArch64), Raspberry Pi 3/4/5/500
+Category:      development/language
+License:       Other
+Distribute:    yes
+
+

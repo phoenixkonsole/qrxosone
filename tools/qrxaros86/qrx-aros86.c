@@ -1,7 +1,7 @@
 /*
  * QRXAROS86 front end: run an AROS i386 or x86_64 program.
  *
- *   QRXAROS86 [--trace] [--stats] [--wb] [--shot FILE] [--assign NAME=dir]... <program> [arguments...]
+ *   QRXAROS86 [--trace] [--stats] [--budget N] [--sample N] [--wb] [--shot FILE] [--assign NAME=dir]... <program> [arguments...]
  *   (--wb or QRX_AROS86_WB=1: started as from the Workbench)
  *
  * The architecture comes from the program's ELF header. See docs/QRXAROS86.md.
@@ -36,12 +36,14 @@ int main(int argc, char **argv)
     char args[4096] = "";
     size_t alen = 0, size = 0;
     uint8_t *elf;
-    uint64_t entry;
+    uint64_t entry, budget = 0, sample = 0;
     const char *path, *slash, *shot = NULL;
     for (i = 1; i < argc && !strncmp(argv[i], "--", 2); i++) {
         if (!strcmp(argv[i], "--trace")) trace = 1;
         else if (!strcmp(argv[i], "--stats")) stats = 1;
         else if (!strcmp(argv[i], "--wb")) wb = 1;
+        else if (!strcmp(argv[i], "--budget") && i + 1 < argc) budget = strtoull(argv[++i], NULL, 0);
+        else if (!strcmp(argv[i], "--sample") && i + 1 < argc) sample = budget = strtoull(argv[++i], NULL, 0);
         else if (!strcmp(argv[i], "--shot") && i + 1 < argc) shot = argv[++i];
         else if (!strcmp(argv[i], "--assign") && i + 1 < argc && nassign < 16) assign[nassign++] = argv[++i];
         else if (!strcmp(argv[i], "--")) { i++; break; }
@@ -63,11 +65,19 @@ int main(int argc, char **argv)
         fprintf(stderr, "QRXAROS86: %s is not an ELF program\n", path);
         return 20;
     }
-    if (qa_init(&q, elf[4] != 2 ? QA_I386 : (size > 20 && elf[18] == 183) ? (qa_arm_short_task(elf, size) ? QA_AARCH64_SHORTTASK : QA_AARCH64) : QA_X86_64)) { fprintf(stderr, "QRXAROS86: no memory for the guest\n"); return 20; }
+    if (qa_init(&q, elf[4] != 2 ? ((size > 20 && elf[18] == 40) ? QA_ARM : QA_I386) : (size > 20 && elf[18] == 183) ? (qa_arm_short_task(elf, size) ? QA_AARCH64_SHORTTASK : QA_AARCH64) : QA_X86_64)) { fprintf(stderr, "QRXAROS86: no memory for the guest\n"); return 20; }
     q.trace = trace;
+    q.sample = sample;
     if (elf[4] != 2) {   /* i386 of an older SDK: pr_CLI where its startup reads it, too */
-        uint32_t co = qa_i386_cli_offset(elf, size);
-        if (co && co != q.L->Process_pr_CLI) { q.cli_alias = co; qa_wrptr(&q, q.process + co, q.cli); }
+        uint32_t co = q.arm32 ? qa_arm32_cli_offset(elf, size) : qa_i386_cli_offset(elf, size);
+        if (co && co != q.L->Process_pr_CLI) {
+            uint64_t et = q.L->Process_pr_Task + q.L->Task_tc_SigRecvd + 8;   /* tc_SigExcept, then tc_ETask */
+            q.cli_alias = co; qa_wrptr(&q, q.process + co, q.cli);
+            /* its arosc keeps its per-task data in the ETask (FindTask(NULL)->tc_ETask + 0x6c): one,
+             * zeroed, for that */
+            et = (et + q.psize - 1) & ~(uint64_t)(q.psize - 1);
+            if (!qa_rdptr(&q, q.process + et)) qa_wrptr(&q, q.process + et, qa_alloc(&q, 1024, 1));
+        }
     }
     q.shot = shot ? shot : getenv("QRX_AROS86_SHOT");
     q.wb = wb || getenv("QRX_AROS86_WB") != NULL;
@@ -94,6 +104,9 @@ int main(int argc, char **argv)
     }
     if (qa_load(&q, elf, size, &entry)) { fprintf(stderr, "QRXAROS86: %s: %s\n", path, q.error); return 20; }
     free(elf);
+    if (budget) {   /* --budget N (x86): the run stops after N instructions and says where (a program that hangs) */
+        if (q.arm || q.arm32) ; else if (q.is64) q.c64.budget = budget; else q.c32.budget = budget;
+    }
     rc = qa_run(&q, entry, args);
     if (rc < 0 && q.error[0]) {
 #ifdef __AROS__
@@ -107,7 +120,7 @@ int main(int argc, char **argv)
     if (stats) {
         uint32_t k;
         fprintf(stderr, "QRXAROS86 (%s): %llu instructions, %llu library calls\n", q.arm ? "AArch64" : q.is64 ? "x86_64" : "i386",
-                (unsigned long long)(q.arm ? q.ca.icount : q.is64 ? x64_icount(&q.c64) : x86_icount(&q.c32)), (unsigned long long)q.lib_calls);
+                (unsigned long long)(q.arm ? q.ca.icount : q.arm32 ? q.cr.icount : q.is64 ? x64_icount(&q.c64) : x86_icount(&q.c32)), (unsigned long long)q.lib_calls);
         for (k = 0; k < q.nlibs; k++)
             fprintf(stderr, "  %-22s %6u calls, %u not implemented\n", q.libs[k].def->name, q.libs[k].calls, q.libs[k].missing);
     }

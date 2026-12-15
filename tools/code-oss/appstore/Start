@@ -11,8 +11,11 @@ If NOT EXISTS APPS:thundercat/ThunderCat
   RequestChoice >NIL: "Code - OSS" "Code - OSS needs ThunderCat (the browser) from the App Store." "OK"
   Quit 10
 EndIf
-; PIPE: for the shells
-If NOT EXISTS PIPE:
+; PIPE: for the shells (the system mounts it at boot). Assign EXISTS, not EXISTS PIPE: (as in
+; ThunderCat's Start): a lock on the handler's root fails, and a second Mount would stop this
+; script with a "Mount Failure" requester
+Assign >NIL: PIPE: EXISTS
+If WARN
   If EXISTS DEVS:DOSDrivers/PIPE
     Mount >NIL: DEVS:DOSDrivers/PIPE
   EndIf

@@ -1966,6 +1966,25 @@ static uint64_t cv_wake(uint64_t cv, int all)
 static uint64_t k_WakeConditionVariable(qwin *w, x64cpu *c, uint64_t *a) { return cv_wake(A(0), 0); }
 static uint64_t k_WakeAllConditionVariable(qwin *w, x64cpu *c, uint64_t *a) { return cv_wake(A(0), 1); }
 static uint64_t k_InitializeConditionVariable(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), 0); return 0; }
+/* WaitOnAddress(Address, CompareAddress, AddressSize, ms): blocks while *Address == *CompareAddress (AddressSize
+ * bytes), until a WakeByAddress* or the timeout. Threads here share one address space and re-poll the live value
+ * on every re-schedule, so the wake is implicit (as for SRW locks) and WakeByAddress* need do nothing. */
+static uint64_t woa_read(uint64_t addr, uint64_t sz)
+{
+    switch (sz) { case 1: return rd32(addr) & 0xFFull; case 2: return rd32(addr) & 0xFFFFull; case 4: return (uint32_t)rd32(addr); default: return rd64(addr); }
+}
+static uint64_t k_WaitOnAddress(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t sz = A(2);
+    if (sz != 1 && sz != 2 && sz != 4 && sz != 8) { w->last_error = 87; g_cur->wake_ms = 0; return 0; }   /* ERROR_INVALID_PARAMETER */
+    if (woa_read(A(0), sz) != woa_read(A(1), sz)) { g_cur->wake_ms = 0; return 1; }   /* value already differs: return at once */
+    if (!(uint32_t)A(3) || g_depth) { g_cur->wake_ms = 0; w->last_error = 1460; return 0; }   /* 0 ms or inside a callback: time out */
+    if (!g_cur->wake_ms) g_cur->wake_ms = (uint32_t)A(3) == 0xFFFFFFFFu ? ~0ull : now_ms() + (uint32_t)A(3);
+    else if (g_cur->wake_ms != ~0ull && now_ms() >= g_cur->wake_ms) { g_cur->wake_ms = 0; w->last_error = 1460; return 0; }   /* ERROR_TIMEOUT */
+    return block_again(c);
+}
+static uint64_t k_WakeByAddressSingle(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+static uint64_t k_WakeByAddressAll(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
 /* CreateFile2(name, access, share, disposition, CREATEFILE2_EXTENDED_PARAMETERS*) */
 static uint64_t k_CreateFile2(qwin *w, x64cpu *c, uint64_t *a)
 {
@@ -2168,7 +2187,39 @@ static uint64_t o_CoGetObjectContext(qwin *w, x64cpu *c, uint64_t *a)
     wr64(A(1), obj);
     return 0;
 }
-static uint64_t o_CoGetApartmentType(qwin *w, x64cpu *c, uint64_t *a) { wr32(A(0), g_cur == &g_thr[0] ? 3 : 1); wr32(A(1), 0); return 0; }   /* MAINSTA / MTA */
+/* COM apartments: TEB+0x1758 (ReservedForOle) points at the thread's OLE TLS block, whose flags at +0x14
+ * say STA (OLETLS_APARTMENTTHREADED 0x80) or MTA (OLETLS_MULTITHREADED|DISABLE_OLE1DDE 0x140); Chromium's
+ * base::win::GetComApartmentTypeForThread reads them directly and CHECKs them (BITS downloader, ...).
+ * The block lives in the unused tail of our 0x2000-byte TEB; +0x18 holds the CoInitialize count. */
+#define W64_OLETLS 0x1F00u
+static uint64_t ole_init(x64cpu *c, uint32_t flags)
+{
+    uint32_t teb = (uint32_t)c->gs_base, blk = teb + W64_OLETLS, cur;
+    if (!rd64(teb + 0x1758)) { wr64(teb + 0x1758, blk); wr32(blk + 0x14, 0); wr32(blk + 0x18, 0); }
+    cur = rd32(blk + 0x14) & 0x1C0u;
+    if (cur && cur != flags) return 0x80010106u;                     /* RPC_E_CHANGED_MODE */
+    wr32(blk + 0x14, (rd32(blk + 0x14) & ~0x1C0u) | flags);
+    wr32(blk + 0x18, rd32(blk + 0x18) + 1);
+    return cur ? 1 : 0;                                              /* S_FALSE when already initialised */
+}
+static uint64_t o_CoInitializeEx(qwin *w, x64cpu *c, uint64_t *a) { return ole_init(c, (A(1) & 2) ? 0x80u : 0x140u); }
+static uint64_t o_CoInitialize(qwin *w, x64cpu *c, uint64_t *a) { return ole_init(c, 0x80u); }
+static uint64_t o_CoUninitialize(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t teb = (uint32_t)c->gs_base, blk = (uint32_t)rd64(teb + 0x1758), n;
+    if (!blk || !(n = rd32(blk + 0x18))) return 0;
+    wr32(blk + 0x18, --n);
+    if (!n) wr32(blk + 0x14, rd32(blk + 0x14) & ~0x1C0u);
+    return 0;
+}
+static uint64_t o_CoGetApartmentType(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t teb = (uint32_t)c->gs_base, blk = (uint32_t)rd64(teb + 0x1758), f = blk ? rd32(blk + 0x14) : 0;
+    if (f & 0x80u) { wr32(A(0), g_cur == &g_thr[0] ? 3 : 0); wr32(A(1), 0); return 0; }   /* MAINSTA / STA */
+    if ((f & 0x140u) == 0x140u) { wr32(A(0), 1); wr32(A(1), 0); return 0; }               /* MTA */
+    wr32(A(0), g_cur == &g_thr[0] ? 3 : 1); wr32(A(1), 0);           /* never initialised: as before */
+    return 0;
+}
 /* WinRT async operations that are done at once with a null result (BluetoothAdapter.GetDefaultAsync on
  * a PC without Bluetooth): IAsyncOperation<T> { IInspectable, put_Completed, get_Completed, GetResults }
  * and its IAsyncInfo tear-off { IInspectable, get_Id, get_Status, get_ErrorCode, Cancel, Close } */
@@ -2307,6 +2358,7 @@ static uint64_t r_RoGetActivationFactory(qwin *w, x64cpu *c, uint64_t *a)
     return 0x80040154ull;                                           /* REGDB_E_CLASSNOTREG */
 }
 static uint64_t r_RoInitialize(qwin *w, x64cpu *c, uint64_t *a) { return 0; }
+static uint64_t r_RoInitializeApt(qwin *w, x64cpu *c, uint64_t *a) { return ole_init(c, A(0) ? 0x140u : 0x80u); }   /* RO_INIT_MULTITHREADED = 1 */
 static uint64_t r_WindowsCreateString(qwin *w, x64cpu *c, uint64_t *a)
 {
     uint32_t n = (uint32_t)A(1), h, i;
@@ -2597,6 +2649,52 @@ static uint64_t k_RtlUnwindEx(qwin *w, x64cpu *c, uint64_t *a)
     return A(3);
 }
 static uint64_t k_RtlUnwind(qwin *w, x64cpu *c, uint64_t *a) { uint64_t b[6] = { A(0), A(1), A(2), A(3), 0, 0 }; return k_RtlUnwindEx(w, c, b); }
+/* __C_specific_handler: the language handler for C __try. The MSVC CRT, mingw and ntdll route every
+ * __try/__except and __try/__finally through it (programs that statically link the CRT carry their own
+ * copy, which runs as guest code on the same machinery; programs that import it reach this one). It reads
+ * the function's scope table (the handler data behind the UNWIND_INFO) and, in the search phase, evaluates
+ * the matching __except filter -- EXCEPTION_EXECUTE_HANDLER unwinds to the handler block,
+ * EXCEPTION_CONTINUE_EXECUTION resumes at the fault -- while in the unwind phase it runs the __finally
+ * blocks the unwind passes through. DISPATCHER_CONTEXT: +0 ControlPc, +8 ImageBase, +0x28 ContextRecord,
+ * +0x38 HandlerData, +0x40 HistoryTable, +0x48 ScopeIndex. */
+static uint64_t k___C_specific_handler(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t rec = A(0), frame = A(1), ctx = A(2), dc = A(3);
+    uint64_t base = rd64(dc + 8), cpc = rd64(dc + 0), table = rd64(dc + 56);
+    uint64_t ctxrec = rd64(dc + 40), htab = rd64(dc + 64);
+    uint32_t flags = rd32(rec + 4), count, i, scope0 = rd32(dc + 72);
+    int unwinding = (flags & 2u) != 0;                                /* EXCEPTION_UNWINDING */
+    if (!table) return 1;
+    count = rd32(table);
+    if (count > 100000u) return 1;
+    for (i = scope0; i < count; i++) {
+        uint64_t e = table + 4 + (uint64_t)i * 16u;
+        uint64_t b = base + rd32(e), en = base + rd32(e + 4);
+        uint32_t hnd = rd32(e + 8), jmp = rd32(e + 12);
+        if (!(cpc >= b && cpc < en)) continue;
+        if (!jmp) {                                                  /* __finally: run only while unwinding */
+            if (unwinding) { uint64_t fa[2] = { 1, frame }; call64(w, base + hnd, 2, fa); }
+            continue;
+        }
+        if (unwinding) continue;                                     /* an __except body runs after the unwind */
+        {
+            int disp = 1;                                            /* EXCEPTION_EXECUTE_HANDLER (constant filter) */
+            if (hnd != 1) {                                          /* a real filter funclet: filter(EXCEPTION_POINTERS*, frame) */
+                uint64_t ep = (c->r[X64_RSP] - 0x20) & ~15ull, fa[2];
+                wr64(ep, rec); wr64(ep + 8, ctx);
+                fa[0] = ep; fa[1] = frame;
+                disp = (int)(int32_t)(uint32_t)call64(w, base + hnd, 2, fa);
+            }
+            if (disp < 0) return 0;                                  /* EXCEPTION_CONTINUE_EXECUTION */
+            if (disp == 0) continue;                                 /* EXCEPTION_CONTINUE_SEARCH */
+            {   uint64_t b6[6] = { frame, base + jmp, rec, rd32(rec), ctxrec ? ctxrec : ctx, htab };
+                wr32(dc + 72, i);                                    /* ScopeIndex: resume past this scope on a collided unwind */
+                k_RtlUnwindEx(w, c, b6);                             /* unwinds to the handler; does not return */
+            }
+        }
+    }
+    return 1;                                                        /* ExceptionContinueSearch */
+}
 static uint64_t k_RtlCaptureContext(qwin *w, x64cpu *c, uint64_t *a) { uctx u; caller_ctx(c, &u); ctx_write(c, A(0), &u, x64_get_flags(c)); return 0; }
 static uint64_t k_RtlRestoreContext(qwin *w, x64cpu *c, uint64_t *a) { uctx u; ctx_read(c, A(0), &u); x64_load_fpu(c, A(0) + 0x100); cpu_resume(c, &u); return u.r[X64_RAX]; }
 static uint64_t k_RtlLookupFunctionEntry(qwin *w, x64cpu *c, uint64_t *a) { uint64_t ib = 0, fe = lookup_entry(A(0), &ib); if (A(1)) wr64(A(1), ib); return fe; }
@@ -3390,7 +3488,7 @@ static uint64_t k_DuplicateHandle(qwin *w, x64cpu *c, uint64_t *a)
     if (s) {                                                           /* a section: a new handle with the access asked for */
         int ro = ((uint32_t)A(6) & 2) ? s->ro : !((uint32_t)A(4) & 2), i;   /* DUPLICATE_SAME_ACCESS, else FILE_MAP_WRITE asked? */
         if (w->verbose) qw_log(w, "DuplicateHandle(section %llx, access %x, options %x): %s", (unsigned long long)h, (unsigned)A(4), (unsigned)A(6), s->ro && !ro ? "denied (read-only)" : ro ? "read-only" : "writable");
-        if (s->ro && !ro) { w->last_error = 5; return 0; }              /* no write access from a read-only handle */
+        if (s->ro && !ro) { w->last_error = 5; return 0; }              /* no write access from a read-only handle (Windows bounds dup access to the source handle; Chromium's read-only regions depend on this) */
         for (i = 0; i < W64_NSEC && g_sec[i].used; i++) ;
         if (i == W64_NSEC) { w->last_error = 4; return 0; }
         g_sec[i] = *s; g_sec[i].ro = ro; g_sec[i].name[0] = 0; g_sec[i].refs = 1;
@@ -3724,11 +3822,13 @@ static const w64api x64_api[] = {
     { "kernel32", "UnhandledExceptionFilter", k_UnhandledExceptionFilter },
     { "kernel32", "AddVectoredExceptionHandler", k_AddVectoredExceptionHandler }, { "kernel32", "RemoveVectoredExceptionHandler", k_RemoveVectoredExceptionHandler },
     { "kernel32", "RtlLookupFunctionEntry", k_RtlLookupFunctionEntry }, { "kernel32", "RtlVirtualUnwind", k_RtlVirtualUnwind },
+    { "kernel32", "__C_specific_handler", k___C_specific_handler },   /* ntdll (-> kernel32 here) exports it too */
     { "kernel32", "QueryPerformanceCounter", k_QueryPerformanceCounter }, { "kernel32", "QueryPerformanceFrequency", k_QueryPerformanceFrequency },
     { "kernel32", "GetTickCount64", k_GetTickCount64 }, { "kernel32", "GetSystemTimeAsFileTime", k_GetSystemTimeAsFileTime },
     { "kernel32", "GetStartupInfoA", k_GetStartupInfo }, { "kernel32", "GetStartupInfoW", k_GetStartupInfo },
     { "version", "VerQueryValueW", v_VerQueryValueW }, { "kernel32", "FlsGetValue2", k_FlsGetValue2 },
-    { "kernel32", "RoGetActivationFactory", r_RoGetActivationFactory }, { "kernel32", "RoInitialize", r_RoInitialize }, { "kernel32", "RoUninitialize", r_RoInitialize },
+    { "kernel32", "RoGetActivationFactory", r_RoGetActivationFactory }, { "kernel32", "RoInitialize", r_RoInitializeApt }, { "kernel32", "RoUninitialize", o_CoUninitialize },
+    { "combase", "RoInitialize", r_RoInitializeApt }, { "combase", "RoUninitialize", o_CoUninitialize },
     { "kernel32", "WindowsCreateString", r_WindowsCreateString }, { "kernel32", "WindowsCreateStringReference", r_WindowsCreateStringReference },
     { "kernel32", "WindowsDeleteString", r_WindowsDeleteString }, { "kernel32", "WindowsGetStringRawBuffer", r_WindowsGetStringRawBuffer },
     { "kernel32", "WindowsGetStringLen", r_WindowsGetStringLen }, { "kernel32", "WindowsDuplicateString", r_WindowsDuplicateString }, { "kernel32", "WindowsIsStringEmpty", r_WindowsIsStringEmpty },
@@ -3801,7 +3901,8 @@ static const w64api x64_api[] = {
     { "kernel32", "GetCurrentPackageFamilyName", k_no_package }, { "kernel32", "GetCurrentPackagePath", k_no_package },
     { "kernel32", "GetCurrentApplicationUserModelId", k_no_package }, { "kernel32", "GetPackageFamilyName", k_no_package },
     { "kernel32", "GetProcessTimes", k_GetProcessTimes }, { "ole32", "CoIncrementMTAUsage", o_CoIncrementMTAUsage },
-    { "ole32", "CoInitializeSecurity", n_ok }, { "ole32", "CoDecrementMTAUsage", n_ok },
+    { "ole32", "CoInitializeSecurity", n_ok }, { "ole32", "CoInitializeEx", o_CoInitializeEx }, { "combase", "CoInitializeEx", o_CoInitializeEx },
+    { "ole32", "CoInitialize", o_CoInitialize }, { "ole32", "CoUninitialize", o_CoUninitialize }, { "combase", "CoUninitialize", o_CoUninitialize }, { "ole32", "CoDecrementMTAUsage", n_ok },
     { "kernel32", "AppPolicyGetProcessTerminationMethod", n_ok },
     { "kernel32", "GetModuleFileNameW", k_GetModuleFileNameW }, { "kernel32", "GetModuleFileNameA", k_GetModuleFileNameA },
     { "kernel32", "CompareStringOrdinal", k_CompareStringOrdinal },
@@ -3838,6 +3939,7 @@ static const w64api x64_api[] = {
     { "kernel32", "InitializeSRWLock", k_InitializeSRWLock },
     { "kernel32", "SleepConditionVariableSRW", k_SleepConditionVariableSRW }, { "kernel32", "SleepConditionVariableCS", k_SleepConditionVariableCS },
     { "kernel32", "WakeConditionVariable", k_WakeConditionVariable }, { "kernel32", "WakeAllConditionVariable", k_WakeAllConditionVariable },
+    { "kernel32", "WaitOnAddress", k_WaitOnAddress }, { "kernel32", "WakeByAddressSingle", k_WakeByAddressSingle }, { "kernel32", "WakeByAddressAll", k_WakeByAddressAll },
     { "kernel32", "InitializeConditionVariable", k_InitializeConditionVariable },
     { "kernel32", "CreateFile2", k_CreateFile2 }, { "kernel32", "CopyFile2", k_CopyFile2 },
     { "kernel32", "GetFileInformationByHandleEx", k_GetFileInformationByHandleEx }, { "kernel32", "SetFileInformationByHandle", k_SetFileInformationByHandle },
@@ -3859,7 +3961,7 @@ static const w64api x64_api[] = {
     { "msvcrt", "_onexit", m_onexit }, { "msvcrt", "atexit", m_atexit }, { "msvcrt", "exit", m_exit }, { "msvcrt", "_exit", k_ExitProcess },
     { "msvcrt", "_cexit", m_cexit }, { "msvcrt", "abort", m_abort }, { "msvcrt", "_amsg_exit", m_amsg_exit },
     { "msvcrt", "__set_app_type", m_nop }, { "msvcrt", "__setusermatherr", m_nop }, { "msvcrt", "_lock", m_nop }, { "msvcrt", "_unlock", m_nop },
-    { "msvcrt", "___lc_codepage_func", m_nop }, { "msvcrt", "___mb_cur_max_func", m_mb_cur_max }, { "msvcrt", "__C_specific_handler", m_one },
+    { "msvcrt", "___lc_codepage_func", m_nop }, { "msvcrt", "___mb_cur_max_func", m_mb_cur_max }, { "msvcrt", "__C_specific_handler", k___C_specific_handler },
     { "msvcrt", "_errno", m_errno }, { "msvcrt", "localeconv", m_localeconv }, { "msvcrt", "signal", m_signal },
     { "msvcrt", "vfprintf", m_vfprintf }, { "msvcrt", "fprintf", m_fprintf }, { "msvcrt", "printf", m_printf }, { "msvcrt", "vprintf", m_vprintf },
     { "msvcrt", "sprintf", m_sprintf }, { "msvcrt", "_snprintf", m_snprintf }, { "msvcrt", "snprintf", m_snprintf },
@@ -3884,7 +3986,7 @@ static const w64api *find_x64_api(const char *dll, const char *name)
     if (!dll) return NULL;
     lower(d, dll, sizeof d);
     if ((dot = strchr(d, '.'))) *dot = 0;
-    if (!strncmp(d, "api-ms-win-crt-", 15) || !strcmp(d, "ucrtbase") || !strncmp(d, "msvcr", 5)) strcpy(d, "msvcrt");
+    if (!strncmp(d, "api-ms-win-crt-", 15) || !strcmp(d, "ucrtbase") || !strncmp(d, "msvcr", 5) || !strncmp(d, "vcruntime", 9)) strcpy(d, "msvcrt");
     {   /* an API set (also behind kernel32's handle, which LoadLibrary gives for one): any DLL's function of that name */
         int set = !strncmp(d, "api-ms-win-", 11) || !strncmp(d, "ext-ms-", 7) || !strcmp(d, "kernelbase") || !strcmp(d, "kernel32");
         if (set || !strcmp(d, "ntdll")) strcpy(d, "kernel32");

@@ -105,9 +105,37 @@ typedef struct {
     qa_ctx *q;
     int list;               /* a va_list (x86_64: struct in guest memory; i386: a stack pointer) */
     uint64_t va;            /* x86_64 va_list address */
-    int gp, fp;             /* direct call (x86_64): next register argument */
+    int gp, fp;             /* direct call (x86_64): next register argument; ARM: next word (r0-r3, stack) */
+    int vfp;                /* ARM: a hard-float call (m.library): doubles in d0-d7, floats in s0-s15 */
+    uint32_t sused;         /* ARM hard-float: the s registers taken */
     uint64_t stack;         /* the next stack argument */
 } varg;
+
+/* 32-bit ARM: the argument words of a direct call, r0-r3 and then the stack; 'al' 2 for a double word */
+static uint32_t a32_word(varg *v, int al)
+{
+    qa_ctx *q = v->q;
+    uint32_t r;
+    if (v->list) {
+        if (al == 2) v->stack = (v->stack + 7) & ~(uint64_t)7;
+        r = qa_rd32(q, v->stack); v->stack += 4;
+        return r;
+    }
+    if (al == 2 && (v->gp & 1)) v->gp++;
+    if (v->gp < 4) return q->cr.r[v->gp++];
+    v->gp++;
+    if (al == 2) v->stack = (v->stack + 7) & ~(uint64_t)7;
+    r = qa_rd32(q, v->stack); v->stack += 4;
+    return r;
+}
+static uint64_t a32_dword(varg *v)
+{
+    uint64_t lo, hi;
+    if (!v->list && v->gp == 3) v->gp = 4;   /* a double word is not split between r3 and the stack */
+    lo = a32_word(v, 2);
+    hi = a32_word(v, 1);
+    return lo | hi << 32;
+}
 
 /* the variadic arguments of the call being handled, after 'fixed' named arguments */
 static void va_direct(qa_ctx *q, varg *v, int fixed)
@@ -115,6 +143,7 @@ static void va_direct(qa_ctx *q, varg *v, int fixed)
     memset(v, 0, sizeof(*v));
     v->q = q;
     if (q->arm) { v->gp = fixed; v->fp = 0; v->stack = q->ca.sp + (fixed > 8 ? 8 * (uint64_t)(fixed - 8) : 0); }
+    else if (q->arm32) { v->gp = fixed; v->stack = q->cr.r[13] + (fixed > 4 ? 4 * (uint64_t)(fixed - 4) : 0); }
     else if (q->is64) { v->gp = fixed; v->fp = 0; v->stack = q->c64.r[X64_RSP] + 8 + (fixed > 6 ? 8 * (uint64_t)(fixed - 6) : 0); }
     else v->stack = q->c32.r[X86_ESP] + 4 + 4 * (uint64_t)fixed;
 }
@@ -130,6 +159,7 @@ static uint64_t va_int(varg *v)
 {
     qa_ctx *q = v->q;
     uint64_t r;
+    if (q->arm32) return a32_word(v, 1);
     if (!q->is64) { r = qa_rd32(q, v->stack); v->stack += 4; return r; }
     if (q->arm) {   /* AAPCS64 va_list: __stack 0, __gr_top 8, __vr_top 16, __gr_offs 24, __vr_offs 28 */
         if (v->list) {
@@ -158,6 +188,7 @@ static uint64_t va_int(varg *v)
 }
 static uint64_t va_int64(varg *v)       /* long long on i386 takes two slots */
 {
+    if (v->q->arm32) return a32_dword(v);
     if (!v->q->is64) { uint64_t lo = va_int(v); return lo | va_int(v) << 32; }
     return va_int(v);
 }
@@ -166,7 +197,13 @@ static double va_double(varg *v)
     qa_ctx *q = v->q;
     uint64_t b;
     double d;
-    if (!q->is64) { b = qa_rd64(q, v->stack); v->stack += 8; }
+    if (q->arm32 && v->vfp) {   /* the first two free s registers at an even place */
+        int k;
+        for (k = 0; k < 16 && (v->sused >> k & 3); k += 2) ;
+        if (k < 16) { v->sused |= 3u << k; b = q->cr.d[k / 2]; }
+        else { v->stack = (v->stack + 7) & ~(uint64_t)7; b = qa_rd64(q, v->stack); v->stack += 8; }
+    } else if (q->arm32) b = a32_dword(v);
+    else if (!q->is64) { b = qa_rd64(q, v->stack); v->stack += 8; }
     else if (q->arm) {
         if (v->list) {
             int32_t vo = (int32_t)qa_rd32(q, v->va + 28);
@@ -820,6 +857,13 @@ static uint64_t c_setjmp(qa_ctx *q)
         for (i = 0; i < 12; i++) qa_wr64(q, b + 8 * (uint64_t)i, c->x[19 + i]);
         qa_wr64(q, b + 96, c->sp);
         for (i = 0; i < 8; i++) qa_wr64(q, b + 104 + 8 * (uint64_t)i, c->vr[8 + i].d[0]);
+    } else if (q->arm32) {   /* r4-r11, sp, lr, d8-d15 (AROS' arm jmp_buf has 63 words) */
+        armcpu *c = &q->cr;
+        int i;
+        for (i = 0; i < 8; i++) qa_wr32(q, b + 4 * (uint64_t)i, c->r[4 + i]);
+        qa_wr32(q, b + 32, c->r[13]);
+        qa_wr32(q, b + 36, c->r[14]);
+        for (i = 0; i < 8; i++) qa_wr64(q, b + 40 + 8 * (uint64_t)i, c->d[8 + i]);
     } else if (q->is64) {
         x64cpu *c = &q->c64;
         static const int regs[6] = { X64_RBX, X64_RBP, X64_R12, X64_R13, X64_R14, X64_R15 };
@@ -843,6 +887,13 @@ static uint64_t c_longjmp(qa_ctx *q)
         for (i = 0; i < 12; i++) c->x[19 + i] = qa_rd64(q, b + 8 * (uint64_t)i);
         c->sp = qa_rd64(q, b + 96);
         for (i = 0; i < 8; i++) { c->vr[8 + i].d[0] = qa_rd64(q, b + 104 + 8 * (uint64_t)i); c->vr[8 + i].d[1] = 0; }
+    } else if (q->arm32) {   /* the stub's "bx lr" goes back to the setjmp caller */
+        armcpu *c = &q->cr;
+        int i;
+        for (i = 0; i < 8; i++) c->r[4 + i] = qa_rd32(q, b + 4 * (uint64_t)i);
+        c->r[13] = qa_rd32(q, b + 32);
+        c->r[14] = qa_rd32(q, b + 36);
+        for (i = 0; i < 8; i++) c->d[8 + i] = qa_rd64(q, b + 40 + 8 * (uint64_t)i);
     } else if (q->is64) {
         x64cpu *c = &q->c64;
         static const int regs[6] = { X64_RBX, X64_RBP, X64_R12, X64_R13, X64_R14, X64_R15 };
@@ -955,7 +1006,12 @@ static double va_float(varg *v)
     qa_ctx *q = v->q;
     uint32_t b;
     float f;
-    if (!q->is64) { b = qa_rd32(q, v->stack); v->stack += 4; }
+    if (q->arm32 && v->vfp) {
+        int k;
+        for (k = 0; k < 16 && (v->sused >> k & 1); k++) ;
+        if (k < 16) { v->sused |= 1u << k; b = (uint32_t)(q->cr.d[k / 2] >> (32 * (k & 1))); }
+        else { b = qa_rd32(q, v->stack); v->stack += 4; }
+    } else if (!q->is64) { b = qa_rd32(q, v->stack); v->stack += 4; }
     else if (q->arm) { if (v->fp < 8) b = (uint32_t)q->ca.vr[v->fp++].d[0]; else { b = qa_rd32(q, v->stack); v->stack += 8; } }
     else if (v->fp < 8) b = q->c64.xmm[v->fp++][0];
     else { b = qa_rd32(q, v->stack); v->stack += 8; }
@@ -966,6 +1022,7 @@ static uint64_t m_ret_d(qa_ctx *q, double d)
 {
     uint64_t u = qm_bits_(d);
     if (q->arm) { q->ca.vr[0].d[0] = u; q->ca.vr[0].d[1] = 0; }
+    else if (q->arm32) q->cr.d[0] = u;
     else if (q->is64) { q->c64.xmm[0][0] = (uint32_t)u; q->c64.xmm[0][1] = (uint32_t)(u >> 32); q->c64.xmm[0][2] = q->c64.xmm[0][3] = 0; }
     else x86_fpu_push(&q->c32, d);
     return 0;
@@ -976,11 +1033,12 @@ static uint64_t m_ret_f(qa_ctx *q, double d)
     uint32_t u;
     memcpy(&u, &f, 4);
     if (q->arm) { q->ca.vr[0].d[0] = u; q->ca.vr[0].d[1] = 0; }
+    else if (q->arm32) q->cr.d[0] = (q->cr.d[0] & ~(uint64_t)0xFFFFFFFFu) | u;
     else if (q->is64) { q->c64.xmm[0][0] = u; q->c64.xmm[0][1] = q->c64.xmm[0][2] = q->c64.xmm[0][3] = 0; }
     else x86_fpu_push(&q->c32, (double)f);
     return 0;
 }
-#define MA varg v; va_direct(q, &v, 0)
+#define MA varg v; va_direct(q, &v, 0); v.vfp = 1
 #define M_D() va_double(&v)
 #define M_F() va_float(&v)
 #define M_I() va_int(&v)

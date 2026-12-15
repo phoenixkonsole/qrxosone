@@ -1,0 +1,54 @@
+Short:        BlockQuest 3D block world (MiniGL)
+Author:       Anders Kjeldsen <kjeldsenanders@gmail.com>
+Uploader:     Anders Kjeldsen <kjeldsenanders gmail com>
+Type:         game/misc
+Version:      1.0.0
+Requires:     68060+FPU or PiStorm, RTG, minigl.library, OS 3.x
+Architecture: m68k-amigaos >= 3.0
+Distribution: Aminet
+
+BlockQuest is a 3D world built from blocks. Explore an endless
+landscape of hills, forests, seas and caves, dig and build anywhere,
+craft tools and weapons, and get through the night when monsters come
+out. Castles with guardians and sealed dungeons with a boss hold the
+best treasure. Your world is saved as you go.
+
+This version draws the world with 3D hardware through MiniGL. It is
+the same game as the RTG, AGA and HAM7 versions and the MorphOS
+TinyGL one.
+
+REQUIREMENTS
+- A 68060 with FPU at the very least; a PiStorm running Emu68 is
+  recommended.
+- An RTG screen: CyberGraphX or Picasso96.
+- minigl.library: PiStorm3D's own on a Raspberry Pi 4 PiStorm
+  (Aminet util/libs/PiStorm3D.lha), or on other machines Aminet
+  util/libs/MiniGL_Library_Classic.lha over Warp3D. Wazp3D (Aminet
+  driver/video/Wazp3D.lha) works too, but in software: slow.
+- AmigaOS 3.x, 128 MB of Fast RAM. Sound through AHI or Paula.
+
+SCREEN SIZE
+The game opens its own full screen on the graphics card, 320x240
+by default (the fastest), 16-bit if the card has such a mode.
+To change it, edit config.json in the game's drawer, for example:
+
+  { "fullscreen": true, "width": 640, "height": 480 }
+
+Any size your graphics card has a screen mode for will do (add one
+in Picasso96Mode if needed); bigger screens cost speed. The control
+panel is scaled to fit and always sits at the bottom of the screen.
+Set "fullscreen" to false to play in a window on the Workbench
+instead.
+
+INSTALLATION
+Double-click Install in the unpacked drawer: it asks where to put the
+game and which icon to use (the big title picture, a normal one, or a
+classic one for older Workbenches). Or start the game straight from
+the unpacked drawer. The assets drawer must stay next to the program.
+
+STATUS
+An early release: expect rough edges. It is currently UNTESTED ON
+REAL HARDWARE. It has only been run in emulation (MiniGL_Library_Classic
+over Wazp3D), where the crosshair and some objects did not show; it
+is not yet known whether that is Wazp3D or the game. Use at your own
+risk.

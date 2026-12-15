@@ -361,6 +361,152 @@ static int mui_dialog(qrx_mos_t *m, int32_t *id)
     return 1;
 }
 
+/* strgclass and propgclass' own part: the gadget's SpecialInfo, a struct StringInfo (with its
+ * buffers) or a struct PropInfo, as a program's subclass reads it (Directory Opus' dopusstrgclass
+ * reads StringInfo->Buffer and writes BufferPos after OM_NEW). Behind the PropInfo (22 bytes, 24
+ * with padding) PGA_Total, PGA_Visible and PGA_Top; at 36 whether the string buffers are ours
+ * (freed at OM_DISPOSE). The gadgets stay out of the AROS window. */
+#define STRINGA_Dummy (0x80000000u + 0x32000u)
+#define PGA_Dummy (0x80000000u + 0x31000u)
+static void strg_prop_tags(qrx_mos_t *m, int k, uint32_t si, uint32_t tags)
+{
+    uint32_t i;
+    for (i = 0; si && tags && i < 128; i++) {
+        uint32_t t = RD32(tags + 8u * i), v = RD32(tags + 8u * i + 4u);
+        if (t == 0)
+            break;
+        if (t == 2) { tags = v; i = (uint32_t)-1; continue; }
+        if (k == 1) {
+            uint32_t buf = RD32(si), max = RD16(si + 10);
+            if (t == STRINGA_Dummy + 5) WR16(si + 8, v);                /* BufferPos */
+            else if (t == STRINGA_Dummy + 6) WR16(si + 12, v);          /* DispPos */
+            else if (t == STRINGA_Dummy + 7) WR32(si + 32, v);          /* AltKeyMap */
+            else if ((t == STRINGA_Dummy + 18 || t == STRINGA_Dummy + 17) && buf && max) {
+                char tmp[24];
+                uint32_t n = 0;
+                if (t == STRINGA_Dummy + 17) {                          /* LongVal */
+                    snprintf(tmp, sizeof(tmp), "%d", (int32_t)v);
+                    WR32(si + 28, v);
+                    for (; tmp[n] && n + 1 < max; n++)
+                        qrx_mos_wr8(m, buf + n, (uint8_t)tmp[n]);
+                } else {                                                /* TextVal */
+                    for (; v && n + 1 < max; n++) {
+                        uint8_t ch = qrx_mos_rd8(m, v + n);
+                        if (!ch)
+                            break;
+                        qrx_mos_wr8(m, buf + n, ch);
+                    }
+                }
+                qrx_mos_wr8(m, buf + n, 0);
+                WR16(si + 16, n);                                       /* NumChars */
+                if (RD16(si + 8) > n)
+                    WR16(si + 8, n);
+            }
+        } else {
+            uint32_t tot, vis, top, body, pot, vert = RD16(si) & 4u;
+            if (t == PGA_Dummy + 1) WR16(si, (RD16(si) & ~6u) | (v & 6u));   /* Freedom */
+            else if (t == PGA_Dummy + 3) WR16(si + 2, v);
+            else if (t == PGA_Dummy + 4) WR16(si + 6, v);
+            else if (t == PGA_Dummy + 5) WR16(si + 4, v);
+            else if (t == PGA_Dummy + 6) WR16(si + 8, v);
+            else if (t == PGA_Dummy + 7) WR32(si + 24, v);
+            else if (t == PGA_Dummy + 8) WR32(si + 28, v);
+            else if (t == PGA_Dummy + 9) WR32(si + 32, v);
+            else
+                continue;
+            if (t < PGA_Dummy + 7)
+                continue;
+            tot = RD32(si + 24); vis = RD32(si + 28); top = RD32(si + 32);
+            body = tot > vis ? (uint32_t)(((uint64_t)vis * 0xFFFFu) / tot) : 0xFFFFu;
+            pot = tot > vis ? (uint32_t)(((uint64_t)(top > tot - vis ? tot - vis : top) * 0xFFFFu) / (tot - vis)) : 0;
+            WR16(si + (vert ? 8 : 6), body);
+            WR16(si + (vert ? 4 : 2), pot);
+        }
+    }
+}
+
+static uint32_t strg_prop(qrx_mos_t *m, qrx_os4_t *o, int k, uint32_t cl, uint32_t obj, uint32_t msg)
+{
+    uint32_t id = RD32(msg), g, si;
+    if (id == OM_NEW) {
+        uint32_t r = dispatch(m, o, RD32(cl + CL_SUPER), obj, msg), tags = RD32(msg + 4), max = 128, buf = 0, undo = 0;
+        if (!r)
+            return 0;
+        g = r + RD16(classes[B_GADGET].cl + CL_INSTOFFSET);     /* the struct Gadget is gadgetclass' */
+        si = qrx_mos_alloc(m, 40, MEMF_CLEAR);   /* at 36: which buffers are ours */
+        if (!si)
+            return r;
+        if (k == 1) {
+            max = qrx_os4_tag_value(m, tags, STRINGA_Dummy + 1, 128);
+            if (max < 2)
+                max = 2;
+            if (max > 0xFFFF)
+                max = 0xFFFF;
+            buf = qrx_os4_tag_value(m, tags, STRINGA_Dummy + 2, 0);
+            undo = qrx_os4_tag_value(m, tags, STRINGA_Dummy + 3, 0);
+            if (!buf && (buf = qrx_mos_alloc(m, max, MEMF_CLEAR)) != 0)
+                qrx_mos_wr8(m, si + 36, 1);
+            if (!undo && (undo = qrx_mos_alloc(m, max, MEMF_CLEAR)) != 0)
+                qrx_mos_wr8(m, si + 37, 1);
+            WR32(si, buf);
+            WR32(si + 4, undo);
+            WR16(si + 10, max);
+            if (buf) {
+                uint32_t n = 0;
+                while (n + 1 < max && qrx_mos_rd8(m, buf + n))
+                    n++;
+                WR16(si + 16, n);
+            }
+        } else {
+            WR16(si, 0x0001u | 0x0004u);               /* AUTOKNOB, FREEVERT */
+            WR16(si + 6, 0xFFFF);
+            WR16(si + 8, 0xFFFF);
+            WR32(si + 24, 1);
+            WR32(si + 28, 1);
+        }
+        WR32(g + 34, si);                              /* SpecialInfo */
+        strg_prop_tags(m, k, si, tags);
+        return r;
+    }
+    g = obj + RD16(classes[B_GADGET].cl + CL_INSTOFFSET);
+    si = RD32(g + 34);
+    if ((id == OM_SET || id == OM_UPDATE) && si)
+        strg_prop_tags(m, k, si, RD32(msg + 4));
+    if (id == OM_GET && si) {
+        uint32_t a = RD32(msg + 4), st = RD32(msg + 8), v;
+        int ok = 1;
+        if (k == 1 && a == STRINGA_Dummy + 18) v = RD32(si);
+        else if (k == 1 && a == STRINGA_Dummy + 17) {
+            char tmp[16];
+            uint32_t n, buf = RD32(si);
+            for (n = 0; buf && n + 1 < sizeof(tmp); n++)
+                if (!(tmp[n] = (char)qrx_mos_rd8(m, buf + n)))
+                    break;
+            tmp[n] = 0;
+            v = (uint32_t)strtol(tmp, NULL, 10);
+        } else if (k == 1 && a == STRINGA_Dummy + 5) v = RD16(si + 8);
+        else if (k == 1 && a == STRINGA_Dummy + 1) v = RD16(si + 10);
+        else if (k == 2 && a == PGA_Dummy + 7) v = RD32(si + 24);
+        else if (k == 2 && a == PGA_Dummy + 8) v = RD32(si + 28);
+        else if (k == 2 && a == PGA_Dummy + 9) v = RD32(si + 32);
+        else ok = 0;
+        if (ok) {
+            if (st)
+                WR32(st, v);
+            return 1;
+        }
+    }
+    if (id == OM_DISPOSE && si) {
+        WR32(g + 34, 0);
+        if (k == 1 && qrx_mos_rd8(m, si + 36) && RD32(si))
+            qrx_mos_dealloc(m, RD32(si));
+        if (k == 1 && qrx_mos_rd8(m, si + 37) && RD32(si + 4))
+            qrx_mos_dealloc(m, RD32(si + 4));
+        qrx_mos_dealloc(m, si);
+    }
+    return dispatch(m, o, RD32(cl + CL_SUPER), obj, msg);
+}
+
 static uint32_t builtin(qrx_mos_t *m, qrx_os4_t *o, int b, uint32_t cl, uint32_t obj, uint32_t msg)
 {
     uint32_t id = msg ? RD32(msg) : 0;
@@ -411,6 +557,12 @@ static uint32_t builtin(qrx_mos_t *m, qrx_os4_t *o, int b, uint32_t cl, uint32_t
     if (b == B_REACTION) {
         cls_t *c = cls_of(cl);
         return qrx_os4_reaction_dispatch(m, o, c ? c->rkind : 0, cl, obj, msg);
+    }
+    if (b == B_BUTTON) {
+        cls_t *c = cls_of(cl);
+        int k = c && !strcmp(c->id, "strgclass") ? 1 : c && !strcmp(c->id, "propgclass") ? 2 : 0;
+        if (k)
+            return strg_prop(m, o, k, cl, obj, msg);
     }
     if (b == B_GADGET || b == B_BUTTON) {
         uint32_t r, tags, g, i;

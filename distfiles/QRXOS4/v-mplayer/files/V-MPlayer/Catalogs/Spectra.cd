@@ -1,0 +1,666 @@
+; $VER: Spectra.catalog 1.2 (20.10.2026)
+; Spectra.cd
+;
+MSG_Menu_Project (//)
+V-MPlayer
+;
+MSG_Menu_Open (//)
+Open...
+;
+MSG_Menu_OpenURL (//)
+Open URL
+;
+MSG_Menu_Resume (//)
+Resume last
+;
+MSG_Menu_Remove (//)
+Remove
+;
+MSG_Menu_Clear (//)
+Clear list
+;
+MSG_Menu_Engine (//)
+Engine
+;
+MSG_Menu_About (//)
+About
+;
+MSG_Menu_Donate (//)
+Donate...
+;
+MSG_Menu_Iconify (//)
+Iconify
+;
+MSG_Menu_Miniplayer (//)
+Miniplayer
+;
+MSG_Menu_FixPos (//)
+Fix position
+;
+MSG_Menu_Front (//)
+Start in front
+;
+MSG_Menu_Quit (//)
+Quit
+;
+MSG_Menu_Play (//)
+Play
+;
+MSG_Menu_PlayItem (//)
+Play
+;
+MSG_Menu_Pause (//)
+Pause
+;
+MSG_Menu_Stop (//)
+Stop
+;
+MSG_Menu_Mute (//)
+Mute
+;
+MSG_Menu_Repeat (//)
+Repeat
+;
+MSG_Menu_Shuffle (//)
+Shuffle
+;
+MSG_Menu_Fullscreen (//)
+Fullscreen
+;
+MSG_Menu_OSD (//)
+OSD
+;
+MSG_Menu_Subs (//)
+Cycle subtitles
+;
+MSG_Menu_Radio (//)
+Radio
+;
+MSG_Menu_Search (//)
+Search
+;
+MSG_Menu_Record (//)
+Record
+;
+MSG_Menu_Fav (//)
+Favorites
+;
+MSG_Menu_FavAdd (//)
+Add current
+;
+MSG_Menu_Stage (//)
+Stage
+;
+MSG_Menu_VFilter (//)
+Video filters...
+;
+MSG_Menu_AFilter (//)
+Audio filters...
+;
+MSG_Menu_Viz (//)
+Visual on/off
+;
+MSG_Menu_Info (//)
+Info
+;
+MSG_Menu_Now (//)
+Now playing...
+;
+MSG_Menu_VideoInfo (//)
+Video...
+;
+MSG_Menu_AudioInfo (//)
+Audio...
+;
+MSG_Tab_Media (//)
+Media
+;
+MSG_Tab_Radio (//)
+Radio
+;
+MSG_Tab_Favorites (//)
+Favorites
+;
+MSG_Win_Title (//)
+V-MPlayer
+;
+MSG_Win_Icon (//)
+V-MPlayer
+;
+MSG_Win_Picture (//)
+Picture
+;
+MSG_Win_Audio (//)
+Audio
+;
+MSG_Ok (//)
+OK
+;
+MSG_Ready (//)
+Ready
+;
+MSG_Vol (//)
+VOL
+;
+MSG_About_Title (//)
+About Spectra
+;
+MSG_About_Body (//)
+Spectra 1.2
+Native ReAction GUI + Mesa GLES 3.2
+Engine: V-MPlayer 1.6.6 (%s)
+FFmpeg 9.0.1
+Video: VA-API / comp_yuv2 / comp / sdl / wpa
+Audio: AHI (ahi_dev2)
+;
+MSG_Donate_Title (//)
+Donate
+;
+MSG_Donate_Body (//)
+A donation helps further development
+on AmigaOS 4.1.
+
+PayPal: https://www.paypal.com/paypalme/Maijetsro
+Email:  ReneEngel80@emailn.de
+
+Any amount is welcome. You decide.
+;
+MSG_Asl_Open (//)
+Open media
+;
+MSG_Fail_Title (//)
+V-MPlayer
+;
+MSG_Fail_Classes (//)
+ReAction classes missing (window/layout/button).
+;
+MSG_Fail_Port (//)
+Message port failed.
+;
+MSG_Fail_Compositor (//)
+Spectra needs the graphics compositor (AmigaOne X5000/X1000).
+On QEMU start V-MPlayer standalone:
+PROGDIR:V-MPlayer "file"
+;
+MSG_Fail_Gui (//)
+GUI could not open.
+;
+MSG_Engine_Title (//)
+Spectra engine
+;
+MSG_Engine_Body (//)
+This CPU is %s.
+Spectra will start %s.
+
+The other binaries would crash.
+Leave all engine files in this folder.
+You do not need to pick a machine.
+;
+MSG_Engine_BodyExtra (//)
+This CPU is %s.
+Spectra will start %s.
+This extra engine is untested.
+
+The other binaries would crash.
+Leave all engine files in this folder.
+You do not need to pick a machine.
+;
+MSG_Engine_Need (//)
+Need V-MPlayer next to Spectra.
+Do not start V-MPlayer.x1000, V-MPlayer.a1222
+or V-MPlayer.g3 on this CPU.
+;
+MSG_Engine_NeedA1222 (//)
+Need V-MPlayer.a1222 next to Spectra.
+V-MPlayer in this folder is the X5000 build
+and will crash on this CPU.
+;
+MSG_Engine_NeedX1000 (//)
+Need V-MPlayer.x1000 next to Spectra.
+V-MPlayer in this folder is the X5000 build
+and will crash on this CPU.
+;
+MSG_Engine_NeedG3 (//)
+Need V-MPlayer.g3 next to Spectra.
+This extra engine is untested.
+V-MPlayer in this folder is the X5000 build
+(e5500) and will crash on this CPU.
+;
+MSG_Vf_Note (//)
+Flip, mirror, deint: next play.
+;
+MSG_Vf_Adjust (//)
+Adjust
+;
+MSG_Vf_Flip (//)
+Flip
+;
+MSG_Vf_Mirror (//)
+Mirror
+;
+MSG_Vf_Deint (//)
+Deint
+;
+MSG_Reset (//)
+Reset
+;
+MSG_Brt (//)
+Brt
+;
+MSG_Con (//)
+Con
+;
+MSG_Sat (//)
+Sat
+;
+MSG_Hue (//)
+Hue
+;
+MSG_Gam (//)
+Gam
+;
+MSG_Brightness (//)
+Brightness
+;
+MSG_Contrast (//)
+Contrast
+;
+MSG_Saturation (//)
+Saturation
+;
+MSG_HueLong (//)
+Hue
+;
+MSG_Gamma (//)
+Gamma
+;
+MSG_Af_Note (//)
+Karaoke and extra stereo: next play.
+;
+MSG_Af_Eq (//)
+Equalizer dB
+;
+MSG_Af_Karaoke (//)
+Karaoke
+;
+MSG_Af_Kar (//)
+Kar
+;
+MSG_Af_Stereo (//)
+Stereo
+;
+MSG_Af_XSt (//)
+XSt
+;
+MSG_Bass (//)
+Bass
+;
+MSG_Low (//)
+Low
+;
+MSG_Mid (//)
+Mid
+;
+MSG_High (//)
+High
+;
+MSG_Treble (//)
+Treble
+;
+MSG_Hint_Prev (//)
+Previous
+;
+MSG_Hint_Play (//)
+Play
+;
+MSG_Hint_Pause (//)
+Pause
+;
+MSG_Hint_Stop (//)
+Stop
+;
+MSG_Hint_Next (//)
+Next
+;
+MSG_Hint_Open (//)
+Open file
+;
+MSG_Hint_Remove (//)
+Remove from list
+;
+MSG_Hint_Go (//)
+Play URL or path
+;
+MSG_Hint_Search (//)
+Search radio
+;
+MSG_Hint_Rec (//)
+Record radio to PROGDIR:Records
+;
+MSG_Hint_Genre (//)
+Genre, URL or path
+;
+MSG_Hint_Mute (//)
+Mute
+;
+MSG_Hint_Repeat (//)
+Repeat this title
+;
+MSG_Hint_Shuffle (//)
+Shuffle
+;
+MSG_Hint_Full (//)
+Fullscreen
+;
+MSG_Hint_OSD (//)
+OSD: next, then off
+;
+MSG_Hint_Viz (//)
+Visual: next, then the MP3 picture off
+;
+MSG_Hint_Stage (//)
+Picture FX on/off
+;
+MSG_Hint_VFilter (//)
+Video picture: brightness, contrast, filters
+;
+MSG_Hint_AFilter (//)
+Audio: equalizer, karaoke, extra stereo
+;
+MSG_Hint_Bright (//)
+Brightness
+;
+MSG_Hint_Contrast (//)
+Contrast
+;
+MSG_Hint_Sat (//)
+Saturation
+;
+MSG_Hint_Hue (//)
+Hue
+;
+MSG_Hint_Gamma (//)
+Gamma
+;
+MSG_Hint_Flip (//)
+Flip picture (from next play)
+;
+MSG_Hint_Mirror (//)
+Mirror picture (from next play)
+;
+MSG_Hint_Deint (//)
+Deinterlace (from next play)
+;
+MSG_Hint_VfReset (//)
+Reset picture filters
+;
+MSG_Hint_Bass (//)
+Bass (31-62 Hz)
+;
+MSG_Hint_Low (//)
+Low (125-250 Hz)
+;
+MSG_Hint_Mid (//)
+Mid (500 Hz-1 kHz)
+;
+MSG_Hint_High (//)
+High (2-4 kHz)
+;
+MSG_Hint_Treb (//)
+Treble (8-16 kHz)
+;
+MSG_Hint_Karaoke (//)
+Karaoke (from next play)
+;
+MSG_Hint_XStereo (//)
+Extra stereo (wider stereo, live)
+;
+MSG_Hint_AfReset (//)
+Reset audio filters
+;
+MSG_Hint_Seek (//)
+Seek
+;
+MSG_Hint_Vol (//)
+Volume
+;
+MSG_Hint_FavAdd (//)
+Add to favorites
+;
+MSG_Hint_List (//)
+Title
+;
+MSG_Sts_KeyArt (//)
+Animated pictures need a key. Menu: Register...
+;
+MSG_Sts_FxOn (//)
+Picture FX on
+;
+MSG_Sts_FxOff (//)
+Picture FX off
+;
+MSG_Sts_KeyResume (//)
+Resume needs a key. Menu: Register...
+;
+MSG_Sts_NoResume (//)
+Nothing to resume.
+;
+MSG_Sts_NoStream (//)
+Could not start stream.
+;
+MSG_Sts_Stream (//)
+Stream
+;
+MSG_Sts_GoNeed (//)
+Go needs a URL or path. Search is for genres.
+;
+MSG_Sts_TypeUrl (//)
+Type a URL or path, then Go.
+;
+MSG_Sts_Missing (//)
+V-MPlayer missing in this folder.
+;
+MSG_Sts_Playing (//)
+Playing
+;
+MSG_Sts_PickStation (//)
+Select a station first.
+;
+MSG_Sts_Radio (//)
+Radio
+;
+MSG_Sts_KeyFav (//)
+Favorites need a key. Menu: Register...
+;
+MSG_Sts_FavFull (//)
+Favorites full.
+;
+MSG_Sts_PickFile (//)
+Select a file first.
+;
+MSG_Sts_NothingAdd (//)
+Nothing to add.
+;
+MSG_Sts_FavAdded (//)
+Added to favorites.
+;
+MSG_Sts_EnterGenre (//)
+Enter a genre, e.g. jazz
+;
+MSG_Sts_Searching (//)
+Searching...
+;
+MSG_Sts_NoStations (//)
+No stations found.
+;
+MSG_Sts_KeyRec (//)
+Record needs a key. Menu: Register...
+;
+MSG_Sts_RecStop (//)
+Record stopped.
+;
+MSG_Sts_PlayRadio (//)
+Play a radio station first.
+;
+MSG_Sts_RecFail (//)
+Record failed (need curl).
+;
+MSG_Sts_SelTitle (//)
+Select a title, then Del.
+;
+MSG_Sts_Removed (//)
+Removed.
+;
+MSG_Sts_SelFav (//)
+Select a favorite, then Del.
+;
+MSG_Sts_KeyViz (//)
+Viz needs a key. Menu: Register...
+;
+MSG_Sts_VizAudio (//)
+Viz is for audio.
+;
+MSG_Sts_VizOff (//)
+Viz off
+;
+MSG_Sts_VizMesa (//)
+Viz needs mesa.library.
+;
+MSG_Sts_Viz (//)
+Viz...
+;
+MSG_Sts_Stop (//)
+Stop
+;
+MSG_Sts_FsVideo (//)
+Fullscreen is for video.
+;
+MSG_Sts_Windowed (//)
+Windowed
+;
+MSG_Sts_OsdOff (//)
+OSD off
+;
+MSG_Sts_SubVideo (//)
+Subtitles are for video.
+;
+MSG_Sts_CycleSub (//)
+Cycle subtitles
+;
+MSG_Sts_KeyPic (//)
+Picture needs a key. Menu: Register...
+;
+MSG_Sts_NextPlay (//)
+From next play.
+;
+MSG_Sts_VfReset (//)
+Video filters reset. Geometry from next play.
+;
+MSG_Sts_KeyEq (//)
+EQ needs a key. Menu: Register...
+;
+MSG_Sts_KaraNext (//)
+Karaoke from next play.
+;
+MSG_Sts_AfReset (//)
+Audio filters reset.
+;
+MSG_Sts_MiniAudio (//)
+Miniplayer is audio only.
+;
+MSG_Sts_PlayAudio (//)
+Play audio first.
+;
+MSG_Sts_NoDocky (//)
+AmiDock / application.library missing.
+;
+MSG_Sts_DockFail (//)
+AmiDock did not take the docky.
+;
+MSG_Sts_Mini (//)
+Miniplayer
+;
+MSG_Sts_KeyWin (//)
+Saved window size needs a key. Menu: Register...
+;
+MSG_Sts_WinFix (//)
+Window position fixed.
+;
+MSG_Sts_WinFree (//)
+Window position free.
+;
+MSG_Sts_PicFail (//)
+Picture window failed.
+;
+MSG_Sts_AudFail (//)
+Audio window failed.
+;
+MSG_Sts_Media (//)
+Media
+;
+MSG_Sts_Favorites (//)
+Favorites
+;
+MSG_Col_Name (//)
+Name
+;
+MSG_Col_Genre (//)
+Genre
+;
+MSG_Col_Type (//)
+Type
+;
+MSG_Col_Bit (//)
+Bit
+;
+MSG_Empty_Media (//)
+Drop files or Open
+;
+MSG_Empty_Fav (//)
+Nothing saved yet
+;
+MSG_Empty_Radio (//)
+Type a genre, then Search
+;
+MSG_Type_Video (//)
+Video
+;
+MSG_Type_Audio (//)
+Audio
+;
+MSG_Type_Radio (//)
+radio
+;
+MSG_Type_File (//)
+file
+;
+MSG_Type_Stream (//)
+stream
+;
+MSG_Btn_Open (//)
+Open
+;
+MSG_Btn_Del (//)
+Del
+;
+MSG_Btn_Go (//)
+Go
+;
+MSG_Btn_Search (//)
+Search
+;
+MSG_Btn_Rec (//)
+Rec
+;
+MSG_Sts_Stations (//)
+%d stations.
+;
+MSG_Sts_Recording (//)
+Recording %s
+;
+MSG_Sts_FavPlay (//)
+Favorite
+;
+MSG_Sts_FavRadioPlay (//)
+Favorite radio
+;

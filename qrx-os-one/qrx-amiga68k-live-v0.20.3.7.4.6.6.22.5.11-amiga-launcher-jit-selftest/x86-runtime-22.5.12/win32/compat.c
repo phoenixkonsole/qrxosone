@@ -2643,6 +2643,17 @@ FN(c_waveOutGetDevCapsA) {
     WR32(p + 48, 0x0C);
     return 0;
 }
+FN(c_waveOutGetDevCapsW) {               /* WAVEOUTCAPSW: szPname is WCHAR[32], so fields after it shift +32 */
+    static const char nm[] = "QRX Wave Out";
+    uint32_t p = a[1], k;
+    for (k = 0; k < a[2] && k < 84; k += 4) WR32(p + k, 0);
+    WR16(p, 1); WR16(p + 2, 1); WR32(p + 4, 0x400);
+    for (k = 0; k < sizeof(nm); k++) WR16(p + 8 + k * 2u, (uint16_t)(uint8_t)nm[k]);
+    WR32(p + 72, 0xFFF);                     /* dwFormats */
+    WR16(p + 76, 2);                         /* wChannels */
+    WR32(p + 80, 0x0C);                      /* dwSupport */
+    return 0;
+}
 FN(c_waveOutGetID) { WR32(a[1], 0); (void)w; return 0; }
 
 /* ================================================================ MCI cdaudio: the CD is a folder of track files
@@ -4791,24 +4802,49 @@ FN(c_CharPrevA) { (void)w; return a[1] > a[0] ? a[1] - 1 : a[0]; }
 /* atoms: local and global share one table (one process in view) */
 static char g_atom[256][256];
 static int g_natom;
-FN(c_atom_add) {
-    char t[256];
+static uint32_t atom_add(const char *t)
+{
     int i;
-    if (a[0] < 0x10000u) return a[0];                          /* MAKEINTATOM */
-    rd_str(w, a[0], t, sizeof(t));
     if (t[0] == '#') return (uint32_t)strtoul(t + 1, NULL, 10) & 0xFFFFu;
     for (i = 0; i < g_natom; i++) if (!strcasecmp(g_atom[i], t)) return 0xC000u + (uint32_t)i;
     if (g_natom >= 256) return 0;
     snprintf(g_atom[g_natom], sizeof(g_atom[0]), "%s", t);
     return 0xC000u + (uint32_t)g_natom++;
 }
-FN(c_atom_find) {
-    char t[256];
+static uint32_t atom_find(const char *t)
+{
     int i;
-    if (a[0] < 0x10000u) return a[0];
-    rd_str(w, a[0], t, sizeof(t));
     for (i = 0; i < g_natom; i++) if (!strcasecmp(g_atom[i], t)) return 0xC000u + (uint32_t)i;
     return 0;
+}
+static void atom_rd(qwin *w, uint32_t p, int wide, char t[256])
+{
+    if (wide) { int i; for (i = 0; i < 255; i++) { uint16_t ch = x86_rd16(&w->cpu, p + (uint32_t)i * 2u); t[i] = (char)ch; if (!ch) break; } t[255] = 0; }
+    else rd_str(w, p, t, 256);
+}
+FN(c_atom_add) {
+    char t[256];
+    if (a[0] < 0x10000u) return a[0];                          /* MAKEINTATOM */
+    atom_rd(w, a[0], 0, t);
+    return atom_add(t);
+}
+FN(c_atom_addW) {
+    char t[256];
+    if (a[0] < 0x10000u) return a[0];
+    atom_rd(w, a[0], 1, t);
+    return atom_add(t);
+}
+FN(c_atom_find) {
+    char t[256];
+    if (a[0] < 0x10000u) return a[0];
+    atom_rd(w, a[0], 0, t);
+    return atom_find(t);
+}
+FN(c_atom_findW) {
+    char t[256];
+    if (a[0] < 0x10000u) return a[0];
+    atom_rd(w, a[0], 1, t);
+    return atom_find(t);
 }
 FN(c_atom_name) {                                              /* (atom, buf, size) */
     char t[16];
@@ -4817,6 +4853,20 @@ FN(c_atom_name) {                                              /* (atom, buf, si
     else if (a[0] && a[0] < 0xC000u) snprintf(t, sizeof(t), "#%u", a[0]);
     else return 0;
     return wr_str(w, a[1], a[2], s);
+}
+FN(c_atom_nameW) {                                             /* (atom, buf, size in characters) */
+    char t[16];
+    const char *s = t;
+    uint32_t i, n;
+    if (a[0] >= 0xC000u && a[0] - 0xC000u < (uint32_t)g_natom) s = g_atom[a[0] - 0xC000u];
+    else if (a[0] && a[0] < 0xC000u) snprintf(t, sizeof(t), "#%u", a[0]);
+    else return 0;
+    if (!a[2]) return 0;
+    n = (uint32_t)strlen(s);
+    if (n > a[2] - 1) n = a[2] - 1;
+    for (i = 0; i < n; i++) x86_wr16(&w->cpu, a[1] + i * 2u, (uint8_t)s[i]);
+    x86_wr16(&w->cpu, a[1] + n * 2u, 0);
+    return n;
 }
 FN(c_atom_delete) { UNUSED; return 0; }
 /* window properties: (window, name or atom) -> value; an atom and its name are the same key */
@@ -5070,7 +5120,7 @@ const qhle qw_compat[] = {
     K("_lopen", c_lopen, 2), K("_lcreat", c_lcreat, 2), K("_lclose", c_lclose, 1), K("_lread", c_lread, 3), K("_hread", c_lread, 3),
     K("_lwrite", c_lwrite, 3), K("_hwrite", c_lwrite, 3), K("_llseek", c_llseek, 3), K("OpenFile", c_OpenFile, 3),
     K("GetSystemDirectoryA", c_GetSystemDirectoryA, 2), K("GetWindowsDirectoryA", c_GetWindowsDirectoryA, 2),
-    K("GetTempFileNameA", c_GetTempFileNameA, 4), K("CopyFileA", c_CopyFileA, 3), K("SetFileTime", c_ok1, 4),
+    K("GetTempFileNameA", c_GetTempFileNameA, 4), K("CopyFileA", c_CopyFileA, 3),   /* SetFileTime: real impl in files.c */
     /* memory */
     K("GlobalMemoryStatus", c_GlobalMemoryStatus, 1), K("GlobalHandle", c_arg0, 1), K("LocalHandle", c_arg0, 1), K("GlobalReAlloc", c_GlobalReAlloc, 3),
     K("LocalSize", c_LocalSize, 1), K("VirtualLock", c_ok1, 2), K("VirtualUnlock", c_ok1, 2), K("HeapCompact", c_ok0, 2), K("HeapValidate", c_ok1, 3),
@@ -5123,7 +5173,7 @@ const qhle qw_compat[] = {
     WM("waveOutGetNumDevs", c_ok1, 0), WM("waveOutOpen", c_waveOutOpen, 6), WM("waveOutClose", c_waveOutClose, 1),
     WM("waveOutPrepareHeader", c_waveOutPrepareHeader, 3), WM("waveOutUnprepareHeader", c_waveOutUnprepareHeader, 3), WM("waveOutWrite", c_waveOutWrite, 3),
     WM("waveOutReset", c_waveOutReset, 1), WM("waveOutPause", c_waveOutPause, 1), WM("waveOutRestart", c_waveOutRestart, 1),
-    WM("waveOutGetPosition", c_waveOutGetPosition, 3), WM("waveOutGetDevCapsA", c_waveOutGetDevCapsA, 3), WM("waveOutGetID", c_waveOutGetID, 2),
+    WM("waveOutGetPosition", c_waveOutGetPosition, 3), WM("waveOutGetDevCapsA", c_waveOutGetDevCapsA, 3), WM("waveOutGetDevCapsW", c_waveOutGetDevCapsW, 3), WM("waveOutGetID", c_waveOutGetID, 2),
     WM("waveOutSetVolume", c_ok0, 2), WM("waveOutGetVolume", c_ok0, 2),
     K("FindFirstFileA", c_FindFirstFileA, 2), K("FindNextFileA", c_FindNextFileA, 2), K("FindClose", c_FindClose, 1),
     { "comctl32", "#17", 0, c_ok0 }, { "comctl32", "InitCommonControls", 0, c_ok0 },
@@ -5140,7 +5190,7 @@ const qhle qw_compat[] = {
     U("SetPropA", c_SetPropA, 3), U("GetPropA", c_GetPropA, 2), U("RemovePropA", c_RemovePropA, 2), U("SetPropW", c_SetPropW, 3), U("GetPropW", c_GetPropW, 2), U("RemovePropW", c_RemovePropW, 2), U("SendNotifyMessageA", c_ok1, 4),
     U("FindWindowExA", c_ok0, 4), U("DrawTextExA", c_DrawTextExA, 6), U("DrawTextExW", c_DrawTextExW, 6),
     K("GetShortPathNameA", c_GetShortPathNameA, 3), K("GetLongPathNameA", c_GetShortPathNameA, 3), K("FatalAppExitA", c_FatalAppExitA, 2), K("FatalExit", c_FatalAppExitA, 1), K("GlobalFlags", c_ok0, 1),
-    K("GlobalAddAtomA", c_atom_add, 1), K("GlobalDeleteAtom", c_atom_delete, 1), K("GlobalGetAtomNameA", c_atom_name, 3), K("GlobalFindAtomA", c_atom_find, 1), K("AddAtomA", c_atom_add, 1), K("DeleteAtom", c_atom_delete, 1), K("GetAtomNameA", c_atom_name, 3), K("FindAtomA", c_atom_find, 1), K("GetPrivateProfileSectionNamesA", c_GetPrivateProfileSectionNamesA, 3), K("GetProcessVersion", c_GetProcessVersion, 1),
+    K("GlobalAddAtomA", c_atom_add, 1), K("GlobalDeleteAtom", c_atom_delete, 1), K("GlobalGetAtomNameA", c_atom_name, 3), K("GlobalFindAtomA", c_atom_find, 1), K("AddAtomA", c_atom_add, 1), K("DeleteAtom", c_atom_delete, 1), K("GetAtomNameA", c_atom_name, 3), K("FindAtomA", c_atom_find, 1), K("GlobalAddAtomW", c_atom_addW, 1), K("GlobalFindAtomW", c_atom_findW, 1), K("GlobalGetAtomNameW", c_atom_nameW, 3), K("AddAtomW", c_atom_addW, 1), K("FindAtomW", c_atom_findW, 1), K("GetAtomNameW", c_atom_nameW, 3), K("GetPrivateProfileSectionNamesA", c_GetPrivateProfileSectionNamesA, 3), K("GetProcessVersion", c_GetProcessVersion, 1),
     K("GetStringTypeExA", c_ok1, 5), K("LockFile", c_ok1, 5), K("UnlockFile", c_ok1, 5), K("GetProcessAffinityMask", c_ok0, 3), K("IsProcessorFeaturePresent", c_IsProcessorFeaturePresent, 1),
     ADV("RegQueryValueA", c_RegQueryValueA, 4), ADV("RegQueryValueW", c_RegQueryValueW, 4), ADV("RegSetValueA", c_ok0, 5), ADV("SetFileSecurityA", c_ok1, 3), ADV("GetFileSecurityA", c_ok0, 5),
     { "shell32", "ShellExecuteA", 6, c_ShellExecuteA }, { "shell32", "ShellExecuteExA", 1, c_ShellExecuteExA }, { "shell32", "DragFinish", 1, c_ok0 },

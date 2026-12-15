@@ -15,6 +15,7 @@
 #include "qrx86core.h"
 #include "qrx64core.h"
 #include "qrxa64core.h"
+#include "qrxarmcore.h"
 #include "aros86_layout.h"
 
 #define QA_MAX_LIBS 48
@@ -77,6 +78,8 @@ typedef struct {
 struct qa_ctx {
     int is64;             /* 64-bit pointers: x86_64 or AArch64 (else i386) */
     int arm;              /* AArch64 (Raspberry Pi AROS): the a64 core, the AAPCS64 */
+    int arm32;            /* 32-bit ARM (arm-aros, ARMv6 + VFP, hard float): the arm core, the AAPCS;
+                           * structures as on i386 (AROS_DOUBLEALIGN 4), arosc.library (ABI v0) */
     qa_armstub *armstub;  /* AArch64: the C library vectors of the program's own stubs */
     uint32_t narmstub;
     uint32_t ctype_off;
@@ -87,6 +90,7 @@ struct qa_ctx {
     x86cpu c32;
     x64cpu c64;
     a64cpu ca;
+    armcpu cr;
     const aros86_layout *L;
     unsigned psize;       /* pointer size: 4 or 8 */
     /* heap (first fit, a free list kept on the host) */
@@ -98,6 +102,9 @@ struct qa_ctx {
     uint32_t nlibs;
     uint64_t stub_next;
     uint64_t sysbase, process, cli;
+    uint64_t sample;      /* --sample N (x86): the place every N instructions */
+    int seg_mode, nseg;   /* load_at for LoadSeg: a hunk header before each section; the sections' addresses */
+    uint64_t seg_at[32], seg_size[32];
     uint32_t cli_alias;   /* i386 programs of an older SDK read pr_CLI here (0: none) */
     uint64_t argstr;
     /* dos */
@@ -161,6 +168,7 @@ uint64_t qa_alloc_size(qa_ctx *q, uint64_t addr);
 uint64_t qa_arg(qa_ctx *q, int i);
 /* call guest code: fn(args...) with the C ABI of the architecture; returns eax/rax */
 uint64_t qa_call_guest(qa_ctx *q, uint64_t fn, int nargs, const uint64_t *args, int *ok);
+uint64_t qa_loadseg_mem(qa_ctx *q, const uint8_t *e, size_t size);   /* an ELF as a segment list (BPTR), 0 if not */
 
 /* lists in guest memory */
 void     qa_newlist(qa_ctx *q, uint64_t list);
@@ -186,8 +194,10 @@ uint64_t qa_dos_lock_path(qa_ctx *q, const char *name);
 #define QA_X86_64 1
 #define QA_AARCH64 2
 #define QA_AARCH64_SHORTTASK 3   /* AArch64 built against a struct Task of x86_64's size (176) */
+#define QA_ARM 4                 /* 32-bit ARM (EM_ARM) */
 int      qa_arm_short_task(const uint8_t *elf, size_t size);
 uint32_t qa_i386_cli_offset(const uint8_t *elf, size_t size);
+uint32_t qa_arm32_cli_offset(const uint8_t *elf, size_t size);
 int      qa_init(qa_ctx *q, int arch);
 int      qa_load(qa_ctx *q, const uint8_t *elf, size_t size, uint64_t *entry);
 int      qa_run(qa_ctx *q, uint64_t entry, const char *args);
@@ -233,6 +243,8 @@ uint64_t qa_d_opendevice(qa_ctx *q); uint64_t qa_d_closedevice(qa_ctx *q); uint6
 uint64_t qa_d_sendio(qa_ctx *q); uint64_t qa_d_checkio(qa_ctx *q); uint64_t qa_d_waitio(qa_ctx *q);
 uint64_t qa_d_abortio(qa_ctx *q); uint64_t qa_d_createiorequest(qa_ctx *q); uint64_t qa_d_deleteiorequest(qa_ctx *q);
 extern const qa_libdef qa_timer_dev;
+extern const qa_libdef qa_input_dev;
+extern const qa_libdef qa_amigaguide_lib;
 /* qrx_aros86_net.c: bsdsocket.library (phase 4) */
 extern const qa_libdef qa_bsdsocket_lib;
 extern const qa_libdef qa_iffparse_lib;          /* qrx_aros86_iff.c */

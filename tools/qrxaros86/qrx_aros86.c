@@ -36,6 +36,7 @@ int qa_read(qa_ctx *q, uint64_t a, void *dst, uint64_t n)
 {
     if (a >> 32 || n > 0xFFFFFFFFu) { memset(dst, 0, n); return 0; }
     if (q->arm) return a64_read_mem(&q->ca, a, dst, n);
+    if (q->arm32) return arm_read_mem(&q->cr, (uint32_t)a, dst, (uint32_t)n);
     return q->is64 ? x64_read_mem(&q->c64, a, dst, n) : x86_read_mem(&q->c32, (uint32_t)a, dst, (uint32_t)n);
 }
 
@@ -43,12 +44,14 @@ int qa_write(qa_ctx *q, uint64_t a, const void *src, uint64_t n)
 {
     if (a >> 32 || n > 0xFFFFFFFFu) return 0;
     if (q->arm) return a64_write_mem(&q->ca, a, src, n);
+    if (q->arm32) return arm_write_mem(&q->cr, (uint32_t)a, src, (uint32_t)n);
     return q->is64 ? x64_write_mem(&q->c64, a, src, n) : x86_write_mem(&q->c32, (uint32_t)a, src, (uint32_t)n);
 }
 
 static int map(qa_ctx *q, uint64_t a, uint64_t n)
 {
     if (q->arm) return a64_map(&q->ca, a, n);
+    if (q->arm32) return arm_map(&q->cr, (uint32_t)a, (uint32_t)n);
     return q->is64 ? x64_map(&q->c64, a, n, 1) : x86_map(&q->c32, (uint32_t)a, (uint32_t)n, 1);
 }
 
@@ -199,6 +202,10 @@ uint64_t qa_arg(qa_ctx *q, int i)
         if (i < 8) return q->ca.x[i];
         return qa_rd64(q, q->ca.sp + 8 * (uint64_t)(i - 8));
     }
+    if (q->arm32) {   /* AAPCS: r0-r3, then 4-byte stack slots */
+        if (i < 4) return q->cr.r[i];
+        return qa_rd32(q, q->cr.r[13] + 4 * (uint32_t)(i - 4));
+    }
     if (q->is64) {
         static const int regs[6] = { X64_RDI, X64_RSI, X64_RDX, X64_RCX, X64_R8, X64_R9 };
         if (i < 6) return q->c64.r[regs[i]];
@@ -230,6 +237,28 @@ uint64_t qa_call_guest(qa_ctx *q, uint64_t fn, int nargs, const uint64_t *args, 
         memcpy(c->x, saved, sizeof(saved));
         c->sp = sp;
         c->pc = pc;
+        return r;
+    }
+    if (q->arm32) {
+        armcpu *c = &q->cr;
+        uint32_t saved[16], r;
+        int i, f;
+        memcpy(saved, c->r, sizeof(saved));
+        c->r[13] = (c->r[13] - 256) & ~(uint32_t)7;
+        if (nargs > 4) {
+            c->r[13] -= (uint32_t)((nargs - 4 + 1) & ~1) * 4;
+            for (i = 4; i < nargs; i++) qa_wr32(q, c->r[13] + 4 * (uint32_t)(i - 4), (uint32_t)args[i]);
+        }
+        for (i = 0; i < nargs && i < 4; i++) c->r[i] = (uint32_t)args[i];
+        if (q->call_base) { c->r[12] = (uint32_t)q->call_base; q->call_base = 0; }   /* a library function's base */
+        c->r[14] = (uint32_t)SENTINEL;
+        c->r[15] = (uint32_t)fn;
+        c->depth++;
+        f = arm_run(c, (uint32_t)SENTINEL);
+        c->depth--;
+        r = c->r[0];
+        if (ok) *ok = (f == ARM_OK && !c->stop);
+        memcpy(c->r, saved, sizeof(saved));
         return r;
     }
     if (!q->is64) {
@@ -295,7 +324,7 @@ static int trap(qa_ctx *q, uint32_t idx)
     q->lib_calls++;
     q->cur_lib = li;
     q->cur_lvo = (int16_t)(-(int)vec * 6);
-    q->last_ret = q->arm ? q->ca.x[30] : q->is64 ? qa_rd64(q, q->c64.r[X64_RSP]) : qa_rd32(q, q->c32.r[X86_ESP]);
+    q->last_ret = q->arm ? q->ca.x[30] : q->arm32 ? q->cr.r[14] : q->is64 ? qa_rd64(q, q->c64.r[X64_RSP]) : qa_rd32(q, q->c32.r[X86_ESP]);
     snprintf(q->last_call, sizeof(q->last_call), "%s vector %u", lib->def->name, vec);
     for (i = 0; i < lib->def->nfuncs; i++)
         if (lib->def->funcs[i].lvo == q->cur_lvo && lib->def->funcs[i].fn) {
@@ -315,12 +344,16 @@ static int trap(qa_ctx *q, uint32_t idx)
                (unsigned long long)qa_arg(q, 0), (unsigned long long)qa_arg(q, 1), (unsigned long long)qa_arg(q, 2));
     }
     if (q->arm) q->ca.x[0] = r;
+    else if (q->arm32) { q->cr.r[0] = (uint32_t)r; q->cr.r[1] = (uint32_t)(r >> 32); }
     else if (q->is64) q->c64.r[X64_RAX] = r; else q->c32.r[X86_EAX] = (uint32_t)r;
     if (q->exited) {
-        if (q->arm) q->ca.stop = 1; else if (q->is64) q->c64.stop = 1; else q->c32.stop = 1;
+        if (q->arm) q->ca.stop = 1; else if (q->arm32) q->cr.stop = 1; else if (q->is64) q->c64.stop = 1; else q->c32.stop = 1;
     }
     return 1;
 }
+
+/* 32-bit ARM: each vector's stub is SVC #(library << 16 | vector) */
+static int svc32_hook(armcpu *c, uint32_t imm) { return trap((qa_ctx *)c->user, imm); }
 
 /* AArch64: SVC #0xA0 with the vector in x16 */
 static int svc_hook(a64cpu *c, uint32_t imm) { return imm == QA_TRAP_VECTOR && trap((qa_ctx *)c->user, (uint32_t)c->x[16]); }
@@ -348,7 +381,7 @@ static int trace_skip(const char *name)
 
 /* --------------------------------------------------------------- libraries */
 static const qa_libdef *const known[] = { &qa_exec_lib, &qa_dos_lib, &qa_utility_lib, &qa_locale_lib,
-                                          &qa_autoinit_lib, &qa_timer_dev, &qa_bsdsocket_lib, &qa_iffparse_lib,
+                                          &qa_autoinit_lib, &qa_timer_dev, &qa_input_dev, &qa_amigaguide_lib, &qa_bsdsocket_lib, &qa_iffparse_lib,
                                           &qa_rexxsyslib_lib, &qa_z1_lib };
 
 static uint64_t make_lib(qa_ctx *q, const qa_libdef *def);
@@ -376,6 +409,13 @@ static uint64_t make_lib(qa_ctx *q, const qa_libdef *def)
             qa_wr32(q, at + 4, 0xF2A00010u | (idx >> 16) << 5);           /* movk x16, #hi, lsl #16 */
             qa_wr32(q, at + 8, 0xD4000001u | QA_TRAP_VECTOR << 5);        /* svc #0xA0 */
             qa_wr32(q, at + 12, 0xD65F03C0u);                             /* ret */
+            qa_wrptr(q, base - (uint64_t)v * q->psize, at);
+            continue;
+        }
+        if (q->arm32) {   /* svc #idx ; bx lr */
+            uint64_t at = stubs + v * 8;
+            qa_wr32(q, at, 0xEF000000u | (idx & 0xFFFFFFu));
+            qa_wr32(q, at + 4, 0xE12FFF1Eu);
             qa_wrptr(q, base - (uint64_t)v * q->psize, at);
             continue;
         }
@@ -424,7 +464,7 @@ static uint64_t disk_library(qa_ctx *q, const char *name, const char *b, uint32_
             && (e = (uint8_t *)malloc((size_t)sz)) && fread(e, 1, (size_t)sz, f) == (size_t)sz) size = (size_t)sz;
         else { free(e); e = NULL; }
         fclose(f);
-        if (e && (size < 20 || memcmp(e, "\177ELF", 4) || (e[18] | e[19] << 8) != (q->arm ? 183 : q->is64 ? 62 : 3))) { free(e); e = NULL; }
+        if (e && (size < 20 || memcmp(e, "\177ELF", 4) || (e[18] | e[19] << 8) != (q->arm ? 183 : q->arm32 ? 40 : q->is64 ? 62 : 3))) { free(e); e = NULL; }
     }
     if (!e) return 0;
     start = (q->image_end + 0xFFFF) & ~(uint64_t)0xFFFF;
@@ -476,7 +516,7 @@ static uint64_t disk_library(qa_ctx *q, const char *name, const char *b, uint32_
         uint64_t args[2];
         args[0] = version;
         args[1] = base;
-        if (q->is64 && !q->arm) q->call_base = base;
+        if ((q->is64 && !q->arm) || q->arm32) q->call_base = base;
         r = qa_call_guest(q, qa_rdptr(q, base - p), 2, args, &ok);
         if (!ok || !r) { qa_log(q, "OpenLibrary(\"%s\"): its Open vector failed", path); return 0; }
     }
@@ -713,6 +753,165 @@ static void arm_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff, 
 #undef SYM_NAME
 }
 
+/* 32-bit ARM (ELF for the Arm Architecture): REL sections keep the addend in place; 0 when done */
+static int arm32_reloc(qa_ctx *q, uint32_t type, uint32_t S, uint32_t P, int rela, uint32_t A)
+{
+    uint32_t ins = qa_rd32(q, P), v;
+    switch (type) {
+    case 0: case 40: return 0;                                                 /* NONE, V4BX */
+    case 2: qa_wr32(q, P, S + (rela ? A : ins)); return 0;                     /* ABS32 */
+    case 3: qa_wr32(q, P, S + (rela ? A : ins) - P); return 0;                 /* REL32 */
+    case 42:                                                                   /* PREL31 */
+        if (!rela) A = (uint32_t)((int32_t)(ins << 1) >> 1);
+        qa_wr32(q, P, (ins & 0x80000000u) | ((S + A - P) & 0x7FFFFFFFu));
+        return 0;
+    case 1: case 28: case 29:                                                  /* PC24, CALL, JUMP24 */
+        if (!rela) A = (uint32_t)(((int32_t)(ins << 8)) >> 6);
+        v = (S + A - P) >> 2;
+        qa_wr32(q, P, (ins & 0xFF000000u) | (v & 0x00FFFFFFu));
+        return 0;
+    case 43: case 44:                                                          /* MOVW_ABS_NC, MOVT_ABS */
+        if (!rela) A = (uint32_t)(int32_t)(int16_t)(((ins >> 4) & 0xF000) | (ins & 0xFFF));
+        v = S + A;
+        if (type == 44) v >>= 16;
+        qa_wr32(q, P, (ins & 0xFFF0F000u) | ((v & 0xF000) << 4) | (v & 0xFFF));
+        return 0;
+    default:
+        snprintf(q->error, sizeof(q->error), "ARM relocation type %u", type);
+        return -1;
+    }
+}
+
+/* arm-aros programs of the old SDK call arosc.library through named stubs, as i386 ones do:
+ * "printf: ldr r12, [pc, #4] ; ldr r12, [r12] ; ldr pc, [r12, #-vec*4] ; .word aroscbase" */
+static void arm32_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff, uint32_t shentsz,
+                        uint32_t shnum, uint32_t symsec, const uint64_t *sbase)
+{
+    const uint8_t *sh = e + shoff + (uint64_t)symsec * shentsz, *strsh;
+    uint64_t off = le32(sh + 16), n = le32(sh + 20) / 16, k, j, stroff, strsz;
+    uint32_t link = le32(sh + 24), arosc = 0;
+    if (link >= shnum || off + n * 16 > size) return;
+    strsh = e + shoff + (uint64_t)link * shentsz;
+    stroff = le32(strsh + 16); strsz = le32(strsh + 20);
+    if (stroff + strsz > size) return;
+#define SYM_ADDR(p) (le16((p) + 14) && le16((p) + 14) < shnum && sbase[le16((p) + 14)] ? sbase[le16((p) + 14)] + le32((p) + 4) : 0)
+#define SYM_NAME(p) (le32(p) < strsz ? (const char *)e + stroff + le32(p) : "")
+    for (j = 1; j < n && !arosc; j++) {   /* aroscbase is COMMON: its address from __aros_getbase_aroscbase */
+        const uint8_t *sy = e + off + j * 16;
+        uint64_t a = SYM_ADDR(sy);
+        uint32_t w;
+        if (!a || strcmp(SYM_NAME(sy), "__aros_getbase_aroscbase")) continue;
+        w = qa_rd32(q, a);
+        if ((w & 0xFFFF0000u) == 0xE59F0000u) arosc = qa_rd32(q, a + 8 + (w & 0xFFF));   /* ldr rN, [pc, #imm] */
+    }
+    if (!arosc) return;
+    for (k = 1; k < n; k++) {
+        const uint8_t *sy = e + off + k * 16;
+        uint64_t a = SYM_ADDR(sy);
+        const char *nm = SYM_NAME(sy);
+        uint32_t w2;
+        qa_armstub *t;
+        if (((sy[12] & 15) != 2 && (sy[12] & 15) != 0) || !a || !*nm) continue;
+        if (qa_rd32(q, a) != 0xE59FC004u || qa_rd32(q, a + 4) != 0xE59CC000u) continue;
+        w2 = qa_rd32(q, a + 8);
+        if ((w2 & 0xFFFFF000u) != 0xE51CF000u || (w2 & 3) || qa_rd32(q, a + 12) != arosc) continue;
+        t = (qa_armstub *)realloc(q->armstub, (q->narmstub + 1) * sizeof(*t));
+        if (!t) return;
+        q->armstub = t;
+        t += q->narmstub++;
+        strcpy(t->lib, "arosc.library");
+        t->v.vec = (unsigned short)((w2 & 0xFFF) / 4);
+        t->v.name = strdup(nm);
+    }
+#undef SYM_ADDR
+#undef SYM_NAME
+}
+
+/* the old arosc.library's vectors, read from the named stubs of other old-SDK programs (i386 and
+ * arm-aros: scan of the AROS Archives' uploads) plus a few that follow from their neighbours and
+ * the name's length: for programs whose symbol names are made unreadable ("xxxxxxx") */
+static const struct { unsigned short vec; const char *name; } old_arosc[] = {
+    { 5, "fopen" },
+    { 6, "fdopen" },
+    { 7, "fclose" },
+    { 8, "printf" },
+    { 9, "vprintf" },
+    { 10, "fprintf" },
+    { 11, "vfprintf" },
+    { 12, "fputc" },
+    { 12, "putc" },
+    { 13, "fputs" },
+    { 14, "puts" },
+    { 15, "fflush" },
+    { 16, "fgetc" },
+    { 16, "getc" },
+    { 17, "ungetc" },
+    { 18, "fgets" },
+    { 19, "feof" },
+    { 20, "ferror" },
+    { 21, "fileno" },
+    { 23, "clearerr" },
+    { 24, "fread" },
+    { 25, "fwrite" },
+    { 26, "rename" },
+    { 27, "sprintf" },
+    { 29, "snprintf" },
+    { 30, "vsnprintf" },
+    { 35, "sscanf" },
+    { 37, "fseek" },
+    { 38, "ftell" },
+    { 39, "rewind" },
+    { 42, "remove" },
+    { 45, "setvbuf" },
+    { 48, "access" },
+    { 49, "close" },
+    { 52, "getcwd" },
+    { 53, "isatty" },
+    { 55, "read" },
+    { 59, "open" },
+    { 65, "atoi" },
+    { 67, "strtol" },
+    { 68, "strtoul" },
+    { 87, "malloc" },
+    { 88, "calloc" },
+    { 89, "realloc" },
+    { 90, "free" },
+    { 91, "getenv" },
+    { 97, "mkdir" },
+    { 98, "stat" },
+    { 99, "fstat" },
+    { 100, "opendir" },
+    { 101, "readdir" },
+    { 102, "rewinddir" },
+    { 103, "closedir" },
+    { 106, "gettimeofday" },
+    { 108, "arosc_internalinit" },
+    { 109, "arosc_internalexit" },
+    { 112, "exit" },
+    { 113, "abort" },
+    { 114, "chmod" },
+    { 115, "localtime" },
+    { 116, "time" },
+    { 124, "strftime" },
+    { 130, "chdir" },
+    { 167, "mkstemp" },
+    { 169, "rmdir" },
+    { 172, "__get_arosc_userdata" },
+    { 244, "putc" },
+    { 245, "getc" },
+    { 270, "__arosc_program_startup" },
+    { 271, "__arosc_program_end" },
+    { 284, "__get_arosc_ctype" },
+};
+static const char *old_arosc_name(unsigned vec, size_t len)
+{
+    size_t i;
+    for (i = 0; i < sizeof(old_arosc) / sizeof(old_arosc[0]); i++)
+        if (old_arosc[i].vec == vec && strlen(old_arosc[i].name) == len) return old_arosc[i].name;
+    return NULL;
+}
+static int all_x(const char *s) { if (!*s) return 0; while (*s == 'x') s++; return !*s; }
+
 /* i386 programs of the old SDK call arosc.library through named stubs, "printf: movl ArosCBase,%eax;
  * jmp *-vec*4(%eax)": its vector numbers come from them (no .conf of that library is at hand) */
 static void i386_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff, uint32_t shentsz,
@@ -735,6 +934,23 @@ static void i386_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff,
             else if (qa_rd8(q, a) == 0xA1) arosc = qa_rd32(q, a + 1);
         }
     }
+    if (!arosc) {   /* names made unreadable: the base the most stubs load */
+        uint32_t cand[16] = { 0 }, cnt[16] = { 0 }, best = 0;
+        int nc = 0, c;
+        for (k = 1; k < n; k++) {
+            const uint8_t *sy = e + off + k * 16;
+            uint64_t a = SYM_ADDR(sy);
+            uint32_t b;
+            if (!a || qa_rd8(q, a) != 0xA1 || qa_rd8(q, a + 5) != 0xFF || (qa_rd8(q, a + 6) != 0xA0 && qa_rd8(q, a + 6) != 0x60)) continue;
+            b = qa_rd32(q, a + 1);
+            for (c = 0; c < nc && cand[c] != b; c++) ;
+            if (c == nc) { if (nc == 16) continue; cand[nc++] = b; }
+            cnt[c]++;
+        }
+        for (c = 0; c < nc; c++) if (cnt[c] > best) { best = cnt[c]; arosc = cand[c]; }
+        if (best < 5) arosc = 0;
+        if (arosc && q->trace) qa_log(q, "old arosc stubs without names: base variable at %llx (%u stubs)", (unsigned long long)arosc, best);
+    }
     if (!arosc) return;
     for (k = 1; k < n; k++) {
         const uint8_t *sy = e + off + k * 16;
@@ -754,6 +970,11 @@ static void i386_stubs(qa_ctx *q, const uint8_t *e, size_t size, uint64_t shoff,
         t += q->narmstub++;
         strcpy(t->lib, "arosc.library");
         t->v.vec = (unsigned short)((-disp) / 4);
+        if (all_x(nm)) {
+            const char *real = old_arosc_name(t->v.vec, strlen(nm));
+            if (!real) { if (q->trace) qa_log(q, "old arosc vector %u (a name of %u letters): not known", t->v.vec, (unsigned)strlen(nm)); q->narmstub--; continue; }
+            nm = real;
+        }
         t->v.name = strdup(nm);
     }
 #undef SYM_ADDR
@@ -765,6 +986,25 @@ int qa_load(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry)
 {
     return load_at(q, e, size, entry, QA_IMAGE, 0);
 }
+/* LoadSeg: the ELF's allocated sections, each a hunk as AROS' ELF loader makes them ("ULONG size,
+ * BPTR next" before the data; the BPTR is the next field's address), linked in file order */
+uint64_t qa_loadseg_mem(qa_ctx *q, const uint8_t *e, size_t size)
+{
+    uint64_t entry, start = (q->image_end + 0xFFFF) & ~(uint64_t)0xFFFF, P = q->psize;
+    int i, rc;
+    q->seg_mode = 1; q->nseg = 0; q->error[0] = 0;
+    if (!map(q, start, 0x10000)) { q->seg_mode = 0; return 0; }
+    rc = load_at(q, e, size, &entry, start, 1);
+    q->seg_mode = 0;
+    if (rc || !q->nseg) { qa_log(q, "LoadSeg: %s", q->error[0] ? q->error : "no sections"); q->error[0] = 0; return 0; }
+    for (i = 0; i < q->nseg; i++) {
+        uint64_t h = q->seg_at[i] - 2 * P;
+        qa_wr32(q, h, (uint32_t)(q->seg_size[i] + 2 * P));
+        qa_wrptr(q, h + P, i + 1 < q->nseg ? q->seg_at[i + 1] - P : 0);
+    }
+    if (q->trace) qa_log(q, "LoadSeg: %d hunks, the first's data at %llx", q->nseg, (unsigned long long)q->seg_at[0]);
+    return q->seg_at[0] - P;
+}
 
 static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, uint64_t at, int is_lib)
 {
@@ -773,8 +1013,8 @@ static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, ui
     uint32_t shnum, shentsz, i, symsec = 0;
     if (size < 64 || memcmp(e, "\177ELF", 4) || e[5] != 1) { snprintf(q->error, sizeof(q->error), "not a little-endian ELF file"); return -1; }
     is64 = e[4] == 2;
-    if (is64 != q->is64 || le16(e + 16) != 1 /* ET_REL */ || le16(e + 18) != (q->arm ? 183 : is64 ? 62 : 3)) {
-        snprintf(q->error, sizeof(q->error), "not an AROS %s %s (ET_REL)", q->arm ? "AArch64" : q->is64 ? "x86_64" : "i386",
+    if (is64 != q->is64 || le16(e + 16) != 1 /* ET_REL */ || le16(e + 18) != (q->arm ? 183 : q->arm32 ? 40 : is64 ? 62 : 3)) {
+        snprintf(q->error, sizeof(q->error), "not an AROS %s %s (ET_REL)", q->arm ? "AArch64" : q->arm32 ? "ARM" : q->is64 ? "x86_64" : "i386",
                  is_lib ? "library" : "executable");
         return -1;
     }
@@ -799,8 +1039,10 @@ static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, ui
         uint64_t al = SH_ALIGN(i), sz = SH_SIZE(i);
         if (!(SH_FLAGS(i) & 2 /* SHF_ALLOC */) || !sz) continue;
         if (al < 16) al = 16;
+        if (q->seg_mode) at += 2 * q->psize;                        /* LoadSeg: the hunk's size and next BPTR */
         at = (at + al - 1) & ~(al - 1);
         sbase[i] = at;
+        if (q->seg_mode && q->nseg < 32) { q->seg_at[q->nseg] = at; q->seg_size[q->nseg++] = sz; }
         if (getenv("QRX_AROS86_MAP")) fprintf(stderr, "[aros86] section %u at %llx size %llx\n", i, (unsigned long long)at, (unsigned long long)sz);
         if (!map(q, at & ~(uint64_t)0xFFF, ((at + sz + 0xFFF) & ~(uint64_t)0xFFF) - (at & ~(uint64_t)0xFFF))) goto fail;
         if (SH_TYPE(i) != 8 /* NOBITS */) {
@@ -844,6 +1086,8 @@ static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, ui
             if (q->arm) {
                 if (t == 9) { snprintf(q->error, sizeof(q->error), "AArch64 REL relocations"); goto fail; }
                 if (arm_reloc(q, type, S + A, P)) goto fail;
+            } else if (q->arm32) {
+                if (arm32_reloc(q, type, (uint32_t)S, (uint32_t)P, t == 4, (uint32_t)A)) goto fail;
             } else if (!is64) {
                 uint32_t old = qa_rd32(q, P);
                 if (type == 1) qa_wr32(q, P, (uint32_t)(S + old));             /* R_386_32 */
@@ -862,8 +1106,9 @@ static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, ui
         }
     }
     if ((q->arm || q->is64) && symsec && !is_lib) arm_stubs(q, e, size, shoff, shentsz, shnum, symsec, sbase);
+    else if (q->arm32 && symsec && !is_lib) arm32_stubs(q, e, size, shoff, shentsz, shnum, symsec, sbase);
     else if (symsec && !is_lib) i386_stubs(q, e, size, shoff, shentsz, shnum, symsec, sbase);
-    if (!q->arm && !is64 && symsec && !is_lib) {   /* i386: where __ctype_init stores StdlibBase's tables */
+    if (!q->arm && !q->arm32 && !is64 && symsec && !is_lib) {   /* i386: where __ctype_init stores StdlibBase's tables */
         uint64_t so = SH_OFF(symsec), sn = SH_SIZE(symsec) / 16, k;
         uint32_t lk = SH_LINK(symsec);
         if (lk < shnum && so + sn * 16 <= size && SH_OFF(lk) + SH_SIZE(lk) <= size)
@@ -939,14 +1184,33 @@ uint32_t qa_i386_cli_offset(const uint8_t *e, size_t size)
     return 0;
 }
 
+/* 32-bit ARM: the same two layouts; "ldr ip, [rN, #-0xc4] ; blx ip" (FindTask), then within a few
+ * instructions "ldr rD, [rM, #0xb8]" or "#0xc0]" */
+uint32_t qa_arm32_cli_offset(const uint8_t *e, size_t size)
+{
+    size_t i, k;
+    for (i = 0; i + 16 <= size; i += 4) {
+        size_t b;
+        if ((le32(e + i) & 0xFFF00FFFu) != 0xE51000C4u) continue;          /* ldr rX, [rY, #-0xc4] */
+        for (b = i + 4; b < i + 16 && (le32(e + b) & 0xFFFFFFF0u) != 0xE12FFF30u; b += 4) ;   /* blx rX */
+        if (b >= i + 16) continue;
+        for (k = b + 4; k < b + 24 && k + 4 <= size; k += 4) {
+            uint32_t w = le32(e + k), d = w & 0xFFF;
+            if ((w & 0xFFF00000u) == 0xE5900000u && (d == 0xB8 || d == 0xC0)) return d;
+        }
+    }
+    return 0;
+}
+
 int qa_init(qa_ctx *q, int arch)
 {
     int shorttask = arch == QA_AARCH64_SHORTTASK;
     int is64;
     if (shorttask) arch = QA_AARCH64;
-    is64 = arch != QA_I386;
+    is64 = arch != QA_I386 && arch != QA_ARM;
     memset(q, 0, sizeof(*q));
     q->is64 = is64;
+    q->arm32 = arch == QA_ARM;
     q->arm = arch == QA_AARCH64;
     q->psize = is64 ? 8 : 4;
     q->L = is64 ? &aros86_layout_x64 : &aros86_layout_i386;
@@ -969,6 +1233,7 @@ int qa_init(qa_ctx *q, int arch)
         q->L = &a64;
     }
     if (q->arm) { a64_init(&q->ca); q->ca.user = q; q->ca.svc_hook = svc_hook; }
+    else if (q->arm32) { arm_init(&q->cr); q->cr.user = q; q->cr.svc_hook = svc32_hook; }
     else if (is64) { x64_init(&q->c64); q->c64.user = q; q->c64.int_hook = int64_hook; }
     else { x86_init(&q->c32); q->c32.user = q; q->c32.int_hook = int32_hook; }
     q->heap_lo = q->heap_top = QA_HEAP;
@@ -977,7 +1242,9 @@ int qa_init(qa_ctx *q, int arch)
     if (!map(q, QA_STUBS, 0x100000u) || !map(q, QA_STACK_TOP - QA_STACK_SIZE, QA_STACK_SIZE)) return -1;
     {   /* the sentinel: a guest call that returns here stops the run (x86: HLT; AArch64: BRK) */
         static const uint8_t hlt[16] = { 0xF4 }, brk[4] = { 0x00, 0x00, 0x20, 0xD4 };
+        static const uint8_t bkpt[4] = { 0x70, 0x00, 0x20, 0xE1 };   /* A32: bkpt #0 */
         if (q->arm) qa_write(q, SENTINEL, brk, sizeof(brk));
+        else if (q->arm32) qa_write(q, SENTINEL, bkpt, sizeof(bkpt));
         else qa_write(q, SENTINEL, hlt, sizeof(hlt));
     }
     q->sysbase = qa_open_library(q, "exec.library", 0);
@@ -1000,6 +1267,7 @@ int qa_run(qa_ctx *q, uint64_t entry, const char *args)
     q->argstr = argstr;
     qa_wrptr(q, q->process + q->L->Process_pr_Arguments, argstr);
     if (q->arm) q->ca.sp = QA_STACK_TOP - 64;
+    else if (q->arm32) q->cr.r[13] = (uint32_t)(QA_STACK_TOP - 64);
     else if (q->is64) q->c64.r[X64_RSP] = QA_STACK_TOP - 64;
     else q->c32.r[X86_ESP] = QA_STACK_TOP - 64;
     a[0] = argstr; a[1] = n + 1; a[2] = q->sysbase;            /* AROS_PROCH(argstr, argsize, SysBase) */
@@ -1027,6 +1295,7 @@ int qa_run(qa_ctx *q, uint64_t entry, const char *args)
     if (!ok && !q->exited) {   /* describe the fault now: the atexit functions below change the CPU state */
         char buf[400];
         if (q->arm) a64_describe_fault(&q->ca, buf, sizeof(buf));
+        else if (q->arm32) arm_describe_fault(&q->cr, buf, sizeof(buf));
         else if (q->is64) x64_describe_fault(&q->c64, buf, sizeof(buf)); else x86_describe_fault(&q->c32, buf, sizeof(buf));
         if (q->last_call[0])
             snprintf(q->error, sizeof(q->error), "%s\nQRXAROS86: last library call: %s, returning to %llx", buf, q->last_call,
@@ -1037,7 +1306,7 @@ int qa_run(qa_ctx *q, uint64_t entry, const char *args)
     {   /* atexit functions of the C runtime (they may call exit() again: ignored) */
         int was = q->exited;
         q->exited = 0;
-        if (q->arm) q->ca.stop = 0; else if (q->is64) q->c64.stop = 0; else q->c32.stop = 0;
+        if (q->arm) q->ca.stop = 0; else if (q->arm32) q->cr.stop = 0; else if (q->is64) q->c64.stop = 0; else q->c32.stop = 0;
         qa_crt_exit(q);
         qa_net_cleanup(q);
         qa_mui_cleanup(q);
@@ -1056,7 +1325,7 @@ void qa_free_all(qa_ctx *q)
     for (i = 0; i < QA_MAX_FILES; i++)
         if (q->files[i].used && q->files[i].f && q->files[i].f != stdin && q->files[i].f != stdout && q->files[i].f != stderr)
             fclose(q->files[i].f);
-    if (q->arm) a64_free(&q->ca); else if (q->is64) x64_free(&q->c64); else x86_free(&q->c32);
+    if (q->arm) a64_free(&q->ca); else if (q->arm32) arm_free(&q->cr); else if (q->is64) x64_free(&q->c64); else x86_free(&q->c32);
     for (i = 0; i < q->narmstub; i++) free((void *)q->armstub[i].v.name);
     for (i = 0; i < 6; i++) { free(q->armfuncs[i]); free((void *)q->armdef[i].names); }
     free(q->armstub);

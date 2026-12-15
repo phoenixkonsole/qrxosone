@@ -82,7 +82,18 @@ static bool mmio(ctx *x, uint64_t a, unsigned n, bool write, uint64_t *v)
     if (!c->on_mmio || !c->on_mmio(c, a, n, write, v)) { c->fault_addr = a; stop_with(x, QEC64_BUS_FAULT); }
     return true;
 }
+static uint64_t rd_any(ctx *x, uint64_t a, unsigned n);
+/* a data read; open_bus: one past the RAM (below 4 GB) reads 0, as unmapped addresses on an Amiga */
 static uint64_t rd(ctx *x, uint64_t a, unsigned n)
+{
+    if (__builtin_expect(x->c->open_bus, 0) && a < QEC64_MMIO_BASE && a <= 0xFFFFFFFFu &&
+        (a >= x->c->ram_size || n > x->c->ram_size - a)) {
+        if (!x->c->open_bus_reads++) x->c->open_bus_first = a;
+        return 0;
+    }
+    return rd_any(x, a, n);
+}
+static uint64_t rd_any(ctx *x, uint64_t a, unsigned n)
 {
     if (__builtin_expect(a >= QEC64_MMIO_BASE, 0)) { uint64_t v = 0; mmio(x, a, n, false, &v); return v & size_mask(n); }
     if (__builtin_expect(x->c->amiga_chips, 0) && a >= 0xDFF004u && a + n <= 0xDFF008u && x->c->amiga_clock) {
@@ -216,7 +227,7 @@ static void wr(ctx *x, uint64_t a, unsigned n, uint64_t v)
         qrx_amiga_chips_written(x->c->ram, x->c->ram_size, a, n);   /* blitter, palette */
     if (__builtin_expect(watch_word != 0, 0)) watch_after(x, a, n);
 }
-static uint16_t fetch16(ctx *x) { uint16_t v = (uint16_t)rd(x, x->c->pc, 2); x->c->pc = (x->c->pc + 2) & amask(x); return v; }
+static uint16_t fetch16(ctx *x) { uint16_t v = (uint16_t)rd_any(x, x->c->pc, 2); x->c->pc = (x->c->pc + 2) & amask(x); return v; }
 static uint32_t fetch32(ctx *x) { uint32_t h = fetch16(x); return h << 16 | fetch16(x); }
 static uint64_t fetch64(ctx *x) { uint64_t h = fetch32(x); return h << 32 | fetch32(x); }
 

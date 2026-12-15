@@ -408,8 +408,16 @@ copy:
 
 /* ------------------------------------------------------------------ IUnknown helpers */
 static uint32_t addref(dxobj *o) { if (!o) return 0; return (uint32_t)++o->refs; }
+/* The objects waits look at: DirectInput devices with an event (SetEventNotification) and
+   sound buffers with notification positions. A wait tests them on every poll; going through all
+   slots (1024 and more, over 1 KB each) for that made Allegro's input thread, which waits in
+   MsgWaitForMultipleObjects, take nearly all the time (Wretcher, AGS 3.2). */
+static int g_watch[64], g_nwatch;
+static void watch_add(int i) { int k; for (k = 0; k < g_nwatch; k++) if (g_watch[k] == i) return; if (g_nwatch < 64) g_watch[g_nwatch++] = i; }
+static void watch_del(int i) { int k; for (k = 0; k < g_nwatch; k++) if (g_watch[k] == i) { g_watch[k] = g_watch[--g_nwatch]; return; } }
 static void obj_free(qwin *w, dxobj *o)
 {
+    watch_del(idx_of(o));
     if (o->rtg) fb_detach(w, 1);                      /* back to ordinary memory first */
     free(o->dcorig);
     if (o->ownmem) { qw_free(w, o->ownmem); o->ownmem = 0; }
@@ -1497,6 +1505,7 @@ FN(n_SetNotificationPositions) {
     uint32_t i;
     if (!b || (a[1] && !a[2])) return DDERR_INVALIDPARAMS;
     b->nn = a[1] > 16 ? 16 : a[1];
+    if (b->nn) watch_add(idx_of(b));
     for (i = 0; i < b->nn; i++) { b->noff[i] = RD32(a[2] + 8 * i); b->nev[i] = RD32(a[2] + 8 * i + 4); b->npend[i] = 0; }
     b->nlast = play_pos(w, b); b->nplay = b->playing;
     return DD_OK;
@@ -1505,11 +1514,10 @@ FN(n_SetNotificationPositions) {
    passed its offset (DSBPN_OFFSETSTOP: once the buffer stopped) */
 int qw_ds_notify_pending(qwin *w, uint32_t h)
 {
-    int k;
     uint32_t i;
     if (!h) return 0;
-    for (k = 0; k < g_onum; k++) {
-        dxobj *b = &DXO(k);
+    for (int j = 0; j < g_nwatch; j++) {
+        dxobj *b = &DXO(g_watch[j]);
         uint32_t cur;
         if (b->type != OB_DSB || !b->nn) continue;
         for (i = 0; i < b->nn && b->nev[i] != h; i++) ;
@@ -1592,6 +1600,18 @@ FN(x_DirectSoundEnumerateA) {            /* (callback(guid, desc, module, ctx), 
     WR32(g, 0x51525831u); WR32(g + 4, 0x534Eu); WR32(g + 8, 0x44D5A0u); WR32(g + 12, 0x01000000u);   /* a fixed device GUID */
     if (qw_call(w, a[0], 4, 0, d, d + sizeof(primary) - 1, a[1]))
         qw_call(w, a[0], 4, g, d + 32, d + 64, a[1]);
+    qw_free(w, d);
+    return DD_OK;
+}
+FN(x_DirectSoundEnumerateW) {            /* like ...A, but desc/module are wide (dxdiag uses this) */
+    static const char primary[] = "Primary Sound Driver", desc[] = "QRX DirectSound", module[] = "qrxsnd.drv";
+    uint32_t d = qw_alloc(w, 256), g = d + 192, i;
+    for (i = 0; i < sizeof(primary); i++) x86_wr16(C, d + i * 2u, (uint16_t)(uint8_t)primary[i]);
+    for (i = 0; i < sizeof(desc); i++) x86_wr16(C, d + 64 + i * 2u, (uint16_t)(uint8_t)desc[i]);
+    for (i = 0; i < sizeof(module); i++) x86_wr16(C, d + 128 + i * 2u, (uint16_t)(uint8_t)module[i]);
+    WR32(g, 0x51525831u); WR32(g + 4, 0x534Eu); WR32(g + 8, 0x44D5A0u); WR32(g + 12, 0x01000000u);   /* a fixed device GUID */
+    if (qw_call(w, a[0], 4, 0, d, d + 128, a[1]))               /* primary: NULL guid, module "" */
+        qw_call(w, a[0], 4, g, d + 64, d + 128, a[1]);
     qw_free(w, d);
     return DD_OK;
 }
@@ -1678,7 +1698,7 @@ FN(dv_SetProperty) {
     }
     return DD_OK;
 }
-FN(dv_SetEventNotification) { dxobj *d = ob(w, a[0], OB_DID); if (d) d->event = a[1]; return DD_OK; }
+FN(dv_SetEventNotification) { dxobj *d = ob(w, a[0], OB_DID); if (d) { d->event = a[1]; if (a[1]) watch_add(idx_of(d)); } return DD_OK; }
 static int dev_pending(qwin *w, dxobj *d);
 static void mq_latch(int b) { int k; for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_DID && DXO(k).kind == 2) DXO(k).mlatch[b] = 0x80; }
 /* compat.c's waits: an event handed to SetEventNotification is signalled while its device has
@@ -1687,7 +1707,7 @@ int qw_di_event_pending(qwin *w, uint32_t h)
 {
     int k;
     if (!h) return 0;
-    for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_DID && DXO(k).event == h && dev_pending(w, &DXO(k))) return 1;
+    for (int j = 0; j < g_nwatch; j++) { k = g_watch[j]; if (DXO(k).type == OB_DID && DXO(k).event == h && dev_pending(w, &DXO(k))) return 1; }
     return 0;
 }
 static int dev_pending(qwin *w, dxobj *d)
@@ -1706,7 +1726,8 @@ int qw_dinput_ready(qwin *w, uint32_t handles, uint32_t n)
     int k;
     for (i = 0; i < n && i < 64; i++) {
         uint32_t h = RD32(handles + i * 4);
-        for (k = 0; k < g_onum; k++) if (DXO(k).type == OB_DID && DXO(k).event == h && h && dev_pending(w, &DXO(k))) return (int)i;
+        if (!h) continue;
+        for (int j = 0; j < g_nwatch; j++) { k = g_watch[j]; if (DXO(k).type == OB_DID && DXO(k).event == h && dev_pending(w, &DXO(k))) return (int)i; }
     }
     return -1;
 }
@@ -2849,7 +2870,7 @@ const qhle qw_dx[] = {
     { "ddraw", "DirectDrawCreateClipper", 3, x_DirectDrawCreateClipper_init },
     { "ddraw", "DirectDrawCreate", 3, x_DirectDrawCreate_init }, { "ddraw", "DirectDrawEnumerateA", 2, x_DirectDrawEnumerateA },
     { "ddraw", "DirectDrawEnumerateW", 2, x_DirectDrawEnumerateW },
-    { "dsound", "DirectSoundCreate", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundEnumerateA", 2, x_DirectSoundEnumerateA },
+    { "dsound", "DirectSoundCreate", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundEnumerateA", 2, x_DirectSoundEnumerateA }, { "dsound", "DirectSoundEnumerateW", 2, x_DirectSoundEnumerateW },
     { "dsound", "#1", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundCreate8", 3, x_DirectSoundCreate_init }, { "dsound", "#11", 3, x_DirectSoundCreate_init }, { "dsound", "#2", 2, x_DirectSoundEnumerateA },
     { "dsound", "DirectSoundCaptureCreate", 3, x_DirectSoundCaptureCreate }, { "dsound", "DirectSoundCaptureCreate8", 3, x_DirectSoundCaptureCreate },
     { "dsound", "DirectSoundCaptureEnumerateA", 2, x_DirectSoundCaptureEnumerate }, { "dsound", "DirectSoundCaptureEnumerateW", 2, x_DirectSoundCaptureEnumerate },

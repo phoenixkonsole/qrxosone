@@ -3,9 +3,11 @@
  * memory are big-endian and use Darwin's layouts (stat, FILE, tm, ...). */
 #define _GNU_SOURCE
 #include "qd.h"
+#include "qd_objc.h"
 
 #include <ctype.h>
 #include <dirent.h>
+#include <sys/file.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <math.h>
@@ -455,6 +457,16 @@ static FILE *host_file(qd_t *q, uint32_t a)
     return NULL;
 }
 
+/* Darwin's feof()/ferror() are macros on _flags (__SEOF 0x20, __SERR 0x40) in programs built without
+ * threads: the PowerPC FILE follows the host's end-of-file and error state */
+static void sync_flags(qd_t *q, uint32_t a, FILE *f)
+{
+    if (!f) return;
+    uint16_t fl = qd_r16(q, a + 12) & ~0x60;
+    if (feof(f)) fl |= 0x20;
+    if (ferror(f)) fl |= 0x40;
+    qd_w16(q, a + 12, fl);
+}
 static void drop_file(qd_t *q, uint32_t a)
 {
     uint32_t i = qd_r32(q, a + 28) - 0x51524446u;
@@ -504,10 +516,10 @@ static void f_fclose(qd_t *q)
         drop_file(q, A(0));
     RET(r);
 }
-static void f_fread(qd_t *q) { FILE *f = host_file(q, A(3)); RET(f ? fread(P(0), A(1), A(2), f) : 0); }
+static void f_fread(qd_t *q) { FILE *f = host_file(q, A(3)); RET(f ? fread(P(0), A(1), A(2), f) : 0); sync_flags(q, A(3), f); }
 static void f_fwrite(qd_t *q) { FILE *f = host_file(q, A(3)); RET(f ? fwrite(P(0), A(1), A(2), f) : 0); }
 static void f_fflush(qd_t *q) { RET(A(0) ? fflush(host_file(q, A(0))) : fflush(NULL)); }
-static void f_fseek(qd_t *q) { FILE *f = host_file(q, A(0)); RET(f ? fseek(f, (int32_t)A(1), (int)A(2)) : -1); }
+static void f_fseek(qd_t *q) { FILE *f = host_file(q, A(0)); RET(f ? fseek(f, (int32_t)A(1), (int)A(2)) : -1); sync_flags(q, A(0), f); }
 static void f_fseeko(qd_t *q)       /* off_t is 64 bits: words 1-2 */
 {
     FILE *f = host_file(q, A(0));
@@ -515,19 +527,19 @@ static void f_fseeko(qd_t *q)       /* off_t is 64 bits: words 1-2 */
 }
 static void f_ftell(qd_t *q) { FILE *f = host_file(q, A(0)); RET(f ? ftell(f) : -1); }
 static void f_ftello(qd_t *q) { FILE *f = host_file(q, A(0)); ret64(q, f ? (uint64_t)ftello(f) : (uint64_t)-1); }
-static void f_rewind(qd_t *q) { FILE *f = host_file(q, A(0)); if (f) rewind(f); }
+static void f_rewind(qd_t *q) { FILE *f = host_file(q, A(0)); if (f) rewind(f); sync_flags(q, A(0), f); }
 static void f_feof(qd_t *q) { FILE *f = host_file(q, A(0)); RET(f ? feof(f) : 1); }
 static void f_ferror(qd_t *q) { FILE *f = host_file(q, A(0)); RET(f ? ferror(f) : 1); }
-static void f_clearerr(qd_t *q) { FILE *f = host_file(q, A(0)); if (f) clearerr(f); }
+static void f_clearerr(qd_t *q) { FILE *f = host_file(q, A(0)); if (f) clearerr(f); sync_flags(q, A(0), f); }
 static void f_fileno(qd_t *q) { FILE *f = host_file(q, A(0)); RET(f ? fileno(f) : -1); }
-static void f_fgetc(qd_t *q) { FILE *f = host_file(q, A(0)); RET(f ? fgetc(f) : -1); }
+static void f_fgetc(qd_t *q) { FILE *f = host_file(q, A(0)); RET(f ? fgetc(f) : -1); sync_flags(q, A(0), f); }
 static void f_ungetc(qd_t *q) { FILE *f = host_file(q, A(1)); RET(f ? ungetc((int)A(0), f) : -1); }
 static void f_fputc(qd_t *q) { FILE *f = host_file(q, A(1)); RET(f ? fputc((int)A(0), f) : -1); }
 static void f_putchar(qd_t *q) { RET(putchar((int)A(0))); }
 static void f_getchar(qd_t *q) { RET(getchar()); }
 static void f_fputs(qd_t *q) { FILE *f = host_file(q, A(1)); RET(f ? fputs(S(0), f) : -1); }
 static void f_puts(qd_t *q) { RET(puts(S(0))); }
-static void f_fgets(qd_t *q) { FILE *f = host_file(q, A(2)); RET(f && fgets((char *)P(0), (int)A(1), f) ? A(0) : 0); }
+static void f_fgets(qd_t *q) { FILE *f = host_file(q, A(2)); RET(f && fgets((char *)P(0), (int)A(1), f) ? A(0) : 0); sync_flags(q, A(2), f); }
 static void f_setvbuf(qd_t *q) { RET(0); }
 static void f_setbuf(qd_t *q) { (void)q; }
 /* the getc/putc macros: _r and _w stay 0, so they always end up here */
@@ -649,8 +661,11 @@ static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
         case '%':
             tmp[0] = '%'; n = 1;
             break;
-        case '@': {     /* CFString/NSString */
-            const char *cs = qd_cf_cstr(q, next_word(a));
+        case '@': {     /* CFString/NSString, other objects by their description */
+            uint32_t ob = next_word(a);
+            const char *cs = qd_cf_cstr(q, ob);
+            if (!cs && ob && qd_objc_is_object(q, ob)) cs = qd_ns_cstr(q, qd_objc_send0(q, ob, "description"));
+            if (!ob) cs = "(null)";
             char *t;
             int m = asprintf(&t, "%s", cs ? cs : "<object>");
             if (m > 0) PUT(t, (size_t)m);
@@ -666,6 +681,15 @@ static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
     buf[len] = 0;
     *out = buf;
     return len;
+}
+
+/* Foundation: arguments from word first_word on, or from a va_list (va != 0) */
+char *qd_format_objc(qd_t *q, const char *fmt, int first_word, uint32_t va)
+{
+    args_t a = { q, first_word, va };
+    char *s;
+    format(q, fmt, &a, &s);
+    return s;
 }
 
 /* for CFStringCreateWithFormat: arguments from word first_word on */
@@ -866,6 +890,21 @@ static int mktemp_try(qd_t *q, int dir)
     return -1;
 }
 static void f_mkstemp(qd_t *q) { CHECK(mktemp_try(q, 0)); }
+static void f_fegetfltrounds(qd_t *q) { RET(1); }          /* FLT_ROUNDS: to nearest */
+static void f_flock(qd_t *q) { CHECK(flock((int)A(0), (int)A(1))); }   /* LOCK_SH/EX/NB/UN have the same values */
+/* tempnam(dir, prefix): a new name in dir (else $TMPDIR or /tmp), malloc'd */
+static void f_tempnam(qd_t *q)
+{
+    static unsigned n;
+    const char *dir = A(0) ? qd_str(q, A(0)) : NULL, *pfx = A(1) ? qd_str(q, A(1)) : "tmp";
+    char b[4096], name[4200];
+    if (!dir || !*dir) dir = getenv("TMPDIR") ? getenv("TMPDIR") : "/tmp";
+    for (int tries = 0; tries < 1000; tries++) {
+        snprintf(name, sizeof name, "%s/%.5s%05u%04x", dir, pfx, (unsigned)getpid() % 100000, ++n & 0xFFFF);
+        if (access(qd_host_path(q, name, b, sizeof b), F_OK)) break;
+    }
+    RET(qd_strdup(q, name));
+}
 static void f_mkdtemp(qd_t *q) { if (mktemp_try(q, 1) < 0) { fail(q); RET(0); } else RET(A(0)); }
 static void f_realpath(qd_t *q)
 {
@@ -1427,7 +1466,7 @@ const qd_export_t qd_libsystem[] = {
     { "_read", f_read }, { "_write", f_write }, { "_lseek", f_lseek }, { "_ftruncate", f_ftruncate }, { "_fsync", f_fsync }, { "_unlink", f_unlink }, { "_rmdir", f_rmdir },
     { "_mkdir", f_mkdir }, { "_rename", f_rename }, { "_access", f_access }, { "_chdir", f_chdir },
     { "_getcwd", f_getcwd }, { "_isatty", f_isatty }, { "_dup", f_dup }, { "_dup2", f_dup2 },
-    { "_readlink", f_readlink }, { "_symlink", f_symlink }, { "_chmod", f_chmod }, { "_umask", f_umask }, { "_sigaction", f_sigaction }, { "_fnmatch", f_fnmatch }, { "_signal", f_signal }, { "_mkstemp", f_mkstemp }, { "_mkdtemp", f_mkdtemp },
+    { "_readlink", f_readlink }, { "_symlink", f_symlink }, { "_chmod", f_chmod }, { "_umask", f_umask }, { "_sigaction", f_sigaction }, { "_fnmatch", f_fnmatch }, { "_signal", f_signal }, { "_mkstemp", f_mkstemp }, { "_flock", f_flock }, { "___fegetfltrounds", f_fegetfltrounds }, { "_tempnam", f_tempnam }, { "_mkdtemp", f_mkdtemp },
     { "_realpath", f_realpath }, { "_opendir", f_opendir }, { "_readdir", f_readdir }, { "_readdir_r", f_readdir_r },
     { "___udivdi3", f___udivdi3 }, { "___umoddi3", f___umoddi3 }, { "___divdi3", f___divdi3 }, { "___moddi3", f___moddi3 },
     { "___cmpdi2", f___cmpdi2 }, { "___ucmpdi2", f___ucmpdi2 }, { "___floatdidf", f___floatdidf },
@@ -1481,7 +1520,7 @@ const qd_export_t qd_libsystem[] = {
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
+static const qd_export_t *const tables[] = { qd_objc, qd_foundation, qd_nsservices, qd_cxx, qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 
@@ -1513,6 +1552,11 @@ const qd_export_t *qd_lookup(const char *name)
         if (!strcmp(lk[k]->name, name))
             return lk[k];
         k = (k + 1) & (nlk - 1);
+    }
+    /* .objc_class_name_X: absolute symbols that only make the linker load the defining library */
+    if (!strncmp(name, ".objc_class_name_", 17) || !strncmp(name, ".objc_category_name_", 20)) {
+        static const qd_export_t objc_marker = { ".objc_class_name_", NULL, 4, NULL };
+        return &objc_marker;
     }
     /* SDK variants share the plain function: printf$LDBL128 (128-bit long double),
      * open$UNIX2003, fopen$DARWIN_EXTSN, ... */

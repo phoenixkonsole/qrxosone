@@ -1,0 +1,49 @@
+Short:        Strider arcade emulator for ZZ9000
+Author:       Xanxi, FB Alpha and other contributors
+Uploader:     hassani hakim gmail com (Xanxi)
+Type:         misc/emu
+Version:      1.0
+Requires:     68030+, ZZ9000 XACP, XX19d-RIX, Picasso96, AHI
+Architecture: m68k-amigaos
+
+ZZStrider is a standalone emulator of Capcom CPS-1 arcade hardware
+for Strider (1989), running on classic Amiga systems with a ZZ9000.
+It adapts the FinalBurn Alpha CPS-1 engine to run natively on the
+second Cortex-A9 core of the ZZ9000 using the ZZRastan/XACP architecture.
+The Amiga handles RTG presentation, input and AHI audio.
+
+Full arcade speed (about 59.64 FPS) was reported on tested 68030 and
+68060 systems. Includes Cyclone 68000, CZ80, YM2151 and MSM6295
+emulation, fullscreen RTG, keyboard and controller support, and a GUI
+for ROM selection, sound and difficulty.
+
+Requires AmigaOS 3.x, 68030 or better, ZZ9000, firmware XX19d-RIX or
+later XACP-compatible firmware, Picasso96 with a 640x480 32-bit mode,
+and AHI unit 0 for audio.
+
+The original MAME strider parent ROM set is required. Extract its
+16 ROM files into the roms drawer, then launch ZZStriderGUI.
+No ROMs or other commercial game data are included.
+
+Keyboard: 5=coin, 1=start, arrows=move, A=attack, S=jump, P=pause,
+Esc or mouse click=quit.
+Joystick/Gamepad DB9 or USB (Poseidon) support.
+
+Freeware for non-commercial use. No donations may be solicited in
+connection with this project. The ARM Core1 source is published in
+ZZStrider_1.0_src.zip; the separate Amiga launcher and GUI remain
+proprietary. See the included licences for redistribution terms.
+
+NOT compatible with official MNT firmwares 1.0 to 1.14 
+or third-party Blitterstudio firmwares.
+
+Release and sources:
+https://github.com/Xanxi-Amiga/XACP-ZZ9000/releases/tag/ZZStrider_V1.0
+Gameplay: https://youtu.be/jJQBhGBkgtg
+
+Credits: Xanxi; FB Alpha, FBNeo and MAME contributors; FinalDave and
+notaz (Cyclone); notaz and PicoDrive contributors; Stephane
+Dallongeville and NJ (CZ80); Jarek Burczynski (YM2151); Mirko Buffoni,
+Aaron Giles and Andrew Gardner (MAME OKI reference); MNT Research;
+Fitzsteve (68030 testing). Full notices are included in the archives.
+Strider remains the property of its respective rights holders.

@@ -1,0 +1,84 @@
+Short:        I2C System
+Author:       spidi@7-bit.pl (spidi/7-bit)
+Uploader:     spidi 7-bit pl (spidi)
+Type:         driver/other
+Version:      1.1
+Requires:     I2C System
+Architecture: m68k-amigaos >= 3.0
+URL:          https://7-bit.pl
+
+Description (English)
+---------------------
+I2C System is a modular I2C bus package for AmigaOS 3.0 and newer.
+i2c.library opens a Host class that drives the bus controller, then Device
+classes drive the chips connected to that bus. User programs (i2cscan,
+i2cread, I2CView and I2CConf) use the same API on Zorro machines, the CD32
+and systems with the A640 card.
+
+Host controllers
+--------------------------
+  pca9564.class  NXP PCA9564 on a Zorro II card (manufacturer 5040,
+                 product 51). Default bus: pca0.
+  akiko.class    CD32 Akiko NVRAM pins used as a software I2C master.
+                 Optional bus: akiko.
+  A640.class     A640 turbo card (Zorro 1234/0), software I2C master.
+                 Optional bus: a640, UNIT 0 only.
+  pcf8584.class  Example PCF8584 driver, Zorro II or ClockPort variant.
+                 Reference design only, not verified on real hardware.
+                 It is not installed by default.
+
+Device classes
+------------------------
+  lm75.class      LM75-compatible digital temperature sensors
+  bmp280.class    BMP280 temperature and pressure
+  aht20.class     AHT20 temperature and humidity
+  ads1115.class   ADS1115 16-bit A/D converter
+  ina219.class    INA219 bidirectional current and power monitor
+  veml7700.class  VEML7700 ambient light sensor
+  tcs34725.class  TCS34725 RGBC colour sensor with clear channel
+  vl53l0x.class   VL53L0X time-of-flight distance sensor
+  bmi160.class    BMI160 6-axis IMU and temperature
+  mcp4725.class   MCP4725 12-bit DAC with EEPROM
+  pcf8563.class   PCF8563 real-time clock/calendar
+  generic.class   descriptor driven driver (*.chip files)
+
+See Devices_EN.guide and Devices_PL.guide for addresses, options, channels
+and example devices.prefs entries.
+
+Opis (Polski)
+-------------
+I2C System to modulowy pakiet obslugi magistrali I2C dla AmigaOS 3.0
+i nowszych. i2c.library otwiera klase Host, ktora obsluguje kontroler
+magistrali, a klasy Device obsluguja uklady podlaczone do tej magistrali.
+Programy i2cscan, i2cread, I2CView i I2CConf uzywaja tego samego API
+na komputerach z Zorro, na CD32 oraz z karta A640.
+
+Kontrolery Host
+------------------------
+  pca9564.class  NXP PCA9564 na karcie Zorro II (producent 5040,
+                 produkt 51). Magistrala domyslna: pca0.
+  akiko.class    Piny NVRAM Akiko w CD32 uzywane jako programowy master I2C.
+                 Magistrala opcjonalna: akiko.
+  A640.class     Karta A640 (Zorro 1234/0), programowy master I2C.
+                 Magistrala opcjonalna: a640, tylko UNIT 0.
+  pcf8584.class  Przykladowy sterownik PCF8584, wersja Zorro II lub
+                 ClockPort. Tylko wzorzec, nie sprawdzany na prawdziwym
+                 sprzecie. Nie jest instalowany domyslnie.
+
+Klasy sterownikow urzadzen
+-----------------------------------
+  lm75.class      czujniki temperatury zgodne z LM75
+  bmp280.class    temperatura i cisnienie BMP280
+  aht20.class     temperatura i wilgotnosc AHT20
+  ads1115.class   16-bitowy przetwornik A/C ADS1115
+  ina219.class    monitor pradu i mocy INA219
+  veml7700.class  czujnik swiatla otoczenia VEML7700
+  tcs34725.class  czujnik koloru RGBC TCS34725 z kanalem clear
+  vl53l0x.class   dalmierz ToF VL53L0X
+  bmi160.class    IMU 6 osi BMI160 z temperatura
+  mcp4725.class   przetwornik C/A MCP4725 z EEPROM
+  pcf8563.class   zegar/calendarz PCF8563
+  generic.class   sterownik opisany plikami *.chip
+
+Szczegoly konfiguracji: adresy, opcje, kanaly i przykladowe wpisy
+do devices.prefs znajduja sie w Devices_PL.guide i Devices_EN.guide.

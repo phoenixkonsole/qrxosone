@@ -1,0 +1,40 @@
+Readme from The AROS Archives (installerlg.i386-aros.lha)
+Source: https://arosarchives.os4depot.net/download.php?file=utility/workbench/installerlg.i386-aros.lha
+
+Description:   Commodore Installer replacement
+Version:       1.0.6
+Date:          13 Dec 26
+Author:        Ola Soder
+Homepage:      https://github.com/sodero/InstallerLG
+Requirements:  aros i386 abiv0
+Category:      utility/workbench
+License:       Other
+Distribute:    yes
+
+InstallerLG
+===========
+A reimplementation of the 'Installer' utility included with AmigaOS as of
+version 2.1. InstallerLG aims to be fully compatible with the original as
+described in the V44.10 documentation. Most resource limitations found in
+the Commodore implementation are gone, and the GUI has been replaced by a
+MUI / Zune based one.
+File
+Version
+Size
+Date
+Dls
+Readme
+installerlg.arm-aros.lha
+0.1.0
+116kb
+24 Jul 20
+278
+¤
+InstallerLG ARM - Commodore Installer replacement Alpha 44
+installerlg.x86_64-aros-v11.lha
+1.0.6
+131kb
+13 Dec 26
+19
+¤
+InstallerLG - Commodore Installer replacement

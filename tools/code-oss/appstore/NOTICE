@@ -1,0 +1,17 @@
+QRXCode 1.148.0 (Code - OSS for QRX OS One 64, m68k64 AROS), from the QRX App Store
+
+QRXCode is Code - OSS 1.148.0, the open-source code editor that Visual Studio Code is built from
+(https://github.com/microsoft/vscode, tag 1.148.0), with the changes in tools/code-oss/patches of
+https://github.com/phoenixkonsole/qrxosone, built as described in tools/code-oss/README.md.
+It is not a Microsoft product and not endorsed by Microsoft. Visual Studio Code and its logo are
+trademarks of Microsoft; the icon of this package is Code - OSS's own (from its source, MIT).
+
+Licences:
+- Code - OSS: MIT (LICENSE-Code-OSS.txt); the licences of the parts it contains are in
+  ThirdPartyNotices.txt.
+- web/node_modules/vscode-oniguruma/release/main.js (onig-js) contains oniguruma-to-es,
+  oniguruma-parser, regex, regex-recursion and regex-utilities by Steven Levithan, MIT.
+- qrxcode-server, qrx-host, the start scripts and the profile (the QRX parts, sources in
+  tools/code-oss): MIT, like Code - OSS. qrxcode-server contains parts of libqrxaroscompat
+  (tools/armithlon/rust/compat).
+Runs in ThunderCat (APPS:thundercat), which has its own licences (MPL-2.0).

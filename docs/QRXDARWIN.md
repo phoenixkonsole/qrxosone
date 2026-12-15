@@ -290,6 +290,18 @@ mit `QRX_DARWIN_JIT=0`: `QRX_DARWIN_BTRACE=n` (Ring der letzten Sprünge, Ausgab
 Erreichen von pc), `QRX_DARWIN_REGS_MEM=reg:offset:wörter[,..]` (dazu Speicher ab einem Register),
 `QRX_DARWIN_STACK_ON=Name` (Rücksprungkette bei jedem Aufruf dieser HLE-Funktion, Name ohne Unterstrich).
 
+Stand 2026-12-15:
+- **Erster Start mit leerem Profil:** Das Browserfenster hat jetzt die volle Größe. Vorher war es 1000×40 groß.
+  Ursache: `gdPMap` des Hauptgeräts war kein Handle, und die Grenzen der PixMap waren 0×0. Opera rechnet die
+  Fensterhöhe aus diesen Grenzen (Höhe − 40).
+- **Fensterwechsel:** `SelectWindow` schickt dem vorigen Fenster wieder `kEventWindowDeactivated`. Mit 10.00 Beta 1
+  stürzt Opera dabei nicht mehr ab, auch nicht bei `<input autofocus>`; geprüft mit neuem Fenster, Schließen und
+  neuem Fenster in je drei Läufen. `QRX_DARWIN_NO_DEACTIVATE=1` schaltet das alte Verhalten ein.
+- **Opera 9.62** läuft: Startseite, Formular, Return schickt es ab. Dafür kamen hinzu: `FSOpenIterator`,
+  `FSGetCatalogInfoBulk`, `FSCloseIterator`, `flock`, `tempnam`, `__fegetfltrounds`. Außerdem stehen
+  Dateiende und Fehler jetzt in `_flags` der PowerPC-`FILE`-Struktur (`__SEOF`, `__SERR`). Darwins `feof()` ist
+  ein Makro darauf; vorher las Opera 9.62 seine Einstellungen endlos.
+
 Opera 10.63 (letzte PPC-Version, von afterdawn.com) lädt ebenfalls sein Framework (dazu: `dlopen` von
 Systembibliotheken, Symbolvarianten wie `sprintf$LDBL128` fallen auf die einfache Funktion zurück, `sigaction`).
 10.63 ist aber eine Cocoa-Anwendung (eigene Unterklassen von NSApplication-Delegate, NSWindow, NSView, dazu
@@ -297,6 +309,30 @@ Growl und GStreamer) und springt für `objc_msgSend` direkt an die feste Adresse
 `-fobjc-direct-dispatch`). Es braucht also den Objective-C-1-Laufzeitkern und eine Foundation/AppKit-Teilmenge (M6).
 
 Nächste Schritte: Messung auf echter Pi-4-Hardware, Leistung im Spiel, Opera-Funktionen.
+
+### M6: Objective-C-Laufzeit und Foundation (in Arbeit)
+
+Neu in `tools/qrxdarwin/`:
+- `qd_objc.c`/`qd_objc.h`: eigene Objective-C-1-Laufzeit. Klassen, Kategorien, Protokolle, Selektoren und
+  Klassenverweise kommen beim Laden aus den `__OBJC`-Abschnitten (vor den Initialisierern, mit `+load`).
+  `objc_msgSend` und Verwandte sind Sprung-Stubs: Die Laufzeit sucht die Methode (Cache 64K) und springt per
+  `bctr` hinein, entweder in PowerPC-Code oder in eine native Methode. Die feste Adresse 0xfffeff00
+  (`-fobjc-direct-dispatch`) ist belegt. Referenzzähler liegen in einer Nebentabelle, Autorelease-Pools je
+  Thread, `@try/@catch` über `objc_exception_*`. Unbekannte Klassen werden zu Platzhaltern (Meldung
+  „class X is not implemented (placeholder)“; `QRX_DARWIN_OBJC_QUIET=1` blendet sie aus, `QRX_DARWIN_OBJC=1`
+  protokolliert jede Nachricht).
+- `qd_foundation.c`: Toll-free Bridging mit den CF-Objekten aus `qd_cf.c` (NSString, NSArray, NSDictionary,
+  NSNumber, NSData, NSURL sind CF-Objekte mit NSCF-Klassen), dazu NSSet, NSValue, NSNull, NSCharacterSet und
+  Property-Listen (XML, binär, `.strings`).
+- `qd_nsservices.c`: NSDate, NSProcessInfo, NSBundle, NSUserDefaults (`~/Library/Preferences`),
+  Benachrichtigungen, NSFileManager, NSError, NSException, NSThread, Sperren, NSTimer/NSRunLoop,
+  NSInvocation, KVC, `NSLog` und die gängigen C-Funktionen.
+- `qd_appkit.c`: Platz für AppKit (noch leer).
+
+Safari 5.0.6 läuft damit bis in `main` und weit in die Foundation-Initialisierung. Es fehlen noch die
+libstdc++-Funktionen (`std::string`, Rot-Schwarz-Bäume), `malloc_zone_*`, AppKit samt NSKeyedUnarchiver für die
+`keyedobjects.nib`-Dateien, Netzwerk (NSURLConnection/CFNetwork), WebKit-Abhängigkeiten wie ICU und
+QuartzCore. Opera 10b1 (Carbon) läuft unverändert weiter.
 
 ## Fahrplan
 

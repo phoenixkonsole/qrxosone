@@ -209,6 +209,62 @@ static uint64_t d_write(qa_ctx *q)
 static uint64_t d_input(qa_ctx *q) { return qa_rdptr(q, q->process + L->Process_pr_CIS); }
 static uint64_t d_output(qa_ctx *q) { return qa_rdptr(q, q->process + L->Process_pr_COS); }
 static uint64_t d_selectinput(qa_ctx *q) { uint64_t o = d_input(q); qa_wrptr(q, q->process + L->Process_pr_CIS, A(0)); return o; }
+/* ErrorOutput (FPC's arm-aros startup asks for it after Input and Output): pr_CES, else Output */
+static uint64_t d_erroroutput(qa_ctx *q) { uint64_t e = qa_rdptr(q, q->process + L->Process_pr_CES); return e ? e : d_output(q); }
+static uint64_t d_getargstr(qa_ctx *q) { return q->argstr; }
+/* LoadSeg(name), InternalLoadSeg(fh, table, funcs, stack): an ELF as a segment list. InternalLoadSeg
+ * reads through the caller's own read function (funcs[0]: fh, buffer, length, DOSBase) */
+static uint64_t d_loadseg(qa_ctx *q)
+{
+    char name[QA_PATH], host[QA_PATH * 2];
+    FILE *f;
+    uint8_t *e = NULL;
+    long n;
+    uint64_t r = 0;
+    qa_str(q, A(0), name, sizeof(name));
+    if (!qa_host_path(q, name, host, sizeof(host)) || !(f = fopen(host, "rb"))) return set_err(q, ERROR_OBJECT_NOT_FOUND);
+    if (fseek(f, 0, SEEK_END) == 0 && (n = ftell(f)) > 64 && n < (95L << 20) && fseek(f, 0, SEEK_SET) == 0 &&
+        (e = (uint8_t *)malloc((size_t)n)) && fread(e, 1, (size_t)n, f) == (size_t)n) r = qa_loadseg_mem(q, e, (size_t)n);
+    fclose(f);
+    free(e);
+    if (!r) set_err(q, 121);                                     /* ERROR_FILE_NOT_OBJECT */
+    return r;
+}
+static uint64_t d_internalloadseg(qa_ctx *q)
+{
+    uint64_t fh = A(0), funcs = A(2), rd = funcs ? qa_rdptr(q, funcs) : 0, buf, args[4], r = 0;
+    uint8_t *e = NULL;
+    size_t n = 0, cap = 0;
+    int ok = 1;
+    if (!rd || !(buf = qa_alloc(q, 65536, 0))) return 0;
+    for (;;) {
+        int64_t got;
+        args[0] = fh; args[1] = buf; args[2] = 65536; args[3] = qa_open_library(q, "dos.library", 0);
+        got = (int64_t)(q->psize == 4 ? (int64_t)(int32_t)qa_call_guest(q, rd, 4, args, &ok) : (int64_t)qa_call_guest(q, rd, 4, args, &ok));
+        if (!ok || got <= 0) break;
+        if (n + (size_t)got > cap) {
+            uint8_t *ne;
+            cap = (n + (size_t)got) * 2;
+            if (cap > (96u << 20) || !(ne = (uint8_t *)realloc(e, cap))) { ok = 0; break; }
+            e = ne;
+        }
+        qa_read(q, buf, e + n, (uint64_t)got);
+        n += (size_t)got;
+    }
+    qa_free(q, buf);
+    if (ok && n > 64) r = qa_loadseg_mem(q, e, n);
+    else qa_log(q, "InternalLoadSeg: read %lu bytes%s", (unsigned long)n, ok ? "" : ", the read function failed");
+    free(e);
+    return r;
+}
+static uint64_t d_unloadseg(qa_ctx *q) { (void)q; return 1; }   /* the memory stays (it is not reused) */
+
+static uint64_t d_getprogramdir(qa_ctx *q)
+{
+    static uint64_t dir;
+    if (!dir) dir = qa_dos_lock_path(q, "PROGDIR:");
+    return dir;
+}
 static uint64_t d_selectoutput(qa_ctx *q) { uint64_t o = d_output(q); qa_wrptr(q, q->process + L->Process_pr_COS, A(0)); return o; }
 static uint64_t d_seek(qa_ctx *q)
 {
@@ -693,7 +749,9 @@ static const qa_func dos_funcs[] = {
     { -324, "FRead", d_fread }, { -330, "FWrite", d_fwrite }, { -336, "FGets", d_fgets }, { -342, "FPuts", d_fputs },
     { -354, "VFPrintf", d_vfprintf }, { -360, "Flush", d_flush }, { -366, "SetVBuf", d_setvbuf }, { -390, "ExamineFH", d_examinefh },
     { -402, "NameFromLock", d_namefromlock }, { -462, "SetIoErr", d_setioerr }, { -474, "PrintFault", d_printfault },
-    { -492, "Cli", d_cli }, { -516, "SetConsoleTask", d_setconsoletask }, { -564, "GetCurrentDirName", d_getcurrentdirname }, { -576, "GetProgramName", d_getprogramname },
+    { -492, "Cli", d_cli }, { -516, "SetConsoleTask", d_setconsoletask }, { -564, "GetCurrentDirName", d_getcurrentdirname }, { -576, "GetProgramName", d_getprogramname }, { -852, "ErrorOutput", d_erroroutput }, { -534, "GetArgStr", d_getargstr }, { -600, "GetProgramDir", d_getprogramdir },
+    { -150, "LoadSeg", d_loadseg }, { -156, "UnLoadSeg", d_unloadseg }, { -756, "InternalLoadSeg", d_internalloadseg },
+    { -762, "InternalUnLoadSeg", d_unloadseg },
     { -798, "ReadArgs", d_readargs }, { -858, "FreeArgs", d_freeargs },
     { -870, "FilePart", d_filepart }, { -876, "PathPart", d_pathpart }, { -882, "AddPart", d_addpart },
     { -900, "SetVar", d_setvar }, { -906, "GetVar", d_getvar }, { -912, "DeleteVar", d_deletevar },

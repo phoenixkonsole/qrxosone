@@ -1,0 +1,197 @@
+name: 7-Zip with UI
+description: 7-Zip archiver with ReAction GUI
+version: 26.06
+date: 20261124-11.36
+author: Falke_34
+submitter: Falke_34
+email: falke 34/gmx de
+url: https://www.7-zip.org
+donateurl: https://www.paypal.me/Falke34
+category: utility/archive
+requirements: AmigaOS 4.1
+license: LGPL
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14324
+hend:
+
+
+7-Zip 26.06 for AmigaOS 4
+============================
+
+7-Zip is a file archiver with a very high compression ratio. This is the
+AmigaOS 4.1 PPC port of 7-Zip 26.06 by Igor Pavlov, the complete 7-Zip
+engine (all formats, including RAR and RAR5 extraction), together with a
+native ReAction archive browser (7zzGUI 2.0b).
+
+One program does both jobs: started without arguments it opens the GUI,
+started with arguments it works exactly like the 7-Zip console program
+(7zz) with the same commands and switches.
+
+
+Features
+--------
+
+ * Archive browser in the style of common Amiga archivers: toolbar, path
+   bar with back / forward / parent buttons, drawer navigation inside the
+   archive, sortable columns (name, size, packed size, date, attributes,
+   method, CRC), multi-selection and a status line
+ * Create archives: 7z, zip, tar, gzip, bzip2 and xz, with compression
+   levels 0 (store) to 9 (ultra), optional password and, for 7z,
+   encrypted file names
+ * Extract the whole archive or only the selected entries; overwrite
+   existing files with or without asking
+ * Add files to and remove files from 7z, zip, tar and wim archives
+ * Test archives for errors
+ * Opens everything 7-Zip can read: 7z, zip, rar, rar5, tar, gz, bz2, xz,
+   zst, lzh/lha, cab, iso, wim, arj, cpio, rpm, deb and more
+   (7zzGUI i lists all formats)
+ * Drag & drop: drop an archive onto the window or the program icon to
+   open it (archives are recognized by their content as well, so an
+   archive with an unusual name like "file.php" opens too); drop files or
+   drawers to pack them (or to add them to the open archive)
+ * Iconify gadget, log window and a built-in benchmark for packing and
+   unpacking
+ * Passwords for opening, extracting and creating encrypted archives
+ * Icons (.info files) of the packed files and drawers are packed as well
+ * English and German user interface (locale.library catalog); further
+   languages can be translated from Catalogs/7zzGUI.cd
+ * Complete 7-Zip console in the same program
+
+
+Installation
+------------
+
+Copy the drawer "7-Zip" anywhere you like. Do not copy it straight into
+the root of a partition (for example "Work:"), but into a drawer of its
+own (for example "Work:Utilities/7-Zip").
+
+ 7-Zip/7zzGUI        the program (GUI and console)
+ 7-Zip/Catalogs/     language catalogs and 7zzGUI.cd for translators
+ 7-Zip/Docs/         7-Zip licence, unRAR licence, original 7-Zip readme
+
+To open archives with a double-click, set 7zzGUI as the default tool of
+the archive icons (or in your DefIcons settings).
+
+Settings are stored as 7zzGUI.prefs next to the program, the log is
+written to 7zzGUI.log next to the program, and the benchmark results go
+to 7zzGUI.bench, so the drawer should be writable.
+
+
+Using the GUI
+-------------
+
+Start 7zzGUI from Workbench or the Shell.
+
+ * Open        "Archive ..." button, menu Project -> Open, or type a path
+               into the path field. Drawers inside the archive open with
+               a double-click; the arrows next to the path field go back,
+               forward and to the parent drawer.
+ * Sort        Click a column title; click again to reverse the order.
+ * Extract     Select entries (several are possible) or none for the whole
+               archive. The destination is taken from the settings, or it
+               is asked for. With "Ask for the destination every time" it
+               is always asked for, with the configured drawer preselected.
+ * Pack        "Pack" button: choose files or drawers, then name, format,
+               compression level and password. The icons (.info) of the
+               chosen files and drawers are packed as well.
+ * Add/Remove  Only for 7z, zip, tar and wim archives.
+ * Test        Checks the archive for errors.
+ * Log         Menu Project -> Log shows what 7-Zip reported.
+ * Settings    Default format, default compression level, destination for
+               extracting, whether it is asked for every time and whether
+               existing files are overwritten.
+ * Benchmark   Menu Settings -> Benchmark creates test data and measures
+               7z and zip packing and unpacking in MB/s. The history in
+               7zzGUI.bench lets you compare runs.
+
+Menu shortcuts (Right-Amiga): N new archive, O open, W close, L log,
+I about, Q quit, E extract, A add, D remove, T test, S select all,
+P settings, B benchmark, H help.
+
+
+Using the console
+-----------------
+
+ 7zzGUI                       start the GUI
+ 7zzGUI --gui <archive>       start the GUI and open an archive
+ 7zzGUI <command> ...         7-Zip console, same as 7zz
+ 7zzGUI i                     list the supported formats
+ 7zzGUI a test.7z <drawer>    pack
+ 7zzGUI t test.7z             test
+ 7zzGUI x test.7z -oRAM:out   extract
+ 7zzGUI b                     built-in 7-Zip benchmark
+
+The commands and switches are described in the original 7-Zip
+documentation (Docs/readme.txt and https://www.7-zip.org).
+
+
+Usage notes
+-----------
+
+ * By default 7-Zip uses one thread (one CPU core). Multi-core use must be
+   switched on (Settings -> "Detect CPU cores", or -mmt=N in the console).
+   Compression speed then depends on the speed of one core. For faster
+   packing use a lower level:
+   levels 1 to 4 use a faster, less thorough search than the default
+   level 5 (the archives become somewhat larger).
+ * High levels (7 and 9) with 7z need a lot of memory.
+ * Extracting is limited mainly by the CPU; reading from a slow volume
+   slows it down further. Copy large archives to a local drive first.
+ * RAR and RAR5 archives can be opened and extracted, but not created.
+ * Write access (add, remove) works only for 7z, zip, tar and wim.
+ * Settings -> "Detect CPU cores" (off by default): when switched on and
+   more than one core is found, -mmt=<cores> is passed to the engine.
+   With one core nothing changes.
+
+
+AmigaOS 4 port notes
+--------------------
+
+ * Cross-compiled with the original 7-Zip sources (Alone2 bundle) using
+   the AmigaOS 4 gcc cross compiler; the only changes to the 7-Zip code
+   are small patches for the AmigaOS path syntax (volume names like
+   "Work:"), file access and timestamps.
+ * The GUI jobs (pack, extract, test, ...) run as a second instance of
+   the program in the background; their output and progress are shown in
+   the GUI window. A running job can be aborted.
+ * The stack size of the program is set inside the program.
+ * Big-endian: nothing to do, 7-Zip handles the byte order of all its
+   archive formats itself.
+
+
+History
+-------
+
+26.06
+  - Updated to 7-Zip 26.06
+  - New ReAction GUI (7zzGUI 2.0b): archive browser with drawer
+    navigation, packing and adding with a source list, drag & drop,
+    iconify, log window and built-in benchmark
+  - RAR and RAR5 extraction included
+  - Localized GUI (English built in, German catalog)
+
+
+Credits
+-------
+
+ 7-Zip                        Igor Pavlov
+ LZMA SDK                     Igor Pavlov
+ unRAR code                   Alexander Roshal (unRAR licence)
+ AmigaOS 4 port, GUI          Falke_34
+
+
+Legal
+-----
+
+7-Zip is free software under the GNU Lesser General Public License
+(LGPL). The RAR decompression code is subject to the unRAR licence
+restriction: it must not be used to re-create the RAR compression
+algorithm. The licence texts are in the drawer "Docs"
+(License.txt and unRarLicense.txt).
+
+7-Zip homepage: https://www.7-zip.org
+Source:         https://github.com/ip7z/7zip
+
+

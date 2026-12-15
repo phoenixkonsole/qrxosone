@@ -1,0 +1,54 @@
+name: FjordSwarm
+description: BitTorrent v1 downloader for AmigaOS 4.1
+version: 1
+date: 20261122-19.25
+author: Tommy Olsen / AI
+submitter: Tommy Olsen
+email: tolsen9/gmail com
+category: network/p2p
+license: Other
+minosversion: 4.0
+texttype: Plain text
+distribute: yes
+fileid: 14317
+hend:
+
+
+FjordSwarm 1.0
+BitTorrent v1 downloader for AmigaOS 4.1 Final Edition
+
+INSTALL
+Extract the FjordSwarm drawer to a writable disk. Keep FjordSwarmGet, Help,
+Catalogs and Sounds beside FjordSwarm, then open the FjordSwarm icon.
+The downloader runs in a separate process; both executables are required.
+For an upgrade, back up the whole old drawer. Preserve FjordSwarm.prefs,
+FjordSwarm.queue, Selections and Sharing, and keep download/source paths valid.
+
+START
+1. Open Settings and choose Save to. Configure sharing and completion sound.
+2. Choose a .torrent file, paste a magnet link, or choose a magnet text file.
+3. Add to queue. Use Files... to select contents; magnets need metadata first.
+4. Start queue. Download/upload speed, progress and remaining time are shown.
+
+One queue entry runs at a time. Details shows peers, trackers and logs.
+Pause/resume is supported. Removing partial data asks whether to keep it.
+Completed files are kept. Start sharing can resume sharing a completed entry.
+For unlimited sharing time use - for Minutes and 0 for the ratio limit.
+Iconify hides the GUI while transfers continue. Torrent and magnet text files
+can be dropped from Workbench onto the window or icon. Keep source files.
+Help opens a linked AmigaGuide. Norwegian follows the system locale.
+
+NETWORK
+Supports v1 torrents, magnet metadata, HTTP/HTTPS/UDP trackers, IPv4 DHT and
+Peer Exchange. Pure BitTorrent v2 and IPv6 peers are not supported.
+HTTPS trackers may require a trusted PEM CA bundle selected in Settings.
+No CA bundle or test certificate is included. Incoming sharing also depends
+on router/firewall configuration and other peers actually requesting data.
+The metadata limit is 4 MiB (not a 4 MiB payload/download limit).
+
+LICENSE
+Original code: MIT (original copyright notice retained). Third-party notices
+are supplied separately. See LICENSE.txt, THIRD_PARTY.txt and Licenses.
+Based on the user-tested 0.6.68 release, renamed/versioned as 1.0.
+
+

@@ -1,0 +1,35 @@
+name: Sandra's Game
+description: Rock, Paper, Scissors, game.
+version: 1.00
+date: 20261119-08.20
+author: Juan Carlos Herrán Martín
+submitter: Juan Carlos Herrán Martín
+email: templario/morguesoft eu
+url: www.morguesoft.eu
+donateurl: https://www.paypal.com/paypalme/morguesoft
+category: game/children
+license: Other
+minosversion: 4.0
+texttype: Plain text
+distribute: yes
+fileid: 14285
+hend:
+
+
+ Play against Sandra in the  classic game Rock, Paper, Scissors, in the Spain of 16th century, win her and inscribe your name in the hall of fame, or lose and face Sandra's punishment.
+
+ Three modes: Easy, Medium and Hard.
+ Six exciting background melodies.
+
+ Usage with these keyboard keys:
+   ESC: Quit the game or exit of the play.
+   1-2-3-4-5-6: Change the background musics in the board game.
+   Space Bar: Hide/Minimize the game.
+
+ Available in these languages:
+   English.  Spanish. French. Germany. Italian.
+
+ History:
+  -1.00:
+    - Initial realesed.
+

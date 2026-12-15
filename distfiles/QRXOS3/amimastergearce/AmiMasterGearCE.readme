@@ -1,0 +1,314 @@
+Short:        Master System + Game Gear emu, community
+Author:       Juan Antonio Gomez Galvez, z00p
+Uploader:     Zoopster (JCEC_1 yahoo co uk)
+Type:         misc/emu
+Version:      2.3.1
+Replaces:     misc/emu/AmiMasterGearCE.lha
+Requires:     AGA, 68020+; RTG: Picasso96, PiStorm-class; RTG AHI: AHI 4
+Architecture: m68k-amigaos >= 3.0.0
+Distribution: Aminet
+
+AmiMasterGear is a Sega Master System and Game Gear emulator for AGA
+Amigas, in 68020+ assembly, with sound, battery saves, save states and
+CD32 pads. Since 2.0 there is also an RTG program that shows the game on
+a Picasso96 screen (PiStorm), with a big 1080p menu; 2.1 added a choice
+of screen mode for it and the TMS9918 modes. 2.2 runs the console's own
+frame timing and draws the Master System's border in the game's colour.
+2.3 adds RTG AHI, the RTG program with the sound through AHI (over a
+PiStorm's HDMI, for one), the sound chip modelled in full and the Game
+Gear's stereo, and fixes the RTG programs' short stall on a PiStorm.
+2.3.1 fixes a hang in RTG AHI with AHI's own Paula modes.
+This is a community version
+by Juan Antonio Gomez Galvez and z00p, made and published with Juan's
+permission.
+
+Juan's last public version on Aminet is 0.91 (misc/emu/AmiMasterGear,
+2009). In 2026 he sent his sources for the community to carry on; this
+version is built from his 0.8 source and keeps his menu, his Z80 and his
+display. His own uploads stay on Aminet.
+
+Source and issues: https://github.com/z00p/AmiMasterGear
+
+2.3.1 changes
+-------------
+- RTG AHI no longer hangs at Continue when the AHI mode is one of
+  AHI's own Paula modes (paula.audio). Those modes now play on Paula
+  direct, as AHIMODE=OFF; other AHI modes are unchanged. Tried on a
+  PiStorm A1200: Paula 8 bit stereo (Out Run, Esc and Continue
+  several times) and Emu68's HDMI audio driver (R-Type).
+
+2.3 changes
+-----------
+- RTG AHI, a third program: the RTG program with the sound through AHI
+  instead of Paula. On a PiStorm A1200 with Emu68's HDMI audio driver
+  as AHI's default mode, the sound comes out of the HDMI with the
+  picture.
+- It plays the SN76489 sound chip itself, modelled as the Mesen
+  emulator models it: three tones and the noise channel's shift
+  register (white and periodic noise), 2 dB volume steps, each write at
+  its place in the frame, mixed in 16-bit stereo at 48 kHz. On the
+  A1200 within 0.7 dB of Mesen in every band. The mix takes about 1.7
+  to 1.9% of a PiStorm A1200's frame.
+- Game Gear stereo: each channel left, right or both, as the game sets
+  it (Gunstar Heroes); the Master System plays every channel in the
+  middle. AGA and RTG keep Paula's fixed sides.
+- AHIMODE=AUTO|<mode ID>|OFF as a ToolType (AUTO in the icon) or Shell
+  word. AUTO is AHI Prefs' default mode, OFF plays on Paula. The AGA
+  display, no ahi.device or a mode that won't open play on Paula too.
+- RTG (both programs): no more short stall (55-72 ms) about every 1.4
+  seconds on a PiStorm A1200. The pad and keyboard read, once a chipset
+  frame, met the page flip's wait for the display's blank every 1.38 s
+  and the flip missed 3-4 blanks; it now waits for the flip (5 ms at
+  most). In the tests: 22-23 stalls in 30 seconds before, none after.
+- Project > Save Graphics' third item is now "RAM as Binary", which is
+  what it saves (the cartridge and console RAM, 32 KB). Since 0.8 it was
+  labelled "VRAM as IFF".
+
+2.2 changes
+-----------
+- Frame timing: with V.Lines Auto (the new default) the Z80 runs the
+  console's own frame: 228 cycles a line, 262 lines at 60 Hz and 313 at
+  50 Hz, one frame interrupt a frame, the console's V counter. V.Lines
+  is a selector, Auto or 289 (the 2.1 frame).
+- Settings from the cartridge: at Insert the console and Country Code
+  come from the cartridge (Cartridges > Auto-Detect Settings, on by
+  default). Black Sea Treasure Hunters (.gg) runs as the Master System
+  game it is; Back to the Future Part III (Europe) gets the 50 Hz
+  console it needs, for that game only.
+- Accuracy: the Z80 stack read through the cartridge's banks (Back to
+  the Future Part III's horse); the VDP's read-ahead buffer (Wolfchild's
+  title logo); AGA: the picture taken where the visible lines end and
+  sprite tables changed partway down the screen (Gunstar Heroes), the
+  sprite pattern base per line (Back to the Future III's title),
+  display-off lines in the backdrop colour (Sushi Nights); RTG: scroll
+  and sprite patterns per line (Back to the Future III's horse and
+  title).
+- Noise after a menu visit: after Esc and Continue, Power ON or Load
+  State the noise channel plays the game's own noise again (2.0 and 2.1:
+  a duller, louder hiss, Out Run's engine and skids).
+- Border: Black Border is off by default. On a Master System the border
+  and the blanked left column are the game's backdrop colour, as on a
+  TV, line by line, on AGA and RTG (Space Harrier: sky blue, green
+  below the horizon). The Game Gear stays black round its window. A 2.1
+  prefs file loads with Black Border off once; Save Prefs keeps it.
+- Save states: "Frozen" is now "save state" (Load State, Save State,
+  .state files with the same contents; .Frozen files still load). The
+  requester opens in a States drawer, then Frozen, then the program's
+  drawer. Load State no longer writes over the first tiles when the
+  state was saved during a graphics upload (Gunstar Heroes), and no
+  longer corrupts the Z80's flag tables.
+- Project > Save Graphics' requester opens in a Battery drawer next
+  to the program, if there is one. Battery saves are unchanged.
+
+2.1 changes
+-----------
+- RTG screen mode choice: Display > RTG mode > Pick mode... sets the
+  mode the game plays in, from the usable Picasso96 modes (16-bit, at
+  least 256x224); Automatic goes back to the Screen setting. Saved as
+  RtgMode in AmiMasterGear.config, used from the next Power ON; the
+  RTGMODE= ToolType or Shell word wins. The picture sits in the middle
+  at the largest whole-number scale. A mode that won't open falls back
+  to Automatic and the menu's title says so.
+- RTG draws the TMS9918 text mode, Graphic II and their sprites, as the
+  AGA program does: Black Sea Treasure Hunters plays (2.0: black).
+- Display menu (RTG): RTG mode, Black Border, Show fps., Video
+  Emulation and Screen mode on exit (the last four moved from Options).
+- Big menu: full-size close and depth gadgets in the title bars;
+  Screen Options in four aligned rows (Screen:, GFX Refresh:,
+  Scanlines:, Style:), SPR Refresh no longer shown there (kept in the
+  prefs, shown in the classic menu); Cartridge lined up with it, wider
+  ROM: and RAM:, the Game Gear / Master System selector as its fourth
+  row, System:.
+- RTG: the menu writes Scanlines, Style and RTG mode into
+  AmiMasterGear.config whatever its length (up to 16 KB). 2.0 skipped
+  the write without a word once the file reached 2 KB. A config that
+  can't be written gives a message.
+- Both programs: Screen mode on exit and Country Code tick the choice
+  picked (since 0.8 the ticks landed one item early and piled up, and
+  Force to NTSC wrote to low memory). The Game Gear / Master System
+  selector starts at the choice saved with Save Prefs (0.8: always Game
+  Gear); Insert still picks the console from the file extension.
+
+2.0 changes
+-----------
+- Two programs: AGA (the 1.3 program, titles saying 2.0) and RTG. The
+  old program was called AmiMasterGear: unpacking over 1.x leaves it in
+  the drawer, and Shell scripts need the new names.
+- RTG: the game on a 16-bit Picasso96 screen. The program draws the
+  picture itself, line by line, copies only the lines that changed and
+  leaves the scaling to the graphics board. Speed from the Amiga's
+  timer at the console's rate (59.92 Hz NTSC, 49.70 Hz PAL), not from
+  the display. Without a usable Picasso96 mode it runs as AGA.
+- Screen: Sharp (default) opens 960x540, half of 1080p: Master System
+  at 2x, Game Gear at 3x, square pixels. Bigger fills more of the
+  display, a little softer.
+- Scanlines: Arnold's seven settings (Off, Hard 25/50/75%, Blended
+  light, Blended, Blended strong). Off by default.
+- Buffering: Double (default) shows each frame in the display's
+  vertical blank, so fast scrolling does not tear. Single draws
+  straight to the screen.
+- Big menu: 1920x1080 (else 1280x720) in a pixel font, the logo and pad
+  pictures redrawn, Scanlines and Style in Screen Options. Otherwise
+  640x270 or 640x256 ("Menu = Classic" asks for that one).
+- Settings: AmiMasterGear.config in the drawer (Screen, Scanlines,
+  ScanlineStyle, Buffering, Menu) or the RTG icon's ToolTypes
+  (RTGSCREEN=, SCANLINES=, SCANLINESTYLE=, BUFFERING=), which win.
+- RTG requirements: a PiStorm-class accelerator with Picasso96 and a
+  16-bit mode. On a PiStorm the HDMI rate (50 or 60 Hz) is set at boot
+  in Emu68's config.txt; a game at another rate has frames dropped or
+  shown twice. Use 60 Hz output with Double.
+
+1.3 changes
+-----------
+- The noise channel starts cleanly on a real Amiga: when a game
+  switches it between white noise (drums) and periodic noise (bass),
+  the channel is only restarted after Paula has really stopped. 1.2
+  could play the old noise on at the new pitch, so Jumping Jack'son's
+  bass sounded rough and buzzy. Heard on a real A1200.
+- Picking a cartridge with a very long file name (65 characters or
+  more) no longer corrupts the program and crashes or hangs on the
+  next Insert. The bug dates from the original 0.8.
+
+1.2 changes
+-----------
+- The Master System II and Game Gear's 224-line picture: Micro Machines
+  (Master System and Game Gear) and Micro Machines 2 (Game Gear) race
+  in it and the track no longer wraps. The picture grows upwards, so
+  192-line games stay where they were. PAL and NTSC.
+- Without a prefs file Port 2 starts on CD32 Joypad (1.1: Keyboard
+  Only). Saved prefs still win; the keyboard always works.
+- The Help page shows the CD32 buttons as they are since 1.1.
+- Del gives one Pause per press (1.1 gave two: the game paused and
+  carried straight on).
+- Overlapping sprites are drawn as the console draws them, so the cars
+  and boats in Micro Machines (SMS, GG) have their colours (1.1:
+  grey). "Sprites Priorities" in the menu, now on by
+  default.
+- Background tiles marked "in front of sprites" cover them, as on the
+  console (Defenders of Oasis' dialogue boxes). "Background
+  Priorities" in the menu, now on by default.
+- Prefs saved by 0.8 or 1.1 get both priority options switched on when
+  loaded; everything else in them is kept. 1.2 prefs keep your choice.
+- Player 2: Joy-Control Port 1 on CD32 Joypad or KTRL CD32+ turns
+  player 2 on (1.1 also needed "JoyStick 2 ON", so a pad in port 1
+  did nothing).
+- Periodic noise (kick drum and bass in many homebrew games) about
+  5.5 dB louder, in balance with the tunes as on the console.
+
+Speed on a 68030/50
+-------------------
+Measured in WinUAE on a 68030/50 setup calibrated against a real
+Blizzard 030/50, not on a real 030. Sonic, Shinobi, Alex Kidd, Sonic GG
+and Micro Machines (SMS and GG, in a race) run at full speed, NTSC and
+PAL. Without the frame limit Micro Machines (SMS), the slowest, reaches
+128% of full speed on NTSC and 156% on PAL. The 224-line picture costs
+about 2%, reading a CD32 pad about 5%, drawing overlapping sprites in
+order about 9%, the background priority about 1.5%.
+
+1.1 changes
+-----------
+- Cartridges of any size up to 4 MB load (0.8 refused sizes that were
+  not a multiple of 32 KB).
+- Codemasters cartridges run (Micro Machines, Micro Machines 2 GG).
+- Bank switching through IX/IY and SET/RES reaches the mapper, as on the
+  console: Electronic Dreams and Razing Core no longer stay black.
+- Two cartridge RAM banks: Shining Force - The Sword of Hajya starts.
+- Black Sea Treasure Hunters plays: TMS9918 text and Graphic II modes,
+  the 8 KB RAM mirror, the I/O port mirrors and real VDP status flags.
+- Master System white at full brightness; Realtime Palette Refresh on by
+  default; NTSC (60 Hz) by default (saved prefs still win).
+- Sound chip: the latch/data protocol as on the chip, 2 dB volume steps,
+  noise at its own rate and periodic noise (Jumping Jack'son on pitch).
+- CD32 pads: a new reader; "KTRL CD32+" setting for the KTRL CD32+ and
+  the Mega Multi adapter. Red = 1, blue = 2, green = Pause, yellow =
+  Start (Game Gear), Play = Pause and Start, shoulders = back to the
+  menu. One pause per press.
+- Insert opens the Cartridges drawer, Load/Save Frozen the Frozen
+  drawer; a failed frozen save or load gives a message.
+- PadTest.sms and PadTest.gg pad test cartridges.
+
+Tried on real hardware
+----------------------
+On an A1200 with a PiStorm, AGA screen, sound from Paula: the 224-line
+picture (Micro Machines on the Master System and Game Gear, Micro
+Machines 2 on the Game Gear, NTSC and PAL), the sprite colours and the
+background priority (Micro Machines, Defenders of Oasis, Sonic, Shinobi,
+Wonder Boy III), Alex Kidd, Columns, GG Aleste II, the Help page, Pause
+from the Del key, battery saves (Shining Force, Defenders of Oasis),
+frozen games, Black Sea Treasure Hunters, CD32 pads in both ports (a
+KTRL CD32 and a PlayStation pad on a CD32 adapter, with PadTest), the
+drums in Jumping Jack'son, and prefs from 1.1 getting both priority
+options switched on. Not tried on hardware: the Port 2 default without
+a prefs file (WinUAE only). 1.3: Jumping Jack'son's bass recorded by
+line-in from the A1200 with the noise fix, and the 1.3 candidate run
+there. The long-name fix was tested in WinUAE (a second Insert after a
+69-character name).
+No real 68030 was to hand: its speed is the WinUAE measurement only.
+2.0, RTG, on the A1200 with a PiStorm (Emu68), HDMI 1080p60: Micro
+Machines NTSC and PAL with Double (no tearing), Sonic with Scanlines On,
+Hard 50%, the big menu, the scanline settings kept in the config. At
+1080p50: the frame timing logged with Single and Double.
+2.1, RTG, same machine at 1080p60: Black Sea Treasure Hunters in the
+TMS modes and in a picked mode, the Display menu ticks, the big menu,
+Silver Valley (.sms), GG Aleste 3 (.gg), Scanlines and Style kept across
+a restart, the System choice kept by Save Prefs, Sonic. AGA: the 2.1
+titles and About.
+2.2, both programs, same machine (RTG at 1080p60, AGA native): the
+border in Power Strike II, Shinobi World, Phantasy Star, Micro
+Machines and Space Harrier with Black Border on and off, the Game Gear
+black round its window, save states in each drawer, a battery save,
+Out Run's noise after a menu visit, Micro Machines at 50 Hz on AGA
+with Black Border off, the RTG border at 1280x720, 1920x1200 and
+Automatic with scanlines, settings from the cartridge (Black Sea
+Treasure Hunters, Wolfchild, GG Aleste 3, Sukeban Deka II, Back to the
+Future Part III at 50 Hz, Sonic at 60 and 50 Hz), and the Back to the
+Future Part III, Wolfchild and Gunstar Heroes fixes.
+2.3, same machine at 1080p60, Emu68's HDMI audio driver at 48 kHz: RTG
+AHI recorded from the HDMI in 30 seconds each of Gunstar Heroes, Out
+Run, Sonic and Streets of Rage 2 (clean, within 0.7 dB of Mesen, the
+Game Gear's stereo as Mesen's); the stall fix in RTG (Sonic, Gunstar
+Heroes, Out Run: 22-23 stalls in 30 seconds before, none after) and
+RTG AHI (none).
+Then the release programs played on the same A1200: RTG AHI with Out
+Run, Sonic, Gunstar Heroes and Streets of Rage 2 (sound through the
+HDMI, Esc and Continue), RTG and AGA with Sonic and Out Run, and the
+Save Graphics and About menus.
+
+Known differences
+-----------------
+- Not modelled: the 8-sprites-a-line limit, the VRAM window and
+  register 1 changed partway down the screen (Micro Machines' top rows,
+  The New Zealand Story's score at 60 Hz), register 0 changed partway
+  down the screen.
+- Border: a backdrop change in the bottom border's own lines; AGA takes
+  the backdrop register once a frame.
+- RTG, Double at 50 Hz output: about 4% of frames miss the blank, a
+  small judder. Clean at 60 Hz. Workaround: Single, or 60 Hz output.
+- 240-line picture (PAL Master System II only): not done. No game in
+  our test set uses it.
+- Sprite collision flag in the Master System's own mode: still 0.8's.
+- AGA: an occasional one-frame black flicker during play was seen on an
+  A1200 in 1.2 (Micro Machines); not seen since, cause never found.
+- Not supported: FM sound unit, light gun, paddle, 3-D glasses, Game
+  Gear link cable.
+
+Install
+-------
+Unpack AmiMasterGear-2.3 (this archive) and start AGA, RTG or RTG AHI
+in the AmiMasterGear drawer. Unpacking over 2.x can replace
+AmiMasterGear.config with the sample (Scanlines Off): keep a copy first.
+A 2.x config and prefs file work as they are. RTG AHI wants AHI 4.x or
+later with a driver; without it it plays on Paula.
+With a CD32 pad in the joystick port nothing needs setting; with a
+joystick pick "Amiga JoyStick" in Joy-Control and Save Prefs. No games
+are included: use cartridge images you may legally have.
+
+Credits
+-------
+Juan Antonio Gomez Galvez and z00p; Multivac (icons and graphics in
+Juan's original); Afrotechmods / FAmiga (CD32 pad read). The CD32 pad
+read, the RTG menu and mode kits and the AHI sound module are under the
+MIT licence (NOTICE.txt).
+
+Sega Master System and Game Gear are trademarks of Sega. This project
+is not affiliated with or endorsed by Sega.

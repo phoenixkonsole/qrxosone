@@ -17,7 +17,7 @@
 #define WR16(x, v) x86_wr16(C, (x), (uint16_t)(v))
 #define UNUSED (void)w; (void)a
 
-static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", "apphelp", NULL };
+static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", "apphelp", "riched20", "riched32", "richedit", NULL };
 #define QW_NKNOWN ((uint32_t)(sizeof(known_dlls) / sizeof(known_dlls[0]) - 1))   /* the list without its NULL; a fixed 27 cut off wsock32 and ws2_32 */
 /* one of the DLLs qrx-win32 provides itself (name with or without ".dll", any case) */
 int qw_known_dll(const char *dll)
@@ -576,6 +576,25 @@ FN(m_vsnprintf) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 0, a[2], 0, a[3], 
 FN(m_vsnwprintf) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 1, a[2], 1, a[3], 1); }
 FN(m_vsprintf) { return (uint32_t)fmt_to(w, a[0], -1, 0, a[1], 0, a[2], 0); }
 FN(m_vswprintf) { return (uint32_t)fmt_to(w, a[0], -1, 1, a[1], 1, a[2], 0); }
+/* _vscprintf / _vscwprintf: the character count the format WOULD produce, nothing written.
+   ReactOS mspaint uses _vscwprintf to size a buffer before formatting. */
+FN(m_vscprintf)  { wbuf o; o.b = g_fbuf; o.n = 0; o.max = 16384; return (uint32_t)qfmt(w, &o, a[0], 0, C->r[X86_ESP] + 8); }
+FN(m_vscwprintf) { wbuf o; o.b = g_fbuf; o.n = 0; o.max = 16384; return (uint32_t)qfmt(w, &o, a[0], 1, C->r[X86_ESP] + 8); }
+/* _itow / _ltow / _ultow: integer to wide-char string in the given radix (2..36). ReactOS
+   mspaint uses _itow to format sizes. Returns the buffer pointer. */
+static uint32_t itow_impl(qwin *w, uint32_t val, uint32_t buf, int radix, int is_signed)
+{
+    char tmp[40]; int n = 0, i, neg = 0; uint32_t u = val;
+    if (radix < 2 || radix > 36 || !buf) return buf;
+    if (is_signed && radix == 10 && (int32_t)val < 0) { neg = 1; u = (uint32_t)(-(int64_t)(int32_t)val); }
+    do { int d = (int)(u % (uint32_t)radix); tmp[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); u /= (uint32_t)radix; } while (u && n < 38);
+    if (neg) tmp[n++] = '-';
+    for (i = 0; i < n; i++) x86_wr16(C, buf + (uint32_t)i * 2, (uint16_t)(uint8_t)tmp[n - 1 - i]);
+    x86_wr16(C, buf + (uint32_t)n * 2, 0);
+    return buf;
+}
+FN(m_itow)  { return itow_impl(w, a[0], a[1], (int)a[2], 1); }
+FN(m_ultow) { return itow_impl(w, a[0], a[1], (int)a[2], 0); }
 /* the secure forms of the Visual C++ 2005 runtime (msvcr80 imports served by msvcrt): a size
    for the buffer, the same output; the _l forms ignore their locale */
 FN(m_sprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 0, a[2], 0, C->r[X86_ESP] + 16, 1); }
@@ -1337,6 +1356,40 @@ static void seh_unhandled(qwin *w, uint32_t rec)
     w->exiting = 1;
 }
 
+/* Vectored exception handlers (AddVectoredExceptionHandler): asked before the frame chain,
+ * first to last; EXCEPTION_CONTINUE_EXECUTION (-1) resumes with the context they leave. Mono
+ * takes its null reference checks from them. */
+static uint32_t g_veh[16];
+static int g_nveh;
+FN(k_AddVectoredExceptionHandler) {
+    int i;
+    UNUSED;
+    if (!a[1] || g_nveh >= 16) return 0;
+    if (a[0]) { for (i = g_nveh; i > 0; i--) g_veh[i] = g_veh[i - 1]; g_veh[0] = a[1]; }
+    else g_veh[g_nveh] = a[1];
+    g_nveh++;
+    return a[1];
+}
+FN(k_RemoveVectoredExceptionHandler) {
+    int i;
+    UNUSED;
+    for (i = 0; i < g_nveh; i++) if (g_veh[i] == a[0]) { for (; i + 1 < g_nveh; i++) g_veh[i] = g_veh[i + 1]; g_nveh--; return 1; }
+    return 0;
+}
+static int seh_vectored(qwin *w, uint32_t rec)
+{
+    static int depth;
+    int i;
+    if (!g_nveh || depth > 2) return 0;
+    for (i = 0; i < g_nveh; i++) {
+        uint32_t r;
+        w->cpu.r[X86_ESP] = rec - 0x20u;
+        depth++; r = qw_call(w, g_veh[i], 1, rec + SEH_PTRS, 0, 0, 0); depth--;
+        if (w->exiting) return 1;
+        if (r == 0xFFFFFFFFu) { seh_resume(w, rec + SEH_CTX); return 1; }
+    }
+    return 0;
+}
 static void seh_dispatch(qwin *w, uint32_t rec, uint32_t frame)
 {
     x86cpu *c = &w->cpu;
@@ -1577,7 +1630,7 @@ FN(k_RaiseException) {
     WR32(ctx + 0xB8, RD32(sp));
     WR32(ctx + 0xC0, c->eflags);
     WR32(rec + SEH_PTRS, rec); WR32(rec + SEH_PTRS + 4, ctx);
-    seh_dispatch(w, rec, RD32(qw_thread_current_teb()));
+    if (!seh_vectored(w, rec)) seh_dispatch(w, rec, RD32(qw_thread_current_teb()));
     qw_api_jump();
     return 0;
 }
@@ -1609,7 +1662,7 @@ int qw_seh_cpu_fault(qwin *w)
     head = RD32(teb);
     /* no frame on the chain: Windows still asks the UnhandledExceptionFilter (protectors set one
        and raise on purpose; without a debugger the filter runs and resumes the program) */
-    if ((!head || head == SEH_NONE) && !w->unhandled_filter) return 0;
+    if ((!head || head == SEH_NONE) && !w->unhandled_filter && !g_nveh) return 0;
     sp = c->r[X86_ESP];
     rec = (sp - SEH_RESERVE) & ~3u; ctx = rec + SEH_CTX;
     if (!x86_is_mapped(c, rec) || !x86_is_mapped(c, rec + SEH_BLOCK)) return 0;
@@ -1628,6 +1681,7 @@ int qw_seh_cpu_fault(qwin *w)
     { static int nd; fault_dump(w, rec, ++nd); }
     /* QRX_FAULT_STACK=n: n words of the stack, to find the callers */
     if (getenv("QRX_FAULT_STACK")) { int k, nw = atoi(getenv("QRX_FAULT_STACK")); for (k = 0; k < nw && x86_is_mapped(c, sp + 4u * (uint32_t)k); k += 8) qw_log(w, "  stack +%02x: %08x %08x %08x %08x %08x %08x %08x %08x", k * 4, RD32(sp + 4u * k), RD32(sp + 4u * k + 4), RD32(sp + 4u * k + 8), RD32(sp + 4u * k + 12), RD32(sp + 4u * k + 16), RD32(sp + 4u * k + 20), RD32(sp + 4u * k + 24), RD32(sp + 4u * k + 28)); }
+    if (seh_vectored(w, rec)) return !w->exiting;
     if (!head || head == SEH_NONE) { seh_unhandled(w, rec); return !w->exiting; }
     seh_dispatch(w, rec, head);
     return !w->exiting;
@@ -1820,6 +1874,7 @@ FN(k_SizeofResource) { UNUSED; return a[1] ? RD32(a[1] + 4) : 0; }
 FN(k_InterlockedIncrement) { uint32_t v = RD32(a[0]) + 1; WR32(a[0], v); return v; }
 FN(k_InterlockedDecrement) { uint32_t v = RD32(a[0]) - 1; WR32(a[0], v); return v; }
 FN(k_InterlockedExchange) { uint32_t v = RD32(a[0]); WR32(a[0], a[1]); return v; }
+FN(k_InterlockedExchangeAdd) { uint32_t v = RD32(a[0]); WR32(a[0], v + a[1]); return v; }
 FN(k_InterlockedCompareExchange) { uint32_t v = RD32(a[0]); if (v == a[2]) WR32(a[0], a[1]); return v; }
 FN(k_GetTimeZoneInformation) { uint32_t i; for (i = 0; i < 172; i += 4) WR32(a[0] + i, 0); UNUSED; return 0; }
 /* synchronisation objects.  qrx-win32 runs one guest thread, so nothing can ever
@@ -2004,7 +2059,7 @@ const qhle qw_kernel32[] = {
     K("QrxLauncherPlay", k_QrxLauncherPlay, 1),
     K("FindResourceW", k_FindResourceW, 3), K("LoadResource", k_LoadResource, 2), K("LockResource", k_LockResource, 1), K("SizeofResource", k_SizeofResource, 2),
     K("InterlockedIncrement", k_InterlockedIncrement, 1), K("InterlockedDecrement", k_InterlockedDecrement, 1),
-    K("InterlockedExchange", k_InterlockedExchange, 2), K("InterlockedCompareExchange", k_InterlockedCompareExchange, 3),
+    K("InterlockedExchange", k_InterlockedExchange, 2), K("InterlockedExchangeAdd", k_InterlockedExchangeAdd, 2), K("AddVectoredExceptionHandler", k_AddVectoredExceptionHandler, 2), K("RemoveVectoredExceptionHandler", k_RemoveVectoredExceptionHandler, 1), K("InterlockedCompareExchange", k_InterlockedCompareExchange, 3),
     K("GetTimeZoneInformation", k_GetTimeZoneInformation, 1), K("SetErrorMode", k_zero, 1),
     { NULL, NULL, 0, NULL }
 };
@@ -2013,19 +2068,22 @@ const qhle qw_kernel32[] = {
 #define AD(n, f, c) { "advapi32", n, c, f }
 static uint32_t c_InitCommonControls(qwin *w, uint32_t *a) { UNUSED; return 0; }
 static uint32_t c_InitCommonControlsEx(qwin *w, uint32_t *a) { UNUSED; return 1; }
-/* status bar: a STATIC child along the bottom of the parent (SB_* messages are not interpreted) */
+/* status bar: a comctl32 status-bar child along the bottom of the parent. Created through the real
+ * msctls_statusbar32 class so our status-bar window proc paints it (grey face + part text) and the
+ * SB_* messages (SETPARTS / SETTEXT) are interpreted, rather than a plain STATIC whose low style
+ * bits (here 0x03) would be read as SS_ICON and leave the strip unpainted (a black bar). */
 static uint32_t status_window(qwin *w, uint32_t style, uint32_t wtext, uint32_t parent, uint32_t id)
 {
     const qhle *cw = qw_find_hle("user32", "CreateWindowExW"), *gr = qw_find_hle("user32", "GetClientRect");
-    uint32_t cls = qw_alloc(w, 16), rc = qw_alloc(w, 16), b[16], h;
-    static const wchar16 st[] = { 'S', 'T', 'A', 'T', 'I', 'C', 0 };
+    uint32_t cls = qw_alloc(w, 48), rc = qw_alloc(w, 16), b[16], h;
+    static const wchar16 st[] = { 'm','s','c','t','l','s','_','s','t','a','t','u','s','b','a','r','3','2', 0 };
     int pw = 300, ph = 200;
     memset(b, 0, sizeof(b));
-    qw_wr_wstr(w, cls, st, 8);
+    qw_wr_wstr(w, cls, st, 20);
     b[0] = parent; b[1] = rc;
     if (gr && gr->fn(w, b)) { pw = (int32_t)RD32(rc + 8); ph = (int32_t)RD32(rc + 12); }
     memset(b, 0, sizeof(b));
-    b[0] = 0x00020000u;                               /* WS_EX_STATICEDGE */
+    b[0] = 0;                                         /* the status bar draws its own edges */
     b[1] = cls; b[2] = wtext; b[3] = (style | 0x40000000u | 0x10000000u) & ~0x00C00000u;   /* WS_CHILD|WS_VISIBLE */
     b[4] = 0; b[5] = (uint32_t)(ph - 20); b[6] = (uint32_t)pw; b[7] = 20; b[8] = parent; b[9] = id; b[10] = w->image_base;
     h = cw ? cw->fn(w, b) : 0;
@@ -2057,6 +2115,48 @@ static uint32_t nt_vDbgPrintExWithPrefix(qwin *w, uint32_t *a)
     qw_log(w, "dbgprint %s%s%s", pre, fmt, arg);
     return 0;
 }
+/* RTL handle tables (ReactOS uxtheme keeps its theme handles in one). RTL_HANDLE_TABLE:
+ * MaxHandleCount 0, SizeOfHandle 4, NextFree 16, FirstHandle 20, ReservedMemory 24 (first never
+ * used), MaxHandle 28. An entry's first word is the free list link, or 1 while it is in use. */
+FN(nt_RtlInitializeHandleTable) { uint32_t i; for (i = 0; i < 32; i += 4) WR32(a[2] + i, 0); WR32(a[2], a[0]); WR32(a[2] + 4, a[1]); return 0; }
+FN(nt_RtlDestroyHandleTable) { (void)w; (void)a; return 0; }
+FN(nt_RtlAllocateHandle) {                     /* (table, ULONG *index) -> entry */
+    uint32_t t = a[0], sz = RD32(t + 4), e, i;
+    if (!sz) return 0;
+    if (!RD32(t + 20)) {
+        uint32_t n = RD32(t) ? RD32(t) : 1, mem = qw_alloc(w, n * sz);
+        if (!mem) return 0;
+        for (i = 0; i < n * sz; i += 4) WR32(mem + i, 0);
+        WR32(t + 20, mem); WR32(t + 24, mem); WR32(t + 28, mem + n * sz);
+    }
+    if ((e = RD32(t + 16)) != 0) WR32(t + 16, RD32(e));
+    else if ((e = RD32(t + 24)) < RD32(t + 28)) WR32(t + 24, e + sz);
+    else return 0;
+    for (i = 0; i < sz; i += 4) WR32(e + i, 0);
+    WR32(e, 1);
+    if (a[1]) WR32(a[1], (e - RD32(t + 20)) / sz);
+    return e;
+}
+static int rtl_handle_ok(qwin *w, uint32_t t, uint32_t h)
+{
+    uint32_t f = RD32(t + 20), sz = RD32(t + 4);
+    return f && sz && h >= f && h < RD32(t + 24) && (h - f) % sz == 0 && (RD32(h) & 1u);
+}
+FN(nt_RtlIsValidHandle) { return (uint32_t)rtl_handle_ok(w, a[0], a[1]); }
+FN(nt_RtlIsValidIndexHandle) {                 /* (table, index, RTL_HANDLE **out) */
+    uint32_t h = RD32(a[0] + 20) + a[1] * RD32(a[0] + 4);
+    if (!rtl_handle_ok(w, a[0], h)) return 0;
+    WR32(a[2], h);
+    return 1;
+}
+FN(nt_RtlFreeHandle) {
+    uint32_t t = a[0], h = a[1], i;
+    if (!rtl_handle_ok(w, t, h)) return 0;
+    for (i = 0; i < RD32(t + 4); i += 4) WR32(h + i, 0);
+    WR32(h, RD32(t + 16));
+    WR32(t + 16, h);
+    return 1;
+}
 FN(nt_NtQuerySystemTime) { uint64_t ft = qw_wall_ft(w); WR32(a[0], (uint32_t)ft); WR32(a[0] + 4, (uint32_t)(ft >> 32)); return 0; }
 static uint32_t nt_not_implemented(qwin *w, uint32_t *a) { UNUSED; return 0xC0000002u; }
 /* Wine's own debug channels (DLLs from Wine, such as ucrtbase): every channel off */
@@ -2086,6 +2186,7 @@ const qhle qw_misc[] = {
     MS("_mbsnbcmp", m_mbsnbcmp), MS("_mbsnbicmp", m_mbsnbicmp), MS("_mbscspn", m_mbscspn), MS("_mbsspn", m_mbsspn), MS("_mbspbrk", m_mbspbrk),
     MS("_mbsrev", m_mbsrev), MS("_mbslwr", m_mbslwr), MS("_mbsupr", m_mbsupr), MS("_mbsinc", m_mbsinc), MS("_mbsdec", m_mbsdec), MS("_mbclen", m_mbclen),
     MS("_ismbcdigit", m_ismbcdigit), MS("_ismbcspace", m_ismbcspace), MS("_itoa", m_itoa), MS("atol", m_atol), MS("abs", m_abs), MS("labs", m_abs),
+    MS("_itow", m_itow), MS("_ltow", m_itow), MS("_ultow", m_ultow),
     MS("strtod", m_strtod), MS("_purecall", m_purecall), MS("_expand", m_expand), MS("??1type_info@@UAE@XZ", m_type_info_dtor),
     MS("?terminate@@YAXXZ", m_terminate), MS("__doserrno", m_doserrno), MS("__p___argc", m_p_argc), MS("__p___argv", m_p_argv),
     MS("__p__mbctype", m_p_mbctype), MS("_splitpath", m_splitpath), MS("_fullpath", m_fullpath),
@@ -2110,6 +2211,7 @@ const qhle qw_misc[] = {
     MS("rand", m_rand), MS("srand", m_srand), MS("time", m_time), MS("clock", m_clock),
     MS("sprintf", m_sprintf), MS("swprintf", m_swprintf), MS("_snprintf", m_snprintf), MS("_snwprintf", m_snwprintf),
     MS("_vsnprintf", m_vsnprintf), MS("_vsnwprintf", m_vsnwprintf), MS("vsprintf", m_vsprintf), MS("vswprintf", m_vswprintf),
+    MS("_vscprintf", m_vscprintf), MS("_vscwprintf", m_vscwprintf),
     MS("sprintf_s", m_sprintf_s), MS("swprintf_s", m_swprintf_s), MS("vsprintf_s", m_vsprintf_s), MS("vswprintf_s", m_vswprintf_s),
     MS("_vswprintf_c_l", m_vswprintf_c_l), MS("_vsnprintf_s", m_vsnprintf_s), MS("_vsnwprintf_s", m_vsnwprintf_s),
     MS("strcpy_s", m_strcpy_s), MS("wcscpy_s", m_wcscpy_s), MS("strcat_s", m_strcat_s), MS("wcscat_s", m_wcscat_s),
@@ -2130,7 +2232,10 @@ const qhle qw_misc[] = {
     { "shell32", "ShellAboutW", 4, s_ShellAboutW },
     { "winmm", "PlaySoundW", 3, mm_PlaySound }, { "winmm", "#2", 3, mm_PlaySound }, { "winmm", "PlaySoundA", 3, mm_PlaySound },
     { "ntdll", "vDbgPrintExWithPrefix", -1, nt_vDbgPrintExWithPrefix }, { "ntdll", "DbgPrint", -1, nt_DbgPrint },
-    { "ntdll", "NtQuerySystemTime", 1, nt_NtQuerySystemTime }, K("GetSystemTimePreciseAsFileTime", k_GetSystemTimeAsFileTime, 1),
+    { "ntdll", "NtQuerySystemTime", 1, nt_NtQuerySystemTime },
+    { "ntdll", "RtlInitializeHandleTable", 3, nt_RtlInitializeHandleTable }, { "ntdll", "RtlDestroyHandleTable", 1, nt_RtlDestroyHandleTable },
+    { "ntdll", "RtlAllocateHandle", 2, nt_RtlAllocateHandle }, { "ntdll", "RtlFreeHandle", 2, nt_RtlFreeHandle },
+    { "ntdll", "RtlIsValidHandle", 2, nt_RtlIsValidHandle }, { "ntdll", "RtlIsValidIndexHandle", 3, nt_RtlIsValidIndexHandle }, K("GetSystemTimePreciseAsFileTime", k_GetSystemTimeAsFileTime, 1),
     { "ntdll", "NtQueryInformationFile", 5, nt_not_implemented }, { "ntdll", "RtlUnwind", 4, k_RtlUnwind },
     { "ntdll", "__wine_dbg_get_channel_flags", -1, nt_wine_dbg_flags }, { "ntdll", "__wine_dbg_header", -1, nt_DbgPrint },
     { "ntdll", "__wine_dbg_output", -1, nt_DbgPrint }, { "ntdll", "__wine_dbg_strdup", -1, nt_wine_dbg_strdup },
