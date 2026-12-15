@@ -74,6 +74,10 @@ grep -q "QRX OS One 64" "$SRC/workbench/libs/muimaster/macros.h" ||
 # (QRXMorphOS, QRXOS4, QRXOS3), so they start by name in a shell and from the Workbench
 grep -q ForeignRunner "$SRC/rom/dos/loadseg.c" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-foreign-programs.patch"
+# ... except Amiga bitmap fonts: diskfont.library loads FONTS:name/size with LoadSeg() as data
+# (a DiskFontHeader in the first hunk); handed to QRXOS3, no bitmap font would ever open
+grep -q "Amiga bitmap font" "$SRC/rom/dos/loadseg.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-foreign-fonts.patch"
 # One look for all windows: ChangeDecoration() rebinds open windows at once, DECORATION_DEFAULT
 # returns to bare Intuition, C:Decoration BUILTIN (the desktop's look switch, themes/make-themes.py)
 grep -q GadgetsOnLeft "$SRC/workbench/c/Decoration/config.h" ||

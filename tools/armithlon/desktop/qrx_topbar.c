@@ -275,11 +275,33 @@ static void tb_draw_bar(struct RastPort *rp, int hot)
 }
 
 /* QRXDesktop's draw_*_desktop() call this (it was the look switcher) */
+/* the bar is drawn off-screen and blitted in one go: a redraw (another program's menus after a
+ * click) does not show the cleared bar in between */
+static struct BitMap *tb_bbm;
+static struct RastPort tb_brp;
+static WORD tb_bw, tb_bh;
+static struct RastPort *tb_buf(struct RastPort *dst, WORD w, WORD h)
+{
+    if (tb_bbm && (tb_bw != w || tb_bh != h)) { WaitBlit(); FreeBitMap(tb_bbm); tb_bbm = NULL; }
+    if (!tb_bbm) {
+        tb_bbm = AllocBitMap(w, h, GetBitMapAttr(dst->BitMap, BMA_DEPTH), 0, dst->BitMap);
+        if (!tb_bbm) return dst;
+        tb_bw = w; tb_bh = h;
+        InitRastPort(&tb_brp);
+        tb_brp.BitMap = tb_bbm;
+    }
+    SetFont(&tb_brp, dst->Font);
+    return &tb_brp;
+}
+
 static void qrx_topbar_draw(struct RastPort *rp)
 {
     int k, n = 0;
+    struct RastPort *b;
     tb_build();
-    tb_draw_bar(rp, -1);
+    b = tb_buf(rp, g_screen_width, tb_height());
+    tb_draw_bar(b, -1);
+    if (b != rp) BltBitMapRastPort(b->BitMap, 0, 0, rp, 0, 0, g_screen_width, tb_height(), 0xC0);
     for (k = 1; k < tb_nm && n < (int)sizeof(tb_shown) - 34; k++) {
         tb_copy(tb_shown + n, 32, tb_m[k].title);
         n += strlen(tb_m[k].title);
@@ -461,15 +483,15 @@ static void tb_reap(void)
 static void tb_run(int cur)
 {
     struct Screen *s = g_screen;
-    struct BitMap *still;
+    struct BitMap *still, *work;
     struct Window *w;
-    struct RastPort *rp;
+    struct RastPort *rp, wrp, *dp;
     WORD W, H, bh = tb_height();
     WORD px = 0, py = bh, pw = 0, ph = 0, sx = 0, sy = 0, sw = 0, sh = 0;
     int hover = -1, shover = -1, sub = -1, run = 1, armed = 1, redraw = 1;
     struct tb_item *chosen = NULL;
-    WORD dirty[2][4];
-    int ndirty = 0;
+    WORD dirty[2][4], old[2][4];
+    int ndirty = 0, nold, k;
 
     if (!s || cur < 0 || cur >= tb_nm) return;
     W = s->Width;
@@ -487,36 +509,57 @@ static void tb_run(int cur)
     tb_overlay = w;
     rp = w->RPort;
     BltBitMapRastPort(still, 0, 0, rp, 0, 0, W, H, 0xC0);
+    /* each change is drawn into "work" (the still image plus bar and panels) and only the changed
+     * rectangles go to the screen: hovering through the menus does not flicker */
+    work = AllocBitMap(W, H, GetBitMapAttr(s->RastPort.BitMap, BMA_DEPTH), 0, s->RastPort.BitMap);
+    dp = rp;
+    if (work) {
+        BltBitMap(still, 0, 0, work, 0, 0, W, H, 0xC0, 0xFF, NULL);
+        InitRastPort(&wrp);
+        wrp.BitMap = work;
+        SetFont(&wrp, rp->Font);
+        dp = &wrp;
+    }
 
     while (run) {
         struct IntuiMessage *m;
         if (redraw) {
-            int k;
-            for (k = 0; k < ndirty; k++)
-                BltBitMapRastPort(still, dirty[k][0], dirty[k][1], rp, dirty[k][0], dirty[k][1], dirty[k][2], dirty[k][3], 0xC0);
+            for (k = 0; k < ndirty; k++) {
+                if (work) BltBitMap(still, dirty[k][0], dirty[k][1], work, dirty[k][0], dirty[k][1], dirty[k][2], dirty[k][3], 0xC0, 0xFF, NULL);
+                else BltBitMapRastPort(still, dirty[k][0], dirty[k][1], rp, dirty[k][0], dirty[k][1], dirty[k][2], dirty[k][3], 0xC0);
+                old[k][0] = dirty[k][0]; old[k][1] = dirty[k][1]; old[k][2] = dirty[k][2]; old[k][3] = dirty[k][3];
+            }
+            nold = ndirty;
             ndirty = 0;
-            tb_draw_bar(rp, cur);
-            tb_panel(tb_m[cur].i0, tb_m[cur].ni, 0, 0, &pw, &ph, rp);
+            tb_draw_bar(dp, cur);
+            tb_panel(tb_m[cur].i0, tb_m[cur].ni, 0, 0, &pw, &ph, dp);
             px = tb_m[cur].x0;
             if (px + pw > W - 2) px = W - 2 - pw;
             if (px < 0) px = 0;
             py = bh;
-            tb_draw_panel(rp, tb_m[cur].i0, tb_m[cur].ni, px, py, pw, ph, hover);
+            tb_draw_panel(dp, tb_m[cur].i0, tb_m[cur].ni, px, py, pw, ph, hover);
             dirty[ndirty][0] = px; dirty[ndirty][1] = py; dirty[ndirty][2] = pw; dirty[ndirty][3] = ph; ndirty++;
             sw = sh = 0;
             if (hover >= 0 && tb_i[tb_m[cur].i0 + hover].nsub && tb_i[tb_m[cur].i0 + hover].enabled) {
                 struct tb_item *t = &tb_i[tb_m[cur].i0 + hover];
                 sub = hover;
-                tb_panel(t->sub0, t->nsub, 0, 0, &sw, &sh, rp);
+                tb_panel(t->sub0, t->nsub, 0, 0, &sw, &sh, dp);
                 sx = px + pw - 4;
                 if (sx + sw > W - 2) sx = px - sw + 4;
                 if (sx < 0) sx = 0;
                 sy = tb_item_y(tb_m[cur].i0, hover, py) - 3;
                 if (sy + sh > H - 2) sy = H - 2 - sh;
-                tb_draw_panel(rp, t->sub0, t->nsub, sx, sy, sw, sh, shover);
+                tb_draw_panel(dp, t->sub0, t->nsub, sx, sy, sw, sh, shover);
                 dirty[ndirty][0] = sx; dirty[ndirty][1] = sy; dirty[ndirty][2] = sw; dirty[ndirty][3] = sh; ndirty++;
             } else {
                 sub = -1;
+            }
+            if (work) {
+                BltBitMapRastPort(work, 0, 0, rp, 0, 0, W, bh, 0xC0);
+                for (k = 0; k < nold; k++)
+                    BltBitMapRastPort(work, old[k][0], old[k][1], rp, old[k][0], old[k][1], old[k][2], old[k][3], 0xC0);
+                for (k = 0; k < ndirty; k++)
+                    BltBitMapRastPort(work, dirty[k][0], dirty[k][1], rp, dirty[k][0], dirty[k][1], dirty[k][2], dirty[k][3], 0xC0);
             }
             redraw = 0;
         }
@@ -542,8 +585,10 @@ static void tb_run(int cur)
                 } else if (sub >= 0) {
                     nh = hover;   /* between the panels: keep the sub menu */
                 }
-                if (nc != cur) { cur = nc; nh = -1; ns = -1; }
-                if (nh != hover || ns != shover || nc != cur) redraw = 1;
+                /* moving along the bar opens the menu under the pointer (no click needed); the
+                 * change must be seen before cur takes the new menu, or nothing is redrawn */
+                if (nc != cur) { cur = nc; nh = -1; ns = -1; redraw = 1; }
+                if (nh != hover || ns != shover) redraw = 1;
                 if (nh != hover) ns = -1;
                 hover = nh;
                 shover = ns;
@@ -567,6 +612,7 @@ static void tb_run(int cur)
     CloseWindow(w);
     WaitBlit();
     FreeBitMap(still);
+    if (work) FreeBitMap(work);
     if (chosen) {
         int own = (tb_target == NULL) || (chosen >= &tb_i[tb_m[0].i0] && chosen < &tb_i[tb_m[0].i0 + tb_m[0].ni]);
         if (own) tb_own_action(chosen->code);

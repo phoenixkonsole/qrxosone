@@ -120,6 +120,52 @@ static void sh_text_c(struct RastPort *rp, int cx, int y, ULONG c, const char *s
     sh_text(rp, cx - w / 2, y, c, s, max);
 }
 
+/* Off-screen drawing: the panels draw a whole frame (background first) into a bitmap of their own,
+ * then one blit puts it into the window, so a redraw (a click, the RAM figure of the bar every
+ * quarter second) never shows the cleared background in between: no flicker. A few bitmaps are
+ * kept, keyed by window and size; the oldest is freed when another window needs one. */
+#define SH_NDB 6
+static struct sh_db { struct Window *w; struct BitMap *bm; WORD bw, bh; ULONG used; struct RastPort rp; } sh_db[SH_NDB];
+static ULONG sh_db_clock;
+static struct RastPort *sh_db_begin(struct Window *w)
+{
+    int i, slot = -1;
+    WORD bw = w->Width, bh = w->Height;
+    for (i = 0; i < SH_NDB; i++) if (sh_db[i].w == w && sh_db[i].bm) { slot = i; break; }
+    if (slot >= 0 && (sh_db[slot].bw != bw || sh_db[slot].bh != bh)) {
+        WaitBlit(); FreeBitMap(sh_db[slot].bm); sh_db[slot].bm = NULL;
+    }
+    if (slot < 0) {
+        for (i = 0; i < SH_NDB; i++) if (!sh_db[i].bm) { slot = i; break; }
+        if (slot < 0) {
+            slot = 0;
+            for (i = 1; i < SH_NDB; i++) if (sh_db[i].used < sh_db[slot].used) slot = i;
+            WaitBlit(); FreeBitMap(sh_db[slot].bm); sh_db[slot].bm = NULL;
+        }
+    }
+    if (!sh_db[slot].bm) {
+        sh_db[slot].bm = AllocBitMap(bw, bh, GetBitMapAttr(w->RPort->BitMap, BMA_DEPTH), 0, w->RPort->BitMap);
+        if (!sh_db[slot].bm) { sh_db[slot].w = NULL; return w->RPort; }
+        sh_db[slot].w = w; sh_db[slot].bw = bw; sh_db[slot].bh = bh;
+        InitRastPort(&sh_db[slot].rp);
+        sh_db[slot].rp.BitMap = sh_db[slot].bm;
+    }
+    sh_db[slot].used = ++sh_db_clock;
+    SetFont(&sh_db[slot].rp, w->RPort->Font);
+    return &sh_db[slot].rp;
+}
+static void sh_db_end(struct Window *w, struct RastPort *rp)
+{
+    if (rp != w->RPort) BltBitMapRastPort(rp->BitMap, 0, 0, w->RPort, 0, 0, w->Width, w->Height, 0xC0);
+}
+/* a closed window's bitmap goes at once (a new window may get the same address) */
+static void sh_db_forget(struct Window *w)
+{
+    int i;
+    for (i = 0; i < SH_NDB; i++)
+        if (sh_db[i].w == w && sh_db[i].bm) { WaitBlit(); FreeBitMap(sh_db[i].bm); sh_db[i].bm = NULL; sh_db[i].w = NULL; }
+}
+
 /* ---------------------------------------------------------------- the machine */
 #define SH_BOARD_Q(off) (*(volatile UQUAD *)(0xFFFFFFFF00000000UL + (off)))
 #define SH_BOARD_L(off) (*(volatile ULONG *)(0xFFFFFFFF00000000UL + (off)))
@@ -255,7 +301,7 @@ static void sh_form_field(struct RastPort *rp, struct sh_formdef *d, int i, int 
 
 static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
 {
-    struct RastPort *rp = w->RPort;
+    struct RastPort *rp = sh_db_begin(w);
     int H = sh_form_h(d), y, i;
     sh_fill(rp, 0, 0, SH_FORM_W, H, SH_PANEL);
     sh_fill(rp, 0, 0, SH_FORM_W, 4, SH_ACCENT);
@@ -289,6 +335,7 @@ static void sh_form_draw(struct Window *w, struct sh_formdef *d, int focus)
             x -= 10;
         }
     }
+    sh_db_end(w, rp);
 }
 static int sh_form_button_at(struct Window *w, struct sh_formdef *d, int mx, int my)
 {
@@ -357,6 +404,7 @@ static int sh_form_run(struct sh_formdef *d, const char *busy)
         sh_form_draw(w, d, -1);
         d->msg[0] = 0;
     }
+    sh_db_forget(w);
     CloseWindow(w);
     return result;
 }
@@ -401,6 +449,7 @@ static LONG sh_create_home(const char *text, ULONG *err)
         sh_text(rp, 28, 132, SH_TEXT, "100%    Your encrypted home is ready.", 0);
         Delay(25);
     }
+    sh_db_forget(w);
     CloseWindow(w);
     return r;
 }
@@ -930,7 +979,7 @@ static void sh_draw_bar(void)
     struct DateStamp ds;
     struct Window *active = IntuitionBase->ActiveWindow;
     if (!sh_bar) return;
-    rp = sh_bar->RPort;
+    rp = sh_db_begin(sh_bar);
     sh_collect();
     sh_bar_layout();
     sh_fill(rp, 0, 0, sh_bar->Width, SH_BAR_H, SH_BAR);
@@ -1009,6 +1058,7 @@ static void sh_draw_bar(void)
     sh_bar_module(rp, x, 118, s, SH_ACCENT2);
     if (sh_rescreen_note)
         sh_text(rp, sh_mod_x - 230, 15, SH_WARN, "close windows to fit the screen", 220);
+    sh_db_end(sh_bar, rp);
 }
 static int sh_bar_hit(int mx)
 {
@@ -1022,7 +1072,7 @@ static int sh_bar_hit(int mx)
 /* ---------------------------------------------------------------- preview */
 static void sh_peek_close(void)
 {
-    if (sh_peek) { CloseWindow(sh_peek); sh_peek = NULL; }
+    if (sh_peek) { sh_db_forget(sh_peek); CloseWindow(sh_peek); sh_peek = NULL; }
     sh_peek_index = -1;
 }
 static void sh_peek_open(int index)
@@ -1178,7 +1228,7 @@ static void sh_draw_menu(void)
     struct RastPort *rp;
     int k;
     if (!sh_menu) return;
-    rp = sh_menu->RPort;
+    rp = sh_db_begin(sh_menu);
     sh_menu_layout();
     sh_fill(rp, 0, 0, SH_MENU_W, SH_MENU_H, SH_PANEL);
     sh_fill(rp, 0, 0, SH_MENU_W, 1, SH_HOVER);
@@ -1251,10 +1301,11 @@ static void sh_draw_menu(void)
         sh_fill(rp, SH_MENU_W - 43, SH_MENU_H - 42, 3, 12, SH_HOVER);
         sh_fill(rp, SH_MENU_W - 43, SH_MENU_H - 41, 2, 10, SH_TEXT);
     }
+    sh_db_end(sh_menu, rp);
 }
 static void sh_menu_close(void)
 {
-    if (sh_menu) { CloseWindow(sh_menu); sh_menu = NULL; }
+    if (sh_menu) { sh_db_forget(sh_menu); CloseWindow(sh_menu); sh_menu = NULL; }
     sh_filter[0] = 0; sh_menu_hover = -1; sh_power_open = 0;
     sh_draw_bar();
 }
@@ -1406,7 +1457,7 @@ static void sh_draw_mix(void)
     char s[48];
     int i, v = sh_vol < 0 ? 0 : sh_vol;
     if (!sh_mix) return;
-    rp = sh_mix->RPort;
+    rp = sh_db_begin(sh_mix);
     sh_fill(rp, 0, 0, SH_MIX_W, SH_MIX_H, SH_PANEL);
     sh_fill(rp, 0, 0, SH_MIX_W, 1, SH_HOVER);
     sh_text(rp, 16, 14, SH_TEXT, "Sound", 0);
@@ -1427,10 +1478,11 @@ static void sh_draw_mix(void)
         sh_round(rp, bx, 132, 80, 28, !strcmp(sh_out, sh_outputs[i]) ? SH_ACCENT : SH_PANEL2);
         sh_text_c(rp, bx + 40, 139, SH_TEXT, names[i], 76);
     }
+    sh_db_end(sh_mix, rp);
 }
 static void sh_mix_close(void)
 {
-    if (sh_mix) { CloseWindow(sh_mix); sh_mix = NULL; }
+    if (sh_mix) { sh_db_forget(sh_mix); CloseWindow(sh_mix); sh_mix = NULL; }
     sh_mix_drag = 0;
     sh_draw_bar();
 }
@@ -1514,7 +1566,7 @@ static void sh_draw_overview(void)
     struct RastPort *rp;
     int i;
     if (!sh_expo) return;
-    rp = sh_expo->RPort;
+    rp = sh_db_begin(sh_expo);
     sh_fill(rp, 0, 0, sh_expo->Width, sh_expo->Height, SH_BG);
     sh_text_c(rp, sh_expo->Width / 2, 18, SH_DIM, sh_ntiles ? "Overview - click a window, Esc to leave" : "No windows open", 0);
     for (i = 0; i < sh_ntiles; i++) {
@@ -1526,10 +1578,11 @@ static void sh_draw_overview(void)
         sh_text_c(rp, x + sh_tiles[i].dw / 2, y + sh_tiles[i].dh + 8, i == sh_expo_hover ? 0xFFFFFFFFu : SH_TEXT,
                   sh_tiles[i].title, sh_tiles[i].dw + 20);
     }
+    sh_db_end(sh_expo, rp);
 }
 static void sh_overview_close(void)
 {
-    if (sh_expo) { CloseWindow(sh_expo); sh_expo = NULL; }
+    if (sh_expo) { sh_db_forget(sh_expo); CloseWindow(sh_expo); sh_expo = NULL; }
     sh_overview_free();
     sh_expo_hover = -1;
     sh_draw_bar();
@@ -1795,11 +1848,11 @@ static void qrx_shell_close(void)
     qrx_topbar_close();
     qrx_wb_unregister();
     sh_peek_close();
-    if (sh_menu) { CloseWindow(sh_menu); sh_menu = NULL; }
-    if (sh_mix) { CloseWindow(sh_mix); sh_mix = NULL; }
-    if (sh_expo) { CloseWindow(sh_expo); sh_expo = NULL; }
+    if (sh_menu) { sh_db_forget(sh_menu); CloseWindow(sh_menu); sh_menu = NULL; }
+    if (sh_mix) { sh_db_forget(sh_mix); CloseWindow(sh_mix); sh_mix = NULL; }
+    if (sh_expo) { sh_db_forget(sh_expo); CloseWindow(sh_expo); sh_expo = NULL; }
     sh_overview_free();
-    if (sh_bar) { CloseWindow(sh_bar); sh_bar = NULL; }
+    if (sh_bar) { sh_db_forget(sh_bar); CloseWindow(sh_bar); sh_bar = NULL; }
     if (sh_timer_open) {
         if (sh_timer_busy) { AbortIO((struct IORequest *)sh_treq); WaitIO((struct IORequest *)sh_treq); }
         CloseDevice((struct IORequest *)sh_treq);

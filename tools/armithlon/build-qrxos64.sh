@@ -154,6 +154,22 @@ if [ -d "$T/Fonts/_ttf" ]; then
     mkdir -p "$T/Fonts/TrueType"
     cp "$T/Fonts/_ttf/"* "$T/Fonts/TrueType/"
 fi
+# AROS' bitmap fonts (arial, ttcourier, fixed, XEN, stop) as FONTS:<name>/<size>: diskfont.library finds
+# them through FONTS:<name>.font, written here (AROS' source tree has none). arial 13 becomes Zune's normal
+# font (ENVARC:zune/global.prefs), so Zune/MUI windows use a proportional font instead of the 8-pixel
+# ROM font (MorphOS programs such as Arrangio were 12 px wider than a 1024-pixel screen with it)
+for f in arial ttcourier fixed XEN stop; do
+    d="$QRX_AROS_SRC/workbench/fonts/$f"
+    [ -d "$d" ] || continue
+    mkdir -p "$T/Fonts/$f"
+    cp "$d"/* "$T/Fonts/$f/"
+done
+[ -d "$T/Fonts/arial" ] && python3 -I "$REPO/tools/armithlon/make-font-contents.py" "$T/Fonts" arial ttcourier fixed XEN stop
+if [ -f "$T/Fonts/arial.font" ] && [ ! -f "$T/Prefs/Env-Archive/zune/global.prefs" ]; then
+    mkdir -p "$T/Prefs/Env-Archive/zune"
+    python3 -I "$REPO/tools/armithlon/make-zune-prefs.py" "$T/Prefs/Env-Archive/zune/global.prefs" arial/13
+fi
+[ -f "$T/Fonts/arial.font" ] || echo "AROS bitmap fonts missing in $QRX_AROS_SRC/workbench/fonts: Zune windows keep the ROM font"
 # PIPE: (pipe(), std::process of Rust, shell redirections): qrxpipe-handler from build-linux.sh
 if [ -f "$A/L/qrxpipe-handler" ]; then
     mkdir -p "$T/L" "$T/Devs/DOSDrivers"
