@@ -845,6 +845,30 @@ static void f_CGColorCreate(qd_t *q)
     comps(q, A(1), s ? s->ncomp : 3, &k->c);
     RET(new_handle(q, K_COLOR, k));
 }
+static uint32_t color_make(qd_t *q, double r, double g, double b, double a)
+{
+    color_t *k = calloc(1, sizeof *k);
+    k->c.r = r; k->c.g = g; k->c.b = b; k->c.a = a;
+    return new_handle(q, K_COLOR, k);
+}
+/* CGColorCreateGenericRGB(r, g, b, a) / CGColorCreateGenericGray(gray, a) (10.5) */
+static void f_CGColorCreateGenericRGB(qd_t *q) { RET(color_make(q, qd_farg(q, 0), qd_farg(q, 1), qd_farg(q, 2), qd_farg(q, 3))); }
+static void f_CGColorCreateGenericGray(qd_t *q) { double g = qd_farg(q, 0); RET(color_make(q, g, g, g, qd_farg(q, 1))); }
+/* CGColorGetConstantColor(kCGColorWhite / kCGColorBlack / kCGColorClear) */
+static void f_CGColorGetConstantColor(qd_t *q)
+{
+    static uint32_t white, black, clear;
+    const char *n = qd_cf_cstr(q, A(0));
+    if (!n) { RET(0); return; }
+    if (!strcmp(n, "kCGColorWhite")) { if (!white) white = color_make(q, 1, 1, 1, 1); RET(white); }
+    else if (!strcmp(n, "kCGColorClear")) { if (!clear) clear = color_make(q, 0, 0, 0, 0); RET(clear); }
+    else { if (!black) black = color_make(q, 0, 0, 0, 1); RET(black); }
+}
+static void f_CGColorGetAlpha(qd_t *q) { color_t *k = get(q, A(0), K_COLOR); qd_fret(q, k ? k->c.a : 1); }
+static void kcol_init(qd_t *q, uint32_t a, const char *n) { qd_w32(q, a, qd_cf_string(q, n)); }
+static void kcol_white(qd_t *q, uint32_t a) { kcol_init(q, a, "kCGColorWhite"); }
+static void kcol_black(qd_t *q, uint32_t a) { kcol_init(q, a, "kCGColorBlack"); }
+static void kcol_clear(qd_t *q, uint32_t a) { kcol_init(q, a, "kCGColorClear"); }
 static void f_CGContextSetFillColorWithColor(qd_t *q) { ctx_t *c = C(q, A(0)); color_t *k = get(q, A(1), K_COLOR); if (c && k) { c->gs.fill = k->c; c->gs.fill_pattern = 0; } }
 static void f_CGContextSetStrokeColorWithColor(qd_t *q) { ctx_t *c = C(q, A(0)); color_t *k = get(q, A(1), K_COLOR); if (c && k) { c->gs.stroke = k->c; c->gs.stroke_pattern = 0; } }
 
@@ -1334,6 +1358,13 @@ static void f_CGImageRelease(qd_t *q)
     free(im->pix); free(im); drop(q, A(0));
 }
 static void f_CGImageRetain(qd_t *q) { retain_count(q, A(0), 1); RET(A(0)); }
+int qd_cg_image_dims(qd_t *q, uint32_t cg, int *w, int *h)
+{
+    image_t *im = cg ? IM(q, cg) : NULL;
+    if (!im) return 0;
+    *w = im->w; *h = im->h;
+    return 1;
+}
 static void f_CGImageGetWidth(qd_t *q) { image_t *im = IM(q, A(0)); RET(im ? im->w : 0); }
 static void f_CGImageGetHeight(qd_t *q) { image_t *im = IM(q, A(0)); RET(im ? im->h : 0); }
 static void f_CGImageGetAlphaInfo(qd_t *q) { image_t *im = IM(q, A(0)); RET(im ? im->info & 0x1F : 0); }
@@ -2431,11 +2462,40 @@ static void f_CGRectIntegral(qd_t *q)
     rect_out(q, r);
 }
 static void f_CGRectStandardize(qd_t *q) { rect_out(q, rect_std(rect_at(q, 1))); }
+/* CGRectDivide(rect, CGRect *slice, CGRect *remainder, float amount, CGRectEdge edge) */
+static void f_CGRectDivide(qd_t *q)
+{
+    grect_t r = rect_std(rect_at(q, 0)), sl = r, re = r;
+    double amt = qd_farg(q, 0);
+    uint32_t edge = A(7);
+    int horiz = edge == 0 || edge == 2;
+    double len = horiz ? r.w : r.h;
+    if (amt < 0) amt = 0;
+    if (amt > len) amt = len;
+    if (horiz) { sl.w = (float)amt; re.w = r.w - (float)amt; if (edge == 0) re.x = r.x + (float)amt; else { sl.x = r.x + r.w - (float)amt; } }
+    else { sl.h = (float)amt; re.h = r.h - (float)amt; if (edge == 1) re.y = r.y + (float)amt; else { sl.y = r.y + r.h - (float)amt; } }
+    uint32_t ps = A(4), pr = A(5);
+    if (ps) { wrf(q, ps, sl.x); wrf(q, ps + 4, sl.y); wrf(q, ps + 8, sl.w); wrf(q, ps + 12, sl.h); }
+    if (pr) { wrf(q, pr, re.x); wrf(q, pr + 4, re.y); wrf(q, pr + 8, re.w); wrf(q, pr + 12, re.h); }
+}
 static void f_CGPointEqualToPoint(qd_t *q) { RET(wf(A(0)) == wf(A(2)) && wf(A(1)) == wf(A(3))); }
 static void f_CGSizeEqualToSize(qd_t *q) { RET(wf(A(0)) == wf(A(2)) && wf(A(1)) == wf(A(3))); }
 static void null_rect_init(qd_t *q, uint32_t a)
 {
     wrf(q, a, INFINITY); wrf(q, a + 4, INFINITY); wrf(q, a + 8, 0); wrf(q, a + 12, 0);
+}
+
+/* for AppKit: draw a CGImage into a rect of a context (the same path as CGContextDrawImage) */
+void qd_cg_draw_image(qd_t *q, uint32_t ctx, uint32_t img, double x, double y, double w, double h)
+{
+    uint32_t save[6];
+    memcpy(save, &q->p.cpu.gpr[3], sizeof save);
+    q->p.cpu.gpr[3] = ctx;
+    q->p.cpu.gpr[4] = fw((float)x); q->p.cpu.gpr[5] = fw((float)y);
+    q->p.cpu.gpr[6] = fw((float)w); q->p.cpu.gpr[7] = fw((float)h);
+    q->p.cpu.gpr[8] = img;
+    f_CGContextDrawImage(q);
+    memcpy(&q->p.cpu.gpr[3], save, sizeof save);
 }
 
 const qd_export_t qd_cg[] = {
@@ -2447,7 +2507,10 @@ const qd_export_t qd_cg[] = {
     { "_CGRectIntersectsRect", f_CGRectIntersectsRect }, { "_CGRectIntersection", f_CGRectIntersection },
     { "_CGRectUnion", f_CGRectUnion }, { "_CGRectInset", f_CGRectInset }, { "_CGRectOffset", f_CGRectOffset },
     { "_CGRectIntegral", f_CGRectIntegral }, { "_CGRectStandardize", f_CGRectStandardize },
-    { "_CGPointEqualToPoint", f_CGPointEqualToPoint }, { "_CGSizeEqualToSize", f_CGSizeEqualToSize },
+    { "_CGPointEqualToPoint", f_CGPointEqualToPoint }, { "_CGRectDivide", f_CGRectDivide },
+    { "_CGColorCreateGenericRGB", f_CGColorCreateGenericRGB }, { "_CGColorCreateGenericGray", f_CGColorCreateGenericGray },
+    { "_CGColorGetConstantColor", f_CGColorGetConstantColor }, { "_CGColorGetAlpha", f_CGColorGetAlpha },
+    { "_kCGColorWhite", NULL, 4, kcol_white }, { "_kCGColorBlack", NULL, 4, kcol_black }, { "_kCGColorClear", NULL, 4, kcol_clear }, { "_CGSizeEqualToSize", f_CGSizeEqualToSize },
     X(HIThemeDrawButton), X(HIThemeGetButtonContentBounds), X(HIThemeGetButtonBackgroundBounds), X(HIThemeDrawHeader),
     X(HIThemeDrawPlacard), X(HIThemeDrawBackground), X(HIThemeDrawFrame), X(HIThemeDrawFocusRect), X(HIThemeDrawGenericWell),
     X(HIThemeDrawGroupBox), X(HIThemeDrawTabPane), X(HIThemeDrawTab), X(HIThemeDrawSeparator), X(HIThemeDrawPopupArrow),

@@ -379,7 +379,7 @@ Neu in `tools/qrxdarwin/`:
   Aktionen, NSButton(Cell) (Druck-, Häkchen-, Radio-Knöpfe), NSTextField(Cell) mit Eingabe, NSSearchField,
   NSPopUpButton, NSSlider, NSSegmentedControl, NSMatrix, NSBox, NSProgressIndicator, NSTabView, NSSplitView,
   NSScrollView/NSClipView/NSScroller, NSToolbar/NSToolbarItem, NSImage/NSBitmapImageRep (Größen aus PNG-, GIF-,
-  JPEG-, TIFF-, BMP- und ICNS-Köpfen; Pixel werden noch nicht gezeichnet), NSTrackingArea, NSShadow,
+  JPEG-, TIFF-, BMP- und ICNS-Köpfen), NSTrackingArea, NSShadow,
   NSViewController, NSAnimation (springt zum Ende), NSWorkspace. Ausklappmenüs öffnen sich noch nicht auf dem
   Bildschirm.
 - CoreFoundation: `CFSet*`, `CFStringFind(WithOptions)`, `CFStringCreateWithSubstring`, Zeichensatz-Umrechnungen
@@ -389,11 +389,30 @@ Neu in `tools/qrxdarwin/`:
 - Wichtig für alle Seitentabellen: `ak()` ist `noipa`. GCC hatte aus dem `calloc` darin ein malloc-Attribut
   abgeleitet und Schreibzugriffe über das Ergebnis als tot entfernt (`setContentView:` verlor die Clip-Ansicht).
 
+- Objective-C: Weiterleitung von Nachrichten. Überschreibt eine Klasse `-forwardInvocation:` und kennt einen
+  Selektor nicht, baut die Laufzeit über `methodSignatureForSelector:` eine NSInvocation, ruft
+  `forwardInvocation:` und liefert den Rückgabewert (nicht für Struktur-Rückgaben und Metaklassen). Das braucht
+  WebKits `_WebSafeForwarder`.
+- Strukturen wie CFRange gibt Darwin-PPC über einen versteckten Zeiger in r3 zurück, die Argumente rücken eins
+  weiter (`CFStringFind`, `CFURLGetByteRangeForComponent`).
+- AppKit: Symbolleiste über dem Inhalt (`NSToolbar` mit Element-Ansichten, Bild-Elementen als Knöpfe, flexiblen
+  Abständen), Bilder werden jetzt gezeichnet (PNG, JPEG, GIF, TIFF, BMP aus Datei oder Daten, auch in Zellen und
+  Knöpfen; PDF noch nicht), `NSDrawThreePartImage`, `NSDrawNinePartImage` und das private
+  `_NSDrawThreeSectionImage` (Reihenfolge Anfang, Ende, Mitte). Ohne gesetzte Größe gilt die Pixelgröße.
+- Foundation/WebKit-Kategorien: `-_web_domainFromHost`, `-_web_domainMatches:`, die
+  `…StringWith…Mapping`-Methoden, `-_web_createDirectoryAtPathWithIntermediateDirectories:attributes:`,
+  NSURLConnectionDelegateProxy. CoreGraphics: `CGColorCreateGenericRGB/Gray`, `CGColorGetConstantColor`,
+  `kCGColorWhite/Black/Clear`, `CGRectDivide`.
+- CoreFoundation-Lücken (`qd_cf.c`) und CFNetwork (`qd_cfnet.c`): veränderliche Strings, CFCharacterSet,
+  URL-Bestandteile und Auflösung gegen eine Basis-URL (RFC 3986), CFDate/CFTimeZone/CFError, Bundle-Lokalisierung,
+  CFNotificationCenter (alle Zentren lokal), CFHTTPMessage und CFHTTPAuthentication (nur Basic). Cookies, CFHost
+  und Proxys sind Platzhalter.
+
 Safari 5.0.6 kommt damit durch die WebKit-Initialisierung (PubSub mit C++-Ausnahmen), lädt `Browser.nib` und zeigt
-sein Browserfenster mit Lesezeichenleiste und WebView auf QRXDesktop. Es fehlen noch: die Symbolleiste mit dem
-Adressfeld, Weiterleitung über `forwardInvocation:` (WebKits `_WebSafeForwarder`, ohne sie bleibt das Laden von
-Seiten bei der Richtlinien-Entscheidung stehen), CFNetwork (`CFHTTPMessage*`), Schriftfunktionen von CGFont und
-CoreText, QuartzCore, NSTextView und NSTableView.
+sein Browserfenster auf QRXDesktop: Symbolleiste mit Vor/Zurück, Adressfeld und Google-Suchfeld,
+Lesezeichenleiste und WebView. Es fehlen noch: Schriftfunktionen von CGFont und CoreText (Seitentext),
+`CGContextGetType`, die privaten CFURLRequest/CFURLConnection-Funktionen (Laden von Seiten), QuartzCore,
+NSBezierPath, NSTextView und NSTableView. Das Fenster wird noch zu oft neu gezeichnet.
 Opera 10b1 (Carbon) läuft unverändert weiter.
 
 ## Fahrplan

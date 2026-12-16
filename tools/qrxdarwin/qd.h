@@ -88,6 +88,7 @@ uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args);
 int qd_eh_frame_for(qd_t *q, uint32_t pc, uint32_t *start, uint32_t *size);
 uint8_t *qd_decode_image(const uint8_t *data, size_t len, int *w, int *h);   /* straight RGBA, malloc'ed (qd_toolbox.c) */
 uint32_t qd_cg_image_rgba(qd_t *q, const uint8_t *rgba, int w, int h);      /* a CGImage from straight RGBA (qd_cg.c) */
+int qd_cg_image_dims(qd_t *q, uint32_t cg, int *w, int *h);                /* pixel size of a CGImage (qd_cg.c) */
 /* a function pointer as code address and TOC (r2): CFM transition vectors are followed */
 uint32_t qd_code_ptr(qd_t *q, uint32_t fn, uint32_t *toc);
 uint32_t qd_system_symbol(qd_t *q, const char *name);
@@ -172,6 +173,7 @@ void qd_cg_fill_rect(qd_t *q, uint32_t h, double x, double y, double w, double h
 void qd_cg_stroke_rect(qd_t *q, uint32_t h, double x, double y, double w, double hh, double lw);
 void qd_cg_get_ctm(qd_t *q, uint32_t h, double m[6]);
 void qd_cg_set_ctm(qd_t *q, uint32_t h, const double m[6]);
+void qd_cg_draw_image(qd_t *q, uint32_t ctx, uint32_t img, double x, double y, double w, double h);
 double qd_text_draw(qd_t *q, uint32_t ctxh, double x, double y, const char *s, const char *family, double size, int bold,
                     const float rgba[4], double *asc, double *desc);
 void qd_port_dirty(qd_t *q, uint32_t port);

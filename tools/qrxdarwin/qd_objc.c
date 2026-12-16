@@ -519,6 +519,44 @@ static void class_initialize(qd_t *q, uint32_t cls)
     }
 }
 
+/* ---- forwarding: a class that overrides -forwardInvocation: gets the messages it has no method for ---- */
+static uint32_t fwd_stub;
+static int fwd_off;            /* struct-returning sends are not forwarded */
+static int can_forward(qd_t *q, uint32_t cls, uint32_t sel)
+{
+    if (!fwd_stub || fwd_off || is_meta(q, cls) || sel == s_forward) return 0;
+    uint32_t f = imp_lookup(q, cls, s_forward);
+    return f && f != imp_lookup(q, root_class, s_forward);
+}
+/* the forwarding IMP: self, _cmd and up to six word arguments into an NSInvocation */
+static void m_forward(qd_t *q)
+{
+    uint32_t self = A(0), sel = A(1), args[6];
+    for (int i = 0; i < 6; i++) args[i] = A(2 + i);
+    uint32_t sig = qd_objc_send(q, self, "methodSignatureForSelector:", 1, &sel);
+    if (!sig) {
+        unknown(q, isa_of(q, self), sel, self);
+        q->p.cpu.gpr[3] = 0;
+        return;
+    }
+    uint32_t ic = name_get("NSInvocation"), inv = ic ? qd_objc_send(q, ic, "invocationWithMethodSignature:", 1, &sig) : 0;
+    if (!inv) { q->p.cpu.gpr[3] = 0; return; }
+    uint32_t n = qd_objc_send0(q, sig, "numberOfArguments"), buf = qd_malloc(q, 8);
+    qd_objc_send(q, inv, "setTarget:", 1, &self);
+    qd_objc_send(q, inv, "setSelector:", 1, &sel);
+    for (uint32_t i = 2; i < n && i < 8; i++) {
+        qd_w32(q, buf, args[i - 2]);
+        uint32_t a[2] = { buf, i };
+        qd_objc_send(q, inv, "setArgument:atIndex:", 2, a);
+    }
+    qd_objc_send(q, self, "forwardInvocation:", 1, &inv);
+    qd_w32(q, buf, 0);
+    qd_objc_send(q, inv, "getReturnValue:", 1, &buf);
+    q->p.cpu.gpr[3] = qd_r32(q, buf);
+    q->p.cpu.gpr[4] = 0;
+    qd_free(q, buf);
+}
+
 /* the implementation of a message, or 0 */
 static uint32_t resolve(qd_t *q, uint32_t self, uint32_t cls, uint32_t sel)
 {
@@ -533,6 +571,7 @@ static uint32_t resolve(qd_t *q, uint32_t self, uint32_t cls, uint32_t sel)
     uint32_t imp = imp_lookup(q, cls, sel);
     if (trace_msgs)
         fprintf(stderr, "[%c[%s %s] %08x lr %08x]\n", is_meta(q, cls) ? '+' : '-', cname(q, cls), sel_name(q, sel), self, q->p.cpu.lr);
+    if (!imp && can_forward(q, cls, sel)) return fwd_stub;
     if (!imp) unknown(q, cls, sel, self);
     return imp;
 }
@@ -563,7 +602,9 @@ static void m_msgSend_stret(qd_t *q)
 {
     uint32_t self = A(1), sel = A(2), imp;
     if (!self) { jump_nil(q, 1); return; }
+    fwd_off = 1;
     imp = resolve(q, self, isa_of(q, self), sel);
+    fwd_off = 0;
     if (imp) jump(q, imp); else jump_nil(q, 1);
 }
 static void m_msgSendSuper(qd_t *q)
@@ -579,7 +620,9 @@ static void m_msgSendSuper_stret(qd_t *q)
     uint32_t sup = A(1), sel = A(2), self = qd_r32(q, sup), start = qd_r32(q, sup + 4);
     q->p.cpu.gpr[4] = self;
     if (!self) { jump_nil(q, 1); return; }
+    fwd_off = 1;
     uint32_t imp = resolve(q, self, start, sel);
+    fwd_off = 0;
     if (imp) jump(q, imp); else jump_nil(q, 1);
 }
 
@@ -1243,6 +1286,7 @@ void qd_objc_init(qd_t *q)
     s_retain = qd_objc_sel(q, "retain");
     s_autorelease = qd_objc_sel(q, "autorelease");
     s_forward = qd_objc_sel(q, "forwardInvocation:");
+    fwd_stub = qd_stub_for(q, "__qrx_objc_forward", m_forward);
     s_resolveI = qd_objc_sel(q, "resolveInstanceMethod:");
     s_resolveC = qd_objc_sel(q, "resolveClassMethod:");
     root_class = qd_objc_define(q, "NSObject", NULL, 4, m_NSObject);

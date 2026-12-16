@@ -927,7 +927,28 @@ static void mstr_replaceOccurrences(qd_t *q)
 static void mstrc_stringWithCapacity(qd_t *q) { RET(ar(q, qd_cf_string(q, ""))); }
 static void mstri_initWithCapacity(qd_t *q) { RET(SELF); }
 
+/* Foundation's private host helpers that WebKit and Safari use: the domain of a host name ("www." dropped)
+   and whether a host lies in a domain */
+static void str_webDomainFromHost(qd_t *q)
+{
+    const char *h = qd_ns_cstr(q, SELF);
+    if (!h) { RET(SELF); return; }
+    if (!strncasecmp(h, "www.", 4) && strchr(h + 4, '.')) { RET(ar(q, qd_cf_string(q, h + 4))); return; }
+    RET(SELF);
+}
+static void str_webDomainMatches(qd_t *q)
+{
+    const char *h = qd_ns_cstr(q, SELF), *d = qd_ns_cstr(q, ARG(0));
+    if (!h || !d || !*d) { RET(0); return; }
+    if (*d == '.') d++;
+    size_t lh = strlen(h), ld = strlen(d);
+    RET(!strcasecmp(h, d) || (lh > ld && h[lh - ld - 1] == '.' && !strcasecmp(h + lh - ld, d)));
+}
+static void str_self(qd_t *q) { RET(SELF); }
 static const qd_objc_method_t m_NSString[] = {
+    { "-_web_domainFromHost", str_webDomainFromHost }, { "-_web_domainMatches:", str_webDomainMatches },
+    { "-precomposedStringWithCanonicalMapping", str_self }, { "-decomposedStringWithCanonicalMapping", str_self },
+    { "-precomposedStringWithCompatibilityMapping", str_self }, { "-decomposedStringWithCompatibilityMapping", str_self },
     { "+alloc", str_alloc }, { "+allocWithZone:", str_alloc }, { "+string", str_string },
     { "+stringWithString:", str_stringWithString }, { "+stringWithUTF8String:", str_stringWithUTF8String },
     { "+stringWithCString:", str_stringWithCString }, { "+stringWithCString:encoding:", str_stringWithCString },
