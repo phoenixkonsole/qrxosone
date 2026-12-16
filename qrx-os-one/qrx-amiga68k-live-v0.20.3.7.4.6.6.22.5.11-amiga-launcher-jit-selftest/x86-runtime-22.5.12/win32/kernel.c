@@ -19,6 +19,28 @@
 
 static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", "apphelp", "riched20", "riched32", "richedit", NULL };
 #define QW_NKNOWN ((uint32_t)(sizeof(known_dlls) / sizeof(known_dlls[0]) - 1))   /* the list without its NULL; a fixed 27 cut off wsock32 and ws2_32 */
+/* RichEdit 1.0 (riched32) from ReactOS where QRX_REACTOS_DIR has it: Delphi's TRichEdit adds each
+   line with EM_REPLACESEL and checks the selection after it with EM_EXGETSEL, which the built-in
+   Edit-based RichEdit does not keep. ReactOS's riched32 runs on its riched20, so once a program
+   has asked for riched32, riched20 comes from ReactOS as well. A program that asks only for
+   riched20 (WordPad) keeps the built-in one, as does any program without the ReactOS DLLs. */
+static int g_native_riched;   /* 0 not asked yet, 1 from ReactOS, -1 built in */
+static int riched_native(const char *n)
+{
+    if (strncmp(n, "riched32", 8) && strncmp(n, "riched20", 8)) return 0;
+    if (!g_native_riched && !strncmp(n, "riched32", 8)) {
+        const char *ros = getenv("QRX_REACTOS_DIR");
+        char p[1100];
+        FILE *f = NULL;
+#ifdef __AROS__
+        if (!ros) ros = "SYS:WINDOWS/ReactOS";
+#endif
+        if (ros && *ros) { snprintf(p, sizeof(p), "%s/riched32.dll", ros); f = fopen(p, "rb"); }
+        if (f) fclose(f);
+        g_native_riched = f ? 1 : -1;
+    }
+    return g_native_riched > 0;
+}
 /* one of the DLLs qrx-win32 provides itself (name with or without ".dll", any case) */
 int qw_known_dll(const char *dll)
 {
@@ -27,6 +49,7 @@ int qw_known_dll(const char *dll)
     uint32_t i;
     for (k = 0; dll[k] && dll[k] != '.' && k < 63; k++) n[k] = (char)tolower((unsigned char)dll[k]);
     n[k] = 0;
+    if (riched_native(n)) return 0;
     for (i = 0; i < QW_NKNOWN; i++) if (!strcmp(n, known_dlls[i])) return 1;
     return 0;
 }
@@ -910,6 +933,9 @@ static uint32_t modhandle_for(const char *name)
         const char *bb = strrchr(low, '\\');
         bb = bb ? bb + 1 : low;
         if ((!strncmp(bb, "oleaut32", 8) || !strncmp(bb, "olepro32", 8)) && qw_native_oleaut()) return 0;
+    }
+    {   const char *bb = strrchr(low, '\\');
+        if (riched_native(bb ? bb + 1 : low)) return 0;
     }
     for (i = 0; known_dlls[i]; i++) {
         size_t L = strlen(known_dlls[i]);

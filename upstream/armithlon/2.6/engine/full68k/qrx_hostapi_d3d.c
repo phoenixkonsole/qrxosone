@@ -345,7 +345,7 @@ DF(SetRenderTarget){
         tex=sh;
     }
     {static int lg=-1;if(lg<0)lg=getenv("QRX_D3D_RTLOG")!=NULL;
-     if(lg)fprintf(stderr,"d3d: frame %llu SetRenderTarget %x kind %d parent %x -> %s\n",(unsigned long long)lg_frame,so,sh?objs[sh].kind:-1,sh?objs[sh].parent:0,tex?"texture":"screen");}
+     if(lg)fprintf(stderr,"d3d: frame %llu SetRenderTarget %x kind %d parent %x -> %s %ux%u\n",(unsigned long long)lg_frame,so,sh?objs[sh].kind:-1,sh?objs[sh].parent:0,tex?"texture":"screen",tex?objs[tex].w:bb_w,tex?objs[tex].h:bb_h);}
     cur_rt_surf=tex?so:0;
     if(qrx_hg_render_target&&(!tex||objs[tex].hg)&&!rtt_on){
         /* the backend draws into the texture itself */
@@ -478,6 +478,14 @@ DF(Clear){
 }
 DF(SetViewport){
     ensure_state();
+    /* Drawing into a texture, a viewport larger than it fails, as in Direct3D, and the one
+       SetRenderTarget set (the whole texture) stays: GameMaker 8 sets its window's 640x480 while
+       it draws the room into a 320x240 texture. */
+    if(cur_rt||rtt_on){
+        uint32_t tw=rtt_on?rtt_w:objs[cur_rt].w,th=rtt_on?rtt_h:objs[cur_rt].h;
+        uint32_t x=x86_rd32(c,a[1]),y=x86_rd32(c,a[1]+4),vw=x86_rd32(c,a[1]+8),vh=x86_rd32(c,a[1]+12);
+        if((uint64_t)x+vw>tw||(uint64_t)y+vh>th)return D3DERR_INVALIDCALL;
+    }
     st.vx=(int)x86_rd32(c,a[1]);st.vy=(int)x86_rd32(c,a[1]+4);st.vw=(int)x86_rd32(c,a[1]+8);st.vh=(int)x86_rd32(c,a[1]+12);
     return D3D_OK;
 }
