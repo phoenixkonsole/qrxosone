@@ -318,13 +318,19 @@ static uint32_t f_freevec(qrx_mos_t *m)
 
 static uint32_t f_availmem(qrx_mos_t *m)
 {
-    uint32_t flags = QRX_D(1), total, largest = 0;
+    uint32_t flags = QRX_D(1), total, largest = 0, v;
     if (flags & MEMF_TOTAL)
-        return m->heap_hi - m->heap_lo;
-    total = qrx_mos_heap_avail(m, &largest);
-    if (flags & MEMF_LARGEST)
-        return largest > 16 ? largest - 16 : 0;
-    return total;
+        v = m->heap_hi - m->heap_lo;
+    else {
+        total = qrx_mos_heap_avail(m, &largest);
+        v = (flags & MEMF_LARGEST) ? (largest > 16 ? largest - 16 : 0) : total;
+    }
+    /* QRXOS3: an Amiga has at most 2 MB of chip memory, and its programs count on it (the
+     * Scorpion Engine stops with "More than 16MB Chipram detected"); the memory itself is all
+     * one, and AllocMem(MEMF_CHIP) still gets any size */
+    if (m->cpu68 && (flags & 2u) && v > 0x200000u)
+        v = (flags & MEMF_TOTAL) ? 0x200000u : 0x1F0000u;
+    return v;
 }
 
 static uint32_t f_typeofmem(qrx_mos_t *m)
