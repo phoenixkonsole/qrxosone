@@ -2736,6 +2736,14 @@ FN(u_PeekMessageW) {
         int p = (w->qh - 1 + QW_MAXQ) % QW_MAXQ;
         w->q[p] = m; w->qh = p;
     }
+    /* PM_NOREMOVE of a timer tick: the pump has moved the timer on, so make it due again. Delphi's
+       message loop peeks without removing, then removes, and gives up when the second call finds
+       nothing: its TTimer never fired (Undertale's GameMaker 8 runner waited forever). */
+    if (!(a[4] & 1) && m.msg == WM_TIMER) {
+        int i;
+        for (i = 0; i < QW_MAXTIMER; i++)
+            if (w->timer[i].used && w->timer[i].hwnd == m.hwnd && w->timer[i].id == m.wp) { w->timer[i].next = w->be->now(w); break; }
+    }
     if (m.msg == WM_QUIT && (a[4] & 1)) w->quit_posted = 0;
     return 1;
 }

@@ -321,6 +321,35 @@ static void rp_to_argb(qrx_mos_t *m, uint32_t rp, int32_t sx, int32_t sy, uint32
     }
 }
 
+/* 8-bit pens (guest memory pix, bytes per row bpr) into a RastPort that is not a Picasso96
+ * bitmap's: graphics' WriteChunkyPixels, which keeps them as pens */
+static void clut_to_rp(qrx_mos_t *m, uint32_t pix, uint32_t bpr, uint32_t rp, int32_t dx, int32_t dy,
+                       uint32_t w, uint32_t h)
+{
+    uint32_t d[8] = { (uint32_t)dx, (uint32_t)dy, (uint32_t)(dx + (int32_t)w - 1), (uint32_t)(dy + (int32_t)h - 1),
+                      bpr, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+    uint32_t a[6] = { rp, 0xFFFFFFFFu, pix, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+    if (rp && w && h)
+        mos_call(m, "graphics.library", -1056, d, a);
+}
+
+/* and back: the pens of a RastPort that is not a Picasso96 bitmap's (ReadPixelArray8) */
+static void rp_to_clut(qrx_mos_t *m, uint32_t rp, int32_t sx, int32_t sy, uint32_t pix, uint32_t bpr,
+                       uint32_t w, uint32_t h)
+{
+    uint32_t mod = (w + 15u) & ~15u, t = qrx_mos_alloc(m, mod * h, MEMF_CLEAR), y;
+    uint32_t d[8] = { (uint32_t)sx, (uint32_t)sy, (uint32_t)(sx + (int32_t)w - 1), (uint32_t)(sy + (int32_t)h - 1),
+                      0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+    uint32_t a[6] = { rp, 0, t, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+    if (!t)
+        return;
+    if (rp && w && h)
+        mos_call(m, "graphics.library", -780, d, a);
+    for (y = 0; y < h; y++)
+        memcpy(m->mem + pix + y * bpr, m->mem + t + y * mod, w);
+    qrx_mos_dealloc(m, t);
+}
+
 /* Pixels of format f (guest memory pix, bytes per row bpr) to an ARGB copy. */
 static uint32_t to_argb(qrx_mos_t *m, uint32_t pix, uint32_t bpr, uint32_t f, uint32_t sx, uint32_t sy,
                         uint32_t w, uint32_t h)
@@ -350,6 +379,10 @@ static void blit_bm_rp(qrx_mos_t *m, softbm_t *s, int32_t sx, int32_t sy, uint32
     if (sy + h > (int32_t)s->h) h = (int32_t)s->h - sy;
     if (w <= 0 || h <= 0)
         return;
+    if (s->fmt == RGBFB_CLUT && !(rp && soft(RD32(rp + 4)))) {
+        clut_to_rp(m, s->mem + (uint32_t)sy * s->bpr + (uint32_t)sx, s->bpr, rp, dx, dy, (uint32_t)w, (uint32_t)h);
+        return;
+    }
     t = to_argb(m, s->mem, s->bpr, s->fmt, (uint32_t)sx, (uint32_t)sy, (uint32_t)w, (uint32_t)h);
     if (!t)
         return;
@@ -429,6 +462,13 @@ static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
         *r = 0;
         if (!ri || !w || !h || w > 8192 || h > 8192)
             return 1;
+        if (RD32(ri + 8) == RGBFB_CLUT && !(ARG(4) && soft(RD32(ARG(4) + 4)))) {
+            /* pens into a screen's RastPort: the indices themselves, not grey (FireFront's
+             * tiles on its 8-bit screen) */
+            clut_to_rp(m, RD32(ri) + ARG(3) * RD16(ri + 4) + ARG(2), RD16(ri + 4), ARG(4),
+                       (int32_t)ARG(5), (int32_t)ARG(6), w, h);
+            return 1;
+        }
         t = to_argb(m, RD32(ri), RD16(ri + 4), RD32(ri + 8), ARG(2), ARG(3), w, h);
         if (t) {
             argb_to_rp(m, t, w * 4u, 0, 0, ARG(4), (int32_t)ARG(5), (int32_t)ARG(6), w, h);
@@ -442,13 +482,17 @@ static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
         *r = 0;
         if (!ri || !w || !h || w > 8192 || h > 8192)
             return 1;
+        pix = RD32(ri);
+        bpr = RD16(ri + 4);
+        f = RD32(ri + 8);
+        if (f == RGBFB_CLUT && !(ARG(4) && soft(RD32(ARG(4) + 4)))) {
+            rp_to_clut(m, ARG(4), (int32_t)ARG(5), (int32_t)ARG(6), pix + ARG(3) * bpr + ARG(2), bpr, w, h);
+            return 1;
+        }
         t = qrx_mos_alloc(m, w * h * 4u, MEMF_CLEAR);
         if (!t)
             return 1;
         rp_to_argb(m, ARG(4), (int32_t)ARG(5), (int32_t)ARG(6), t, w * 4u, w, h);
-        pix = RD32(ri);
-        bpr = RD16(ri + 4);
-        f = RD32(ri + 8);
         for (y = 0; y < h; y++)
             for (x = 0; x < w; x++)
                 put_px(m->mem + pix + (ARG(3) + y) * bpr + (ARG(2) + x) * fmt_bpp(f), f, RD32(t + (y * w + x) * 4u));
