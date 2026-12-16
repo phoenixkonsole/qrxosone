@@ -599,7 +599,7 @@ FN(g_GetTextExtentExPointW) {            /* (hdc, str, n, max extent, *fit, *wid
     for (i = 0; i < n; i++) t[i] = x86_rd16(C, a[1] + (uint32_t)i * 2);
     fi = d ? font_of(w, d, &bold) : 0;
     for (i = 0; i < n; i++) {
-        x = gdi_text_width(fi, t, i + 1);
+        x = gdi_text_width(fi, t, i + 1) + (bold ? i + 1 : 0);   /* as GetTextExtentPoint32W */
         if (a[4] && (int32_t)a[3] >= 0 && x > (int)a[3]) break;
         fit = i + 1;
         if (a[5]) x86_wr32(C, a[5] + (uint32_t)i * 4, (uint32_t)x);

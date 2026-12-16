@@ -470,16 +470,46 @@ FN(x_GetLocaleInfoA) {
 }
 
 /* ------------------------------------------------------------------ user32 */
-/* DEVMODEA: dmBitsPerPel 104, dmPelsWidth 108, dmPelsHeight 112, dmDisplayFrequency 120, dmSize 36, dmFields 40 */
-FN(x_EnumDisplaySettingsA) {
-    static const int modes[][3] = { { 640, 480, 16 }, { 640, 480, 8 }, { 320, 200, 8 }, { 320, 240, 8 }, { 800, 600, 16 }, { 800, 600, 8 } };
+/* DEVMODEA: dmBitsPerPel 104, dmPelsWidth 108, dmPelsHeight 112, dmDisplayFrequency 120, dmSize 36, dmFields 40.
+   DEVMODEW has a 64-byte device name and form name, so dmSize and dmFields sit 32 bytes further on and
+   the fields after dmFormName 64 bytes further on (dmSize 220). The
+   wide version also lists 32-bit modes after the ones the ANSI version has always listed. */
+static uint32_t enum_display_settings(qwin *w, uint32_t *a, uint32_t off, uint32_t n)
+{
+    static const int modes[][3] = { { 640, 480, 16 }, { 640, 480, 8 }, { 320, 200, 8 }, { 320, 240, 8 }, { 800, 600, 16 }, { 800, 600, 8 },
+                                    { 640, 480, 32 }, { 800, 600, 32 }, { 1024, 768, 16 }, { 1024, 768, 32 } };
     uint32_t i = a[1] == 0xFFFFFFFFu || a[1] == 0xFFFFFFFEu ? 0 : a[1];
-    if (i >= sizeof(modes) / sizeof(modes[0])) return 0;
-    x86_wr16(C, a[2] + 36, 156);
-    WR32(a[2] + 40, 0x00040000u | 0x00080000u | 0x00100000u | 0x00400000u);
-    WR32(a[2] + 104, (uint32_t)modes[i][2]); WR32(a[2] + 108, (uint32_t)modes[i][0]); WR32(a[2] + 112, (uint32_t)modes[i][1]); WR32(a[2] + 120, 60);
+    if (i >= n) return 0;
+    uint32_t o2 = off * 2;
+    x86_wr16(C, a[2] + 36 + off, (uint16_t)(156 + o2));
+    WR32(a[2] + 40 + off, 0x00040000u | 0x00080000u | 0x00100000u | 0x00400000u);
+    WR32(a[2] + 104 + o2, (uint32_t)modes[i][2]); WR32(a[2] + 108 + o2, (uint32_t)modes[i][0]); WR32(a[2] + 112 + o2, (uint32_t)modes[i][1]); WR32(a[2] + 120 + o2, 60);
     return 1;
 }
+FN(x_EnumDisplaySettingsA) { return enum_display_settings(w, a, 0, 6); }
+FN(x_EnumDisplaySettingsW) { return enum_display_settings(w, a, 32, 10); }
+/* EnumDisplayDevices (device or NULL, index, DISPLAY_DEVICE*, flags): one adapter, the primary
+   one, with one monitor. DISPLAY_DEVICEA: cb, DeviceName[32], DeviceString[128], StateFlags,
+   DeviceID[128], DeviceKey[128]; the W form has the same fields in UTF-16. */
+static void dd_str(qwin *w, uint32_t p, const char *v, uint32_t cap, int wide)
+{
+    uint32_t i;
+    for (i = 0; i + 1 < cap && v[i]; i++) { if (wide) x86_wr16(C, p + i * 2, (uint8_t)v[i]); else x86_wr8(C, p + i, (uint8_t)v[i]); }
+    if (wide) x86_wr16(C, p + i * 2, 0); else x86_wr8(C, p + i, 0);
+}
+static uint32_t enum_display_devices(qwin *w, uint32_t *a, int wide)
+{
+    uint32_t p = a[2], u = wide ? 2u : 1u, mon = a[0] != 0;
+    if (a[1] != 0 || !p) return 0;
+    dd_str(w, p + 4, mon ? "\\\\.\\DISPLAY1\\Monitor0" : "\\\\.\\DISPLAY1", 32, wide);
+    dd_str(w, p + 4 + 32 * u, mon ? "Generic PnP Monitor" : "QRX Display Adapter", 128, wide);
+    WR32(p + 4 + 160 * u, mon ? 3u : 5u);          /* ACTIVE|ATTACHED, or ATTACHED_TO_DESKTOP|PRIMARY_DEVICE */
+    dd_str(w, p + 8 + 160 * u, mon ? "MONITOR\\Default_Monitor" : "PCI\\VEN_0000&DEV_0000", 128, wide);
+    dd_str(w, p + 8 + 288 * u, "", 128, wide);
+    return 1;
+}
+FN(x_EnumDisplayDevicesA) { return enum_display_devices(w, a, 0); }
+FN(x_EnumDisplayDevicesW) { return enum_display_devices(w, a, 1); }
 FN(x_CreateCursor) { UNUSED; return gdi_new(w, GO_CURSOR); }
 FN(x_CreateIconFromResourceEx) { UNUSED; return gdi_new(w, GO_ICON); }
 FN(x_GetClassInfoA) {                    /* (hinst, name, WNDCLASSA*) via GetClassInfoExW */
@@ -788,7 +818,7 @@ const qhle qw_extra[] = {
     W_("midiOutPrepareHeader", x_MidiFail, 3), W_("midiOutUnprepareHeader", x_ok0, 3), W_("midiOutReset", x_ok0, 1),
 
     K("ExpandEnvironmentStringsA", x_ExpandEnvironmentStringsA, 3), K("ExpandEnvironmentStringsW", x_ExpandEnvironmentStringsW, 3), K("GetEnvironmentVariableA", x_GetEnvironmentVariableA, 3), K("GetEnvironmentVariableW", x_GetEnvironmentVariableW, 3),
-    K("SetEnvironmentVariableA", x_SetEnvironmentVariableA, 2), K("SetEnvironmentVariableW", x_SetEnvironmentVariableW, 2), K("FormatMessageA", x_FormatMessageA, 7), K("FormatMessageW", x_FormatMessageW, 7), K("GetLocaleInfoA", x_GetLocaleInfoA, 4),
+    K("SetEnvironmentVariableA", x_SetEnvironmentVariableA, 2), K("SetEnvironmentVariableW", x_SetEnvironmentVariableW, 2), K("GetConsoleWindow", x_ok0, 0), K("FormatMessageA", x_FormatMessageA, 7), K("FormatMessageW", x_FormatMessageW, 7), K("GetLocaleInfoA", x_GetLocaleInfoA, 4),
     K("GetCPInfo", x_GetCPInfo, 2), K("ConvertDefaultLocale", x_ConvertDefaultLocale, 1), K("EnumResourceLanguagesA", x_EnumResourceLanguagesA, 5), K("EnumResourceLanguagesW", x_EnumResourceLanguagesW, 5), G("GetTextCharsetInfo", x_GetTextCharsetInfo, 3),
     G("GetFontData", x_gdi_error, 5), G("GetOutlineTextMetricsW", x_ok0, 3), G("GetOutlineTextMetricsA", x_ok0, 3), U("EnableScrollBar", x_ok1, 3), U("GetScrollBarInfo", x_ok0, 3),
     { "imm32", "ImmGetCompositionStringW", 4, x_ok0 }, { "imm32", "ImmIsIME", 1, x_ok0 }, { "imm32", "ImmLockIMC", 1, x_ok0 }, { "imm32", "ImmUnlockIMC", 1, x_ok0 },
@@ -802,7 +832,7 @@ const qhle qw_extra[] = {
     M("_ultoa", x_ultoa), M("_strrev", x_strrev), M("strerror", x_strerror), M("_assert", x_assert), M("localeconv", x_localeconv),
     M("setlocale", x_setlocale), M("_fdopen", x_ok0), M("_open_osfhandle", x_fail_m1), M("freopen", x_ok0), M("setbuf", x_ok0),
     M("_isatty", x_ok0), M("_fstat", x_fail_m1), M("_mktemp", x_mktemp), M("system", x_fail_m1), M("raise", x_ok0),
-    U("ChangeDisplaySettingsA", x_ok0, 2), U("EnumDisplaySettingsA", x_EnumDisplaySettingsA, 3), U("ClipCursor", x_ok1, 1),
+    U("ChangeDisplaySettingsA", x_ok0, 2), U("ChangeDisplaySettingsW", x_ok0, 2), U("ChangeDisplaySettingsExW", x_ok0, 5), U("ChangeDisplaySettingsExA", x_ok0, 5), U("EnumDisplaySettingsExA", x_EnumDisplaySettingsA, 4), U("EnumDisplaySettingsA", x_EnumDisplaySettingsA, 3), U("EnumDisplayDevicesA", x_EnumDisplayDevicesA, 4), U("EnumDisplayDevicesW", x_EnumDisplayDevicesW, 4), U("EnumDisplaySettingsW", x_EnumDisplaySettingsW, 3), U("EnumDisplaySettingsExW", x_EnumDisplaySettingsW, 4), U("ClipCursor", x_ok1, 1),
     U("GetClassInfoW", x_GetClassInfoW, 3), U("CreateCursor", x_CreateCursor, 7), U("CreateIcon", x_CreateCursor, 7), U("CreateIconIndirect", x_CreateIconFromResourceEx, 1), U("CreateIconFromResourceEx", x_CreateIconFromResourceEx, 7), U("GetClassInfoA", x_GetClassInfoA, 3),
     U("GetCursor", x_GetCursor, 0), U("GetKeyboardLayoutNameA", x_GetKeyboardLayoutNameA, 1), U("LoadKeyboardLayoutA", x_LoadKeyboardLayoutA, 2),
     U("MsgWaitForMultipleObjects", x_MsgWaitForMultipleObjects, 5), U("ScrollWindowEx", x_ok0, 8),

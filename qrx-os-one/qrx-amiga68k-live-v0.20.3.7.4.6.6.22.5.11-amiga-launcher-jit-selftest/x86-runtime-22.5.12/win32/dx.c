@@ -703,7 +703,11 @@ FN(dd_EnumDisplayModes) {               /* (this, flags, desc, ctx, callback) */
         { 800, 600, 8 }, { 800, 600, 16 },
         /* added after the old list, so that its entries keep their places: 3DMark2000 starts
            in 1024x768 with 32 bits and refuses to run without that mode */
-        { 640, 480, 32 }, { 800, 600, 32 }, { 1024, 768, 8 }, { 1024, 768, 16 }, { 1024, 768, 32 }
+        { 640, 480, 32 }, { 800, 600, 32 }, { 1024, 768, 8 }, { 1024, 768, 16 }, { 1024, 768, 32 },
+        /* and after those: 32-bit low resolutions and the 1280-wide modes AGS asks for with its
+           scaling filters (a 320x200 game with the 4x filter needs 1280x800 at 32 bits) */
+        { 320, 200, 32 }, { 320, 240, 32 }, { 640, 400, 32 }, { 1280, 720, 32 }, { 1280, 800, 16 },
+        { 1280, 800, 32 }, { 1280, 960, 16 }, { 1280, 960, 32 }, { 1280, 1024, 32 }
     };
     uint32_t d = qw_alloc(w, 108);
     dxobj tmp;
