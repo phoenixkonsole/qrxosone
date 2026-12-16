@@ -770,6 +770,15 @@ static uint32_t sh_exec(qwin *w, uint32_t pfile, uint32_t pparams, uint32_t pdir
     params[0] = dir[0] = 0;
     if (pparams) rd_str(w, pparams, params, sizeof(params));
     if (pdir) rd_str(w, pdir, dir, sizeof(dir));
+    {   /* the folder without quotes; one that does not exist is left out (AGS' winsetup passes its
+           quoted command line up to the last backslash: "C:\GAME) */
+        size_t L;
+        struct stat st;
+        if (dir[0] == '"') memmove(dir, dir + 1, strlen(dir));
+        L = strlen(dir);
+        if (L && dir[L - 1] == '"') dir[--L] = 0;
+        if (dir[0]) { qw_fs_map(w, dir, host, sizeof(host)); if (stat(host, &st) || !S_ISDIR(st.st_mode)) dir[0] = 0; }
+    }
     {   /* a folder: Explorer would show it (setups open their Start menu group); taken as done */
         struct stat st;
         qw_fs_map(w, file, host, sizeof(host));
@@ -1980,6 +1989,19 @@ FN(c_EnumFontFamiliesExW) {
     qw_free(w, lf); qw_free(w, tm);
     return r;
 }
+/* EnumFontsW / EnumFontFamiliesW (hdc, face or NULL, proc, lparam): as EnumFontFamiliesExW with a
+   LOGFONTW naming the face. */
+FN(c_EnumFontFamiliesW) {
+    uint32_t lf = qw_alloc(w, 92), b[5], i, r;
+    if (!lf) return 0;
+    for (i = 0; i < 92u; i += 4u) WR32(lf + i, 0);
+    WR8(lf + 23, 1);                                            /* DEFAULT_CHARSET */
+    if (a[1]) for (i = 0; i < 31; i++) { uint16_t ch = x86_rd16(C, a[1] + i * 2); x86_wr16(C, lf + 28 + i * 2, ch); if (!ch) break; }
+    b[0] = a[0]; b[1] = lf; b[2] = a[2]; b[3] = a[3]; b[4] = 0;
+    r = c_EnumFontFamiliesExW(w, b);
+    qw_free(w, lf);
+    return r;
+}
 FN(c_CharLowerBuffA) { uint32_t i; for (i = 0; i < a[1]; i++) WR8(a[0] + i, (uint8_t)tolower(RD8(a[0] + i))); return a[1]; }
 FN(c_CharToOemA) {
     uint32_t i = 0;
@@ -1997,6 +2019,139 @@ static uint32_t send_timeout(qwin *w, uint32_t *a, const char *send)
 }
 FN(c_SendMessageTimeoutA) { return send_timeout(w, a, "SendMessageA"); }
 FN(c_SendMessageTimeoutW) { return send_timeout(w, a, "SendMessageW"); }
+/* SendNotifyMessage: sent at once (a window of this process is always on the calling thread's
+ * queue here); a broadcast or a window of another process is not reached and still succeeds. */
+static uint32_t send_notify(qwin *w, uint32_t *a, const char *send)
+{
+    if (a[0] != 0xFFFFu && a[0]) call_api(w, "user32", send, a);
+    return 1;
+}
+/* PathFindOnPath (file, dirs or NULL): the file in one of the NULL-terminated directories, else
+   along the search path; found, the buffer receives the full path. */
+static uint32_t path_find_on_path(qwin *w, uint32_t *a, int wide)
+{
+    uint32_t buf = qw_alloc(w, 1040), b[6], i, d, k, n, r = 0;
+    if (!buf) return 0;
+    for (i = 0; a[1] && (d = RD32(a[1] + i * 4)) && !r; i++) {
+        for (n = 0, k = 0; n < 250; n++, k++) { uint32_t ch = wide ? x86_rd16(C, d + n * 2) : RD8(d + n); if (!ch) break; WR8(buf + k, (uint8_t)(ch < 256 ? ch : '?')); }
+        if (k && RD8(buf + k - 1) != '\\') WR8(buf + k++, '\\');
+        for (n = 0; k < 1030; n++, k++) { uint32_t ch = wide ? x86_rd16(C, a[0] + n * 2) : RD8(a[0] + n); WR8(buf + k, (uint8_t)(ch < 256 ? ch : '?')); if (!ch) break; }
+        b[0] = buf;
+        if (call_api(w, "kernel32", "GetFileAttributesA", b) != 0xFFFFFFFFu) r = 1;
+    }
+    if (!r) {
+        uint32_t nm = buf + 520;
+        for (n = 0; n < 500; n++) { uint32_t ch = wide ? x86_rd16(C, a[0] + n * 2) : RD8(a[0] + n); WR8(nm + n, (uint8_t)(ch < 256 ? ch : '?')); if (!ch) break; }
+        b[0] = 0; b[1] = nm; b[2] = 0; b[3] = 260; b[4] = buf; b[5] = 0;
+        n = call_api(w, "kernel32", "SearchPathA", b);
+        r = n && n < 260;
+        if (!r) {                                   /* a system DLL that QRX provides itself */
+            char nm8[64];
+            extern int qw_is_hle_dll(const char *dll);
+            for (n = 0; n < 63 && (nm8[n] = (char)RD8(nm + n)); n++) ;
+            nm8[n] = 0;
+            if (!strchr(nm8, '\\') && qw_is_hle_dll(nm8)) {
+                b[0] = buf; b[1] = 200;
+                n = call_api(w, "kernel32", "GetSystemDirectoryA", b);
+                if (n && n < 200) {
+                    WR8(buf + n++, '\\');
+                    for (k = 0; nm8[k]; k++) WR8(buf + n + k, (uint8_t)nm8[k]);
+                    WR8(buf + n + k, 0);
+                    r = 1;
+                }
+            }
+        }
+    }
+    if (r) for (n = 0;; n++) { uint8_t ch = (uint8_t)RD8(buf + n); if (wide) x86_wr16(C, a[0] + n * 2, ch); else WR8(a[0] + n, ch); if (!ch || n >= 259) break; }
+    qw_free(w, buf);
+    return r;
+}
+FN(c_PathFindOnPathA) { return path_find_on_path(w, a, 0); }
+FN(c_PathFindOnPathW) { return path_find_on_path(w, a, 1); }
+/* PROPVARIANT (vt at 0, value at 8): PropVariantCopy duplicates strings, CLSIDs and blobs with
+   CoTaskMemAlloc and AddRefs interfaces; PropVariantClear frees or releases them. */
+static uint32_t pv_dup(qwin *w, uint32_t src, uint32_t n)
+{
+    uint32_t d = qw_alloc(w, n ? n : 1), i;
+    if (d) for (i = 0; i < n; i++) WR8(d + i, RD8(src + i));
+    return d;
+}
+static void pv_com(qwin *w, uint32_t obj, int slot)
+{
+    if (obj) qw_call(w, RD32(RD32(obj) + (uint32_t)slot * 4u), 1, obj, 0, 0, 0);
+}
+FN(c_PropVariantCopy) {
+    uint32_t i, p, n, vt = x86_rd16(C, a[1]);
+    for (i = 0; i < 16; i += 4) WR32(a[0] + i, RD32(a[1] + i));
+    p = RD32(a[1] + 8);
+    switch (vt) {
+    case 30: if (p) { for (n = 0; RD8(p + n); n++) ; WR32(a[0] + 8, pv_dup(w, p, n + 1)); } break;               /* VT_LPSTR */
+    case 31: if (p) { for (n = 0; x86_rd16(C, p + n); n += 2) ; WR32(a[0] + 8, pv_dup(w, p, n + 2)); } break;   /* VT_LPWSTR */
+    case 8: if (p) { n = RD32(p - 4); { uint32_t d = pv_dup(w, p - 4, n + 6); WR32(a[0] + 8, d ? d + 4 : 0); } } break;   /* VT_BSTR */
+    case 72: if (p) WR32(a[0] + 8, pv_dup(w, p, 16)); break;                                                     /* VT_CLSID */
+    case 65: if (RD32(a[1] + 12)) WR32(a[0] + 12, pv_dup(w, RD32(a[1] + 12), RD32(a[1] + 8))); break;           /* VT_BLOB */
+    case 9: case 13: pv_com(w, p, 1); break;                                                                       /* AddRef */
+    default: break;
+    }
+    return 0;
+}
+FN(c_PropVariantClear) {
+    uint32_t i, vt, p;
+    if (!a[0]) return 0;
+    vt = x86_rd16(C, a[0]); p = RD32(a[0] + 8);
+    switch (vt) {
+    case 30: case 31: case 72: if (p) qw_free(w, p); break;
+    case 8: if (p) qw_free(w, p - 4); break;
+    case 65: if (RD32(a[0] + 12)) qw_free(w, RD32(a[0] + 12)); break;
+    case 9: case 13: pv_com(w, p, 2); break;
+    default: break;
+    }
+    for (i = 0; i < 16; i += 4) WR32(a[0] + i, 0);
+    return 0;
+}
+/* Image lists keep their icon size and image count only; nothing is drawn from them. Handles
+   are small numbers (index + 1). ImageList_Read takes the size and count from the ILHEAD at the
+   start of the stream (Delphi forms read theirs from the form resource). */
+static struct { uint16_t cx, cy; int n, used; } iml[256];
+static uint32_t iml_new(int cx, int cy, int n)
+{
+    int i;
+    for (i = 0; i < 256; i++) if (!iml[i].used) { iml[i].used = 1; iml[i].cx = (uint16_t)cx; iml[i].cy = (uint16_t)cy; iml[i].n = n; return (uint32_t)i + 1; }
+    return 1;
+}
+#define IML(h) ((h) >= 1 && (h) <= 256 ? &iml[(h) - 1] : &iml[0])
+FN(c_ImageList_Create) { return iml_new((int)a[0], (int)a[1], 0); }
+FN(c_ImageList_Destroy) { if (a[0] >= 1 && a[0] <= 256) IML(a[0])->used = 0; return 1; }
+FN(c_ImageList_Add) { return a[0] ? (uint32_t)(IML(a[0])->n++) : 0xFFFFFFFFu; }
+FN(c_ImageList_Remove) { if ((int32_t)a[1] < 0) IML(a[0])->n = 0; else if (IML(a[0])->n) IML(a[0])->n--; return 1; }
+FN(c_ImageList_GetImageCount) { return (uint32_t)IML(a[0])->n; }
+FN(c_ImageList_SetImageCount) { IML(a[0])->n = (int)a[1]; return 1; }
+FN(c_ImageList_GetIconSize) { if (a[1]) WR32(a[1], IML(a[0])->cx); if (a[2]) WR32(a[2], IML(a[0])->cy); return 1; }
+FN(c_ImageList_SetIconSize) { IML(a[0])->cx = (uint16_t)a[1]; IML(a[0])->cy = (uint16_t)a[2]; IML(a[0])->n = 0; return 1; }
+FN(c_ImageList_Read) {
+    uint32_t buf = qw_alloc(w, 32), got = 0, h;
+    if (!buf || !a[0]) return 0;
+    WR32(buf + 28, 0);
+    qw_call(w, RD32(RD32(a[0]) + 3u * 4u), 4, a[0], buf, 28, buf + 28);   /* IStream::Read */
+    got = RD32(buf + 28);
+    if (got < 28 || x86_rd16(C, buf) != 0x4C49) { qw_free(w, buf); return iml_new(16, 16, 0); }
+    h = iml_new(x86_rd16(C, buf + 10), x86_rd16(C, buf + 12), x86_rd16(C, buf + 4));
+    qw_free(w, buf);
+    return h;
+}
+FN(c_ImageList_Duplicate) { return iml_new(IML(a[0])->cx, IML(a[0])->cy, IML(a[0])->n); }
+FN(c_SendNotifyMessageA) { return send_notify(w, a, "SendMessageA"); }
+FN(c_SendNotifyMessageW) { return send_notify(w, a, "SendMessageW"); }
+/* Flat scroll bars (comctl32): drawn as ordinary scroll bars, as Wine does. */
+FN(c_FlatSB_SetScrollInfo) { return call_api(w, "user32", "SetScrollInfo", a); }
+FN(c_FlatSB_GetScrollInfo) { return call_api(w, "user32", "GetScrollInfo", a); }
+FN(c_FlatSB_SetScrollPos) { return call_api(w, "user32", "SetScrollPos", a); }
+FN(c_FlatSB_GetScrollPos) { return call_api(w, "user32", "GetScrollPos", a); }
+FN(c_FlatSB_SetScrollRange) { return call_api(w, "user32", "SetScrollRange", a); }
+FN(c_FlatSB_GetScrollRange) { return call_api(w, "user32", "GetScrollRange", a); }
+FN(c_FlatSB_ShowScrollBar) { return call_api(w, "user32", "ShowScrollBar", a); }
+FN(c_FlatSB_EnableScrollBar) { return call_api(w, "user32", "EnableScrollBar", a); }
+FN(c_FlatSB_GetScrollProp) { if (a[2]) WR32(a[2], 0); (void)w; return 1; }
 /* CharToOemBuff/OemToCharBuff: the same copy for a counted buffer. */
 FN(c_CharToOemBuffA) { uint32_t i; for (i = 0; i < a[2]; i++) WR8(a[1] + i, RD8(a[0] + i)); (void)w; return 1; }
 /* Only MM_TEXT is kept, so window and viewport extents are 1:1 and the origins 0,0. */
@@ -4470,6 +4625,8 @@ FN(c_CoGetClassObject) {                                       /* (clsid, contex
             { "{CACAF262-9370-4615-A13B-9F5539DA4C0A}", "windowscodecs.dll" },
             { "{317D06E8-5F24-433D-BDF7-79CE68D8ABC2}", "windowscodecs.dll" },
             { "{44EC053A-400F-11D0-9DCD-00A0C90391D3}", "atl.dll" },          /* CLSID_Registrar: the .rgs scripts of DllRegisterServer */
+            { "{8856F961-340A-11D0-A96B-00C04FD705A2}", "ieframe.dll" },      /* CLSID_WebBrowser (Delphi TWebBrowser: GameMaker 8 runners) */
+            { "{EAB22AC3-30C1-11CF-A7EB-0000C05BAE0B}", "ieframe.dll" },      /* CLSID_WebBrowser_V1 */
         };
         static int wic_registered;
         size_t k;
@@ -4489,15 +4646,17 @@ FN(c_CoGetClassObject) {                                       /* (clsid, contex
         if (!have) dll[0] = 0;
     }
     if ((a[1] & 3u) && dll[0]) {
-        uint32_t name = qw_alloc(w, (uint32_t)strlen(dll) + 1u), b[2], h, fn, hr;
-        wr_str(w, name, (uint32_t)strlen(dll) + 1u, dll);
+        /* the buffer holds the DLL's name and then "DllGetClassObject" (longer than "ieframe.dll") */
+        uint32_t len = (uint32_t)strlen(dll) + 1u < 32u ? 32u : (uint32_t)strlen(dll) + 1u;
+        uint32_t name = qw_alloc(w, len), b[2], h, fn, hr;
+        wr_str(w, name, len, dll);
         b[0] = name;
         h = call_api(w, "kernel32", "LoadLibraryA", b);
-        wr_str(w, name, (uint32_t)strlen(dll) + 1u, "DllGetClassObject");
+        wr_str(w, name, len, "DllGetClassObject");
         b[0] = h; b[1] = name;
         fn = h ? call_api(w, "kernel32", "GetProcAddress", b) : 0;
         qw_free(w, name);
-        if (!fn) { qw_log(w, "CoGetClassObject(%s, context %x): %s has no DllGetClassObject", t, a[1], dll); return 0x80040154u; }
+        if (!fn) { qw_log(w, "CoGetClassObject(%s, context %x): %s (module %x) has no DllGetClassObject", t, a[1], dll, h); return 0x80040154u; }
         hr = qw_call(w, fn, 3, a[0], a[3], a[4], 0);
         qw_log(w, "CoGetClassObject(%s) from %s: %08x", t, dll, hr);
         if (fallback && hr) { WR32(a[4], 0); return 0x80040154u; }
@@ -5187,7 +5346,7 @@ const qhle qw_compat[] = {
     U("ShowOwnedPopups", c_ok1, 2), U("GrayStringA", c_ok1, 9), U("DefMDIChildProcA", c_DefMDIChildProc, 4), U("DefFrameProcA", c_DefFrameProc, 5), U("DefMDIChildProcW", c_DefMDIChildProc, 4), U("DefFrameProcW", c_DefFrameProc, 5), U("TranslateMDISysAccel", c_ok0, 2),
     U("ReuseDDElParam", c_ok0, 5), U("UnpackDDElParam", c_ok1, 4), U("GetMenuStringA", c_ok0, 5), U("GetDCEx", c_ok0, 3), U("GetMenuCheckMarkDimensions", c_ok0, 0),
     U("SetMenuItemBitmaps", c_ok1, 5), U("LockWindowUpdate", c_ok1, 1), U("GetScrollInfo", c_ok0, 3), U("CharPrevA", c_CharPrevA, 2),
-    U("SetPropA", c_SetPropA, 3), U("GetPropA", c_GetPropA, 2), U("RemovePropA", c_RemovePropA, 2), U("SetPropW", c_SetPropW, 3), U("GetPropW", c_GetPropW, 2), U("RemovePropW", c_RemovePropW, 2), U("SendNotifyMessageA", c_ok1, 4),
+    U("SetPropA", c_SetPropA, 3), U("GetPropA", c_GetPropA, 2), U("RemovePropA", c_RemovePropA, 2), U("SetPropW", c_SetPropW, 3), U("GetPropW", c_GetPropW, 2), U("RemovePropW", c_RemovePropW, 2), U("SendNotifyMessageA", c_SendNotifyMessageA, 4), U("SendNotifyMessageW", c_SendNotifyMessageW, 4),
     U("FindWindowExA", c_ok0, 4), U("DrawTextExA", c_DrawTextExA, 6), U("DrawTextExW", c_DrawTextExW, 6),
     K("GetShortPathNameA", c_GetShortPathNameA, 3), K("GetLongPathNameA", c_GetShortPathNameA, 3), K("FatalAppExitA", c_FatalAppExitA, 2), K("FatalExit", c_FatalAppExitA, 1), K("GlobalFlags", c_ok0, 1),
     K("GlobalAddAtomA", c_atom_add, 1), K("GlobalDeleteAtom", c_atom_delete, 1), K("GlobalGetAtomNameA", c_atom_name, 3), K("GlobalFindAtomA", c_atom_find, 1), K("AddAtomA", c_atom_add, 1), K("DeleteAtom", c_atom_delete, 1), K("GetAtomNameA", c_atom_name, 3), K("FindAtomA", c_atom_find, 1), K("GlobalAddAtomW", c_atom_addW, 1), K("GlobalFindAtomW", c_atom_findW, 1), K("GlobalGetAtomNameW", c_atom_nameW, 3), K("AddAtomW", c_atom_addW, 1), K("FindAtomW", c_atom_findW, 1), K("GetAtomNameW", c_atom_nameW, 3), K("GetPrivateProfileSectionNamesA", c_GetPrivateProfileSectionNamesA, 3), K("GetProcessVersion", c_GetProcessVersion, 1),
@@ -5208,7 +5367,22 @@ const qhle qw_compat[] = {
     { "rpcrt4", "NdrDllGetClassObject", 6, c_classna }, { "rpcrt4", "NdrDllCanUnloadNow", 1, c_ok1 },
     { "dsetup", "DirectXSetupSetCallback", 1, c_ok0 }, { "dsetup", "DirectXSetupGetEULAA", 3, c_ok1 }, { "user32", "ExitWindowsEx", 2, c_ok0 },
     { "user32", "DdeDisconnect", 1, c_ok1 }, { "user32", "DdeClientTransaction", 8, c_ok0 }, { "user32", "DdeCreateDataHandle", 7, c_ok0 },
-    { "comctl32", "ImageList_Create", 5, c_ok1 }, { "comctl32", "ImageList_Add", 3, c_ok0 }, { "comctl32", "ImageList_Remove", 2, c_ok1 }, { "comctl32", "ImageList_AddMasked", 3, c_ok0 }, { "comctl32", "ImageList_Destroy", 1, c_ok1 },
+    { "shlwapi", "PathFindOnPathA", 2, c_PathFindOnPathA }, { "shlwapi", "PathFindOnPathW", 2, c_PathFindOnPathW },
+    { "ole32", "PropVariantCopy", 2, c_PropVariantCopy }, { "ole32", "PropVariantClear", 1, c_PropVariantClear },
+    { "comctl32", "InitializeFlatSB", 1, c_ok1 }, { "comctl32", "UninitializeFlatSB", 1, c_ok1 },
+    { "comctl32", "FlatSB_SetScrollProp", 4, c_ok1 }, { "comctl32", "FlatSB_GetScrollProp", 3, c_FlatSB_GetScrollProp },
+    { "comctl32", "FlatSB_SetScrollInfo", 4, c_FlatSB_SetScrollInfo }, { "comctl32", "FlatSB_GetScrollInfo", 3, c_FlatSB_GetScrollInfo },
+    { "comctl32", "FlatSB_SetScrollPos", 4, c_FlatSB_SetScrollPos }, { "comctl32", "FlatSB_GetScrollPos", 2, c_FlatSB_GetScrollPos },
+    { "comctl32", "FlatSB_SetScrollRange", 5, c_FlatSB_SetScrollRange }, { "comctl32", "FlatSB_GetScrollRange", 4, c_FlatSB_GetScrollRange },
+    { "comctl32", "FlatSB_ShowScrollBar", 3, c_FlatSB_ShowScrollBar }, { "comctl32", "FlatSB_EnableScrollBar", 3, c_FlatSB_EnableScrollBar },
+    { "comctl32", "ImageList_Create", 5, c_ImageList_Create }, { "comctl32", "ImageList_Add", 3, c_ImageList_Add }, { "comctl32", "ImageList_Remove", 2, c_ImageList_Remove },
+    { "comctl32", "ImageList_AddMasked", 3, c_ImageList_Add }, { "comctl32", "ImageList_Destroy", 1, c_ImageList_Destroy },
+    { "comctl32", "ImageList_Read", 1, c_ImageList_Read }, { "comctl32", "ImageList_Write", 2, c_ok1 }, { "comctl32", "ImageList_Duplicate", 1, c_ImageList_Duplicate },
+    { "comctl32", "ImageList_GetImageCount", 1, c_ImageList_GetImageCount }, { "comctl32", "ImageList_SetImageCount", 2, c_ImageList_SetImageCount },
+    { "comctl32", "ImageList_GetIconSize", 3, c_ImageList_GetIconSize }, { "comctl32", "ImageList_SetIconSize", 3, c_ImageList_SetIconSize },
+    { "comctl32", "ImageList_SetBkColor", 2, c_ok0 }, { "comctl32", "ImageList_GetBkColor", 1, c_ok0 }, { "comctl32", "ImageList_Draw", 6, c_ok1 },
+    { "comctl32", "ImageList_DrawEx", 10, c_ok1 }, { "comctl32", "ImageList_ReplaceIcon", 3, c_ImageList_Add }, { "comctl32", "ImageList_Replace", 4, c_ok1 },
+    { "comctl32", "ImageList_SetOverlayImage", 3, c_ok1 }, { "comctl32", "ImageList_GetIcon", 3, c_ok0 },
     { "imm32", "ImmGetContext", 1, c_ok0 }, { "imm32", "ImmReleaseContext", 2, c_ok1 }, { "imm32", "ImmSetOpenStatus", 2, c_ok1 }, { "imm32", "ImmGetOpenStatus", 1, c_ok0 },
     { "imm32", "ImmAssociateContext", 2, c_ok0 }, { "imm32", "ImmNotifyIME", 4, c_ok1 }, { "imm32", "ImmGetDefaultIMEWnd", 1, c_ok0 },
     { "oleaut32", "LoadTypeLib", 2, ole_LoadTypeLib }, { "oleaut32", "#161", 2, ole_LoadTypeLib },
@@ -5249,7 +5423,7 @@ const qhle qw_compat[] = {
     { "oleaut32", "SetErrorInfo", 2, ole_SetErrorInfo }, { "oleaut32", "#201", 2, ole_SetErrorInfo },
     { "oleaut32", "GetErrorInfo", 2, ole_GetErrorInfo }, { "oleaut32", "#200", 2, ole_GetErrorInfo },
     { "oleaut32", "CreateErrorInfo", 1, ole_CreateErrorInfo }, { "oleaut32", "#202", 1, ole_CreateErrorInfo },
-    { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExW", 5, c_EnumFontFamiliesExW }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExA", 5, c_EnumFontFamiliesExA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, { "advapi32", "SetSecurityDescriptorGroup", 3, c_ok1 }, { "advapi32", "SetSecurityDescriptorSacl", 4, c_ok1 }, { "advapi32", "SetSecurityDescriptorOwner", 3, c_ok1 }, { "iphlpapi", "GetAdaptersInfo", 2, c_no_data }, 
+    { "gdi32", "EnumFontFamiliesA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontFamiliesExW", 5, c_EnumFontFamiliesExW }, { "gdi32", "EnumFontsA", 4, c_EnumFontFamiliesA }, { "gdi32", "EnumFontsW", 4, c_EnumFontFamiliesW }, { "gdi32", "EnumFontFamiliesW", 4, c_EnumFontFamiliesW }, { "gdi32", "EnumFontFamiliesExA", 5, c_EnumFontFamiliesExA }, { "advapi32", "InitializeSecurityDescriptor", 2, c_ok1 }, { "advapi32", "SetSecurityDescriptorDacl", 4, c_ok1 }, { "advapi32", "SetSecurityDescriptorGroup", 3, c_ok1 }, { "advapi32", "SetSecurityDescriptorSacl", 4, c_ok1 }, { "advapi32", "SetSecurityDescriptorOwner", 3, c_ok1 }, { "iphlpapi", "GetAdaptersInfo", 2, c_no_data }, 
     
     
     /* No service control manager, as on Windows 9x: 3DMark2001's system information then
