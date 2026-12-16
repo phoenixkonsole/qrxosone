@@ -12,6 +12,7 @@
 #include <dirent.h>
 #include <strings.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <unistd.h>
 
 #define A(i) qd_arg(q, i)
@@ -201,6 +202,9 @@ static void f_FSFindFolder(qd_t *q)
     int e = find_folder(q, (int16_t)A(0), A(1), (A(2) & 0xFF) != 0, path);
     if (!e)
         make_ref(q, A(3), path);
+    else if (getenv("QRX_DARWIN_TRACE_FILES"))
+        fprintf(stderr, "qrx-darwin: FSFindFolder %d '%c%c%c%c' -> %d\n", (int16_t)A(0), (char)(A(1) >> 24), (char)(A(1) >> 16),
+                (char)(A(1) >> 8), (char)A(1), e);
     RET(e);
 }
 
@@ -237,6 +241,12 @@ static int find_folder(qd_t *q, int16_t domain, uint32_t type, int create, char 
     case 0x70756262: sub = "Public"; break;                      /* 'pubb' */
     case 0x75746D70: sub = "tmp"; break;                         /* 'utmp': temporary items */
     case 0xC46E6574: sub = "Library/Internet Plug-Ins"; break;   /* 'ƒnet' */
+    case 0x7066726D: sub = "Library/PrivateFrameworks"; break;   /* 'pfrm' */
+    case 0x74727368: sub = ".Trash"; break;                      /* 'trsh' */
+    case 0x73646174:                                             /* 'sdat': /Users/Shared */
+        snprintf(dom, sizeof dom, "%s/Users", root);
+        sub = "Shared";
+        break;
     default:
         if (!getenv("QRX_DARWIN_ANY_FOLDER")) return fnfErr;   /* an unknown type: no such folder (QRX_DARWIN_ANY_FOLDER: a Library folder by its code) */
         other[0] = (char)(type >> 24); other[1] = (char)(type >> 16); other[2] = (char)(type >> 8); other[3] = (char)type;
@@ -249,13 +259,19 @@ static int find_folder(qd_t *q, int16_t domain, uint32_t type, int create, char 
         snprintf(path, 4096, "%s/%s", dom, sub);
     struct stat st;
     (void)q;
+    /* the system's frameworks: those a program's installer put into QRX_DARWIN_ROOT (CoreFP) */
+    if ((type == 0x6672616D || type == 0x7066726D) && (domain == -32766 || domain == -32765) && getenv("QRX_DARWIN_ROOT")) {
+        char sys[4096];
+        snprintf(sys, sizeof sys, "%s/System/%s", getenv("QRX_DARWIN_ROOT"), sub);
+        if (!stat(sys, &st)) { snprintf(path, 4096, "%s", sys); return noErr; }
+    }
     if (stat(path, &st)) {
         /* the folders every Mac OS X user has are made on first use */
         /* user folders of an account (any type in the user domain): made too */
         if (domain != -32763 && domain != -32767 && !create && type != 0x646C6962 && type != 0x70726566 && type != 0x74656D70 && type != 0x646F6373 &&
             type != 0x61737570 && type != 0x63616368 && type != 0x6465736B && type != 0x64657363 && type != 0x666F6E74 &&
             type != 0x7573726D && type != 0x6D646F63 && type != 0x70646F63 && type != 0x646F776E && type != 0x63757372 &&
-            type != 0x70756262 && type != 0x75746D70)
+            type != 0x70756262 && type != 0x75746D70 && type != 0x74727368 && type != 0x73646174)
             return fnfErr;
         if (mkdirs(path))
             return oserr(errno);
@@ -318,7 +334,10 @@ static void f_FSMakeFSRefUnicode(qd_t *q)
     child_path(q, A(0), A(1), A(2), path, sizeof path, &ok);
     if (!ok) { RET(paramErr); return; }
     struct stat st;
-    if (stat(path, &st)) { RET(oserr(errno)); return; }
+    if (stat(path, &st)) {
+        if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: FSMakeFSRefUnicode %s: %s\n", path, strerror(errno));
+        RET(oserr(errno)); return;
+    }
     make_ref(q, A(4), path);
     RET(noErr);
 }
@@ -360,6 +379,9 @@ static int put_catinfo(qd_t *q, const char *path, uint32_t ci)
     qd_w32(q, ci + 56, st.st_uid);
     qd_w32(q, ci + 60, st.st_gid);
     qd_w32(q, ci + 64, st.st_mode & 07777);
+    /* permissions.userAccess: what this user may do (kioACAccessOwner/UserWrite/UserRead/UserSearch) */
+    *qd_ptr(q, ci + 65) = (uint8_t)((st.st_uid == getuid() ? 0x80 : 0) | (!access(path, W_OK) ? 0x04 : 0) |
+                               (!access(path, R_OK) ? 0x02 : 0) | (!access(path, X_OK) ? 0x01 : 0));
     if (!S_ISDIR(st.st_mode)) {
         put_u64(q, ci + 104, (uint64_t)st.st_size);
         put_u64(q, ci + 112, (uint64_t)st.st_blocks * 512);
@@ -394,6 +416,51 @@ static void f_FSGetCatalogInfo(qd_t *q)
         else snprintf(par, sizeof par, "/");
         make_ref(q, A(5), par);
     }
+    RET(noErr);
+}
+
+/* FSGetVolumeParms(volume, GetVolParmsInfoBuffer *, size): version 4, a local volume with file IDs, long names */
+static void f_FSGetVolumeParms(qd_t *q)
+{
+    uint32_t b = A(1), n = A(2);
+    if (!b) { RET(paramErr); return; }
+    uint8_t tmp[32] = { 0 };
+    tmp[1] = 4;                                                /* vMVersion */
+    tmp[3] = 0x01;                                             /* vMAttrib: bHasFileIDs (1 << 16) */
+    tmp[31] = 255;                                             /* vMMaxNameLength */
+    memcpy(qd_ptr(q, b), tmp, n < sizeof tmp ? n : sizeof tmp);
+    RET(noErr);
+}
+
+/* FSGetVolumeInfo(volume, index, FSVolumeRefNum *actual, whichInfo, FSVolumeInfo * (126 bytes), HFSUniStr255 *name,
+ * FSRef *root): one writable HFS+ volume (-100) whose root is the mapped "/" */
+static void f_FSGetVolumeInfo(qd_t *q)
+{
+    int16_t vol = (int16_t)A(0);
+    if (A(1) > 1 || (!A(1) && vol != -100 && vol != 0 && vol != -1)) { RET((uint32_t)-35); return; }   /* nsvErr */
+    if (A(2)) qd_w16(q, A(2), (uint16_t)-100);
+    char b[4096];
+    const char *root = qd_host_path(q, "/", b, sizeof b);
+    if (A(4)) {
+        uint32_t vi = A(4);
+        memset(qd_ptr(q, vi), 0, 126);
+        time_t t = time(NULL);
+        put_utc(q, vi, t); put_utc(q, vi + 8, t);
+        struct statvfs sv;
+        uint64_t total = 64ull << 30, avail = 32ull << 30;
+        if (root && !statvfs(root, &sv)) { total = (uint64_t)sv.f_blocks * sv.f_frsize; avail = (uint64_t)sv.f_bavail * sv.f_frsize; }
+        put_u64(q, vi + 40, total);
+        put_u64(q, vi + 48, avail);
+        qd_w32(q, vi + 56, 4096);
+        qd_w32(q, vi + 60, (uint32_t)(total / 4096));
+        qd_w32(q, vi + 64, (uint32_t)(avail / 4096));
+        qd_w32(q, vi + 80, 1000);                                /* nextCatalogID */
+        qd_w16(q, vi + 116, 0);                                  /* flags: not locked */
+        qd_w16(q, vi + 120, 0x482B);                             /* 'H+' */
+        qd_w16(q, vi + 122, 1);
+    }
+    if (A(5)) put_unistr(q, A(5), "Macintosh HD");
+    if (A(6) && root) make_ref(q, A(6), root);
     RET(noErr);
 }
 
@@ -484,6 +551,41 @@ static void f_FSDeleteObject(qd_t *q)
     if (!p) { RET(paramErr); return; }
     RET(remove(p) ? oserr(errno) : noErr);
 }
+
+/* FSMoveObject(const FSRef *ref, const FSRef *destDirectory, FSRef *newRef): within one host file system */
+static void f_FSMoveObject(qd_t *q)
+{
+    const char *p = ref_path(q, A(0)), *d = ref_path(q, A(1));
+    if (!p || !d) { RET(paramErr); return; }
+    char src[4096], dst[4096];
+    snprintf(src, sizeof src, "%s", p);
+    const char *base = strrchr(src, '/');
+    snprintf(dst, sizeof dst, "%s/%s", d, base ? base + 1 : src);
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: FSMoveObject %s -> %s\n", src, dst);
+    if (!access(dst, F_OK)) { RET(-48); return; }            /* dupFNErr */
+    if (rename(src, dst)) { RET(oserr(errno)); return; }
+    if (A(2)) make_ref(q, A(2), dst);
+    RET(noErr);
+}
+/* FSRenameUnicode(ref, nameLength, name, textEncodingHint, FSRef *newRef): in its directory */
+static void f_FSRenameUnicode(qd_t *q)
+{
+    const char *p = ref_path(q, A(0));
+    if (!p) { RET(paramErr); return; }
+    char src[4096], dst[4096], name[1024];
+    snprintf(src, sizeof src, "%s", p);
+    uni_to_utf8(q, A(2), A(1), name, sizeof name);
+    if (!name[0] || strchr(name, '/')) { RET(-37); return; }  /* bdNamErr */
+    char *slash = strrchr(src, '/');
+    snprintf(dst, sizeof dst, "%.*s/%s", slash ? (int)(slash - src) : 0, src, name);
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: FSRenameUnicode %s -> %s\n", src, dst);
+    if (strcmp(src, dst) && !access(dst, F_OK)) { RET(-48); return; }   /* dupFNErr */
+    if (rename(src, dst)) { RET(oserr(errno)); return; }
+    if (A(4)) make_ref(q, A(4), dst);
+    RET(noErr);
+}
+/* FNNotify(const FSRef *, FNMessage, OptionBits): nobody watches folders here */
+static void f_FNNotify(qd_t *q) { RET(noErr); }
 
 /* aliases are not resolved yet: the reference stands for itself */
 
@@ -1391,6 +1493,7 @@ typedef struct { uint32_t type; int16_t id; int16_t name; uint32_t data; uint32_
 typedef struct { int open; uint8_t *fork; uint32_t len; res_t *res; int nres; uint32_t names; } rfile_t;
 #define MAX_RFILES 64
 static rfile_t rfiles[MAX_RFILES];
+static char rpaths[MAX_RFILES][1024];  /* the file each resource map came from (FSGetForkCBInfo) */
 static int cur_res = -1;          /* index of the current resource file */
 static int16_t res_error;
 
@@ -1438,6 +1541,7 @@ static int open_res_file(const char *path)
             f->len = len;
             f->open = 1;
             if (parse_fork(f)) { free(fork); f->open = 0; return -1; }
+            snprintf(rpaths[i], sizeof rpaths[i], "%s", path);
             return i;
         }
     free(fork);
@@ -1449,6 +1553,24 @@ int qd_open_app_resources(const char *path)
     int i = open_res_file(path);
     if (i >= 0) cur_res = i;
     return i >= 0 ? 1000 + i : -1;
+}
+/* a bundled Mach-O application's Contents/Resources/<executable>.rsrc (resources in the data fork)
+ * is its resource file, open and current at launch as Carbon does */
+int qd_open_app_rsrc_file(const char *path)
+{
+    uint32_t len;
+    uint8_t *d = read_all(path, &len);
+    if (!d) return -1;
+    for (int k = 0; k < MAX_RFILES; k++)
+        if (!rfiles[k].open) {
+            rfiles[k] = (rfile_t){ 1, d, len, NULL, 0, 0 };
+            if (parse_fork(&rfiles[k])) { rfiles[k].open = 0; break; }
+            snprintf(rpaths[k], sizeof rpaths[k], "%s", path);
+            cur_res = k;
+            return 1000 + k;
+        }
+    free(d);
+    return -1;
 }
 /* FSpOpenResFile(spec, permission) -> refNum (1000 + index) or -1 */
 static void f_FSpOpenResFile(qd_t *q)
@@ -1473,7 +1595,7 @@ static void f_FSOpenResourceFile(qd_t *q)
                 if (!rfiles[k].open) {
                     rfiles[k] = (rfile_t){ 1, d, len, NULL, 0, 0 };
                     if (parse_fork(&rfiles[k])) { rfiles[k].open = 0; free(d); }
-                    else i = k;
+                    else { i = k; snprintf(rpaths[k], sizeof rpaths[k], "%s", p); }
                     break;
                 }
         } else {
@@ -1512,6 +1634,54 @@ static void f_UseResFile(qd_t *q)
     res_error = noErr;
 }
 static void f_CurResFile(qd_t *q) { RET(cur_res >= 0 ? 1000 + cur_res : 0); }
+/* FSGetForkCBInfo(desiredRefNum, volume, short *iterator, FSIORefNum *actualRefNum, FSForkInfo *,
+ * FSRef *, HFSUniStr255 *forkName): what an open fork is (a data fork's file via /proc, a resource map's
+ * file as it was opened); with refNum 0 it iterates over them (*iterator: the last refNum) */
+static void f_FSGetForkCBInfo(qd_t *q)
+{
+    int16_t r = (int16_t)A(0);
+    char path[1024] = "";
+    off_t eof = 0;
+    int res = 0;
+    if (!r) {                                  /* iterate: the data forks, then the resource maps */
+        if (!A(2)) { RET(paramErr); return; }
+        int16_t it = (int16_t)qd_r16(q, A(2));
+        for (int k = it < 1000 ? (it > 0 ? it + 1 : 1) : MAX_FILES + 1; !r && k <= MAX_FILES; k++)
+            if (ref_fd((int16_t)k) >= 0) r = (int16_t)k;
+        for (int k = it >= 1000 ? it - 1000 + 1 : 0; !r && k < MAX_RFILES; k++)
+            if (rfiles[k].open && rpaths[k][0]) r = (int16_t)(1000 + k);
+        if (!r) { RET((uint32_t)-1417); return; }   /* errFSNoMoreItems */
+        qd_w16(q, A(2), (uint16_t)r);
+    }
+    if (r >= 1000 && r < 1000 + MAX_RFILES && rfiles[r - 1000].open) {
+        snprintf(path, sizeof path, "%s", rpaths[r - 1000]);
+        eof = rfiles[r - 1000].len;
+        res = 1;
+    } else if (ref_fd(r) >= 0) {
+        char lnk[64];
+        snprintf(lnk, sizeof lnk, "/proc/self/fd/%d", ref_fd(r));
+        ssize_t n = readlink(lnk, path, sizeof path - 1);
+        path[n > 0 ? n : 0] = 0;
+        struct stat st;
+        if (!fstat(ref_fd(r), &st)) eof = st.st_size;
+    }
+    if (!r || !path[0]) { RET(r ? (uint32_t)-51 : (uint32_t)-1417); return; }   /* rfNumErr / errFSNoMoreItems */
+    if (A(3)) qd_w16(q, A(3), (uint16_t)r);
+    if (A(4)) {
+        memset(qd_ptr(q, A(4)), 0, 48);
+        qd_w16(q, A(4) + 2, (uint16_t)-100);                  /* volume */
+        qd_w32(q, A(4) + 28, (uint32_t)eof);                  /* logicalEOF (low word) */
+        qd_w32(q, A(4) + 36, (uint32_t)eof);                  /* physicalEOF */
+    }
+    if (A(5)) make_ref(q, A(5), path);
+    if (A(6)) {
+        static const char rf[] = "RESOURCE_FORK";
+        int n = res ? (int)strlen(rf) : 0;
+        qd_w16(q, A(6), (uint16_t)n);
+        for (int i = 0; i < n; i++) qd_w16(q, A(6) + 2 + 2 * i, (uint8_t)rf[i]);
+    }
+    RET(noErr);
+}
 static void f_ResError(qd_t *q) { RET((uint32_t)(int32_t)res_error); }
 
 static uint32_t load_res(qd_t *q, rfile_t *f, res_t *r)
@@ -1678,8 +1848,9 @@ const qd_export_t qd_carbon_files[] = {
     { "_HandToHand", f_HandToHand },
     { "_FSFindFolder", f_FSFindFolder }, { "_FSPathMakeRef", f_FSPathMakeRef }, { "_FSRefMakePath", f_FSRefMakePath },
     { "_FSCompareFSRefs", f_FSCompareFSRefs }, { "_FSMakeFSRefUnicode", f_FSMakeFSRefUnicode },
-    { "_FSGetCatalogInfo", f_FSGetCatalogInfo }, { "_FSOpenIterator", f_FSOpenIterator }, { "_FSCloseIterator", f_FSCloseIterator }, { "_FSGetCatalogInfoBulk", f_FSGetCatalogInfoBulk }, { "_FSCreateFileUnicode", f_FSCreateFileUnicode },
+    { "_FSGetCatalogInfo", f_FSGetCatalogInfo }, { "_FSGetVolumeInfo", f_FSGetVolumeInfo }, { "_FSGetVolumeParms", f_FSGetVolumeParms }, { "_FSOpenIterator", f_FSOpenIterator }, { "_FSCloseIterator", f_FSCloseIterator }, { "_FSGetCatalogInfoBulk", f_FSGetCatalogInfoBulk }, { "_FSCreateFileUnicode", f_FSCreateFileUnicode },
     { "_FSCreateDirectoryUnicode", f_FSCreateDirectoryUnicode }, { "_FSDeleteObject", f_FSDeleteObject },
+    { "_FSMoveObject", f_FSMoveObject }, { "_FNNotify", f_FNNotify }, { "_FSRenameUnicode", f_FSRenameUnicode },
     { "_FSResolveAlias", f_FSResolveAlias },
 #define P(n) { "_" #n, f_##n }
     P(PBReadSync), P(PBReadAsync), P(PBWriteSync), P(PBWriteAsync), P(PBCloseSync), P(PBGetEOFSync), P(PBGetEOFAsync),
@@ -1704,7 +1875,7 @@ const qd_export_t qd_carbon_files[] = {
     { "_PBHSetVolSync", f_PBHSetVolSync }, { "_HSetVol", f_HSetVol }, { "_HGetVol", f_HGetVol }, { "_TempNewHandle", f_TempNewHandle },
     { "_FSpOpenResFile", f_FSpOpenResFile }, { "_FSOpenResourceFile", f_FSOpenResourceFile },
     { "_FSOpenResFile", f_FSOpenResFile }, { "_CloseResFile", f_CloseResFile }, { "_UseResFile", f_UseResFile },
-    { "_CurResFile", f_CurResFile }, { "_ResError", f_ResError }, { "_GetResource", f_GetResource },
+    { "_CurResFile", f_CurResFile }, { "_FSGetForkCBInfo", f_FSGetForkCBInfo }, { "_ResError", f_ResError }, { "_GetResource", f_GetResource },
     { "_Get1Resource", f_Get1Resource }, { "_GetNamedResource", f_GetNamedResource },
     { "_Get1NamedResource", f_Get1NamedResource }, { "_Count1Resources", f_Count1Resources },
     { "_CountResources", f_CountResources }, { "_Get1IndResource", f_Get1IndResource },

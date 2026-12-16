@@ -1038,7 +1038,13 @@ static void f_dlopen(qd_t *q)
     const char *h = qd_host_path(q, p, buf, sizeof buf);
     snprintf(path, sizeof path, "%s", h ? h : p);
     qd_fold_case(path);
-    int idx = (!strncmp(p, "/System/", 8) || !strncmp(p, "/usr/lib/", 9)) ? -1 : qd_load_bundle(q, path);
+    /* a private framework the program's installer put into the root (CoreFP from iTunes) is real code */
+    int priv = 0;
+    if (!strncmp(p, "/System/Library/PrivateFrameworks/", 34) && getenv("QRX_DARWIN_ROOT")) {
+        snprintf(buf, sizeof buf, "%s%s", getenv("QRX_DARWIN_ROOT"), p);
+        if (!access(buf, R_OK)) { snprintf(path, sizeof path, "%s", buf); priv = 1; }
+    }
+    int idx = !priv && (!strncmp(p, "/System/", 8) || !strncmp(p, "/usr/lib/", 9)) ? -1 : qd_load_bundle(q, path);
     if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: dlopen %s -> %d\n", p, idx);
     if (idx >= 0) { RET((uint32_t)idx + 1); return; }
     if (!strncmp(p, "/System/", 8) || !strncmp(p, "/usr/lib/", 9)) { RET(QD_DL_SYSTEM); return; }
@@ -1486,8 +1492,37 @@ static void f_MPLibraryIsLoaded(qd_t *q) { RET(1); }
 
 
 static void f_ptrace(qd_t *q) { RET(0); }               /* PT_DENY_ATTACH and friends: nothing to deny */
+/* Mach ports inside the program: names from 0x2007 in steps of 4, each with a queue of messages, so that threads
+ * can talk with mach_msg (an RPC sends to another thread's port and waits for the answer on its reply port) */
 static uint32_t next_port = 0x2003;
-static void f_mach_port_allocate(qd_t *q) { if (A(2)) qd_w32(q, A(2), next_port += 4); RET(0); }
+#define MAX_PORTS 1024
+typedef struct kmsg { struct kmsg *next; uint32_t n; uint8_t b[]; } kmsg_t;
+static struct { int used; kmsg_t *head, *tail; } ports[MAX_PORTS];
+static int port_index(uint32_t name)
+{
+    if (name < 0x2007 || (name - 0x2007) % 4) return -1;
+    uint32_t i = (name - 0x2007) / 4;
+    return i < MAX_PORTS && ports[i].used ? (int)i : -1;
+}
+static uint32_t port_new(void)
+{
+    next_port += 4;
+    uint32_t i = (next_port - 0x2007) / 4;
+    if (i < MAX_PORTS) ports[i].used = 1;
+    return next_port;
+}
+static void port_free(uint32_t name)
+{
+    int i = port_index(name);
+    if (i < 0) return;
+    for (kmsg_t *m = ports[i].head, *n; m; m = n) { n = m->next; free(m); }
+    ports[i].head = ports[i].tail = NULL;
+    ports[i].used = 0;
+}
+static void f_mach_port_allocate(qd_t *q) { if (A(2)) qd_w32(q, A(2), port_new()); RET(0); }
+static void f_mach_port_destroy(qd_t *q) { port_free(A(1)); RET(0); }
+/* mach_port_mod_refs(task, name, right, delta): the receive right (1) going away frees the port */
+static void f_mach_port_mod_refs(qd_t *q) { if (A(2) == 1 && (int32_t)A(3) < 0) port_free(A(1)); RET(0); }
 
 
 static void f_roundf(qd_t *q) { qd_fret(q, roundf((float)qd_farg(q, 0))); }
@@ -1495,8 +1530,69 @@ static void f_lroundf(qd_t *q) { RET((uint32_t)lroundf((float)qd_farg(q, 0))); }
 static void f_issetugid(qd_t *q) { RET(0); }
 /* Mach IPC: no other tasks or services to talk to; lookups fail as with a service that is not running */
 static void f_bootstrap_look_up(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET(1102); }   /* BOOTSTRAP_UNKNOWN_SERVICE */
-static void f_mig_get_reply_port(qd_t *q) { RET(0x10B); }
-static void f_mach_msg(qd_t *q) { RET(0x10000003); }                                    /* MACH_SEND_INVALID_DEST */
+/* a reply port per thread */
+static void f_mig_get_reply_port(qd_t *q)
+{
+    static uint32_t reply[64];
+    uint32_t slot = (qd_thread_self(q) - 0x8F3FF000u) / 0x10;
+    if (slot >= 64) slot = 0;
+    if (port_index(reply[slot]) < 0) reply[slot] = port_new();
+    RET(reply[slot]);
+}
+static void f_mach_reply_port(qd_t *q) { RET(port_new()); }
+static void f_mig_put_reply_port(qd_t *q) { (void)q; }    /* the thread keeps its reply port */
+static uint32_t msg_disp(uint32_t d) { return d == 19 || d == 20 || d == 17 ? 17 : d == 21 || d == 18 ? 18 : d; }   /* as received */
+static void be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+/* mach_msg(msg, option, send_size, rcv_size, rcv_name, timeout, notify): MACH_SEND_MSG (1) queues the message on its
+ * destination port (unknown ports: MACH_SEND_INVALID_DEST, as with no such service), the receiver sees the reply port as
+ * remote and the destination as local; MACH_RCV_MSG (2) waits for a message (MACH_RCV_TIMEOUT 0x100: at most timeout ms) */
+static void f_mach_msg(qd_t *q)
+{
+    uint32_t msg = A(0), opt = A(1), ssize = A(2), rsize = A(3), rname = A(4), tmo = A(5);
+    int tr = getenv("QRX_DARWIN_TRACE_MACH") != NULL;
+    if (opt & 1) {
+        uint32_t bits = qd_r32(q, msg), dest = qd_r32(q, msg + 8), reply = qd_r32(q, msg + 12);
+        int i = port_index(dest);
+        if (tr) fprintf(stderr, "qrx-darwin: mach_msg send id %d to %x (reply %x, %u bytes)%s\n", (int32_t)qd_r32(q, msg + 20), dest, reply, ssize, i < 0 ? ": invalid" : "");
+        if (i < 0 || ssize < 24 || ssize > (1u << 20)) { RET(0x10000003); return; }   /* MACH_SEND_INVALID_DEST */
+        kmsg_t *m = malloc(sizeof *m + ssize);
+        m->next = NULL;
+        m->n = ssize;
+        memcpy(m->b, qd_ptr(q, msg), ssize);
+        be32(m->b, (bits & 0x80000000u) | msg_disp((bits >> 8) & 0x1F) | msg_disp(bits & 0x1F) << 8);
+        be32(m->b + 4, ssize);
+        be32(m->b + 8, reply);
+        be32(m->b + 12, dest);
+        if (ports[i].tail) ports[i].tail->next = m; else ports[i].head = m;
+        ports[i].tail = m;
+    }
+    if (opt & 2) {
+        double deadline = (opt & 0x100) ? mono_s() + tmo / 1000.0 : -1;
+        int i;
+        while ((i = port_index(rname)) >= 0 && !ports[i].head) {
+            if (deadline >= 0 && mono_s() >= deadline) { RET(0x10004003); return; }   /* MACH_RCV_TIMED_OUT */
+            qd_yield(q, 0.001);
+        }
+        if (i < 0) { RET(0x10004002); return; }                                  /* MACH_RCV_INVALID_NAME */
+        kmsg_t *m = ports[i].head;
+        if (m->n > rsize) {
+            if (opt & 4) { if (rsize >= 8) qd_w32(q, msg + 4, m->n + 8); RET(0x10004004); return; }   /* MACH_RCV_LARGE: kept */
+            ports[i].head = m->next;
+            if (!ports[i].head) ports[i].tail = NULL;
+            free(m);
+            RET(0x10004004);                                                     /* MACH_RCV_TOO_LARGE */
+            return;
+        }
+        memcpy(qd_ptr(q, msg), m->b, m->n);
+        if (rsize >= m->n + 8) { qd_w32(q, msg + m->n, 0); qd_w32(q, msg + m->n + 4, 8); }   /* the format 0 trailer */
+        if (tr) fprintf(stderr, "qrx-darwin: mach_msg received id %d on %x\n", (int32_t)qd_r32(q, msg + 20), rname);
+        ports[i].head = m->next;
+        if (!ports[i].head) ports[i].tail = NULL;
+        free(m);
+    }
+    RET(0);
+}
 static void f_mach_error_string(qd_t *q)
 {
     static uint32_t s[4];
@@ -1982,6 +2078,9 @@ const qd_export_t qd_libsystem[] = {
     { "_malloc", f_malloc }, { "_calloc", f_calloc }, { "_free", f_free }, { "_realloc", f_realloc },
     { "_valloc", f_valloc }, { "_malloc_size", f_malloc_size }, { "_posix_memalign", f_posix_memalign },
     { "_memcpy", f_memcpy }, { "_memmove", f_memcpy }, { "_memset", f_memset }, { "_memcmp", f_memcmp },
+    /* the _FORTIFY_SOURCE variants: the last argument (the destination's size) is not checked */
+    { "___memcpy_chk", f_memcpy }, { "___memmove_chk", f_memcpy }, { "___memset_chk", f_memset },
+    { "___strcpy_chk", f_strcpy }, { "___strncpy_chk", f_strncpy }, { "___strcat_chk", f_strcat }, { "___strncat_chk", f_strncat },
     { "_memchr", f_memchr }, { "_bzero", f_bzero }, { "___bzero", f_bzero }, { "_bcopy", f_bcopy }, { "_bcmp", f_memcmp },
     /* strings */
     { "_strlen", f_strlen }, { "_strcpy", f_strcpy }, { "_strncpy", f_strncpy }, { "_strcat", f_strcat },
@@ -2068,7 +2167,7 @@ const qd_export_t qd_libsystem[] = {
     { "_pthread_cond_timedwait", f_pthread_cond_timedwait }, { "_pthread_cond_timedwait_relative_np", f_pthread_cond_timedwait },
     { "_sched_yield", f_sched_yield }, { "_pthread_yield_np", f_sched_yield }, { "_pthread_detach", f_zero },
     { "_pthread_attr_init", f_zero }, { "_pthread_attr_destroy", f_zero }, { "_pthread_attr_setdetachstate", f_zero },
-    { "_pthread_attr_setstacksize", f_zero }, { "_pthread_attr_setschedparam", f_zero },
+    { "_pthread_attr_setstacksize", f_zero }, { "_pthread_attr_setschedparam", f_zero }, { "_pthread_attr_setschedpolicy", f_zero },
     { "_pthread_setschedparam", f_zero }, { "_pthread_getschedparam", f_zero }, { "_nanosleep", f_nanosleep }, { "_pthread_once", f_pthread_once },
     /* dyld, keymgr, Mach */
     { "__keymgr_get_and_lock_processwide_ptr", f_keymgr_get }, { "__keymgr_set_and_unlock_processwide_ptr", f_keymgr_set },
@@ -2084,10 +2183,10 @@ const qd_export_t qd_libsystem[] = {
     { "_MPYield", f_MPYield }, { "_MPProcessors", f_MPProcessors }, { "_MPProcessorsScheduled", f_MPProcessors },
     { "_MPCurrentTaskID", f_MPCurrentTaskID }, { "__MPIsFullyInitialized", f_MPLibraryIsLoaded },
     { "_ptrace", f_ptrace }, { "_mach_port_allocate", f_mach_port_allocate }, { "_mach_port_insert_right", f_zero_ret },
-    { "_mach_port_destroy", f_zero_ret }, { "_mach_port_mod_refs", f_zero_ret }, { "_mach_port_request_notification", f_zero_ret },
+    { "_mach_port_destroy", f_mach_port_destroy }, { "_mach_port_mod_refs", f_mach_port_mod_refs }, { "_mach_reply_port", f_mach_reply_port }, { "_mach_port_request_notification", f_zero_ret },
     { "_CGSSetConnectionProperty", f_zero_ret }, { "__CGSDefaultConnection", f_cgs_conn }, { "_CGSMainConnectionID", f_cgs_conn },
     { "_roundf", f_roundf }, { "_lroundf", f_lroundf }, { "_issetugid", f_issetugid }, { "_bootstrap_look_up", f_bootstrap_look_up },
-    { "_mig_get_reply_port", f_mig_get_reply_port }, { "_mach_msg", f_mach_msg }, { "_mach_error_string", f_mach_error_string },
+    { "_mig_get_reply_port", f_mig_get_reply_port }, { "_mig_put_reply_port", f_mig_put_reply_port }, { "_mach_msg", f_mach_msg }, { "_mach_error_string", f_mach_error_string },
     { "_mach_host_self", f_mach_host_self }, { "_host_info", f_host_info }, { "___floatundisf", f___floatundisf },
     { "___fixunssfdi", f___fixunssfdi }, { "___fixsfdi", f___fixsfdi }, { "_log2f", f_log2f },
     { "_exp2f", f_exp2f }, { "_getpwuid", f_getpwuid }, { "_getpwnam", f_getpwnam }, { "_getpwuid_r", f_getpw_r }, { "_getpwnam_r", f_getpw_r }, { "_CSCopyUserName", f_CSCopyUserName }, { "_arc4random", f_arc4random }, { "_arc4random_uniform", f_arc4random_uniform }, { "_task_get_special_port", f_task_get_special_port }, { "_asl_new", f_asl_new }, { "_asl_open", f_asl_open },
@@ -2110,7 +2209,7 @@ const qd_export_t qd_libsystem[] = {
 
 /* ---- lookup across the tables ---- */
 extern const qd_export_t qd_cfnet[];   /* CFNetwork (qd_cfnet.c) */
-static const qd_export_t *const tables[] = { qd_objc, qd_cfnet, qd_foundation, qd_nsservices, qd_appkit, qd_cxx, qd_icu, qd_imageio, qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
+static const qd_export_t *const tables[] = { qd_objc, qd_cfnet, qd_foundation, qd_nsservices, qd_appkit, qd_cxx, qd_icu, qd_imageio, qd_cg, qd_text, qd_coretext, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_coreaudio, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 

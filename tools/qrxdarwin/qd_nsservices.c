@@ -1310,14 +1310,15 @@ static int perf_pending(uint32_t serial)
     for (int i = 0; i < nperfs; i++) if (perfs[i].live && perfs[i].serial == serial) return 1;
     return 0;
 }
-static int in_timers;
+static uint8_t in_timers_tab[256];          /* per thread: one thread's callouts may wait on another */
 /* fire what is due; returns the seconds until the next timer (or 1) */
 double qd_ns_run_timers(qd_t *q)
 {
     double t = now_ref(), next = 1;
-    if (in_timers) return 0.01;
-    in_timers = 1;
     uint32_t self = qd_thread_self(q);
+    uint8_t *in_timers = &in_timers_tab[((self - 0x8F3FF000u) >> 4) & 0xFF];
+    if (*in_timers) return 0.01;
+    *in_timers = 1;
     int main_thread = self == 0x8F3FF000u;
     for (int i = 0; i < nperfs; i++) {
         if (perfs[i].live != 1 || perfs[i].when > t || perfs[i].thread != self) continue;
@@ -1350,8 +1351,8 @@ double qd_ns_run_timers(qd_t *q)
     }
     ntmrs = k;
     for (int i = 0; i < nperfs; i++) if (perfs[i].when - t < next) next = perfs[i].when - t;
-    if (main_thread) next = qd_cf_run_timers(q, next);
-    in_timers = 0;
+    next = qd_cf_run_timers(q, next);    /* those of this thread's run loop */
+    *in_timers = 0;
     return next < 0 ? 0 : next;
 }
 static void rlc_current(qd_t *q) { static uint32_t r; if (!r) r = retain(q, obj_new(q, "NSRunLoop", 0)); RET(r); }
@@ -1360,6 +1361,7 @@ static void rl_currentMode(qd_t *q) { RET(str(q, "kCFRunLoopDefaultMode")); }
 void qd_ns_run_once(qd_t *q, double max_wait)
 {
     if (qd_thread_self(q) != 0x8F3FF000u) {
+        qd_net_pump(q);                     /* sources added to this thread's run loop */
         double next = qd_ns_run_timers(q);
         if (next > max_wait) next = max_wait;
         qd_yield(q, next > 0.02 ? 0.02 : next > 0 ? next : 0);

@@ -217,6 +217,8 @@ static uint32_t watch_addr, watch_val;   /* QRX_DARWIN_WATCH: a word checked aft
 
 static void unimplemented(qd_t *q);
 static const char *stack_on;      /* QRX_DARWIN_STACK_ON=<C name>: print the caller chain at each call */
+static int ret_watch;              /* QRX_DARWIN_TRACE_RET=<hex>: report the calls that return this value */
+static uint32_t ret_value;
 
 uint32_t qd_stub_for(qd_t *q, const char *name, qd_fn fn)
 {
@@ -821,8 +823,11 @@ static void run(qd_t *q, int until_depth)
             }
             if (n > 0 && n < (uint32_t)nstubs && q->p.cpu.srr0 >= QD_STUBS && q->p.cpu.srr0 < QD_STUBS_END) {
                 q->calls++;
-                if (q->trace)
-                    fprintf(stderr, "[%s(%x, %x, %x) lr %x t%x]\n", stubs[n].name, q->p.cpu.gpr[3], q->p.cpu.gpr[4], q->p.cpu.gpr[5], q->p.cpu.lr, qd_thread_self(q) & 0xff);
+                if (q->trace) {
+                    const char *sn = !strncmp(stubs[n].name, "_objc_msgSend", 13) && q->p.cpu.gpr[4] > 0x1000 ? qd_str(q, q->p.cpu.gpr[4]) : NULL;
+                    fprintf(stderr, "[%s(%x, %x, %x) lr %x t%x]%s%s\n", stubs[n].name, q->p.cpu.gpr[3], q->p.cpu.gpr[4], q->p.cpu.gpr[5], q->p.cpu.lr, qd_thread_self(q) & 0xff,
+                            sn ? " " : "", sn ? sn : "");
+                }
                 if (stack_on && !strcmp(stubs[n].name + 1, stack_on)) {    /* debug: who calls it */
                     uint32_t sp = q->p.cpu.gpr[1];
                     fprintf(stderr, "qrx-darwin: stack %s:", stack_on);
@@ -834,7 +839,10 @@ static void run(qd_t *q, int until_depth)
                     }
                     fputc('\n', stderr);
                 }
+                uint32_t call_lr = q->p.cpu.lr;
                 stubs[n].fn(q);
+                if (ret_watch && q->p.cpu.gpr[3] == ret_value)  /* QRX_DARWIN_TRACE_RET: who answers this */
+                    fprintf(stderr, "qrx-darwin: %s returned %x (lr %x t%x)\n", stubs[n].name, ret_value, call_lr, qd_thread_self(q) & 0xff);
                 if (q->trace > 1)               /* -tt: results too */
                     fprintf(stderr, "  -> %x\n", q->p.cpu.gpr[3]);
                 if (watch_addr) {
@@ -934,6 +942,8 @@ uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args)
     run(q, q->depth);
     q->depth--;
     uint32_t r = q->p.cpu.gpr[3];
+    q->call_f1 = q->p.cpu.fpr[1];
+    q->call_r4 = q->p.cpu.gpr[4];
     q->p.cpu = saved;           /* the native caller's arguments stay readable; the result is returned */
     return r;
 }
@@ -1478,6 +1488,7 @@ int main(int argc, char **argv)
     if (getenv("QRX_DARWIN_BTRACE_AT")) btrace_stop = (uint32_t)strtoul(getenv("QRX_DARWIN_BTRACE_AT"), NULL, 16);
     if (getenv("QRX_DARWIN_REGS_AT")) { regs_at = (uint32_t)strtoul(getenv("QRX_DARWIN_REGS_AT"), NULL, 16); if (!btrace_n) btrace_n = 1; }
     stack_on = getenv("QRX_DARWIN_STACK_ON");
+    if (getenv("QRX_DARWIN_TRACE_RET")) { ret_watch = 1; ret_value = (uint32_t)strtoul(getenv("QRX_DARWIN_TRACE_RET"), NULL, 16); }
     if (getenv("QRX_DARWIN_BTRACE")) btrace_n = (uint32_t)strtoul(getenv("QRX_DARWIN_BTRACE"), NULL, 0);
     if (getenv("QRX_DARWIN_WATCH")) watch_addr = (uint32_t)strtoul(getenv("QRX_DARWIN_WATCH"), NULL, 16) & ~3u;
     for (; i < argc && argv[i][0] == '-'; i++) {
@@ -1536,8 +1547,16 @@ int main(int argc, char **argv)
         qd_set_default_dir(real);
         if (!pef_main)
             die("%s: cannot load this CFM program", real);
-    } else
+    } else {
         main_img = load_image(q, real, 1);
+        /* X.app/Contents/MacOS/X: Contents/Resources/X.rsrc is the application's resource file */
+        char rs[PATH_MAX], *m = strstr(real, "/Contents/MacOS/");
+        if (m && !strchr(m + 16, '/')) {
+            snprintf(rs, sizeof rs, "%.*s/Contents/Resources/%s.rsrc", (int)(m - real), real, m + 16);
+            extern int qd_open_app_rsrc_file(const char *path);
+            if (!access(rs, R_OK)) qd_open_app_rsrc_file(rs);
+        }
+    }
     for (int k = nimages - 1; k >= 0; k--)
         bind_image(q, &images[k]);
     if (unresolved_count)

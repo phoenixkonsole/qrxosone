@@ -268,6 +268,8 @@ double qd_text_draw(qd_t *q, uint32_t ctxh, double x, double y, const char *s, c
     if (fam < 0) fam = find_family("Lucida Grande");
     double scale = 1, dx = 0, dy = 0, m[4] = { 1, 0, 0, 1 };
     if (ctxh && qd_cg_user_to_device(q, ctxh, x, y, &dx, &dy, m)) scale = sqrt(fabs(m[0] * m[3] - m[1] * m[2]));
+    if (ctxh && getenv("QRX_DARWIN_TRACE_UI"))
+        fprintf(stderr, "qrx-darwin: text \"%.40s\" %s %.1f at dev %.0f,%.0f scale %.2f\n", s, family ? family : "-", size, dx, dy, scale);
     if (scale <= 0) scale = 1;
     FT_Face f = face_at(family_face(fam, bold ? 1 : 0), size * scale);
     if (f) {
@@ -1479,7 +1481,7 @@ const qd_export_t qd_text[] = {
     X(CGContextSelectFont), X(CGContextShowText), X(CGContextShowTextAtPoint),
     X(ATSFontIteratorCreate), X(ATSFontIteratorNext), X(ATSFontIteratorRelease), X(ATSFontFamilyIteratorCreate),
     X(ATSFontFamilyIteratorNext), { "_ATSFontFamilyIteratorRelease", f_ATSFontIteratorRelease },
-    X(ATSFontGetName), X(ATSFontGetPostScriptName), X(ATSFontFamilyGetName), X(ATSFontFindFromName),
+    X(ATSFontGetName), X(ATSFontGetPostScriptName), X(ATSFontFamilyGetName), X(ATSFontFindFromName), { "_ATSFontFindFromPostScriptName", f_ATSFontFindFromName },
     X(ATSFontFamilyFindFromName), X(ATSFontFamilyFindFromQuickDrawName), X(ATSFontGetTable),
     X(ATSFontActivateFromMemory), X(ATSFontFindFromContainer), X(ATSFontDeactivate),
     X(FMGetATSFontFamilyRefFromFontFamily), X(FMGetFontFamilyFromATSFontFamilyRef), X(FMGetFontFromATSFontRef),

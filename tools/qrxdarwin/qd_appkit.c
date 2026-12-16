@@ -694,6 +694,23 @@ static const char *font_family(qd_t *q, uint32_t f)
     if (!strncmp(n, "Monaco", 6)) return "Monaco";
     return n;
 }
+/* for CoreText (qd_coretext.c): NSFont and NSColor objects, which are toll-free bridged with CTFont and CGColor there */
+int qd_ns_font_info(qd_t *q, uint32_t f, const char **family, double *size, int *bold)
+{
+    if (!f || !qd_objc_is_object(q, f) || !qd_objc_is_kind(q, f, C(q, "NSFont"))) return 0;
+    *family = font_family(q, f);
+    *size = font_size(q, f);
+    *bold = font_bold(q, f);
+    return 1;
+}
+int qd_ns_color_rgba(qd_t *q, uint32_t c, float rgba[4])
+{
+    if (!c || !qd_objc_is_object(q, c) || !qd_objc_is_kind(q, c, C(q, "NSColor"))) return 0;
+    double v[4];
+    color_rgba(q, c, v);
+    for (int i = 0; i < 4; i++) rgba[i] = (float)v[i];
+    return 1;
+}
 static double fsz(qd_t *q, int i) { double s = qd_farg(q, i); return s > 0 ? s : 13; }
 static void fc_withName(qd_t *q) { RET(font_new(q, S(q, ARG(0)), fsz(q, 0))); }
 static void fc_system(qd_t *q) { RET(font_new(q, "LucidaGrande", fsz(q, 0))); }
@@ -737,7 +754,8 @@ static void f_initWithCoder(qd_t *q)
     uint32_t name = send1(q, coder, "decodeObjectForKey:", str(q, "NSName"));
     double size;
     qd_objc_send1(q, coder, "decodeDoubleForKey:", str(q, "NSSize"));   /* the result is in f1 */
-    memcpy(&size, &q->p.cpu.fpr[1], 8);
+    size = qd_call_fret(q);
+    if (!(size > 0 && size < 1000)) size = 13;
     uint32_t f = font_new(q, name ? S(q, name) : "LucidaGrande", size);
     RET(retain(q, f));
 }
