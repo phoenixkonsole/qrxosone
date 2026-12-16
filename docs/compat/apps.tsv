@@ -171,7 +171,7 @@ OpenD2K	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	bis Datenseite; br
 LibreSprite	-	Grafik	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Startbild erst nach 10 Minuten	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-libresprite.png		
 7-Zip	26.06	Werkzeug (Archiv)	AmigaOS 4 (PPC)	QRXOS4	läuft	GUI listet Archiv	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-7zip.png		
 AmiArcadia (OS4)	37.0	Emulator	AmigaOS 4 (PPC)	QRXOS4	läuft	Hauptfenster und Tip of the Day; Aminet-Liste meldete älter: Hauptfenster fehlt, texteditor.gadget fehlt	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md; docs/AMINET_2026-11-28.md	docs/qrxos4-desktop-amiarcadia.png		
-The Battle for Wesnoth	1.19.28	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Titelbild; Reste beim skalierten Neuzeichnen, --nosound	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-wesnoth.png		
+The Battle for Wesnoth	1.19.28	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Titelbild, Hauptmenü per Maus bedienbar (Quit-Klick beendet es, 2026-12-16); Reste beim skalierten Neuzeichnen, --nosound	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-wesnoth.png		
 Video Vortex	2.0	Multimedia	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	MUI-Royale-Fenster; meldet kein Internet (kein DNS)	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-videovortex.png		
 Installer LG (OS4)	-	Installer	AmigaOS 4 (PPC)	QRXOS4	läuft	Zune-Fenster	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-installerlg.png		
 Accord	1.1.3	Kommunikation (Discord)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	bis Login-Fenster; Login braucht DNS	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-accord.png		

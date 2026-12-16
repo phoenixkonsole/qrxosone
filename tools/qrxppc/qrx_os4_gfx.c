@@ -1325,6 +1325,45 @@ static void scaled_blit(qrx_mos_t *m, scaledwin_t *sw, uint32_t t, int32_t dx, i
     qrx_mos_dealloc(m, o);
 }
 
+/* WA_UserPort is WA_Dummy + 58 (0x8000009D) on AmigaOS 4 and WA_Dummy + 162 (0x80000105) on
+ * MorphOS, which the bridge knows: without it the window gets a port of its own and a program that
+ * waits at its shared port (SDL's videodata->userPort) never hears its IDCMP messages. The tag
+ * becomes the MorphOS one for the time of the call. 0: no such tag (the usual path opens it). */
+static int scaled_open(qrx_mos_t *m, const char *name, uint32_t *r);
+static int os4_userport_open(qrx_mos_t *m, const char *name, uint32_t *r)
+{
+    uint32_t tags = !strcmp(name, "OpenWindowTags") ? qrx_os4_varargs(m) : ARG(2), nw = ARG(1);
+    uint32_t at[4], n = 0, t, g = 0, a[6] = { 0, 0, 0, 0, 0, 0 }, win = 0, i;
+    int p;
+#ifndef __AROS__
+    if (!hl_file)
+        hl_file = getenv("QRX_OS4_HEADLESS") ? getenv("QRX_OS4_HEADLESS") : "";
+    if (hl_file[0])
+        return 0;                              /* (the headless window reads the OS4 tag itself) */
+#endif
+    for (t = tags; t && g++ < 128 && n < 4; t += 8) {
+        uint32_t tg = RD32(t), v = RD32(t + 4);
+        if (tg == 0) break;
+        if (tg == 2) { t = v - 8; continue; }  /* TAG_MORE */
+        if (tg == 3) { t += 8 * v; continue; } /* TAG_SKIP */
+        if (tg == 0x8000009Du)
+            at[n++] = t;
+    }
+    if (!n)
+        return 0;
+    for (i = 0; i < n; i++)
+        WR32(at[i], 0x80000105u);
+    a[0] = nw;
+    a[1] = tags;
+    if (scaled_open(m, name, r))               /* (a window too big for the screen) */
+        p = 1;
+    else if ((p = qrx_os4_intuition_call(m, NULL, "OpenWindowTagList", -606, a, &win)) != 0)
+        *r = win;
+    for (i = 0; i < n; i++)
+        WR32(at[i], 0x8000009Du);
+    return p != 0;
+}
+
 /* intuition OpenWindowTagList/OpenWindowTags: 0 when the window fits (the usual path opens it) */
 static int scaled_open(qrx_mos_t *m, const char *name, uint32_t *r)
 {
@@ -2069,7 +2108,8 @@ int qrx_os4_gfx_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *
         return 0;
     }
     if (!strcmp(lib, "intuition")) {
-        if ((!strcmp(name, "OpenWindowTagList") || !strcmp(name, "OpenWindowTags")) && scaled_open(m, name, r))
+        if ((!strcmp(name, "OpenWindowTagList") || !strcmp(name, "OpenWindowTags")) &&
+            (os4_userport_open(m, name, r) || scaled_open(m, name, r)))
             return 1;
         if (!strcmp(name, "CloseWindow") && scaled_by_win(ARG(1)))
             scaled_by_win(ARG(1))->win = 0;          /* and the usual path closes it */
