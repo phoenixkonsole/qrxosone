@@ -231,12 +231,27 @@ static void chipset_init(qrx_mos_t *m, os3_t *o)
     o->cpu.open_bus = !getenv("QRX_OS3_NOOPENBUS");
     o->cpu.amiga_clock = beam_clock;
     qrx_mos_wr8(m, 0xBFE001u, 0xFFu);       /* CIA-A PRA: /FIR1 /FIR0 up, no disk change */
+    qrx_mos_wr8(m, QRX_AMIGA_CIAA_PINS, 0xFFu);     /* its pins and last write (qrx_amiga_ciaa_port) */
+    qrx_mos_wr8(m, QRX_AMIGA_CIAA_LATCH, 0xFFu);
     qrx_mos_wr16(m, 0xDFF016u, 0xFF00u);    /* POTGOR: right buttons up */
     qrx_mos_wr16(m, 0xDFD400u, 0x03F0u);    /* DMACON as the writes leave it, from the system's: DMAEN, bitplanes, copper, blitter, sprites (qrx_amiga_chips.h) */
+    qrx_mos_wr16(m, 0xDFF01Cu, qrx_os3_intena());   /* INTENAR as the system leaves it (qrx_os3_audio.c) */
     qrx_mos_wr16(m, 0xDFF07Cu, 0x00F8u);    /* DENISEID: Lisa, the AGA display chip (programs check it for AGA) */
     if (o->cpu.ac68080)                     /* VAMPIRE VERSION: a V4 Standalone (Arne, Maggie), x12 */
         qrx_mos_wr16(m, 0xDFF3FCu, 0x050Cu);
     o->chip_t0 = now_us();
+    {
+        /* the interrupt autovectors (levels 1-7) the system leaves: an RTE, so that a program's
+         * own handler that ends by jumping to the old one returns from its interrupt (Maldita
+         * Castilla's keyboard handler: jmp old level 2 vector) */
+        uint32_t rte = qrx_mos_perm(m, 4, 4), v;
+        if (rte) {
+            qrx_mos_wr16(m, rte, 0x4E73u);
+            for (v = 0x64u; v <= 0x7Cu; v += 4u)
+                if (!qrx_mos_rd32(m, v))
+                    qrx_mos_wr32(m, v, rte);
+        }
+    }
     o->vec6c_sys = qrx_mos_rd32(m, 0x6Cu);
     o->vec68_sys = qrx_mos_rd32(m, 0x68u);
     o->l3stub = qrx_mos_perm(m, 32, 4);
@@ -394,6 +409,10 @@ static void call_vector(qrx_mos_t *m, os3_t *o, uint32_t handler, uint16_t off)
 {
     const uint16_t stub[] = { 0x3F3C, off, 0x487A, 0x000C, 0x3F3C, 0x2300, 0x4EF9 };
     uint32_t regs[15] = { 0 }, k;
+    static unsigned logged;
+    if ((logged < 8u || off != 0x6Cu) && qrx_mos_env_on("QRX_OS3_VECLOG") && ++logged)
+        qrx_mos_log(m, "os3: vector $%02x: handler at 0x%08x (hunk offset 0x%x)", off, handler,
+                    handler - os3_hunk0);
     for (k = 0; k < 7; k++)
         qrx_mos_wr16(m, o->l3stub + 2u * k, stub[k]);
     qrx_mos_wr32(m, o->l3stub + 14u, handler);
@@ -474,7 +493,7 @@ static void keyboard_run(qrx_mos_t *m, os3_t *o, uint64_t t)
     static uint8_t held[128];               /* the keys as delivered: a short press holds a frame */
     unsigned buttons = 0;
     int take = t - o->key_last >= 20000u, key = qrx_mos_gui_chip_key(m, &buttons, take);
-    uint32_t joy = 0, pra = qrx_mos_rd8(m, 0xBFE001u) | 0xC0u;
+    uint32_t joy = 0, pra = 0xFFu;      /* CIA-A's port A pins (qrx_amiga_ciaa_port) */
     int up, dn, rt, lt;
     {   /* QRX_OS3_KEYS="seconds:rawkey,...": keys at those times since the start (tests without a screen) */
         static const char *env;
@@ -531,7 +550,8 @@ static void keyboard_run(qrx_mos_t *m, os3_t *o, uint64_t t)
     }
     if (buttons & 1u) pra &= ~0x40u;
     if (held[0x64] || held[0x65]) pra &= ~0x80u;
-    qrx_mos_wr8(m, 0xBFE001u, (uint8_t)pra);
+    qrx_mos_wr8(m, QRX_AMIGA_CIAA_PINS, (uint8_t)pra);
+    qrx_amiga_ciaa_port(m->mem, m->mem_size);
     qrx_mos_wr16(m, 0xDFF016u, (uint16_t)((qrx_mos_rd16(m, 0xDFF016u) | 0x0400u) & ~((buttons & 2u) ? 0x0400u : 0u)));
     if (key < 0)
         return;
@@ -1205,9 +1225,12 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
             uint64_t t = now_us();
             if (t >= next) {
                 next = t + 5000000u;
-                qrx_mos_log(m, "sample: task %d pc %08x a7 %08x d0 %08x d1 %08x a0 %08x a1 %08x insns %llu calls %u",
+                qrx_mos_log(m, "sample: task %d pc %08x a7 %08x d0 %08x d1 %08x a0 %08x a1 %08x insns %llu calls %u "
+                            "(INTENA %04x, level 3 vector %08x, supervisor %d)",
                             m->cur, (unsigned)c->pc, (unsigned)c->a[7], (unsigned)c->d[0], (unsigned)c->d[1],
-                            (unsigned)c->a[0], (unsigned)c->a[1], (unsigned long long)o->insns, m->lib_calls);
+                            (unsigned)c->a[0], (unsigned)c->a[1], (unsigned long long)o->insns, m->lib_calls,
+                            (unsigned)qrx_os3_intena(), (unsigned)qrx_mos_rd32(m, (uint32_t)c->vbr + 0x6Cu),
+                            (int)c->supervisor);
             }
         }
     }
@@ -1543,7 +1566,7 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             qrx_mos_log(m, "InternalLoadSeg(%08x) -> %08x", s->gpr[QRX_M68_D(0)], *r);
         return 1;
     }
-    if (!strcmp(m->libs[libi].def->name, "dos.library") && (lvo == -150 || lvo == -156 || lvo == -762 || lvo == -768)) {
+    if ((lvo == -150 || lvo == -156 || lvo == -762 || lvo == -768) && !strcmp(m->libs[libi].def->name, "dos.library")) {
         /* LoadSeg(D1 name), NewLoadSeg(D1 name, D2 tags): a HUNK file as a 68k seglist;
          * UnLoadSeg(D1 seglist): the memory stays (a detached process unloads the code it runs) */
         char name[QRX_MOS_PATH];
@@ -1557,7 +1580,7 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             qrx_mos_log(m, "LoadSeg(\"%s\") -> %08x", name, *r);
         return 1;
     }
-    if (!strcmp(m->libs[libi].def->name, "lowlevel.library") && (lvo == -108 || lvo == -114)) {
+    if ((lvo == -108 || lvo == -114) && !strcmp(m->libs[libi].def->name, "lowlevel.library")) {
         /* AddVBlankInt(A0 routine, A1 data): the routine runs with the vertical blank servers
          * (A1 = data), its handle an Interrupt structure; RemVBlankInt(A1 handle) */
         os3_t *o = (os3_t *)m->cpu68;
@@ -1581,6 +1604,12 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             *r = 0;
         }
         return 1;
+    }
+    if ((lvo == -228 || lvo == -456 || lvo == -462) && !strcmp(m->libs[libi].def->name, "graphics.library")) {
+        /* WaitBlit, OwnBlitter, DisownBlitter keep all registers in the ROM: AMOS' blitter
+         * routines keep BLTSIZE in D0 across a WaitBlit (Timebomb, else a blit of 64x1024 words) */
+        s->gpr[1] = 1u;
+        return 0;
     }
     if (libi == LIB_EXEC) {
         switch (lvo) {
@@ -1723,7 +1752,7 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             break;
         }
     }
-    if (!strcmp(m->libs[libi].def->name, "intuition.library") && lvo == -426) {
+    if (lvo == -426 && !strcmp(m->libs[libi].def->name, "intuition.library")) {
         /* GetScreenData(buffer A0, size D0, type D1, screen A1): a copy of the Workbench's struct
          * Screen (QRXMorphOS' mirror of it) */
         uint32_t buf = s->gpr[QRX_M68_A(0)], size = s->gpr[QRX_M68_D(0)], scr, i, save[16];

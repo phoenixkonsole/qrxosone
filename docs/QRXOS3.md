@@ -976,9 +976,11 @@ Ergebnis:
 
 - **Blackflow – Oil & Industry (Demo 0.9.3):** läuft mit 40–45 Bildern/s. Getestet bis zur
   Sprachauswahl und Firmenauswahl.
-- **FireFront Final:** öffnet seinen 800x600-Bildschirm und lädt Ton und Grafik. Seine Bilder
-  schreibt es aber Punkt für Punkt mit `WritePixel` (etwa 3 ms pro Aufruf). Nach 3 Minuten ist
-  noch kein Titelbild zu sehen.
+- **FireFront Final:** öffnet seinen 800x600-Bildschirm und lädt Ton und Grafik. Zuerst schrieb
+  es seine Bilder Punkt für Punkt mit `WritePixel` (etwa 3 ms pro Aufruf), nach 3 Minuten war
+  noch kein Titelbild zu sehen. Mit den Änderungen der Aminet/QRXMorphOS-Session (a11fb351:
+  CLUT-P96-Bitmaps über WriteChunkyPixels) steht das Titelbild nach 0,3 s; Sprachauswahl und
+  Ladebalken laufen. Die Ladephase ist magenta (Palettenindex 0).
 
 Beide Spiele melden „AmigaOS 4 erkannt“, weil exec Version 51 meldet, und fragen dann nach der
 Auflösung.

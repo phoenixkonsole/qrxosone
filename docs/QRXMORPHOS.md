@@ -1341,3 +1341,36 @@ and the demo's main() takes them as argc/argv: 20 "arguments" read through text 
   2 MB (`MEMF_TOTAL`: 2 MB, sonst 0x1F0000); `AllocMem(MEMF_CHIP)` bekommt weiterhin jede Größe. INTENA
   beginnt mit 0x602C (INTEN, EXTER, VERTB, PORTS, SOFT) wie unter AmigaOS: Programme sichern INTENAR beim
   Übernehmen des Systems und schreiben den Wert danach zurück.
+
+## QRXOS3: Maldita Castilla, Timebomb, FireFront (2026-12-16)
+
+- **Anzeigefenster.** Liegt DIWSTOP vor DIWSTART (auch mit DIWHIGH), bleibt das Fenster bis zum Ende
+  der Zeile bzw. des Bildes offen, wie auf dem Chip. Maldita Castilla setzt DIWSTOP 2ba0 mit DIWHIGH
+  3010. Vorher war das Fenster leer und das Bild schwarz.
+- **INTENA.** `qrx_os3_audio.c` übernimmt INTENAR aus dem Kern, den der 68100EC64 bei jedem Schreiben
+  von $DFF09A sofort setzt; `chipset_init` schreibt den Startwert nach $DFF01C. Vorher konnte die eigene
+  Kopie VERTB wieder abschalten, und Malditas Hauptschleife wartete ewig auf ihren VBL-Zähler.
+- **Interrupt-Vektoren.** Die Autovektoren der Stufen 1–7 ($64–$7C) zeigen, wenn leer, auf ein `RTE`.
+  Ein eigener Handler, der mit `jmp alter_vektor` endet (Malditas Tastatur-Handler), kehrt so aus dem
+  Interrupt zurück. Vorher sprang er auf 0 und stürzte bei der ersten Taste ab.
+  `QRX_OS3_VECLOG=1` protokolliert die Aufrufe eigener Handler.
+- **Blitter-Modulos.** Bit 0 der vier BLTxMOD-Register gibt es auf dem Chip nicht und wird ignoriert.
+  Malditas Cookie-Cut-Blits setzen -1 für A und B; das Logo war vorher verrauscht.
+- **CIA-A Port A.** Bits, die DDRA ($BFE201) als Eingang schaltet, lesen den Pin, Ausgänge den letzten
+  Schreibwert. Die Pins (Feuerknöpfe) liegen bei $DFD408, der Schreibwert bei $DFD409; QRXOS3 setzt die
+  Pins aus Tastatur und Maus. Maldita liest ein CD32-Pad, indem es /FIR1 als Ausgang treibt. Vorher
+  blieb das geschriebene 0-Bit stehen und galt als gedrückter Feuerknopf, also startete das Spiel nie.
+- **WaitBlit, OwnBlitter, DisownBlitter** erhalten alle Register wie im ROM. Die Blitter-Routinen von
+  AMOS behalten BLTSIZE in D0 über ein WaitBlit hinweg. Mit D0 = 0 lief ein Blit von 64×1024 Wörtern
+  über den Heap, und AllocMem gab danach dieselbe Adresse mehrfach aus (Timebomb: leeres Spielfeld).
+- **ReadPixelArray8/WritePixelArray8** nehmen das Array aus A2, nicht aus A1 (laut graphics_lib.fd;
+  A1 ist der temprp).
+- **Picasso96 CLUT.** `p96WritePixelArray`/`p96ReadPixelArray` und `BltBitMapRastPort` einer
+  8-Bit-P96-Bitmap in einen RastPort, der keine P96-Bitmap ist, schreiben bzw. lesen die Stifte selbst
+  (WriteChunkyPixels, ReadPixelArray8). Vorher liefen sie als Graustufen über ARGB. FireFront zeigte
+  graue Kacheln, und seine Prüfung nach dem Schreiben schlug fehl, sodass es jedes Bild Punkt für Punkt
+  setzte (Titelbild 55 s statt 0,24 s).
+- **Planar-Anzeige.** `planar_show` vergleicht nur geänderte Zeilen (64-Bit-Vergleiche, wenn beide
+  Zeiger gleich ausgerichtet sind) und wandelt 8 Pixel auf einmal über eine Tabelle. Es zeigt nichts
+  neu an, wenn sich nichts geändert hat. MakeScreen, RemakeDisplay und RethinkDisplay zeigen den
+  Planar-Bildschirm neu. `QRX_MOS_REQANSWER=n` beantwortet EasyRequest in Batch-Tests mit n.
