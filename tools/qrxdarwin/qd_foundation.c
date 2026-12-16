@@ -1596,6 +1596,10 @@ static void dict_fill_varargs(qd_t *q, uint32_t d, int first)
     for (int i = first; i < 4096; i += 2) {
         uint32_t v = A(i);
         if (!v) break;
+        if (getenv("QRX_DARWIN_DEBUG_DICT")) {
+            const char *k = qd_cf_cstr(q, A(i + 1));
+            fprintf(stderr, "qrx-darwin: varargs dict %s = %08x(%s) %g\n", k ? k : "?", v, qd_objc_class_name(q, v), qd_cf_number_value(q, v));
+        }
         dict_put(q, d, A(i + 1), v);
     }
 }
@@ -1729,7 +1733,17 @@ static void dict_keysSortedByValue(qd_t *q)
             }
     RET(ar(q, keys));
 }
-static void mdict_setObject(qd_t *q) { dict_put(q, SELF, ARG(1), ARG(0)); }
+/* Cocoa raises NSInvalidArgumentException for a nil key or object: report it and leave the dictionary as it is */
+static void mdict_setObject(qd_t *q)
+{
+    if (!ARG(0) || !ARG(1)) {
+        fprintf(stderr, "qrx-darwin: -[NSMutableDictionary setObject:forKey:]: attempt to insert nil %s (lr %08x)\n",
+                ARG(1) ? "object" : "key", q->p.cpu.lr);
+        return;
+    }
+    if (getenv("QRX_DARWIN_DEBUG_DICT")) fprintf(stderr, "qrx-darwin: setObject %08x(%s) forKey %08x(%s) on %08x(%s)\n", ARG(0), qd_objc_class_name(q, ARG(0)), ARG(1), qd_objc_class_name(q, ARG(1)), SELF, qd_objc_class_name(q, SELF));
+    dict_put(q, SELF, ARG(1), ARG(0));
+}
 static void mdict_setValue(qd_t *q)
 {
     if (ARG(0)) dict_put(q, SELF, ARG(1), ARG(0));
@@ -1756,6 +1770,16 @@ static void mdict_removeObjectsForKeys(qd_t *q)
 }
 static void mdictc_withCapacity(qd_t *q) { RET(ar(q, qd_cf_dict(q))); }
 static void mdicti_initWithCapacity(qd_t *q) { RET(SELF); }
+/* NSMapTable (10.5): the instances are CF dictionaries, like the other bridged collections; the key options
+   (strong, weak, pointer personality) are not told apart */
+static void mapc_alloc(qd_t *q) { RET(qd_cf_dict(q)); }
+static void mapc_table(qd_t *q) { RET(ar(q, qd_cf_dict(q))); }
+static const qd_objc_method_t m_NSMapTable[] = {
+    { "+alloc", mapc_alloc }, { "+allocWithZone:", mapc_alloc }, { "+new", mapc_alloc },
+    { "+mapTableWithKeyOptions:valueOptions:", mapc_table }, { "+mapTableWithStrongToStrongObjects", mapc_table },
+    { "+mapTableWithStrongToWeakObjects", mapc_table }, { "+mapTableWithWeakToStrongObjects", mapc_table },
+    { "+mapTableWithWeakToWeakObjects", mapc_table }, { NULL }
+};
 
 static const qd_objc_method_t m_NSDictionary[] = {
     { "+alloc", dictc_alloc }, { "+allocWithZone:", dictc_alloc }, { "+dictionary", dictc_dictionary },
@@ -1778,6 +1802,8 @@ static const qd_objc_method_t m_NSDictionary[] = {
 };
 static const qd_objc_method_t m_NSMutableDictionary[] = {
     { "+dictionaryWithCapacity:", mdictc_withCapacity }, { "-initWithCapacity:", mdicti_initWithCapacity },
+    { "-initWithKeyOptions:valueOptions:capacity:", mdicti_initWithCapacity },
+    { "-initWithKeyPointerFunctions:valuePointerFunctions:capacity:", mdicti_initWithCapacity },
     { "-setObject:forKey:", mdict_setObject }, { "-setValue:forKey:", mdict_setValue },
     { "-removeObjectForKey:", mdict_removeObjectForKey }, { "-removeAllObjects", mdict_removeAllObjects },
     { "-addEntriesFromDictionary:", mdict_addEntries }, { "-setDictionary:", mdict_setDictionary },
@@ -2654,6 +2680,7 @@ static const qd_objc_ncls_t classes[] = {
     { "NSEnumerator", "NSObject", 4, m_NSEnumerator },
     { "NSDictionary", "NSObject", 4, m_NSDictionary },
     { "NSMutableDictionary", "NSDictionary", 4, m_NSMutableDictionary },
+    { "NSMapTable", "NSObject", 4, m_NSMapTable },
     { "NSSet", "NSObject", 12, m_NSSet },
     { "NSMutableSet", "NSSet", 12, m_NSMutableSet },
     { "NSCountedSet", "NSMutableSet", 12, m_NSCountedSet },

@@ -1219,6 +1219,18 @@ static int ti_matches(qd_t *q, uint32_t thrown, uint32_t want, uint32_t obj, uin
     return ti_derives(q, thrown, want, obj, adj, 0);
 }
 
+/* __dynamic_cast(const void *sub, const __class_type_info *src, const __class_type_info *dst, ptrdiff_t hint): from the
+ * most derived object (offset-to-top and type_info in front of the vtable), the first dst base found; no ambiguity checks */
+static void f_dynamic_cast(qd_t *q)
+{
+    uint32_t sub = A(0), dst = A(2), adj = 0;
+    if (!sub || !dst) { qd_ret(q, 0); return; }
+    uint32_t vptr = qd_r32(q, sub);
+    if (!vptr) { qd_ret(q, 0); return; }
+    uint32_t whole = sub + qd_r32(q, vptr - 8), dyn = qd_r32(q, vptr - 4);
+    qd_ret(q, dyn && ti_derives(q, dyn, dst, whole, &adj, 0) ? adj : 0);
+}
+
 /* the gxx personality over one frame: 0 nothing, 1 cleanup, 2 handler (*lp, *sel, *adj set) */
 static int personality(qd_t *q, const fde_t *f, uint32_t pc, uint32_t obj, uint32_t ti, uint32_t *lp, int32_t *sel, uint32_t *adj)
 {
@@ -1579,7 +1591,7 @@ const qd_export_t qd_cxx[] = {
     { "__ZTVN10__cxxabiv123__fundamental_type_infoE", NULL, 64, init_ti_vtable },
     /* C++ ABI */
     { "___cxa_allocate_exception", f_cxa_alloc }, { "___cxa_free_exception", f_cxa_free },
-    { "___cxa_throw", f_cxa_throw }, { "___cxa_rethrow", f_cxa_rethrow },
+    { "___cxa_throw", f_cxa_throw }, { "___dynamic_cast", f_dynamic_cast }, { "___cxa_rethrow", f_cxa_rethrow },
     { "___cxa_begin_catch", f_cxa_begin_catch }, { "___cxa_end_catch", f_cxa_end_catch }, { "___cxa_current_exception_type", f_current_exc_type },
     { "___cxa_get_exception_ptr", f_cxa_get_exc_ptr }, { "___cxa_call_unexpected", f_unexpected },
     { "___cxa_guard_acquire", f_guard_acquire }, { "___cxa_guard_release", f_guard_release },

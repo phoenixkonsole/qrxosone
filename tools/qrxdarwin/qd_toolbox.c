@@ -149,6 +149,24 @@ static void f_GetProcessInformation(qd_t *q)
     }
     RET(0);
 }
+/* the program's name: its executable's file name */
+static const char *proc_name(qd_t *q)
+{
+    const char *p = q->exe_path ? strrchr(q->exe_path, '/') : NULL;
+    return p ? p + 1 : q->exe_path ? q->exe_path : "Application";
+}
+/* CopyProcessName(const ProcessSerialNumber *, CFStringRef *) */
+static void f_CopyProcessName(qd_t *q) { if (A(1)) qd_w32(q, A(1), qd_cf_string(q, proc_name(q))); RET(0); }
+/* ProcessInformationCopyDictionary(psn, infoToReturn): name, executable, PSN parts */
+static void f_ProcessInformationCopyDictionary(qd_t *q)
+{
+    uint32_t d = qd_cf_dict(q);
+    qd_cf_dict_set(q, d, qd_cf_string(q, "CFBundleName"), qd_cf_string(q, proc_name(q)));
+    if (q->exe_path) qd_cf_dict_set(q, d, qd_cf_string(q, "CFBundleExecutable"), qd_cf_string(q, q->exe_path));
+    qd_cf_dict_set(q, d, qd_cf_string(q, "PSN"), qd_cf_number(q, 2));
+    qd_cf_dict_set(q, d, qd_cf_string(q, "pid"), qd_cf_number(q, (double)getpid()));
+    RET(d);
+}
 static void f_ExitToShell(qd_t *q)
 {
     /* QRX_DARWIN_EXIT_STACK: list saved return addresses in the stale stack below r1
@@ -887,6 +905,40 @@ static void f_KLGetKeyboardLayoutProperty(qd_t *q)
     RET(noErr);
 }
 /* UCKeyTranslate(layout, keycode, action, modifierKeyState, kbdType, options, *deadKeyState, maxLen, *len, chars) */
+/* UCCompareTextDefault(options, const UniChar *t1, len1, const UniChar *t2, len2, Boolean *equivalent, SInt32 *order):
+ * code-point order; kUCCollateCaseInsensitiveMask (1 << 3) folds case, kUCCollateDigitsAsNumberMask (1 << 9) compares
+ * runs of digits by value; other options are not looked at */
+static uint32_t uc_fold(uint32_t c)
+{
+    if (c < 0x80) return c >= 'A' && c <= 'Z' ? c + 32 : c;
+    if ((c >= 0xC0 && c <= 0xDE && c != 0xD7) || (c >= 0x391 && c <= 0x3A9) || (c >= 0x410 && c <= 0x42F)) return c + 32;
+    if (c >= 0x400 && c <= 0x40F) return c + 80;
+    if (c >= 0x100 && c <= 0x17F && !(c & 1)) return c + 1;
+    return c;
+}
+static void f_UCCompareTextDefault(qd_t *q)
+{
+    uint32_t opt = A(0), p1 = A(1), n1 = A(2), p2 = A(3), n2 = A(4);
+    int ci = (opt >> 3) & 1, num = (opt >> 9) & 1, ord = 0;
+    uint32_t i = 0, j = 0;
+    while (i < n1 && j < n2 && !ord) {
+        uint32_t a = qd_r16(q, p1 + 2 * i), b = qd_r16(q, p2 + 2 * j);
+        if (num && a >= '0' && a <= '9' && b >= '0' && b <= '9') {
+            uint64_t va = 0, vb = 0;
+            while (i < n1 && (a = qd_r16(q, p1 + 2 * i)) >= '0' && a <= '9') { va = va * 10 + (a - '0'); i++; }
+            while (j < n2 && (b = qd_r16(q, p2 + 2 * j)) >= '0' && b <= '9') { vb = vb * 10 + (b - '0'); j++; }
+            ord = va < vb ? -1 : va > vb;
+            continue;
+        }
+        if (ci) { a = uc_fold(a); b = uc_fold(b); }
+        ord = a < b ? -1 : a > b;
+        i++; j++;
+    }
+    if (!ord) ord = (i < n1) - (j < n2);
+    if (A(5)) *qd_ptr(q, A(5)) = ord == 0;
+    if (A(6)) qd_w32(q, A(6), (uint32_t)ord);
+    RET(0);
+}
 static void f_UCKeyTranslate(qd_t *q)
 {
     uint32_t code = A(1) & 0x7F, action = A(2), mods = A(3), lenp = qd_arg(q, 8), out = qd_arg(q, 9);
@@ -1864,6 +1916,9 @@ static void f_AuthorizationCopyInfo(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET
 static void f_LSCopyDefaultRoleHandlerForContentType(qd_t *q) { RET(0); }
 static void f_LSCopyDefaultHandlerForURLScheme(qd_t *q) { RET(0); }
 static void f_LSSetDefaultRoleHandlerForContentType(qd_t *q) { RET(noErr); }
+/* LSCopyItemAttribute(FSRef *, roles, attribute, CFTypeRef *value): no item attributes (kLSAttributeNotFoundErr) */
+static void f_LSCopyItemAttribute(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0); RET((uint32_t)-10813); }
+static void f_LSCopyItemAttributes(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0); RET((uint32_t)-10813); }
 static void f_LSSetDefaultHandlerForURLScheme(qd_t *q) { RET(noErr); }
 static void f_LSOpenApplication(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET((uint32_t)-10814); }
 static void f_EnableSecureEventInput(qd_t *q) { RET(noErr); }
@@ -2784,6 +2839,18 @@ static void f_x80tod(qd_t *q)
     qd_fret(q, se & 0x8000 ? -d : d);
 }
 static void f_OTInetGetInterfaceInfo(qd_t *q) { RET(-3201); }   /* kOTNotFoundErr */
+/* Security: a keychain with nothing in it (errSecItemNotFound), so searches end at once */
+static void sec_notfound(qd_t *q) { RET((uint32_t)-25300); }
+static void f_SecKeychainCopySearchList(qd_t *q) { if (A(0)) qd_w32(q, A(0), qd_cf_array(q)); RET(0); }
+static void f_SecKeychainSearchCreateFromAttributes(qd_t *q) { if (A(3)) qd_w32(q, A(3), qd_cf_array(q)); RET(0); }
+static void f_SecKeychainSearchCopyNext(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET((uint32_t)-25300); }
+
+/* ---- DiskArbitration, FSEvents and Carbon file notifications: sessions and streams that exist but
+ * never report anything (no disks come and go, no folder changes are watched) ---- */
+uint32_t qd_cf_new(qd_t *q, uint32_t tid, uint32_t size);
+static void cf_dummy(qd_t *q) { RET(qd_cf_new(q, 61, 8)); }              /* DASessionCreate, FSEventStreamCreate ... */
+static void f_FNSubscribe(qd_t *q) { if (A(4)) qd_w32(q, A(4), qd_cf_new(q, 61, 8)); RET(0); }   /* (..., FNSubscriptionRef *) */
+static void f_IsValidPort(qd_t *q) { RET(A(0) != 0); }
 
 #define X(n) { "_" #n, f_##n }
 #define Z(n) { "_" #n, ret0 }
@@ -2794,9 +2861,17 @@ const qd_export_t qd_toolbox[] = {
     X(AbsoluteToDuration), X(AddDurationToAbsolute), X(SubAbsoluteFromAbsolute), X(MPDelayUntil), X(Delay),
     /* system */
     X(Gestalt), X(GetCurrentProcess), { "_GetFrontProcess", f_GetCurrentProcess }, X(SameProcess),
-    X(GetProcessInformation), Z(SetFrontProcess), X(ExitToShell), Z(AutoSleepControl), Z(UpdateSystemActivity),
+    X(GetProcessInformation), X(CopyProcessName), X(ProcessInformationCopyDictionary), Z(SetFrontProcess), X(ExitToShell), Z(AutoSleepControl), Z(UpdateSystemActivity),
     Z(GetScriptManagerVariable), Z(SetScriptManagerVariable), Z(SetWindowModality), Z(CFPlugInCreate), Z(GetScriptVariable), X(dtox80), X(x80tod), X(OTInetGetInterfaceInfo),
     { "_mach_port_deallocate", ret0 }, { "_bootstrap_port", NULL, 4 },
+    Z(GetApplicationTextEncoding),                  /* kTextEncodingMacRoman */
+    /* Security: an empty keychain */
+    X(SecKeychainCopySearchList), X(SecKeychainSearchCreateFromAttributes), X(SecKeychainSearchCopyNext),
+    { "_SecKeychainItemCopyContent", sec_notfound }, { "_SecKeychainFindGenericPassword", sec_notfound },
+    { "_SecKeychainFindInternetPassword", sec_notfound }, { "_SecKeychainItemCopyAttributesAndData", sec_notfound },
+    { "_SecKeychainAddGenericPassword", sec_notfound }, { "_SecKeychainAddInternetPassword", sec_notfound },
+    { "_SecKeychainItemFreeContent", ret0 }, { "_SecKeychainItemFreeAttributesAndData", ret0 },
+    { "_SecKeychainCopyDefault", sec_notfound }, { "_SecKeychainSetUserInteractionAllowed", ret0 },
     /* events */
     X(ReceiveNextEvent), X(GetEventDispatcherTarget), X(GetApplicationEventTarget), X(GetWindowEventTarget),
     X(GetControlEventTarget), X(GetMenuEventTarget), X(GetCurrentEventLoop), X(GetMainEventLoop), X(GetMainEventQueue),
@@ -2809,7 +2884,7 @@ const qd_export_t qd_toolbox[] = {
     X(InstallEventLoopTimer), X(RemoveEventLoopTimer), X(SetEventLoopTimerNextFireTime), X(RunApplicationEventLoop),
     X(QuitApplicationEventLoop), X(RunAppModalLoopForWindow), X(QuitAppModalLoopForWindow),
     X(GetNextEvent), X(WaitNextEvent), X(EventAvail), X(FlushEvents), X(GetKeys), X(Button), { "_StillDown", f_Button },
-    X(GetMouse), X(GetCurrentKeyModifiers), X(KLGetCurrentKeyboardLayout), X(KLGetKeyboardLayoutProperty), X(UCKeyTranslate), X(LMGetKbdType), { "_GetCurrentEventKeyModifiers", f_GetCurrentKeyModifiers },
+    X(GetMouse), X(GetCurrentKeyModifiers), X(KLGetCurrentKeyboardLayout), X(KLGetKeyboardLayoutProperty), X(UCKeyTranslate), X(UCCompareTextDefault), X(LMGetKbdType), { "_GetCurrentEventKeyModifiers", f_GetCurrentKeyModifiers },
     Z(SetEventMask), Z(SetMouseCoalescingEnabled),
     /* QuickDraw */
     X(NewGWorld), X(QTNewGWorldFromPtr), X(NewGWorldFromPtr), X(DisposeGWorld), X(GetGWorld), X(SetGWorld), X(GetPort),
@@ -2840,7 +2915,7 @@ const qd_export_t qd_toolbox[] = {
     N(DisposeControlUserPaneDrawUPP), { "_NewControlActionUPP", f_NewUPP },
     X(CreateNewMenu), X(GetMenuID), X(CopyMenuItemTextAsCFString), X(GetMenuItemAttributes),
     X(GetIndMenuItemWithCommandID), X(HMGetHelpMenu), X(GetProcessBundleLocation), X(AuthorizationCreate),
-    X(LSCopyDefaultRoleHandlerForContentType), X(LSCopyDefaultHandlerForURLScheme), X(LSSetDefaultRoleHandlerForContentType),
+    X(LSCopyItemAttribute), X(LSCopyItemAttributes), X(LSCopyDefaultRoleHandlerForContentType), X(LSCopyDefaultHandlerForURLScheme), X(LSSetDefaultRoleHandlerForContentType),
     X(LSSetDefaultHandlerForURLScheme), X(LSOpenApplication), X(EnableSecureEventInput), X(DisableSecureEventInput),
     X(IsSecureEventInputEnabled), X(PasteboardCreate), X(PasteboardSynchronize), X(PasteboardClear), X(PasteboardGetItemCount),
     X(PasteboardGetItemIdentifier), X(PasteboardPutItemFlavor), X(PasteboardCopyItemFlavors), X(PasteboardCopyItemFlavorData),
@@ -2878,7 +2953,16 @@ const qd_export_t qd_toolbox[] = {
     { "_NavCompleteSave", ret0 }, { "_NavDisposeReply", ret0 }, { "_ICStart", f_ICStart }, Z(ICStop),
     { "_ICLaunchURL", f_ICStart },
     { "_AECountItems", f_NavError }, { "_AECreateDesc", f_NavError }, Z(AEDisposeDesc), { "_AEGetNthPtr", f_NavError },
-    X(AEInstallEventHandler), X(AESend), { "_NewAEEventHandlerUPP", f_NewUPP }, X(AEProcessAppleEvent), X(AEGetParamPtr),
+    { "_DASessionCreate", cf_dummy }, { "_DAApprovalSessionCreate", cf_dummy }, Z(DASessionScheduleWithRunLoop),
+    Z(DASessionUnscheduleFromRunLoop), Z(DAApprovalSessionScheduleWithRunLoop), Z(DAApprovalSessionUnscheduleFromRunLoop),
+    Z(DARegisterDiskAppearedCallback), Z(DARegisterDiskDisappearedCallback), Z(DARegisterDiskDescriptionChangedCallback),
+    Z(DARegisterDiskMountApprovalCallback), Z(DARegisterDiskUnmountApprovalCallback), Z(DARegisterDiskEjectApprovalCallback),
+    Z(DAUnregisterCallback), Z(DAUnregisterApprovalCallback),
+    { "_FSEventStreamCreate", cf_dummy }, { "_FSEventStreamCreateRelativeToDevice", cf_dummy }, Z(FSEventStreamScheduleWithRunLoop),
+    Z(FSEventStreamUnscheduleFromRunLoop), { "_FSEventStreamStart", ret1 }, Z(FSEventStreamStop), Z(FSEventStreamInvalidate),
+    Z(FSEventStreamRelease), Z(FSEventStreamFlushSync), Z(FSEventStreamFlushAsync), Z(FSEventStreamGetLatestEventId),
+    Z(FSEventsGetCurrentEventId), X(FNSubscribe), { "_FNSubscribeByPath", f_FNSubscribe }, Z(FNUnsubscribe), X(IsValidPort),
+    X(AEInstallEventHandler), Z(AEInstallCoercionHandler), Z(AERemoveCoercionHandler), X(AESend), { "_NewAEEventHandlerUPP", f_NewUPP }, X(AEProcessAppleEvent), X(AEGetParamPtr),
     { "_AEGetParamDesc", f_AEGetParamDescTB }, X(AEGetDescDataSize), X(AEGetDescData), X(AEGetAttributePtr),
     { "_ConvertEventRefToEventRecord", f_ConvertEventRefToEventRecordTB },
     /* CoreGraphics */

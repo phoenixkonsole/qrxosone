@@ -754,21 +754,26 @@ static void f_sscanf(qd_t *q)
         if (isspace((unsigned char)*fmt)) { while (isspace((unsigned char)*in)) in++; fmt++; continue; }
         if (*fmt != '%') { if (*in != *fmt) break; in++; fmt++; continue; }
         fmt++;
-        int skip = 0, width = 0, lng = 0;
+        int skip = 0, width = 0, lng = 0, sht = 0;
         if (*fmt == '*') { skip = 1; fmt++; }
         while (isdigit((unsigned char)*fmt)) width = width * 10 + (*fmt++ - '0');
-        while (*fmt == 'l' || *fmt == 'h' || *fmt == 'q') { if (*fmt == 'l' || *fmt == 'q') lng++; fmt++; }
+        while (*fmt == 'l' || *fmt == 'h' || *fmt == 'q') { if (*fmt == 'l' || *fmt == 'q') lng++; else sht++; fmt++; }
         char c = *fmt++;
         char *end;
         if (c != 'c' && c != '[') while (isspace((unsigned char)*in)) in++;
         if (c == 'd' || c == 'i' || c == 'u' || c == 'x' || c == 'X' || c == 'o') {
             int base = c == 'x' || c == 'X' ? 16 : c == 'o' ? 8 : c == 'i' ? 0 : 10;
-            long long v = strtoll(in, &end, base);
-            if (end == in) break;
-            in = end;
+            char nb[64];
+            const char *src = in;
+            if (width > 0 && width < (int)sizeof nb) { snprintf(nb, sizeof nb, "%.*s", width, in); src = nb; }
+            long long v = strtoll(src, &end, base);
+            if (end == src) break;
+            in += end - src;
             if (!skip) {
                 uint32_t d = next_word(&a);
                 if (lng >= 2) { qd_w32(q, d, (uint32_t)((uint64_t)v >> 32)); qd_w32(q, d + 4, (uint32_t)v); }
+                else if (sht >= 2) qd_ptr(q, d)[0] = (uint8_t)v;           /* %hhd: a char */
+                else if (sht) qd_w16(q, d, (uint16_t)v);                   /* %hd: a short */
                 else qd_w32(q, d, (uint32_t)v);
                 count++;
             }
@@ -1033,7 +1038,13 @@ static void f_dlopen(qd_t *q)
     const char *h = qd_host_path(q, p, buf, sizeof buf);
     snprintf(path, sizeof path, "%s", h ? h : p);
     qd_fold_case(path);
-    int idx = (!strncmp(p, "/System/", 8) || !strncmp(p, "/usr/lib/", 9)) ? -1 : qd_load_bundle(q, path);
+    /* a private framework the program's installer put into the root (CoreFP from iTunes) is real code */
+    int priv = 0;
+    if (!strncmp(p, "/System/Library/PrivateFrameworks/", 34) && getenv("QRX_DARWIN_ROOT")) {
+        snprintf(buf, sizeof buf, "%s%s", getenv("QRX_DARWIN_ROOT"), p);
+        if (!access(buf, R_OK)) { snprintf(path, sizeof path, "%s", buf); priv = 1; }
+    }
+    int idx = !priv && (!strncmp(p, "/System/", 8) || !strncmp(p, "/usr/lib/", 9)) ? -1 : qd_load_bundle(q, path);
     if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: dlopen %s -> %d\n", p, idx);
     if (idx >= 0) { RET((uint32_t)idx + 1); return; }
     if (!strncmp(p, "/System/", 8) || !strncmp(p, "/usr/lib/", 9)) { RET(QD_DL_SYSTEM); return; }
@@ -1237,11 +1248,19 @@ static void f_bsearch(qd_t *q)
 
 /* ---- pthread (single-threaded for now: locks always succeed) ---- */
 static void f_zero(qd_t *q) { RET(0); }
-static uint32_t pthread_keys[256];
+/* thread-specific data: one row per thread slot (thread ids are 0x8F3FF000 + 0x10 * slot) */
+static uint32_t pthread_keys[32][256];
 static int nkeys;
+static uint32_t *tsd_row(qd_t *q) { return pthread_keys[((qd_thread_self(q) - 0x8F3FF000u) >> 4) & 31]; }
+void qd_tsd_reset(uint32_t id) { memset(pthread_keys[((id - 0x8F3FF000u) >> 4) & 31], 0, sizeof pthread_keys[0]); }
 static void f_pthread_key_create(qd_t *q) { qd_w32(q, A(0), (uint32_t)nkeys); nkeys = (nkeys + 1) & 255; RET(0); }
-static void f_pthread_getspecific(qd_t *q) { RET(pthread_keys[A(0) & 255]); }
-static void f_pthread_setspecific(qd_t *q) { pthread_keys[A(0) & 255] = A(1); RET(0); }
+static void f_pthread_getspecific(qd_t *q) { RET(tsd_row(q)[A(0) & 255]); }
+static void f_pthread_setspecific(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_TRACE_STACK"))
+        fprintf(stderr, "qrx-darwin: setspecific(%u, %x) self %x lr %x\n", A(0), A(1), qd_thread_self(q), q->p.cpu.lr);
+    tsd_row(q)[A(0) & 255] = A(1); RET(0);
+}
 /* ---- OSAtomic: the PowerPC threads are host threads, so these are real atomics on the big-endian words ---- */
 static uint32_t *aw(qd_t *q, uint32_t a) { return (uint32_t *)(void *)qd_ptr(q, a); }
 static int cas_be(qd_t *q, uint32_t a, uint32_t old, uint32_t nw)
@@ -1320,17 +1339,21 @@ static void f_kill(qd_t *q)
     if (sig == 0 && (int32_t)pid > 0 && kill((pid_t)pid, 0) == 0) { qd_ret(q, 0); return; }
     qd_set_errno(q, 3); qd_ret(q, (uint32_t)-1);
 }
-static void f_pthread_main_np(qd_t *q) { qd_ret(q, 1); }
-/* a thread's stack: the main thread's is fixed, the others' are taken from the stack pointer */
+static void f_pthread_main_np(qd_t *q) { qd_ret(q, qd_thread_self(q) == 0x8F3FF000u); }
+/* a thread's stack, as the thread was created with (JavaScriptCore's parser and collector measure against it) */
 static void f_pthread_get_stackaddr_np(qd_t *q)
 {
-    uint32_t sp = q->p.cpu.gpr[1];
-    qd_ret(q, sp > QD_STACK_TOP - QD_STACK_SIZE && sp <= QD_STACK_TOP ? QD_STACK_TOP : (sp | 0xFFFFFu) + 1);
+    uint32_t top, size;
+    qd_thread_stack(A(0), &top, &size);
+    if (getenv("QRX_DARWIN_TRACE_STACK"))
+        fprintf(stderr, "qrx-darwin: stackaddr(%x) = %x sp %x self %x lr %x\n", A(0), top, q->p.cpu.gpr[1], qd_thread_self(q), q->p.cpu.lr);
+    qd_ret(q, top);
 }
 static void f_pthread_get_stacksize_np(qd_t *q)
 {
-    uint32_t sp = q->p.cpu.gpr[1];
-    qd_ret(q, sp > QD_STACK_TOP - QD_STACK_SIZE && sp <= QD_STACK_TOP ? QD_STACK_SIZE : 512u << 10);
+    uint32_t top, size;
+    qd_thread_stack(A(0), &top, &size);
+    qd_ret(q, size);
 }
 /* confstr: the per-user temporary and cache folders */
 static void f_confstr(qd_t *q)
@@ -1349,6 +1372,8 @@ static void f_pthread_self(qd_t *q) { RET(qd_thread_self(q)); }
 static void f_pthread_create(qd_t *q)
 {
     uint32_t id = getenv("QRX_DARWIN_NO_THREADS") ? 0x8F3FF800u : qd_thread_create(q, A(2), A(3));
+    if (getenv("QRX_DARWIN_TRACE_STACK"))
+        fprintf(stderr, "qrx-darwin: pthread_create(%x, %x) = %x lr %x\n", A(2), A(3), id, q->p.cpu.lr);
     if (!id) { RET(35); return; }      /* EAGAIN */
     if (A(0)) qd_w32(q, A(0), id);
     RET(0);
@@ -1467,8 +1492,37 @@ static void f_MPLibraryIsLoaded(qd_t *q) { RET(1); }
 
 
 static void f_ptrace(qd_t *q) { RET(0); }               /* PT_DENY_ATTACH and friends: nothing to deny */
+/* Mach ports inside the program: names from 0x2007 in steps of 4, each with a queue of messages, so that threads
+ * can talk with mach_msg (an RPC sends to another thread's port and waits for the answer on its reply port) */
 static uint32_t next_port = 0x2003;
-static void f_mach_port_allocate(qd_t *q) { if (A(2)) qd_w32(q, A(2), next_port += 4); RET(0); }
+#define MAX_PORTS 1024
+typedef struct kmsg { struct kmsg *next; uint32_t n; uint8_t b[]; } kmsg_t;
+static struct { int used; kmsg_t *head, *tail; } ports[MAX_PORTS];
+static int port_index(uint32_t name)
+{
+    if (name < 0x2007 || (name - 0x2007) % 4) return -1;
+    uint32_t i = (name - 0x2007) / 4;
+    return i < MAX_PORTS && ports[i].used ? (int)i : -1;
+}
+static uint32_t port_new(void)
+{
+    next_port += 4;
+    uint32_t i = (next_port - 0x2007) / 4;
+    if (i < MAX_PORTS) ports[i].used = 1;
+    return next_port;
+}
+static void port_free(uint32_t name)
+{
+    int i = port_index(name);
+    if (i < 0) return;
+    for (kmsg_t *m = ports[i].head, *n; m; m = n) { n = m->next; free(m); }
+    ports[i].head = ports[i].tail = NULL;
+    ports[i].used = 0;
+}
+static void f_mach_port_allocate(qd_t *q) { if (A(2)) qd_w32(q, A(2), port_new()); RET(0); }
+static void f_mach_port_destroy(qd_t *q) { port_free(A(1)); RET(0); }
+/* mach_port_mod_refs(task, name, right, delta): the receive right (1) going away frees the port */
+static void f_mach_port_mod_refs(qd_t *q) { if (A(2) == 1 && (int32_t)A(3) < 0) port_free(A(1)); RET(0); }
 
 
 static void f_roundf(qd_t *q) { qd_fret(q, roundf((float)qd_farg(q, 0))); }
@@ -1476,8 +1530,69 @@ static void f_lroundf(qd_t *q) { RET((uint32_t)lroundf((float)qd_farg(q, 0))); }
 static void f_issetugid(qd_t *q) { RET(0); }
 /* Mach IPC: no other tasks or services to talk to; lookups fail as with a service that is not running */
 static void f_bootstrap_look_up(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET(1102); }   /* BOOTSTRAP_UNKNOWN_SERVICE */
-static void f_mig_get_reply_port(qd_t *q) { RET(0x10B); }
-static void f_mach_msg(qd_t *q) { RET(0x10000003); }                                    /* MACH_SEND_INVALID_DEST */
+/* a reply port per thread */
+static void f_mig_get_reply_port(qd_t *q)
+{
+    static uint32_t reply[64];
+    uint32_t slot = (qd_thread_self(q) - 0x8F3FF000u) / 0x10;
+    if (slot >= 64) slot = 0;
+    if (port_index(reply[slot]) < 0) reply[slot] = port_new();
+    RET(reply[slot]);
+}
+static void f_mach_reply_port(qd_t *q) { RET(port_new()); }
+static void f_mig_put_reply_port(qd_t *q) { (void)q; }    /* the thread keeps its reply port */
+static uint32_t msg_disp(uint32_t d) { return d == 19 || d == 20 || d == 17 ? 17 : d == 21 || d == 18 ? 18 : d; }   /* as received */
+static void be32(uint8_t *p, uint32_t v) { p[0] = (uint8_t)(v >> 24); p[1] = (uint8_t)(v >> 16); p[2] = (uint8_t)(v >> 8); p[3] = (uint8_t)v; }
+static double mono_s(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec + t.tv_nsec / 1e9; }
+/* mach_msg(msg, option, send_size, rcv_size, rcv_name, timeout, notify): MACH_SEND_MSG (1) queues the message on its
+ * destination port (unknown ports: MACH_SEND_INVALID_DEST, as with no such service), the receiver sees the reply port as
+ * remote and the destination as local; MACH_RCV_MSG (2) waits for a message (MACH_RCV_TIMEOUT 0x100: at most timeout ms) */
+static void f_mach_msg(qd_t *q)
+{
+    uint32_t msg = A(0), opt = A(1), ssize = A(2), rsize = A(3), rname = A(4), tmo = A(5);
+    int tr = getenv("QRX_DARWIN_TRACE_MACH") != NULL;
+    if (opt & 1) {
+        uint32_t bits = qd_r32(q, msg), dest = qd_r32(q, msg + 8), reply = qd_r32(q, msg + 12);
+        int i = port_index(dest);
+        if (tr) fprintf(stderr, "qrx-darwin: mach_msg send id %d to %x (reply %x, %u bytes)%s\n", (int32_t)qd_r32(q, msg + 20), dest, reply, ssize, i < 0 ? ": invalid" : "");
+        if (i < 0 || ssize < 24 || ssize > (1u << 20)) { RET(0x10000003); return; }   /* MACH_SEND_INVALID_DEST */
+        kmsg_t *m = malloc(sizeof *m + ssize);
+        m->next = NULL;
+        m->n = ssize;
+        memcpy(m->b, qd_ptr(q, msg), ssize);
+        be32(m->b, (bits & 0x80000000u) | msg_disp((bits >> 8) & 0x1F) | msg_disp(bits & 0x1F) << 8);
+        be32(m->b + 4, ssize);
+        be32(m->b + 8, reply);
+        be32(m->b + 12, dest);
+        if (ports[i].tail) ports[i].tail->next = m; else ports[i].head = m;
+        ports[i].tail = m;
+    }
+    if (opt & 2) {
+        double deadline = (opt & 0x100) ? mono_s() + tmo / 1000.0 : -1;
+        int i;
+        while ((i = port_index(rname)) >= 0 && !ports[i].head) {
+            if (deadline >= 0 && mono_s() >= deadline) { RET(0x10004003); return; }   /* MACH_RCV_TIMED_OUT */
+            qd_yield(q, 0.001);
+        }
+        if (i < 0) { RET(0x10004002); return; }                                  /* MACH_RCV_INVALID_NAME */
+        kmsg_t *m = ports[i].head;
+        if (m->n > rsize) {
+            if (opt & 4) { if (rsize >= 8) qd_w32(q, msg + 4, m->n + 8); RET(0x10004004); return; }   /* MACH_RCV_LARGE: kept */
+            ports[i].head = m->next;
+            if (!ports[i].head) ports[i].tail = NULL;
+            free(m);
+            RET(0x10004004);                                                     /* MACH_RCV_TOO_LARGE */
+            return;
+        }
+        memcpy(qd_ptr(q, msg), m->b, m->n);
+        if (rsize >= m->n + 8) { qd_w32(q, msg + m->n, 0); qd_w32(q, msg + m->n + 4, 8); }   /* the format 0 trailer */
+        if (tr) fprintf(stderr, "qrx-darwin: mach_msg received id %d on %x\n", (int32_t)qd_r32(q, msg + 20), rname);
+        ports[i].head = m->next;
+        if (!ports[i].head) ports[i].tail = NULL;
+        free(m);
+    }
+    RET(0);
+}
 static void f_mach_error_string(qd_t *q)
 {
     static uint32_t s[4];
@@ -1530,6 +1645,23 @@ static uint32_t pw_entry(qd_t *q)
 }
 static void f_getpwuid(qd_t *q) { RET(pw_entry(q)); }
 static void f_getpwnam(qd_t *q) { RET(pw_entry(q)); }
+/* getpwuid_r / getpwnam_r(key, struct passwd *, buffer, size, struct passwd **result): the one user */
+static void f_getpw_r(qd_t *q)
+{
+    uint32_t pw = pw_entry(q);
+    memcpy(qd_ptr(q, A(1)), qd_ptr(q, pw), 40);
+    if (A(4)) qd_w32(q, A(4), A(1));
+    RET(0);
+}
+/* CSCopyUserName(useShortName) */
+static void f_CSCopyUserName(qd_t *q)
+{
+    uint32_t pw = pw_entry(q);
+    RET(qd_cf_string(q, qd_str(q, qd_r32(q, pw + ((A(0) & 0xFF) ? 0 : 24)))));
+}
+static void f_arc4random(qd_t *q) { RET((uint32_t)random() ^ (uint32_t)random() << 16); }
+static void f_arc4random_uniform(qd_t *q) { RET(A(0) ? ((uint32_t)random() ^ (uint32_t)random() << 16) % A(0) : 0); }
+static void f_task_get_special_port(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET(5); }    /* KERN_FAILURE */
 /* Apple System Log: messages go to stderr when QRX_DARWIN_ASL is set */
 static void f_asl_new(qd_t *q) { RET(qd_malloc(q, 16)); }
 static void f_asl_open(qd_t *q) { RET(qd_malloc(q, 16)); }
@@ -1557,6 +1689,30 @@ static void f_vm_allocate(qd_t *q)        /* (task, &addr, size, anywhere) */
     RET(a ? 0 : 3);                    /* KERN_NO_SPACE */
 }
 static void f_vm_deallocate(qd_t *q) { qd_vm_free(q, A(1), A(2)); RET(0); }
+/* vm_map(task, &addr, size, mask, flags, object, offset (64 bits), copy, cur, max, inheritance): anonymous memory
+   only (object 0), aligned to mask + 1 (JavaScriptCore's collector blocks) */
+static void f_vm_map(qd_t *q)
+{
+    uint32_t size = (A(2) + 4095) & ~4095u, mask = A(3) | 4095, flags = A(4), a = 0;
+    if (A(5)) { RET(4); return; }                         /* KERN_INVALID_ARGUMENT: no memory objects */
+    if (!(flags & 1)) a = (qd_r32(q, A(1)) & ~mask) == qd_r32(q, A(1)) ? qd_vm_alloc_at(q, qd_r32(q, A(1)), size, 0) : 0;
+    else {
+        uint32_t raw = qd_vm_alloc(q, size + mask + 1);
+        if (raw) {
+            a = (raw + mask) & ~mask;
+            if (a > raw) qd_vm_free(q, raw, a - raw);
+            uint32_t end = raw + size + mask + 1;
+            if (end > a + size) qd_vm_free(q, a + size, end - (a + size));
+        }
+    }
+    if (!a) { RET(3); return; }                           /* KERN_NO_SPACE */
+    memset(qd_ptr(q, a), 0, size);
+    qd_w32(q, A(1), a);
+    RET(0);
+}
+static void f_backtrace(qd_t *q) { RET(0); }
+static void f_nextafter(qd_t *q) { qd_fret(q, nextafter(qd_farg(q, 0), qd_farg(q, 1))); }
+static void f_nextafterf(qd_t *q) { qd_fret(q, nextafterf((float)qd_farg(q, 0), (float)qd_farg(q, 1))); }               /* no frames to report */
 static void f_mmap(qd_t *q)        /* (addr, len, prot, flags, fd, off64) */
 {
     uint32_t len = A(1), flags = A(3);
@@ -1651,7 +1807,24 @@ static void f_getrlimit(qd_t *q)    /* struct rlimit { rlim_t cur, max } with 64
     RET(0);
 }
 static void f_system(qd_t *q) { fprintf(stderr, "qrx-darwin: system(\"%s\") not run\n", A(0) ? qd_str(q, A(0)) : ""); RET(A(0) ? 127 << 8 : 0); }
-static void f_mach_thread_self(qd_t *q) { RET(0x1103); }
+/* a thread's Mach port is its pthread id: the two convert into each other unchanged */
+static void f_mach_thread_self(qd_t *q) { RET(qd_thread_self(q)); }
+static void f_pthread_mach_thread_np(qd_t *q) { RET(A(0)); }
+static void f_thread_suspend(qd_t *q) { RET(qd_thread_suspend(A(0), 1) ? 4 : 0); }     /* KERN_INVALID_ARGUMENT */
+static void f_thread_resume(qd_t *q) { RET(qd_thread_suspend(A(0), 0) ? 4 : 0); }
+/* thread_get_state(thread, flavor, state, count *): PPC_THREAD_STATE (1) = srr0, srr1, r0..r31, cr, xer, lr, ctr, mq, vrsave */
+static void f_thread_get_state(qd_t *q)
+{
+    qrx_ppc_state_t c;
+    uint32_t st = A(2), n = A(3) ? qd_r32(q, A(3)) : 0;
+    if (A(1) != 1 || n < 40 || qd_thread_regs(q, A(0), &c)) { RET(4); return; }
+    uint32_t w[40] = { c.pc, c.msr };
+    for (int i = 0; i < 32; i++) w[2 + i] = c.gpr[i];
+    w[34] = c.cr; w[35] = c.xer; w[36] = c.lr; w[37] = c.ctr; w[38] = 0; w[39] = c.vrsave;
+    for (int i = 0; i < 40; i++) qd_w32(q, st + 4 * i, w[i]);
+    qd_w32(q, A(3), 40);
+    RET(0);
+}
 /* no network yet: socket() reports the network as down, lookups find nothing, and calls on a socket
  * that cannot exist fail; programs fall back to playing alone */
 static void f_recvfrom(qd_t *q) { qd_set_errno(q, 35); RET(-1); }     /* EWOULDBLOCK */
@@ -1699,7 +1872,180 @@ void qd_libsystem_init(qd_t *q)
     (void)q;
 }
 
+/* ---- CommonCrypto SHA-256: CC_SHA256_CTX (104 bytes) holds the hash words, the byte count and one block ---- */
+static const uint32_t sha_k[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
+    0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+    0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08,
+    0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 };
+#define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+static void sha_block(uint32_t h[8], const uint8_t *p)
+{
+    uint32_t w[64], a, b, c, d, e, f, g, k;
+    for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ (w[i - 15] >> 3), s1 = ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    a = h[0]; b = h[1]; c = h[2]; d = h[3]; e = h[4]; f = h[5]; g = h[6]; k = h[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t t1 = k + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + ((e & f) ^ (~e & g)) + sha_k[i] + w[i];
+        uint32_t t2 = (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+        k = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+}
+#undef ROR
+typedef struct { uint32_t h[8]; uint64_t n; uint8_t buf[64]; } sha_t;
+static void sha_load(qd_t *q, uint32_t a, sha_t *s) { for (int i = 0; i < 8; i++) s->h[i] = qd_r32(q, a + 4 * i); s->n = (uint64_t)qd_r32(q, a + 32) << 32 | qd_r32(q, a + 36); memcpy(s->buf, qd_ptr(q, a + 40), 64); }
+static void sha_store(qd_t *q, uint32_t a, const sha_t *s) { for (int i = 0; i < 8; i++) qd_w32(q, a + 4 * i, s->h[i]); qd_w32(q, a + 32, (uint32_t)(s->n >> 32)); qd_w32(q, a + 36, (uint32_t)s->n); memcpy(qd_ptr(q, a + 40), s->buf, 64); }
+static void sha_update(sha_t *s, const uint8_t *d, uint64_t n)
+{
+    while (n) {
+        uint32_t used = (uint32_t)(s->n & 63), take = 64 - used;
+        if (take > n) take = (uint32_t)n;
+        memcpy(s->buf + used, d, take);
+        s->n += take; d += take; n -= take;
+        if (!(s->n & 63)) sha_block(s->h, s->buf);
+    }
+}
+static void sha_final(sha_t *s, uint8_t out[32])
+{
+    uint64_t bits = s->n * 8;
+    uint8_t pad[72] = { 0x80 }, len[8];
+    uint32_t used = (uint32_t)(s->n & 63), np = used < 56 ? 56 - used : 120 - used;
+    for (int i = 0; i < 8; i++) len[i] = (uint8_t)(bits >> (56 - 8 * i));
+    sha_update(s, pad, np);
+    sha_update(s, len, 8);
+    for (int i = 0; i < 32; i++) out[i] = (uint8_t)(s->h[i / 4] >> (24 - 8 * (i % 4)));
+}
+/* ---- CommonCrypto MD5: CC_MD5_CTX (92 bytes) holds the four words, the byte count and one block ---- */
+typedef struct { uint32_t h[4]; uint64_t n; uint8_t buf[64]; } md5_t;
+#define ROL(x, c) (((x) << (c)) | ((x) >> (32 - (c))))
+static void md5_block(uint32_t h[4], const uint8_t *p)
+{
+    static const uint32_t K[64] = {
+        0xd76aa478, 0xe8c7b756, 0x242070db, 0xc1bdceee, 0xf57c0faf, 0x4787c62a, 0xa8304613, 0xfd469501, 0x698098d8, 0x8b44f7af,
+        0xffff5bb1, 0x895cd7be, 0x6b901122, 0xfd987193, 0xa679438e, 0x49b40821, 0xf61e2562, 0xc040b340, 0x265e5a51, 0xe9b6c7aa,
+        0xd62f105d, 0x02441453, 0xd8a1e681, 0xe7d3fbc8, 0x21e1cde6, 0xc33707d6, 0xf4d50d87, 0x455a14ed, 0xa9e3e905, 0xfcefa3f8,
+        0x676f02d9, 0x8d2a4c8a, 0xfffa3942, 0x8771f681, 0x6d9d6122, 0xfde5380c, 0xa4beea44, 0x4bdecfa9, 0xf6bb4b60, 0xbebfbc70,
+        0x289b7ec6, 0xeaa127fa, 0xd4ef3085, 0x04881d05, 0xd9d4d039, 0xe6db99e5, 0x1fa27cf8, 0xc4ac5665, 0xf4292244, 0x432aff97,
+        0xab9423a7, 0xfc93a039, 0x655b59c3, 0x8f0ccc92, 0xffeff47d, 0x85845dd1, 0x6fa87e4f, 0xfe2ce6e0, 0xa3014314, 0x4e0811a1,
+        0xf7537e82, 0xbd3af235, 0x2ad7d2bb, 0xeb86d391 };
+    static const uint8_t R[64] = { 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 7, 12, 17, 22, 5, 9, 14, 20, 5, 9, 14, 20, 5, 9, 14, 20,
+        5, 9, 14, 20, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 4, 11, 16, 23, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21, 6, 10, 15, 21 };
+    uint32_t w[16], a = h[0], b = h[1], c = h[2], d = h[3];
+    for (int i = 0; i < 16; i++) w[i] = p[4 * i] | (uint32_t)p[4 * i + 1] << 8 | (uint32_t)p[4 * i + 2] << 16 | (uint32_t)p[4 * i + 3] << 24;
+    for (int i = 0; i < 64; i++) {
+        uint32_t f; int g;
+        if (i < 16) { f = (b & c) | (~b & d); g = i; }
+        else if (i < 32) { f = (d & b) | (~d & c); g = (5 * i + 1) & 15; }
+        else if (i < 48) { f = b ^ c ^ d; g = (3 * i + 5) & 15; }
+        else { f = c ^ (b | ~d); g = (7 * i) & 15; }
+        uint32_t t = d; d = c; c = b;
+        b = b + ROL(a + f + K[i] + w[g], R[i]);
+        a = t;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d;
+}
+#undef ROL
+static void md5_update(md5_t *s, const uint8_t *d, uint64_t n)
+{
+    while (n) {
+        uint32_t used = (uint32_t)(s->n & 63), take = 64 - used;
+        if (take > n) take = (uint32_t)n;
+        memcpy(s->buf + used, d, take);
+        s->n += take; d += take; n -= take;
+        if (!(s->n & 63)) md5_block(s->h, s->buf);
+    }
+}
+static void md5_final(md5_t *s, uint8_t out[16])
+{
+    uint64_t bits = s->n * 8;
+    uint8_t pad[72] = { 0x80 }, len[8];
+    uint32_t used = (uint32_t)(s->n & 63), np = used < 56 ? 56 - used : 120 - used;
+    for (int i = 0; i < 8; i++) len[i] = (uint8_t)(bits >> (8 * i));
+    md5_update(s, pad, np);
+    md5_update(s, len, 8);
+    for (int i = 0; i < 16; i++) out[i] = (uint8_t)(s->h[i / 4] >> (8 * (i % 4)));
+}
+static const md5_t md5_iv = { { 0x67452301, 0xefcdab89, 0x98badcfe, 0x10325476 }, 0, { 0 } };
+static void md5_load(qd_t *q, uint32_t a, md5_t *s) { for (int i = 0; i < 4; i++) s->h[i] = qd_r32(q, a + 4 * i); s->n = (uint64_t)qd_r32(q, a + 16) << 32 | qd_r32(q, a + 20); memcpy(s->buf, qd_ptr(q, a + 24), 64); }
+static void md5_store(qd_t *q, uint32_t a, const md5_t *s) { for (int i = 0; i < 4; i++) qd_w32(q, a + 4 * i, s->h[i]); qd_w32(q, a + 16, (uint32_t)(s->n >> 32)); qd_w32(q, a + 20, (uint32_t)s->n); memcpy(qd_ptr(q, a + 24), s->buf, 64); }
+static void f_CC_MD5_Init(qd_t *q) { if (A(0)) md5_store(q, A(0), &md5_iv); RET(1); }
+static void f_CC_MD5_Update(qd_t *q)
+{
+    md5_t s;
+    if (!A(0)) { RET(0); return; }
+    md5_load(q, A(0), &s);
+    if (A(2)) md5_update(&s, qd_ptr(q, A(1)), A(2));
+    md5_store(q, A(0), &s);
+    RET(1);
+}
+static void f_CC_MD5_Final(qd_t *q)   /* (unsigned char *md, CC_MD5_CTX *) */
+{
+    md5_t s;
+    uint8_t out[16];
+    if (!A(1)) { RET(0); return; }
+    md5_load(q, A(1), &s);
+    md5_final(&s, out);
+    if (A(0)) memcpy(qd_ptr(q, A(0)), out, 16);
+    RET(1);
+}
+static void f_CC_MD5(qd_t *q)         /* (data, len, md) -> md */
+{
+    md5_t s = md5_iv;
+    uint8_t out[16];
+    if (A(1)) md5_update(&s, qd_ptr(q, A(0)), A(1));
+    md5_final(&s, out);
+    if (A(2)) memcpy(qd_ptr(q, A(2)), out, 16);
+    RET(A(2));
+}
+static void f_CC_SHA256_Init(qd_t *q)
+{
+    static const uint32_t iv[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+    sha_t s = { { 0 }, 0, { 0 } };
+    memcpy(s.h, iv, sizeof iv);
+    if (A(0)) sha_store(q, A(0), &s);
+    RET(1);
+}
+static void f_CC_SHA256_Update(qd_t *q)
+{
+    sha_t s;
+    if (!A(0)) { RET(0); return; }
+    sha_load(q, A(0), &s);
+    if (A(2)) sha_update(&s, qd_ptr(q, A(1)), A(2));
+    sha_store(q, A(0), &s);
+    RET(1);
+}
+static void f_CC_SHA256_Final(qd_t *q)   /* (unsigned char *md, CC_SHA256_CTX *) */
+{
+    sha_t s;
+    uint8_t out[32];
+    if (!A(1)) { RET(0); return; }
+    sha_load(q, A(1), &s);
+    sha_final(&s, out);
+    if (A(0)) memcpy(qd_ptr(q, A(0)), out, 32);
+    RET(1);
+}
+static void f_CC_SHA256(qd_t *q)         /* (data, len, md) -> md */
+{
+    sha_t s = { { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 }, 0, { 0 } };
+    uint8_t out[32];
+    if (A(1)) sha_update(&s, qd_ptr(q, A(0)), A(1));
+    sha_final(&s, out);
+    if (A(2)) memcpy(qd_ptr(q, A(2)), out, 32);
+    RET(A(2));
+}
+
 const qd_export_t qd_libsystem[] = {
+    { "_vm_map", f_vm_map }, { "_backtrace", f_backtrace }, { "_nextafter", f_nextafter }, { "_nextafterf", f_nextafterf },
+    { "_CC_MD5_Init", f_CC_MD5_Init }, { "_CC_MD5_Update", f_CC_MD5_Update }, { "_CC_MD5_Final", f_CC_MD5_Final }, { "_CC_MD5", f_CC_MD5 },
+    { "_CC_SHA256_Init", f_CC_SHA256_Init }, { "_CC_SHA256_Update", f_CC_SHA256_Update },
+    { "_CC_SHA256_Final", f_CC_SHA256_Final }, { "_CC_SHA256", f_CC_SHA256 },
     /* data */
     { "_errno", NULL, 4, init_errno },
     { "___sF", NULL, 3 * FILE_SIZE, init_sF },
@@ -1732,6 +2078,9 @@ const qd_export_t qd_libsystem[] = {
     { "_malloc", f_malloc }, { "_calloc", f_calloc }, { "_free", f_free }, { "_realloc", f_realloc },
     { "_valloc", f_valloc }, { "_malloc_size", f_malloc_size }, { "_posix_memalign", f_posix_memalign },
     { "_memcpy", f_memcpy }, { "_memmove", f_memcpy }, { "_memset", f_memset }, { "_memcmp", f_memcmp },
+    /* the _FORTIFY_SOURCE variants: the last argument (the destination's size) is not checked */
+    { "___memcpy_chk", f_memcpy }, { "___memmove_chk", f_memcpy }, { "___memset_chk", f_memset },
+    { "___strcpy_chk", f_strcpy }, { "___strncpy_chk", f_strncpy }, { "___strcat_chk", f_strcat }, { "___strncat_chk", f_strncat },
     { "_memchr", f_memchr }, { "_bzero", f_bzero }, { "___bzero", f_bzero }, { "_bcopy", f_bcopy }, { "_bcmp", f_memcmp },
     /* strings */
     { "_strlen", f_strlen }, { "_strcpy", f_strcpy }, { "_strncpy", f_strncpy }, { "_strcat", f_strcat },
@@ -1818,7 +2167,7 @@ const qd_export_t qd_libsystem[] = {
     { "_pthread_cond_timedwait", f_pthread_cond_timedwait }, { "_pthread_cond_timedwait_relative_np", f_pthread_cond_timedwait },
     { "_sched_yield", f_sched_yield }, { "_pthread_yield_np", f_sched_yield }, { "_pthread_detach", f_zero },
     { "_pthread_attr_init", f_zero }, { "_pthread_attr_destroy", f_zero }, { "_pthread_attr_setdetachstate", f_zero },
-    { "_pthread_attr_setstacksize", f_zero }, { "_pthread_attr_setschedparam", f_zero },
+    { "_pthread_attr_setstacksize", f_zero }, { "_pthread_attr_setschedparam", f_zero }, { "_pthread_attr_setschedpolicy", f_zero },
     { "_pthread_setschedparam", f_zero }, { "_pthread_getschedparam", f_zero }, { "_nanosleep", f_nanosleep }, { "_pthread_once", f_pthread_once },
     /* dyld, keymgr, Mach */
     { "__keymgr_get_and_lock_processwide_ptr", f_keymgr_get }, { "__keymgr_set_and_unlock_processwide_ptr", f_keymgr_set },
@@ -1834,13 +2183,13 @@ const qd_export_t qd_libsystem[] = {
     { "_MPYield", f_MPYield }, { "_MPProcessors", f_MPProcessors }, { "_MPProcessorsScheduled", f_MPProcessors },
     { "_MPCurrentTaskID", f_MPCurrentTaskID }, { "__MPIsFullyInitialized", f_MPLibraryIsLoaded },
     { "_ptrace", f_ptrace }, { "_mach_port_allocate", f_mach_port_allocate }, { "_mach_port_insert_right", f_zero_ret },
-    { "_mach_port_destroy", f_zero_ret }, { "_mach_port_mod_refs", f_zero_ret }, { "_mach_port_request_notification", f_zero_ret },
+    { "_mach_port_destroy", f_mach_port_destroy }, { "_mach_port_mod_refs", f_mach_port_mod_refs }, { "_mach_reply_port", f_mach_reply_port }, { "_mach_port_request_notification", f_zero_ret },
     { "_CGSSetConnectionProperty", f_zero_ret }, { "__CGSDefaultConnection", f_cgs_conn }, { "_CGSMainConnectionID", f_cgs_conn },
     { "_roundf", f_roundf }, { "_lroundf", f_lroundf }, { "_issetugid", f_issetugid }, { "_bootstrap_look_up", f_bootstrap_look_up },
-    { "_mig_get_reply_port", f_mig_get_reply_port }, { "_mach_msg", f_mach_msg }, { "_mach_error_string", f_mach_error_string },
+    { "_mig_get_reply_port", f_mig_get_reply_port }, { "_mig_put_reply_port", f_mig_put_reply_port }, { "_mach_msg", f_mach_msg }, { "_mach_error_string", f_mach_error_string },
     { "_mach_host_self", f_mach_host_self }, { "_host_info", f_host_info }, { "___floatundisf", f___floatundisf },
     { "___fixunssfdi", f___fixunssfdi }, { "___fixsfdi", f___fixsfdi }, { "_log2f", f_log2f },
-    { "_exp2f", f_exp2f }, { "_getpwuid", f_getpwuid }, { "_getpwnam", f_getpwnam }, { "_asl_new", f_asl_new }, { "_asl_open", f_asl_open },
+    { "_exp2f", f_exp2f }, { "_getpwuid", f_getpwuid }, { "_getpwnam", f_getpwnam }, { "_getpwuid_r", f_getpw_r }, { "_getpwnam_r", f_getpw_r }, { "_CSCopyUserName", f_CSCopyUserName }, { "_arc4random", f_arc4random }, { "_arc4random_uniform", f_arc4random_uniform }, { "_task_get_special_port", f_task_get_special_port }, { "_asl_new", f_asl_new }, { "_asl_open", f_asl_open },
     { "_asl_set", f_asl_set }, { "_asl_free", f_asl_free }, { "_asl_close", f_asl_close }, { "_asl_log", f_asl_log },
     { "_asl_log$LDBL128", f_asl_log }, { "_asl_vlog", f_asl_vlog }, { "_asl_send", f_asl_send },
     { "_TECGetWebTextEncodings", f_TECGetWebTextEncodings },
@@ -1853,14 +2202,14 @@ const qd_export_t qd_libsystem[] = {
     { "_getprotobyname", f_null }, { "_gethostbyname", f_null }, { "_gethostbyaddr", f_null },
     { "_getservbyname", f_null }, { "_gethostname", f_gethostname }, { "_gethostid", f_gethostid },
     { "_inet_addr", f_inet_addr }, { "_getrlimit", f_getrlimit },
-    { "_setrlimit", f_ok0 }, { "_system", f_system }, { "_mach_thread_self", f_mach_thread_self },
+    { "_setrlimit", f_ok0 }, { "_system", f_system }, { "_mach_thread_self", f_mach_thread_self }, { "_pthread_mach_thread_np", f_pthread_mach_thread_np }, { "_thread_suspend", f_thread_suspend }, { "_thread_resume", f_thread_resume }, { "_thread_get_state", f_thread_get_state },
     { "_thread_policy_set", f_ok0 },
     { NULL, NULL, 0, NULL }
 };
 
 /* ---- lookup across the tables ---- */
 extern const qd_export_t qd_cfnet[];   /* CFNetwork (qd_cfnet.c) */
-static const qd_export_t *const tables[] = { qd_objc, qd_cfnet, qd_foundation, qd_nsservices, qd_appkit, qd_cxx, qd_icu, qd_imageio, qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
+static const qd_export_t *const tables[] = { qd_objc, qd_cfnet, qd_foundation, qd_nsservices, qd_appkit, qd_cxx, qd_icu, qd_imageio, qd_cg, qd_text, qd_coretext, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_coreaudio, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 

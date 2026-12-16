@@ -6,6 +6,7 @@
 #include "qrx_ppc_a64.h"
 
 #include <errno.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <libgen.h>
 #include <limits.h>
@@ -216,6 +217,8 @@ static uint32_t watch_addr, watch_val;   /* QRX_DARWIN_WATCH: a word checked aft
 
 static void unimplemented(qd_t *q);
 static const char *stack_on;      /* QRX_DARWIN_STACK_ON=<C name>: print the caller chain at each call */
+static int ret_watch;              /* QRX_DARWIN_TRACE_RET=<hex>: report the calls that return this value */
+static uint32_t ret_value;
 
 uint32_t qd_stub_for(qd_t *q, const char *name, qd_fn fn)
 {
@@ -724,7 +727,15 @@ static void segv(int sig, siginfo_t *si, void *uc)
                 Q.p.cpu.pc >= QD_STUBS && Q.p.cpu.pc < QD_STUBS_END && Q.p.cpu.gpr[0] < (uint32_t)nstubs
                     ? stubs[Q.p.cpu.gpr[0]].name : "", Q.p.cpu.lr);
     else
-        fprintf(stderr, "qrx-darwin: host fault at %p (signal %d), PowerPC pc %08x\n", si->si_addr, sig, Q.p.cpu.pc);
+        fprintf(stderr, "qrx-darwin: host fault at %p (signal %d), PowerPC pc %08x%s%s, lr %08x\n", si->si_addr, sig, Q.p.cpu.pc,
+                Q.p.cpu.pc >= QD_STUBS && Q.p.cpu.pc < QD_STUBS_END ? " in " : "",
+                Q.p.cpu.pc >= QD_STUBS && Q.p.cpu.pc < QD_STUBS_END && Q.p.cpu.gpr[0] < (uint32_t)nstubs ? stubs[Q.p.cpu.gpr[0]].name : "",
+                Q.p.cpu.lr);
+    if (!(a >= (uintptr_t)Q.mem && a < (uintptr_t)Q.mem + ((size_t)1 << 32))) {
+        void *bt[24];                          /* host frames, for addr2line */
+        int n = backtrace(bt, 24);
+        backtrace_symbols_fd(bt, n, 2);
+    }
     _exit(139);
 }
 
@@ -762,8 +773,10 @@ static void run(qd_t *q, int until_depth)
                     const char *rm = getenv("QRX_DARWIN_REGS_MEM");   /* reg:offset:words[,..]: memory a register points at */
                     for (int k = 0; rm && *rm; k++) {
                         unsigned rg, off, nw;
-                        if (sscanf(rm, "%u:%u:%u", &rg, &off, &nw) != 3 || rg > 31) break;
+                        int deref = *rm == '*';                 /* *reg:..: through the word the register points at */
+                        if (sscanf(rm + deref, "%u:%u:%u", &rg, &off, &nw) != 3 || rg > 31) break;
                         uint32_t base = q->p.cpu.gpr[rg];
+                        if (deref && base) base = qd_r32(q, base);
                         fprintf(stderr, " mem r%u+%u:", rg, off);
                         for (unsigned w = 0; w < nw && base; w++) fprintf(stderr, " %08x", qd_r32(q, base + off + 4 * w));
                         fprintf(stderr, "\n");
@@ -810,8 +823,11 @@ static void run(qd_t *q, int until_depth)
             }
             if (n > 0 && n < (uint32_t)nstubs && q->p.cpu.srr0 >= QD_STUBS && q->p.cpu.srr0 < QD_STUBS_END) {
                 q->calls++;
-                if (q->trace)
-                    fprintf(stderr, "[%s(%x, %x, %x) lr %x t%x]\n", stubs[n].name, q->p.cpu.gpr[3], q->p.cpu.gpr[4], q->p.cpu.gpr[5], q->p.cpu.lr, qd_thread_self(q) & 0xff);
+                if (q->trace) {
+                    const char *sn = !strncmp(stubs[n].name, "_objc_msgSend", 13) && q->p.cpu.gpr[4] > 0x1000 ? qd_str(q, q->p.cpu.gpr[4]) : NULL;
+                    fprintf(stderr, "[%s(%x, %x, %x) lr %x t%x]%s%s\n", stubs[n].name, q->p.cpu.gpr[3], q->p.cpu.gpr[4], q->p.cpu.gpr[5], q->p.cpu.lr, qd_thread_self(q) & 0xff,
+                            sn ? " " : "", sn ? sn : "");
+                }
                 if (stack_on && !strcmp(stubs[n].name + 1, stack_on)) {    /* debug: who calls it */
                     uint32_t sp = q->p.cpu.gpr[1];
                     fprintf(stderr, "qrx-darwin: stack %s:", stack_on);
@@ -823,7 +839,10 @@ static void run(qd_t *q, int until_depth)
                     }
                     fputc('\n', stderr);
                 }
+                uint32_t call_lr = q->p.cpu.lr;
                 stubs[n].fn(q);
+                if (ret_watch && q->p.cpu.gpr[3] == ret_value)  /* QRX_DARWIN_TRACE_RET: who answers this */
+                    fprintf(stderr, "qrx-darwin: %s returned %x (lr %x t%x)\n", stubs[n].name, ret_value, call_lr, qd_thread_self(q) & 0xff);
                 if (q->trace > 1)               /* -tt: results too */
                     fprintf(stderr, "  -> %x\n", q->p.cpu.gpr[3]);
                 if (watch_addr) {
@@ -923,6 +942,8 @@ uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args)
     run(q, q->depth);
     q->depth--;
     uint32_t r = q->p.cpu.gpr[3];
+    q->call_f1 = q->p.cpu.fpr[1];
+    q->call_r4 = q->p.cpu.gpr[4];
     q->p.cpu = saved;           /* the native caller's arguments stay readable; the result is returned */
     return r;
 }
@@ -942,6 +963,7 @@ typedef struct {
     int stopped;                        /* Thread Manager: kStoppedThreadState */
     uint32_t sw_in, sw_in_arg, sw_out, sw_out_arg;   /* Thread Manager switchers: (ThreadID, param) */
     int coop;                           /* a cooperative Thread Manager thread (and the main thread with them) */
+    uint32_t stack_top, stack_size;     /* the PowerPC stack (0: the main thread's) */
 } thread_t;
 static thread_t threads[MAX_THREADS] = { [0] = { .used = 1, .id = 0x8F3FF000u } };
 static int cur_thread, nthreads_live = 1;
@@ -1077,6 +1099,7 @@ uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg)
     th->fn = fn;
     th->arg = arg;
     th->id = 0x8F3FF000u + 0x10 * (uint32_t)n;
+    qd_tsd_reset(th->id);
     size_t hs = 1u << 20;
     th->host_stack = malloc(hs);
     getcontext(&th->ctx);
@@ -1089,6 +1112,8 @@ uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg)
     memset(&th->cpu, 0, sizeof th->cpu);
     th->cpu = q->p.cpu;                  /* FPSCR, MSR etc. as in the creator */
     memset(th->cpu.gpr, 0, sizeof th->cpu.gpr);
+    th->stack_top = stack + (1u << 20);
+    th->stack_size = 1u << 20;
     th->cpu.gpr[1] = stack + (1u << 20) - 64;
     qd_w32(q, th->cpu.gpr[1], 0);
     th->cpu.gpr[3] = arg;
@@ -1105,6 +1130,15 @@ uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg)
 }
 
 uint32_t qd_thread_self(qd_t *q) { (void)q; return threads[cur_thread].id; }
+/* a thread's PowerPC stack (id 0: the current thread): top and size */
+void qd_thread_stack(uint32_t id, uint32_t *top, uint32_t *size)
+{
+    thread_t *th = &threads[cur_thread];
+    for (int n = 0; id && n < MAX_THREADS; n++)
+        if (threads[n].used && threads[n].id == id) { th = &threads[n]; break; }
+    *top = th->stack_top ? th->stack_top : QD_STACK_TOP;
+    *size = th->stack_top ? th->stack_size : QD_STACK_SIZE;
+}
 
 /* wait for a thread; returns its result */
 int qd_thread_join(qd_t *q, uint32_t id, uint32_t *result)
@@ -1160,6 +1194,22 @@ void qd_thread_set_coop(uint32_t id)
     thread_t *th = thread_by_id(id);
     if (th) th->coop = 1;
     if (!threads[cur_thread].coop) { threads[cur_thread].coop = 1; coop_owner = cur_thread; }
+}
+/* Mach thread calls (JavaScriptCore's collector scans the other threads' stacks): a thread's
+ * registers, and holding it off the scheduler meanwhile */
+int qd_thread_regs(qd_t *q, uint32_t id, qrx_ppc_state_t *out)
+{
+    thread_t *th = thread_by_id(id);
+    if (!th) return -1;
+    *out = th == &threads[cur_thread] ? q->p.cpu : th->cpu;
+    return 0;
+}
+int qd_thread_suspend(uint32_t id, int on)
+{
+    thread_t *th = thread_by_id(id);
+    if (!th) return -1;
+    if (th != &threads[cur_thread]) th->stopped = on;    /* never itself: nothing would resume it */
+    return 0;
 }
 int qd_thread_is_stopped(uint32_t id) { thread_t *th = thread_by_id(id); return th ? th->stopped : -1; }
 void qd_thread_kill(qd_t *q, uint32_t id)
@@ -1438,6 +1488,7 @@ int main(int argc, char **argv)
     if (getenv("QRX_DARWIN_BTRACE_AT")) btrace_stop = (uint32_t)strtoul(getenv("QRX_DARWIN_BTRACE_AT"), NULL, 16);
     if (getenv("QRX_DARWIN_REGS_AT")) { regs_at = (uint32_t)strtoul(getenv("QRX_DARWIN_REGS_AT"), NULL, 16); if (!btrace_n) btrace_n = 1; }
     stack_on = getenv("QRX_DARWIN_STACK_ON");
+    if (getenv("QRX_DARWIN_TRACE_RET")) { ret_watch = 1; ret_value = (uint32_t)strtoul(getenv("QRX_DARWIN_TRACE_RET"), NULL, 16); }
     if (getenv("QRX_DARWIN_BTRACE")) btrace_n = (uint32_t)strtoul(getenv("QRX_DARWIN_BTRACE"), NULL, 0);
     if (getenv("QRX_DARWIN_WATCH")) watch_addr = (uint32_t)strtoul(getenv("QRX_DARWIN_WATCH"), NULL, 16) & ~3u;
     for (; i < argc && argv[i][0] == '-'; i++) {
@@ -1496,8 +1547,16 @@ int main(int argc, char **argv)
         qd_set_default_dir(real);
         if (!pef_main)
             die("%s: cannot load this CFM program", real);
-    } else
+    } else {
         main_img = load_image(q, real, 1);
+        /* X.app/Contents/MacOS/X: Contents/Resources/X.rsrc is the application's resource file */
+        char rs[PATH_MAX], *m = strstr(real, "/Contents/MacOS/");
+        if (m && !strchr(m + 16, '/')) {
+            snprintf(rs, sizeof rs, "%.*s/Contents/Resources/%s.rsrc", (int)(m - real), real, m + 16);
+            extern int qd_open_app_rsrc_file(const char *path);
+            if (!access(rs, R_OK)) qd_open_app_rsrc_file(rs);
+        }
+    }
     for (int k = nimages - 1; k >= 0; k--)
         bind_image(q, &images[k]);
     if (unresolved_count)

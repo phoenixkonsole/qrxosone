@@ -215,7 +215,7 @@ typedef struct { uint32_t info, evaluate, release; int in, out; float lut[256][4
 typedef struct { int radial; double x0, y0, r0, x1, y1, r1; uint32_t fn; int ext0, ext1; int ncomp; } shading_t;
 typedef struct { uint32_t info, draw; xf_t m; double bx, by, bw, bh, xs, ys; int colored;
                  uint8_t *tile; int tw, th; } pattern_t;
-typedef struct { uint32_t info, data, size, release, get_bytes, direct; } provider_t;
+typedef struct { uint32_t info, data, size, release, get_bytes, direct; int pos64; } provider_t;
 typedef struct {
     int w, h, bpc, bpp, bpr; uint32_t info; int ncomp; int mask; int interp;
     uint8_t *pix;      /* converted to premultiplied RGBA, 4 bytes per pixel */
@@ -737,6 +737,15 @@ static void f_QDEndCGContext(qd_t *q)
 static void f_CreateCGContextForPort(qd_t *q) { f_QDBeginCGContext(q); }
 static void f_CGContextRelease(qd_t *q) { ctx_release(q, A(0)); }
 static void f_CGContextRetain(qd_t *q) { retain_count(q, A(0), 1); RET(A(0)); }
+/* font rendering switches: our glyphs are always antialiased and whole-pixel positioned */
+static void f_CGContextSetShouldAntialiasFonts(qd_t *q) { (void)q; }
+static void f_CGContextSetShouldSubpixelPositionFonts(qd_t *q) { (void)q; }
+static void f_CGContextSetShouldSubpixelQuantizeFonts(qd_t *q) { (void)q; }
+static void f_CGContextSetAllowsFontSmoothing(qd_t *q) { (void)q; }
+static void f_CGContextSetAllowsFontSubpixelPositioning(qd_t *q) { (void)q; }
+static void f_CGContextSetAllowsFontSubpixelQuantization(qd_t *q) { (void)q; }
+/* kCGContextTypeWindow (3) for window ports, kCGContextTypeBitmap (4) otherwise */
+static void f_CGContextGetType(qd_t *q) { ctx_t *c = C(q, A(0)); RET(c ? (c->port ? 3 : 4) : 0); }
 static void f_CGContextFlush(qd_t *q) { ctx_t *c = C(q, A(0)); if (c && c->port && c->dirty) { qd_port_dirty(q, c->port); c->dirty = 0; } }
 static void f_CGContextSynchronize(qd_t *q) { f_CGContextFlush(q); }
 static void f_QDFlushPortBuffer(qd_t *q) { qd_port_dirty(q, A(0)); }
@@ -787,6 +796,8 @@ static void f_CGContextGetCTM(qd_t *q)    /* (ret *, ctx) */
     ctx_t *c = C(q, A(1));
     xf_write(q, A(0), c ? c->gs.ctm : ident);
 }
+/* user space to device space: device space is y-up in pixels too, so it is the CTM (hidden result pointer) */
+static void f_CGContextGetUserSpaceToDeviceSpaceTransform(qd_t *q) { f_CGContextGetCTM(q); }
 static void f_CGContextSetLineWidth(qd_t *q) { ctx_t *c = C(q, A(0)); if (c) c->gs.line_width = F(0); }
 static void f_CGContextSetLineCap(qd_t *q) { ctx_t *c = C(q, A(0)); if (c) c->gs.cap = (int)A(1); }
 static void f_CGContextSetLineJoin(qd_t *q) { ctx_t *c = C(q, A(0)); if (c) c->gs.join = (int)A(1); }
@@ -837,7 +848,7 @@ static void f_CGContextSetStrokePattern(qd_t *q) { ctx_t *c = C(q, A(0)); if (c)
 static void f_CGContextSetPatternPhase(qd_t *q) { (void)q; }
 
 /* CGColor (10.3+): components kept in a small record */
-typedef struct { rgba_t c; } color_t;
+typedef struct { rgba_t c; uint32_t mem; } color_t;   /* mem: the components as guest floats */
 static void f_CGColorCreate(qd_t *q)
 {
     cs_t *s = get(q, A(0), K_CS);
@@ -865,6 +876,30 @@ static void f_CGColorGetConstantColor(qd_t *q)
     else { if (!black) black = color_make(q, 0, 0, 0, 1); RET(black); }
 }
 static void f_CGColorGetAlpha(qd_t *q) { color_t *k = get(q, A(0), K_COLOR); qd_fret(q, k ? k->c.a : 1); }
+/* CGColorGetComponents: r g b a as CGFloats (floats on 32-bit PowerPC) the color keeps */
+static void f_CGColorGetComponents(qd_t *q)
+{
+    color_t *k = get(q, A(0), K_COLOR);
+    if (!k) { RET(0); return; }
+    if (!k->mem) k->mem = qd_data_alloc(q, 16, 4);
+    float v[4] = { k->c.r, k->c.g, k->c.b, k->c.a };
+    for (int i = 0; i < 4; i++) { uint32_t w; memcpy(&w, &v[i], 4); qd_w32(q, k->mem + 4 * i, w); }
+    RET(k->mem);
+}
+static void f_CGColorGetNumberOfComponents(qd_t *q) { RET(get(q, A(0), K_COLOR) ? 4 : 0); }
+static void f_CGColorGetColorSpace(qd_t *q) { f_CGColorSpaceCreateDeviceRGB(q); }
+static void f_CGColorEqualToColor(qd_t *q)
+{
+    color_t *a = get(q, A(0), K_COLOR), *b = get(q, A(1), K_COLOR);
+    RET(a && b ? a->c.r == b->c.r && a->c.g == b->c.g && a->c.b == b->c.b && a->c.a == b->c.a : A(0) == A(1));
+}
+/* CGColorCreateCopyWithAlpha(color, alpha in f1) */
+static void f_CGColorCreateCopyWithAlpha(qd_t *q)
+{
+    color_t *k = get(q, A(0), K_COLOR);
+    RET(k ? color_make(q, k->c.r, k->c.g, k->c.b, qd_farg(q, 0)) : 0);
+}
+static void f_CGColorCreateCopy(qd_t *q) { color_t *k = get(q, A(0), K_COLOR); RET(k ? color_make(q, k->c.r, k->c.g, k->c.b, k->c.a) : 0); }
 static void kcol_init(qd_t *q, uint32_t a, const char *n) { qd_w32(q, a, qd_cf_string(q, n)); }
 static void kcol_white(qd_t *q, uint32_t a) { kcol_init(q, a, "kCGColorWhite"); }
 static void kcol_black(qd_t *q, uint32_t a) { kcol_init(q, a, "kCGColorBlack"); }
@@ -1169,6 +1204,20 @@ static void f_CGSizeApplyAffineTransform(qd_t *q)
     double w = wf(A(1)), h = wf(A(2));
     if (A(0)) { wrf(q, A(0), (float)(m.a * w + m.c * h)); wrf(q, A(0) + 4, (float)(m.b * w + m.d * h)); }
 }
+static void f_CGRectApplyAffineTransform(qd_t *q)   /* (ret *, CGRect r (1..4), t (5..10)): the bounding box of the corners */
+{
+    xf_t m = xf_words(q, 5);
+    double x = wf(A(1)), y = wf(A(2)), w = wf(A(3)), h = wf(A(4)), x0 = 1e30, y0 = 1e30, x1 = -1e30, y1 = -1e30;
+    for (int i = 0; i < 4; i++) {
+        double px, py;
+        xf_apply(&m, x + (i & 1 ? w : 0), y + (i & 2 ? h : 0), &px, &py);
+        if (px < x0) x0 = px;
+        if (px > x1) x1 = px;
+        if (py < y0) y0 = py;
+        if (py > y1) y1 = py;
+    }
+    if (A(0)) { wrf(q, A(0), (float)x0); wrf(q, A(0) + 4, (float)y0); wrf(q, A(0) + 8, (float)(x1 - x0)); wrf(q, A(0) + 12, (float)(y1 - y0)); }
+}
 static void identity_init(qd_t *q, uint32_t a) { xf_write(q, a, ident); }
 static void zero_init(qd_t *q, uint32_t a) { (void)q; (void)a; }
 
@@ -1188,6 +1237,20 @@ static void f_CGDataProviderCreateDirectAccess(qd_t *q)
     provider_t *p = calloc(1, sizeof *p);
     p->info = A(0); p->size = A(1);
     if (A(2)) { p->direct = qd_r32(q, A(2)); p->get_bytes = qd_r32(q, A(2) + 8); p->release = qd_r32(q, A(2) + 12); }
+    RET(new_handle(q, K_PROVIDER, p));
+}
+/* CGDataProviderCreateDirect(info, off_t size, const CGDataProviderDirectCallbacks *) (10.5):
+ * {version, getBytePointer, releaseBytePointer, getBytesAtPosition(info, buf, off_t pos, count),
+ * releaseInfo}; the 64-bit size takes two GPR words (A(1), A(2)) */
+static void f_CGDataProviderCreateDirect(qd_t *q)
+{
+    provider_t *p = calloc(1, sizeof *p);
+    p->info = A(0); p->size = A(1) ? 0xFFFFFFFFu : A(2);
+    uint32_t cb = A(3);
+    if (cb) {
+        p->direct = qd_r32(q, cb + 4); p->get_bytes = qd_r32(q, cb + 12); p->release = qd_r32(q, cb + 16);
+        p->pos64 = 1;
+    }
     RET(new_handle(q, K_PROVIDER, p));
 }
 static void f_CGDataProviderCreateWithCFData(qd_t *q)
@@ -1214,12 +1277,28 @@ static uint32_t provider_bytes(qd_t *q, provider_t *p, uint32_t need, int *temp)
     if (p->direct) { uint32_t a[1] = { p->info }; return qd_call(q, p->direct, 1, a); }
     if (p->get_bytes) {
         uint32_t buf = qd_malloc(q, need ? need : 1);
-        uint32_t a[4] = { p->info, buf, 0, need };
-        qd_call(q, p->get_bytes, 4, a);
+        uint32_t a[5] = { p->info, buf, 0, need, 0 };
+        if (p->pos64) { a[3] = 0; a[4] = need; }      /* off_t position: two words */
+        qd_call(q, p->get_bytes, p->pos64 ? 5 : 4, a);
         *temp = 1;
         return buf;
     }
     return 0;
+}
+
+/* a provider's bytes copied to the host (ImageIO's CGImageSourceCreateWithDataProvider); 0 if none */
+uint32_t qd_cg_provider_copy(qd_t *q, uint32_t h, uint8_t **out)
+{
+    provider_t *p = PR(q, h);
+    *out = NULL;
+    if (!p || !p->size || p->size == 0xFFFFFFFFu) return 0;
+    int temp;
+    uint32_t a = provider_bytes(q, p, p->size, &temp);
+    if (!a) return 0;
+    *out = malloc(p->size);
+    memcpy(*out, qd_ptr(q, a), p->size);
+    if (temp) qd_free(q, a);
+    return p->size;
 }
 
 /* images: converted once to premultiplied RGBA */
@@ -1319,6 +1398,29 @@ uint32_t qd_cg_image_rgba(qd_t *q, const uint8_t *rgba, int w, int h)
         im->pix[4 * i + 3] = (uint8_t)a;
     }
     return new_handle(q, K_IMAGE, im);
+}
+/* CGImageCreateWithImageInRect(image, CGRect in A(1..4)): a copy of the part inside the rect (in pixels,
+ * from the top-left, made integral as Quartz does) */
+static void f_CGImageCreateWithImageInRect(qd_t *q)
+{
+    image_t *src = IM(q, A(0));
+    if (!src) { RET(0); return; }
+    image_refresh(q, src);
+    double rx = wf(A(1)), ry = wf(A(2)), rw = wf(A(3)), rh = wf(A(4));
+    int x0 = (int)floor(rx), y0 = (int)floor(ry), x1 = (int)ceil(rx + rw), y1 = (int)ceil(ry + rh);
+    if (x0 < 0) x0 = 0;
+    if (y0 < 0) y0 = 0;
+    if (x1 > src->w) x1 = src->w;
+    if (y1 > src->h) y1 = src->h;
+    if (x1 <= x0 || y1 <= y0 || !src->pix) { RET(0); return; }
+    image_t *im = calloc(1, sizeof *im);
+    *im = *src;
+    im->w = x1 - x0; im->h = y1 - y0; im->bpr = im->w * 4;
+    im->live = 0; im->sum = 0; im->provider = 0; im->dumped = 0;
+    im->pix = malloc((size_t)im->w * im->h * 4);
+    for (int y = 0; y < im->h; y++)
+        memcpy(im->pix + (size_t)y * im->w * 4, src->pix + ((size_t)(y0 + y) * src->w + x0) * 4, (size_t)im->w * 4);
+    RET(new_handle(q, K_IMAGE, im));
 }
 /* CGImageMaskCreate(w, h, bpc, bpp, bpr, provider, decode, interpolate) */
 static void f_CGImageMaskCreate(qd_t *q)
@@ -1577,8 +1679,21 @@ static void f_CGContextGetTextPosition(qd_t *q)   /* (ret *, ctx) */
     ctx_t *c = C(q, A(1));
     if (A(0)) { wrf(q, A(0), c ? (float)c->gs.tx : 0); wrf(q, A(0) + 4, c ? (float)c->gs.ty : 0); }
 }
-static void f_CGContextSetTextMatrix(qd_t *q) { ctx_t *c = C(q, A(0)); if (c) c->gs.text_matrix = xf_words(q, 1); }
-static void f_CGContextGetTextMatrix(qd_t *q) { ctx_t *c = C(q, A(1)); xf_write(q, A(0), c ? c->gs.text_matrix : ident); }
+/* the text position is the translation of the text matrix: setting one sets the other */
+static void f_CGContextSetTextMatrix(qd_t *q)
+{
+    ctx_t *c = C(q, A(0));
+    if (!c) return;
+    c->gs.text_matrix = xf_words(q, 1);
+    c->gs.tx = c->gs.text_matrix.tx; c->gs.ty = c->gs.text_matrix.ty;
+}
+static void f_CGContextGetTextMatrix(qd_t *q)
+{
+    ctx_t *c = C(q, A(1));
+    xf_t m = c ? c->gs.text_matrix : ident;
+    if (c) { m.tx = c->gs.tx; m.ty = c->gs.ty; }
+    xf_write(q, A(0), m);
+}
 static void f_CGContextSetTextDrawingMode(qd_t *q) { ctx_t *c = C(q, A(0)); if (c) c->gs.text_mode = (int)A(1); }
 static void f_CGContextSetFont(qd_t *q) { ctx_t *c = C(q, A(0)); if (c) c->gs.font = A(1); }
 
@@ -1618,6 +1733,28 @@ int qd_cg_user_to_device(qd_t *q, uint32_t ctxh, double x, double y, double *dx,
 }
 int qd_cg_is_context(qd_t *q, uint32_t h) { return C(q, h) != NULL; }
 /* text state for the text module: font, size, text matrix (a b c d tx ty), position, character spacing */
+/* for CoreText (qd_coretext.c): a CGColor's components, a path's bounding box */
+int qd_cg_color_rgba(qd_t *q, uint32_t h, float rgba[4])
+{
+    color_t *k = get(q, h, K_COLOR);
+    if (!k) return 0;
+    rgba[0] = k->c.r; rgba[1] = k->c.g; rgba[2] = k->c.b; rgba[3] = k->c.a;
+    return 1;
+}
+int qd_cg_path_bounds(qd_t *q, uint32_t h, double r[4])
+{
+    path_t *p = get(q, h, K_PATH);
+    if (!p || !p->n) return 0;
+    double x0 = p->p[0].x, y0 = p->p[0].y, x1 = x0, y1 = y0;
+    for (int i = 1; i < p->n; i++) {
+        if (p->p[i].x < x0) x0 = p->p[i].x;
+        if (p->p[i].x > x1) x1 = p->p[i].x;
+        if (p->p[i].y < y0) y0 = p->p[i].y;
+        if (p->p[i].y > y1) y1 = p->p[i].y;
+    }
+    r[0] = x0; r[1] = y0; r[2] = x1 - x0; r[3] = y1 - y0;
+    return 1;
+}
 int qd_cg_text_state(qd_t *q, uint32_t ctxh, uint32_t *font, double *size, double tm[6], double *tx, double *ty, double *spacing)
 {
     ctx_t *c = C(q, ctxh);
@@ -2499,6 +2636,9 @@ void qd_cg_draw_image(qd_t *q, uint32_t ctx, uint32_t img, double x, double y, d
 }
 
 const qd_export_t qd_cg[] = {
+    X(CGContextGetType), X(CGContextGetUserSpaceToDeviceSpaceTransform), X(CGContextSetShouldAntialiasFonts), X(CGContextSetShouldSubpixelPositionFonts),
+    X(CGContextSetShouldSubpixelQuantizeFonts), X(CGContextSetAllowsFontSmoothing), X(CGContextSetAllowsFontSubpixelPositioning),
+    X(CGContextSetAllowsFontSubpixelQuantization),
     { "_CGRectGetMinX", f_CGRectGetMinX }, { "_CGRectGetMinY", f_CGRectGetMinY }, { "_CGRectGetMaxX", f_CGRectGetMaxX },
     { "_CGRectGetMaxY", f_CGRectGetMaxY }, { "_CGRectGetMidX", f_CGRectGetMidX }, { "_CGRectGetMidY", f_CGRectGetMidY },
     { "_CGRectGetWidth", f_CGRectGetWidth }, { "_CGRectGetHeight", f_CGRectGetHeight }, { "_CGRectIsEmpty", f_CGRectIsEmpty },
@@ -2510,6 +2650,8 @@ const qd_export_t qd_cg[] = {
     { "_CGPointEqualToPoint", f_CGPointEqualToPoint }, { "_CGRectDivide", f_CGRectDivide },
     { "_CGColorCreateGenericRGB", f_CGColorCreateGenericRGB }, { "_CGColorCreateGenericGray", f_CGColorCreateGenericGray },
     { "_CGColorGetConstantColor", f_CGColorGetConstantColor }, { "_CGColorGetAlpha", f_CGColorGetAlpha },
+    X(CGColorGetComponents), X(CGColorGetNumberOfComponents), X(CGColorGetColorSpace), X(CGColorEqualToColor),
+    X(CGColorCreateCopyWithAlpha), X(CGColorCreateCopy),
     { "_kCGColorWhite", NULL, 4, kcol_white }, { "_kCGColorBlack", NULL, 4, kcol_black }, { "_kCGColorClear", NULL, 4, kcol_clear }, { "_CGSizeEqualToSize", f_CGSizeEqualToSize },
     X(HIThemeDrawButton), X(HIThemeGetButtonContentBounds), X(HIThemeGetButtonBackgroundBounds), X(HIThemeDrawHeader),
     X(HIThemeDrawPlacard), X(HIThemeDrawBackground), X(HIThemeDrawFrame), X(HIThemeDrawFocusRect), X(HIThemeDrawGenericWell),
@@ -2555,10 +2697,10 @@ const qd_export_t qd_cg[] = {
     X(CGAffineTransformMakeScale), X(CGAffineTransformMakeTranslation), X(CGAffineTransformMakeRotation),
     X(CGAffineTransformMake), X(CGAffineTransformConcat), X(CGAffineTransformInvert), X(CGAffineTransformScale),
     X(CGAffineTransformTranslate), X(CGAffineTransformRotate), X(CGAffineTransformIsIdentity),
-    X(CGPointApplyAffineTransform), X(CGSizeApplyAffineTransform),
+    X(CGPointApplyAffineTransform), X(CGSizeApplyAffineTransform), X(CGRectApplyAffineTransform),
     { "_CGAffineTransformIdentity", NULL, 24, identity_init }, { "_CGRectZero", NULL, 16, zero_init }, { "_CGRectNull", NULL, 16, null_rect_init },
     { "_CGPointZero", NULL, 8, zero_init }, { "_CGSizeZero", NULL, 8, zero_init },
-    X(CGDataProviderCreateWithData), X(CGDataProviderCreateDirectAccess), X(CGDataProviderCreateWithCFData),
+    X(CGDataProviderCreateWithData), X(CGDataProviderCreateDirectAccess), X(CGDataProviderCreateDirect), X(CGImageCreateWithImageInRect), X(CGDataProviderCreateWithCFData),
     X(CGDataProviderRelease), X(CGDataProviderRetain),
     X(CGImageCreate), X(CGImageMaskCreate), X(CGImageRelease), X(CGImageRetain), X(CGImageGetWidth), X(CGImageGetHeight),
     X(CGImageGetAlphaInfo), X(CGImageGetBitsPerComponent), X(CGImageGetBitsPerPixel), X(CGImageGetBytesPerRow),

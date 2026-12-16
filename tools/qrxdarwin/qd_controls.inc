@@ -678,7 +678,11 @@ static void cell_decode(qd_t *q, uint32_t self, uint32_t coder)
 }
 static void cell_initWithCoder(qd_t *q) { uint32_t self = SELF; cell_decode(q, self, ARG(0)); RET(self); }
 static void cell_stringValue(qd_t *q) { RET(cell_string(q, SELF)); }
-static void cell_setStringValue(qd_t *q) { cell_set_value(q, SELF, ARG(0) ? ARG(0) : str(q, "")); }
+static void cell_setStringValue(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_TRACE_UI") && ARG(0)) fprintf(stderr, "qrx-darwin: cell %x setStringValue \"%.300s\"\n", SELF, S(q, ARG(0)));
+    cell_set_value(q, SELF, ARG(0) ? ARG(0) : str(q, ""));
+}
 static void cell_objectValue(qd_t *q) { RET(ak(q, SELF)->value); }
 static void cell_setObjectValue(qd_t *q) { cell_set_value(q, SELF, ARG(0)); }
 static void cell_intValue(qd_t *q) { RET((uint32_t)(int32_t)ak(q, SELF)->dvalue); }
@@ -988,7 +992,10 @@ static void ctl_initWithCoder(qd_t *q)
         release(q, c);
     }
     if (dec_has(q, coder, "NSEnabled") && !dec_bool(q, coder, "NSEnabled") && ak(q, self)->cell) ak(q, ak(q, self)->cell)->disabled = 1;
-    if (dec_has(q, coder, "NSTag")) ak(q, self)->tag = (int)dec_int(q, coder, "NSTag");
+    if (dec_has(q, coder, "NSTag")) {
+        ak(q, self)->tag = (int)dec_int(q, coder, "NSTag");
+        if (ak(q, self)->cell && !ak(q, ak(q, self)->cell)->tag) ak(q, ak(q, self)->cell)->tag = ak(q, self)->tag;
+    }
     RET(self);
 }
 static void ctlc_cellClass(qd_t *q) { RET(C(q, "NSActionCell")); }
@@ -1018,7 +1025,8 @@ static void ctl_setDouble(qd_t *q)
     uint32_t cell = ctl_cell(q, SELF);
     if (cell) { cell_set_double(q, cell, qd_farg(q, 0)); dirty(q, SELF); }
 }
-static void ctl_tag(qd_t *q) { uint32_t c = ctl_cell(q, SELF); RET(c ? (uint32_t)ak(q, c)->tag : (uint32_t)ak(q, SELF)->tag); }
+/* a control's tag is its cell's; nibs keep it on the control (NSTag), so the control's own counts too */
+static void ctl_tag(qd_t *q) { uint32_t c = ctl_cell(q, SELF); RET(c && ak(q, c)->tag ? (uint32_t)ak(q, c)->tag : (uint32_t)ak(q, SELF)->tag); }
 static void ctl_setTag(qd_t *q) { uint32_t c = ctl_cell(q, SELF); if (c) ak(q, c)->tag = (int)ARG(0); ak(q, SELF)->tag = (int)ARG(0); }
 static void ctl_drawRect(qd_t *q)
 {
@@ -3546,6 +3554,486 @@ static const qd_objc_method_t m_NSWorkspace[] = {
     { NULL }
 };
 
+/* ---- NSAttributedString / NSMutableAttributedString / NSTextStorage: the characters only (ak->value), no
+   attributes; RTF is read as plain text ---- */
+static void rtf_put(char **o, size_t *n, size_t *cap, uint32_t c)
+{
+    if (*n + 5 >= *cap) { *cap = *cap ? *cap * 2 : 256; *o = realloc(*o, *cap); }
+    char *p = *o + *n;
+    if (c < 0x80) { p[0] = (char)c; *n += 1; }
+    else if (c < 0x800) { p[0] = (char)(0xC0 | c >> 6); p[1] = (char)(0x80 | (c & 63)); *n += 2; }
+    else { p[0] = (char)(0xE0 | c >> 12); p[1] = (char)(0x80 | (c >> 6 & 63)); p[2] = (char)(0x80 | (c & 63)); *n += 3; }
+}
+static uint32_t cp1252(uint8_t b)
+{
+    static const uint16_t hi[32] = { 0x20AC, 0x81, 0x201A, 0x192, 0x201E, 0x2026, 0x2020, 0x2021, 0x2C6, 0x2030, 0x160, 0x2039,
+        0x152, 0x8D, 0x17D, 0x8F, 0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x2DC, 0x2122, 0x161, 0x203A,
+        0x153, 0x9D, 0x17E, 0x178 };
+    return b >= 0x80 && b < 0xA0 ? hi[b - 0x80] : b;
+}
+/* RTF to UTF-8 plain text (malloc'ed): paragraphs become '\n', tables of fonts/colours/styles, info and
+   ignorable destinations are skipped */
+static char *rtf_to_text(const uint8_t *d, size_t len)
+{
+    char *o = NULL; size_t n = 0, cap = 0;
+    int depth = 0, skip = 0, uc = 1, pend_skip = 0;   /* skip: group depth being skipped (0 none) */
+    for (size_t i = 0; i < len; ) {
+        uint8_t c = d[i];
+        if (c == '{') { depth++; i++; continue; }
+        if (c == '}') { if (skip && depth <= skip) skip = 0; depth--; i++; continue; }
+        if (c == '\r' || c == '\n') { i++; continue; }
+        if (c != '\\') {
+            i++;
+            if (pend_skip) { pend_skip--; continue; }
+            if (!skip) rtf_put(&o, &n, &cap, c >= 0x80 ? cp1252(c) : c);
+            continue;
+        }
+        i++;
+        if (i >= len) break;
+        c = d[i];
+        if (c == '\\' || c == '{' || c == '}') { i++; if (!skip) rtf_put(&o, &n, &cap, c); continue; }
+        if (c == '*') { i++; if (!skip) skip = depth; continue; }
+        if (c == '\'') {
+            unsigned v = 0;
+            if (i + 2 < len + 0 && sscanf((const char *)d + i + 1, "%2x", &v) == 1) {}
+            i += 3;
+            if (pend_skip) { pend_skip--; continue; }
+            if (!skip) rtf_put(&o, &n, &cap, cp1252((uint8_t)v));
+            continue;
+        }
+        if (c == '\n' || c == '\r') { i++; if (!skip) rtf_put(&o, &n, &cap, '\n'); continue; }
+        if (c == '~') { i++; if (!skip) rtf_put(&o, &n, &cap, 0xA0); continue; }
+        if (c == '-' || c == '_') { i++; continue; }
+        char w[32]; int wl = 0;
+        while (i < len && ((d[i] >= 'a' && d[i] <= 'z') || (d[i] >= 'A' && d[i] <= 'Z'))) { if (wl < 31) w[wl++] = (char)d[i]; i++; }
+        w[wl] = 0;
+        int has = 0; long num = 0, sg = 1;
+        if (i < len && d[i] == '-') { sg = -1; i++; }
+        while (i < len && d[i] >= '0' && d[i] <= '9') { num = num * 10 + (d[i] - '0'); has = 1; i++; }
+        num *= sg;
+        if (i < len && d[i] == ' ') i++;
+        if (!wl) continue;
+        if (!strcmp(w, "fonttbl") || !strcmp(w, "colortbl") || !strcmp(w, "stylesheet") || !strcmp(w, "info") ||
+            !strcmp(w, "pict") || !strcmp(w, "expandedcolortbl") || !strcmp(w, "listtable") || !strcmp(w, "listoverridetable") ||
+            !strcmp(w, "header") || !strcmp(w, "footer") || !strcmp(w, "NeXTGraphic")) { if (!skip) skip = depth; continue; }
+        if (skip) continue;
+        if (!strcmp(w, "uc") && has) { uc = (int)num; continue; }
+        if (!strcmp(w, "u") && has) { rtf_put(&o, &n, &cap, (uint32_t)(num < 0 ? num + 65536 : num)); pend_skip = uc; continue; }
+        if (!strcmp(w, "par") || !strcmp(w, "line") || !strcmp(w, "sect") || !strcmp(w, "page")) rtf_put(&o, &n, &cap, '\n');
+        else if (!strcmp(w, "tab")) rtf_put(&o, &n, &cap, '\t');
+        else if (!strcmp(w, "emdash")) rtf_put(&o, &n, &cap, 0x2014);
+        else if (!strcmp(w, "endash")) rtf_put(&o, &n, &cap, 0x2013);
+        else if (!strcmp(w, "bullet")) rtf_put(&o, &n, &cap, 0x2022);
+        else if (!strcmp(w, "lquote")) rtf_put(&o, &n, &cap, 0x2018);
+        else if (!strcmp(w, "rquote")) rtf_put(&o, &n, &cap, 0x2019);
+        else if (!strcmp(w, "ldblquote")) rtf_put(&o, &n, &cap, 0x201C);
+        else if (!strcmp(w, "rdblquote")) rtf_put(&o, &n, &cap, 0x201D);
+    }
+    rtf_put(&o, &n, &cap, 0);
+    return o;
+}
+/* the text of an NSData holding RTF (or plain text) as an NSString */
+static uint32_t rtf_data_string(qd_t *q, uint32_t data)
+{
+    uint32_t n = data ? (uint32_t)send0(q, data, "length") : 0, p = data ? send0(q, data, "bytes") : 0;
+    if (!n || !p) return str(q, "");
+    const uint8_t *d = qd_ptr(q, p);
+    if (n >= 5 && !memcmp(d, "{\\rtf", 5)) {
+        char *t = rtf_to_text(d, n);
+        uint32_t s = str(q, t ? t : "");
+        free(t);
+        return s;
+    }
+    char *t = malloc(n + 1);
+    memcpy(t, d, n); t[n] = 0;
+    uint32_t s = str(q, t);
+    free(t);
+    return s;
+}
+static uint32_t as_string(qd_t *q, uint32_t o) { uint32_t s = ak(q, o)->value; return s ? s : str(q, ""); }
+static void as_changed(qd_t *q, uint32_t o)
+{
+    uint32_t tv = ak(q, o)->control_view;            /* NSTextStorage: its text view */
+    if (tv) { ak(q, tv)->dvalue = -1; dirty(q, tv); }
+}
+static void as_set(qd_t *q, uint32_t o, uint32_t s)
+{
+    if (s && qd_objc_responds(q, s, "string") && !qd_objc_responds(q, s, "characterAtIndex:")) s = send0(q, s, "string");
+    s = s ? send0(q, s, "copy") : 0;
+    ak_t *a = ak(q, o);
+    uint32_t old = a->value;
+    a->value = s;
+    release(q, old);
+    as_changed(q, o);
+}
+static void as_init(qd_t *q) { as_set(q, SELF, 0); RET(SELF); }
+static void as_initWithString(qd_t *q) { as_set(q, SELF, ARG(0)); RET(SELF); }
+static void as_initWithRTF(qd_t *q)
+{
+    if (ARG(1)) qd_w32(q, ARG(1), 0);
+    uint32_t s = rtf_data_string(q, ARG(0));
+    as_set(q, SELF, s);
+    RET(SELF);
+}
+static void as_initWithData(qd_t *q)   /* initWithData:options:documentAttributes:error: */
+{
+    if (ARG(2)) qd_w32(q, ARG(2), 0);
+    as_set(q, SELF, rtf_data_string(q, ARG(0)));
+    RET(SELF);
+}
+static void as_initWithPath(qd_t *q)   /* initWithPath:documentAttributes:, initWithURL:… */
+{
+    uint32_t p = ARG(0);
+    if (p && qd_objc_responds(q, p, "path") && !qd_objc_responds(q, p, "characterAtIndex:")) p = send0(q, p, "path");
+    uint32_t d = p ? send1(q, C(q, "NSData"), "dataWithContentsOfFile:", p) : 0;
+    if (ARG(1)) qd_w32(q, ARG(1), 0);
+    if (!d) { release(q, SELF); RET(0); return; }
+    as_set(q, SELF, rtf_data_string(q, d));
+    RET(SELF);
+}
+static void as_string_m(qd_t *q) { RET(as_string(q, SELF)); }
+static void as_length(qd_t *q) { RET(send0(q, as_string(q, SELF), "length")); }
+static void as_attributesAt(qd_t *q)
+{
+    if (ARG(1)) { qd_w32(q, ARG(1), 0); qd_w32(q, ARG(1) + 4, send0(q, as_string(q, SELF), "length")); }
+    RET(send0(q, C(q, "NSDictionary"), "dictionary"));
+}
+static void as_attributeAt(qd_t *q) { if (ARG(2)) { qd_w32(q, ARG(2), 0); qd_w32(q, ARG(2) + 4, send0(q, as_string(q, SELF), "length")); } RET(0); }
+static void as_copy(qd_t *q) { uint32_t o = send0(q, C(q, "NSAttributedString"), "alloc"); RET(send1(q, o, "initWithString:", as_string(q, SELF))); }
+static void as_mutableCopy(qd_t *q) { uint32_t o = send0(q, C(q, "NSMutableAttributedString"), "alloc"); RET(send1(q, o, "initWithString:", as_string(q, SELF))); }
+static void as_substring(qd_t *q)
+{
+    uint32_t r[2] = { ARG(0), ARG(1) };
+    uint32_t s = qd_objc_send(q, as_string(q, SELF), "substringWithRange:", 2, r);
+    RET(ar(q, send1(q, send0(q, C(q, "NSAttributedString"), "alloc"), "initWithString:", s)));
+}
+static void as_isEqual(qd_t *q)
+{
+    uint32_t o = ARG(0);
+    RET(o && qd_objc_responds(q, o, "string") ? send1(q, as_string(q, SELF), "isEqualToString:", send0(q, o, "string")) & 0xFF : 0);
+}
+static void as_size(qd_t *q)   /* -size: the text in the default font, one line */
+{
+    const char *s = S(q, as_string(q, SELF));
+    put_pt(q, A(0), text_width(q, s, default_font(q, 12)), 15);
+}
+static void mas_replace(qd_t *q)   /* replaceCharactersInRange:withString: / withAttributedString: */
+{
+    uint32_t s = ARG(2);
+    if (s && qd_objc_responds(q, s, "string") && !qd_objc_responds(q, s, "characterAtIndex:")) s = send0(q, s, "string");
+    uint32_t m = send1(q, C(q, "NSMutableString"), "stringWithString:", as_string(q, SELF));
+    uint32_t r[3] = { ARG(0), ARG(1), s ? s : str(q, "") };
+    qd_objc_send(q, m, "replaceCharactersInRange:withString:", 3, r);
+    as_set(q, SELF, m);
+}
+static void mas_delete(qd_t *q)
+{
+    uint32_t m = send1(q, C(q, "NSMutableString"), "stringWithString:", as_string(q, SELF));
+    uint32_t r[3] = { ARG(0), ARG(1), str(q, "") };
+    qd_objc_send(q, m, "replaceCharactersInRange:withString:", 3, r);
+    as_set(q, SELF, m);
+}
+static void mas_append(qd_t *q)
+{
+    uint32_t s = ARG(0);
+    if (s && qd_objc_responds(q, s, "string") && !qd_objc_responds(q, s, "characterAtIndex:")) s = send0(q, s, "string");
+    uint32_t m = send1(q, C(q, "NSMutableString"), "stringWithString:", as_string(q, SELF));
+    if (s) send1(q, m, "appendString:", s);
+    as_set(q, SELF, m);
+}
+static void mas_insert(qd_t *q)   /* insertAttributedString:atIndex: */
+{
+    uint32_t s = ARG(0);
+    if (s && qd_objc_responds(q, s, "string")) s = send0(q, s, "string");
+    uint32_t m = send1(q, C(q, "NSMutableString"), "stringWithString:", as_string(q, SELF));
+    uint32_t r[3] = { ARG(1), 0, s ? s : str(q, "") };
+    qd_objc_send(q, m, "replaceCharactersInRange:withString:", 3, r);
+    as_set(q, SELF, m);
+}
+static void mas_setAttributed(qd_t *q) { as_set(q, SELF, ARG(0)); }
+static void mas_mutableString(qd_t *q) { RET(send1(q, C(q, "NSMutableString"), "stringWithString:", as_string(q, SELF))); }
+static void mas_readFromData(qd_t *q)   /* readFromData:options:documentAttributes:(error:) */
+{
+    if (ARG(2)) qd_w32(q, ARG(2), 0);
+    as_set(q, SELF, rtf_data_string(q, ARG(0)));
+    RET(1);
+}
+
+#define ATTRIBUTED_METHODS \
+    { "-init", as_init }, { "-initWithString:", as_initWithString }, { "-initWithString:attributes:", as_initWithString }, \
+    { "-initWithAttributedString:", as_initWithString }, { "-initWithRTF:documentAttributes:", as_initWithRTF }, \
+    { "-initWithRTFD:documentAttributes:", as_initWithRTF }, { "-initWithHTML:documentAttributes:", as_initWithRTF }, \
+    { "-initWithData:options:documentAttributes:error:", as_initWithData }, \
+    { "-initWithPath:documentAttributes:", as_initWithPath }, { "-initWithURL:documentAttributes:", as_initWithPath }, \
+    { "-initWithURL:options:documentAttributes:error:", as_initWithPath }, \
+    { "-string", as_string_m }, { "-length", as_length }, { "-attributesAtIndex:effectiveRange:", as_attributesAt }, \
+    { "-attributesAtIndex:longestEffectiveRange:inRange:", as_attributesAt }, \
+    { "-attribute:atIndex:effectiveRange:", as_attributeAt }, { "-attribute:atIndex:longestEffectiveRange:inRange:", as_attributeAt }, \
+    { "-copyWithZone:", as_copy }, { "-copy", as_copy }, { "-mutableCopyWithZone:", as_mutableCopy }, \
+    { "-mutableCopy", as_mutableCopy }, { "-attributedSubstringFromRange:", as_substring }, \
+    { "-isEqualToAttributedString:", as_isEqual }, { "-size", as_size }, \
+    { "-RTFFromRange:documentAttributes:", nil_ret }, { "-dataFromRange:documentAttributes:error:", nil_ret }, \
+    { "-fontAttributesInRange:", as_attributeAt }, { "-containsAttachments", nil_ret }, \
+    { "-description", as_string_m }
+
+static const qd_objc_method_t m_NSAttributedString[] = { ATTRIBUTED_METHODS, { NULL } };
+#define MUTABLE_ATTRIBUTED_METHODS \
+    ATTRIBUTED_METHODS, \
+    { "-replaceCharactersInRange:withString:", mas_replace }, { "-replaceCharactersInRange:withAttributedString:", mas_replace }, \
+    { "-deleteCharactersInRange:", mas_delete }, { "-appendAttributedString:", mas_append }, \
+    { "-insertAttributedString:atIndex:", mas_insert }, { "-setAttributedString:", mas_setAttributed }, \
+    { "-mutableString", mas_mutableString }, { "-setAttributes:range:", noop }, { "-addAttribute:value:range:", noop }, \
+    { "-addAttributes:range:", noop }, { "-removeAttribute:range:", noop }, { "-beginEditing", noop }, { "-endEditing", noop }, \
+    { "-fixAttributesInRange:", noop }, { "-applyFontTraits:range:", noop }, { "-setAlignment:range:", noop }, \
+    { "-readFromData:options:documentAttributes:", mas_readFromData }, \
+    { "-readFromData:options:documentAttributes:error:", mas_readFromData }
+
+static const qd_objc_method_t m_NSMutableAttributedString[] = { MUTABLE_ATTRIBUTED_METHODS, { NULL } };
+static void ts_layoutManagers(qd_t *q) { RET(send0(q, C(q, "NSArray"), "array")); }
+static const qd_objc_method_t m_NSTextStorage[] = {
+    MUTABLE_ATTRIBUTED_METHODS, { "-addLayoutManager:", noop }, { "-removeLayoutManager:", noop },
+    { "-layoutManagers", ts_layoutManagers }, { "-delegate", nil_ret }, { "-setDelegate:", noop },
+    { "-edited:range:changeInLength:", noop }, { "-processEditing", noop }, { "-setFont:", noop }, { "-font", nil_ret },
+    { "-setForegroundColor:", noop },
+    { NULL }
+};
+
+/* ---- NSText / NSTextView: plain text from a text storage, wrapped at the view width; inside a clip view the
+   frame grows to the height of the text so the scroll view scrolls. Editing is not supported. ---- */
+#define TXV_INSET 5.0
+typedef struct { uint32_t view; char *text; int n, cap; uint32_t *start, *len; double width; } txv_layout_t;
+static txv_layout_t txv_lay[16];
+static uint32_t txv_storage(qd_t *q, uint32_t tv)
+{
+    ak_t *a = ak(q, tv);
+    if (!a->extra[0]) {
+        uint32_t s = send0(q, send0(q, C(q, "NSTextStorage"), "alloc"), "init");
+        a = ak(q, tv);
+        a->extra[0] = s;
+        ak(q, s)->control_view = tv;
+    }
+    return ak(q, tv)->extra[0];
+}
+static uint32_t txv_font(qd_t *q, uint32_t tv) { uint32_t f = ak(q, tv)->font; return f ? f : default_font(q, 12); }
+static double txv_line_h(qd_t *q, uint32_t tv) { return font_size(q, txv_font(q, tv)) * 1.25; }
+static txv_layout_t *txv_layout(qd_t *q, uint32_t tv)
+{
+    txv_layout_t *L = NULL;
+    for (int i = 0; i < 16; i++) if (txv_lay[i].view == tv) { L = &txv_lay[i]; break; }
+    if (!L) for (int i = 0; i < 16; i++) if (!txv_lay[i].view) { L = &txv_lay[i]; break; }
+    if (!L) { L = &txv_lay[tv & 15]; }
+    ak_t *a = ak(q, tv);
+    double w = a->b[2] - 2 * TXV_INSET;
+    if (w < 20) w = 20;
+    if (L->view == tv && a->dvalue >= 0 && L->width == w) return L;
+    L->view = tv; L->width = w; L->n = 0;
+    free(L->text);
+    L->text = strdup(S(q, as_string(q, txv_storage(q, tv))));
+    a = ak(q, tv);
+    a->dvalue = 0;
+    uint32_t font = txv_font(q, tv);
+    char *t = L->text, *line = malloc(strlen(t) + 1);
+    size_t p = 0, tl = strlen(t);
+    while (p <= tl) {
+        size_t e = p;
+        while (e < tl && t[e] != '\n') e++;
+        /* the paragraph [p, e): greedy words */
+        size_t ls = p;
+        while (1) {
+            size_t best = ls, q2 = ls;
+            if (ls >= e) break;
+            while (q2 < e) {
+                size_t nx = q2;
+                while (nx < e && t[nx] == ' ') nx++;
+                while (nx < e && t[nx] != ' ') nx++;
+                memcpy(line, t + ls, nx - ls); line[nx - ls] = 0;
+                if (best > ls && text_width(q, line, font) > w) break;
+                best = q2 = nx;
+            }
+            if (best == ls) best = e;
+            if (L->n == L->cap) { L->cap = L->cap ? L->cap * 2 : 64; L->start = realloc(L->start, L->cap * 4); L->len = realloc(L->len, L->cap * 4); }
+            L->start[L->n] = (uint32_t)ls; L->len[L->n] = (uint32_t)(best - ls); L->n++;
+            ls = best;
+            while (ls < e && t[ls] == ' ') ls++;
+        }
+        if (ls == p) {   /* empty paragraph */
+            if (L->n == L->cap) { L->cap = L->cap ? L->cap * 2 : 64; L->start = realloc(L->start, L->cap * 4); L->len = realloc(L->len, L->cap * 4); }
+            L->start[L->n] = (uint32_t)p; L->len[L->n] = 0; L->n++;
+        }
+        p = e + 1;
+    }
+    free(line);
+    /* grow inside a clip view */
+    uint32_t sup = ak(q, tv)->superview;
+    if (sup && qd_objc_is_kind(q, sup, C(q, "NSClipView"))) {
+        double h = L->n * txv_line_h(q, tv) + 2 * TXV_INSET, ch = ak(q, sup)->b[3];
+        if (h < ch) h = ch;
+        a = ak(q, tv);
+        if (a->f[3] != (float)h) {
+            uint32_t sz[2] = { fw(a->f[2]), fw((float)h) };
+            qd_objc_send(q, tv, "setFrameSize:", 2, sz);
+            uint32_t sv = send0(q, tv, "enclosingScrollView");
+            if (sv && responds(q, sv, "reflectScrolledClipView:")) send1(q, sv, "reflectScrolledClipView:", sup);
+        }
+    }
+    return L;
+}
+static void txv_initWithFrame(qd_t *q)
+{
+    uint32_t self = SELF;
+    ak_t *a = ak(q, self);
+    a->f[0] = wf(ARG(0)); a->f[1] = wf(ARG(1)); a->f[2] = wf(ARG(2)); a->f[3] = wf(ARG(3));
+    a->b[0] = a->b[1] = 0; a->b[2] = a->f[2]; a->b[3] = a->f[3];
+    a->draws_bg = 1; a->editable = 1; a->selectable = 1; a->needs_display = 1;
+    txv_storage(q, self);
+    RET(self);
+}
+static void txv_initWithCoder(qd_t *q)
+{
+    uint32_t self = SELF, coder = ARG(0);
+    view_decode(q, self, coder);
+    ak_t *a = ak(q, self);
+    a->draws_bg = 1;
+    uint32_t st = dec_obj(q, coder, "NSTextStorage");
+    uint32_t s = txv_storage(q, self);
+    if (st && qd_objc_responds(q, st, "string")) as_set(q, s, send0(q, st, "string"));
+    RET(self);
+}
+static void txv_string(qd_t *q) { RET(as_string(q, txv_storage(q, SELF))); }
+static void txv_setString(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_TRACE_UI")) fprintf(stderr, "qrx-darwin: textview %x setString (%u chars)\n", SELF, ARG(0) ? (uint32_t)send0(q, ARG(0), "length") : 0);
+    as_set(q, txv_storage(q, SELF), ARG(0));
+}
+static void txv_textStorage(qd_t *q) { RET(txv_storage(q, SELF)); }
+static void txv_replaceRTF(qd_t *q)   /* replaceCharactersInRange:withRTF: / withRTFD: */
+{
+    uint32_t s = rtf_data_string(q, ARG(2)), st = txv_storage(q, SELF);
+    if (getenv("QRX_DARWIN_TRACE_UI")) fprintf(stderr, "qrx-darwin: textview %x RTF (%u chars)\n", SELF, (uint32_t)send0(q, s, "length"));
+    uint32_t m = send1(q, C(q, "NSMutableString"), "stringWithString:", as_string(q, st));
+    uint32_t len = (uint32_t)send0(q, m, "length");
+    uint32_t loc = ARG(0) > len ? len : ARG(0), n = ARG(1) > len - loc ? len - loc : ARG(1);
+    uint32_t r[3] = { loc, n, s };
+    qd_objc_send(q, m, "replaceCharactersInRange:withString:", 3, r);
+    as_set(q, st, m);
+}
+static void txv_replaceString(qd_t *q)
+{
+    uint32_t st = txv_storage(q, SELF);
+    uint32_t m = send1(q, C(q, "NSMutableString"), "stringWithString:", as_string(q, st));
+    uint32_t len = (uint32_t)send0(q, m, "length");
+    uint32_t loc = ARG(0) > len ? len : ARG(0), n = ARG(1) > len - loc ? len - loc : ARG(1);
+    uint32_t r[3] = { loc, n, ARG(2) ? ARG(2) : str(q, "") };
+    qd_objc_send(q, m, "replaceCharactersInRange:withString:", 3, r);
+    as_set(q, st, m);
+}
+static void txv_readRTFD(qd_t *q)
+{
+    uint32_t d = ARG(0) ? send1(q, C(q, "NSData"), "dataWithContentsOfFile:", ARG(0)) : 0;
+    if (!d) { RET(0); return; }
+    as_set(q, txv_storage(q, SELF), rtf_data_string(q, d));
+    RET(1);
+}
+static void txv_insertText(qd_t *q)
+{
+    uint32_t st = txv_storage(q, SELF), s = ARG(0);
+    uint32_t m = send1(q, C(q, "NSMutableString"), "stringWithString:", as_string(q, st));
+    if (s && qd_objc_responds(q, s, "string") && !qd_objc_responds(q, s, "characterAtIndex:")) s = send0(q, s, "string");
+    if (s) send1(q, m, "appendString:", s);
+    as_set(q, st, m);
+}
+static void txv_setFont(qd_t *q) { ak_t *a = ak(q, SELF); set_obj(q, &a->font, ARG(0)); ak(q, SELF)->dvalue = -1; dirty(q, SELF); }
+static void txv_font_m(qd_t *q) { RET(txv_font(q, SELF)); }
+static void txv_setTextColor(qd_t *q) { ak_t *a = ak(q, SELF); set_obj(q, &a->color, ARG(0)); dirty(q, SELF); }
+static void txv_textColor(qd_t *q) { RET(ak(q, SELF)->color); }
+static void txv_setBg(qd_t *q) { ak_t *a = ak(q, SELF); set_obj(q, &a->bgcolor, ARG(0)); dirty(q, SELF); }
+static void txv_bg(qd_t *q) { RET(ak(q, SELF)->bgcolor); }
+static void txv_setDrawsBg(qd_t *q) { ak(q, SELF)->draws_bg = ARG(0) & 0xFF; dirty(q, SELF); }
+static void txv_drawsBg(qd_t *q) { RET(ak(q, SELF)->draws_bg); }
+static void txv_setEditable(qd_t *q) { ak(q, SELF)->editable = ARG(0) & 0xFF; }
+static void txv_isEditable(qd_t *q) { RET(ak(q, SELF)->editable); }
+static void txv_setSelectable(qd_t *q) { ak(q, SELF)->selectable = ARG(0) & 0xFF; }
+static void txv_isSelectable(qd_t *q) { RET(ak(q, SELF)->selectable); }
+static void txv_selectedRange(qd_t *q) { qd_w32(q, A(0), 0); qd_w32(q, A(0) + 4, 0); }
+static void txv_inset(qd_t *q) { put_pt(q, A(0), TXV_INSET, TXV_INSET); }
+static void txv_setFrameSize(qd_t *q)
+{
+    ak_t *a = ak(q, SELF);
+    float w = wf(ARG(0));
+    view_set_frame(q, SELF, a->f[0], a->f[1], w, wf(ARG(1)));
+}
+static int fl_of(qd_t *q, uint32_t v) { (void)q; (void)v; return 1; }   /* NSText is flipped */
+static void txv_drawRect(qd_t *q)
+{
+    uint32_t self = SELF;
+    txv_layout_t *L = txv_layout(q, self);
+    ak_t *a = ak(q, self);
+    double x = a->b[0], y = a->b[1], w = a->b[2], h = a->b[3];
+    double rx = wf(ARG(0)), ry = wf(ARG(1)), rw = wf(ARG(2)), rh = wf(ARG(3));
+    if (!(rw > 0 && rh > 0)) { rx = x; ry = y; rw = w; rh = h; }
+    uint32_t sup = a->superview;   /* only the part the clip view shows */
+    if (sup && qd_objc_is_kind(q, sup, C(q, "NSClipView"))) {
+        ak_t *c = ak(q, sup);
+        double vy0 = c->b[1] - 20, vy1 = c->b[1] + c->b[3] + 20;
+        if (!fl_of(q, self)) { double t = h - vy1; vy1 = h - vy0; vy0 = t; }
+        if (ry < vy0) { rh -= vy0 - ry; ry = vy0; }
+        if (ry + rh > vy1) rh = vy1 - ry;
+        a = ak(q, self);
+    }
+    if (a->draws_bg) {
+        if (a->bgcolor) fill_color(q, a->bgcolor, rx, ry, rw, rh);
+        else fill_rgba(q, 1, 1, 1, 1, rx, ry, rw, rh);
+    }
+    double v[4] = { 0, 0, 0, 1 };
+    if (a->color) color_rgba(q, a->color, v);
+    float col[4] = { (float)v[0], (float)v[1], (float)v[2], (float)v[3] };
+    uint32_t font = txv_font(q, self);
+    double lh = txv_line_h(q, self);
+    int fl = flipped_now();
+    char buf[1024];
+    for (int i = 0; i < L->n; i++) {
+        double top = TXV_INSET + i * lh;   /* from the top */
+        double ly = fl ? y + top : y + h - top - lh;
+        if (ly + lh < ry || ly > ry + rh) continue;
+        uint32_t n = L->len[i] < sizeof buf - 1 ? L->len[i] : sizeof buf - 1;
+        if (!n) continue;
+        memcpy(buf, L->text + L->start[i], n); buf[n] = 0;
+        for (uint32_t k = 0; k < n; k++) if (buf[k] == '\t') buf[k] = ' ';
+        draw_text(q, buf, x + TXV_INSET, ly, font, col);
+    }
+}
+static const qd_objc_method_t m_NSText[] = {
+    { "-initWithFrame:", txv_initWithFrame }, { "-initWithCoder:", txv_initWithCoder },
+    { "-initWithFrame:textContainer:", txv_initWithFrame },
+    { "-string", txv_string }, { "-setString:", txv_setString }, { "-textStorage", txv_textStorage },
+    { "-replaceCharactersInRange:withRTF:", txv_replaceRTF }, { "-replaceCharactersInRange:withRTFD:", txv_replaceRTF },
+    { "-replaceCharactersInRange:withString:", txv_replaceString }, { "-readRTFDFromFile:", txv_readRTFD },
+    { "-insertText:", txv_insertText }, { "-insertText:replacementRange:", txv_insertText },
+    { "-font", txv_font_m }, { "-setFont:", txv_setFont }, { "-setFont:range:", noop },
+    { "-textColor", txv_textColor }, { "-setTextColor:", txv_setTextColor }, { "-setTextColor:range:", noop },
+    { "-backgroundColor", txv_bg }, { "-setBackgroundColor:", txv_setBg },
+    { "-drawsBackground", txv_drawsBg }, { "-setDrawsBackground:", txv_setDrawsBg },
+    { "-isEditable", txv_isEditable }, { "-setEditable:", txv_setEditable },
+    { "-isSelectable", txv_isSelectable }, { "-setSelectable:", txv_setSelectable },
+    { "-isRichText", yes_ret }, { "-setRichText:", noop }, { "-importsGraphics", nil_ret }, { "-setImportsGraphics:", noop },
+    { "-isFieldEditor", nil_ret }, { "-setFieldEditor:", noop }, { "-alignment", nil_ret }, { "-setAlignment:", noop },
+    { "-selectedRange", txv_selectedRange }, { "-setSelectedRange:", noop }, { "-setSelectedRange:affinity:stillSelecting:", noop },
+    { "-scrollRangeToVisible:", noop }, { "-delegate", nil_ret }, { "-setDelegate:", noop },
+    { "-setHorizontallyResizable:", noop }, { "-setVerticallyResizable:", noop }, { "-isHorizontallyResizable", nil_ret },
+    { "-isVerticallyResizable", yes_ret }, { "-setMaxSize:", noop }, { "-setMinSize:", noop }, { "-sizeToFit", noop },
+    { "-setUsesFontPanel:", noop }, { "-setUsesRuler:", noop }, { "-setRulerVisible:", noop }, { "-setAllowsUndo:", noop },
+    { "-textContainer", nil_ret }, { "-layoutManager", nil_ret }, { "-setTextContainerInset:", noop },
+    { "-textContainerInset", txv_inset }, { "-setContinuousSpellCheckingEnabled:", noop }, { "-setAutomaticLinkDetectionEnabled:", noop },
+    { "-setLinkTextAttributes:", noop }, { "-setTypingAttributes:", noop }, { "-typingAttributes", nil_ret },
+    { "-setAllowsDocumentBackgroundColorChange:", noop }, { "-setDisplaysLinkToolTips:", noop },
+    { "-setSmartInsertDeleteEnabled:", noop }, { "-setAutomaticQuoteSubstitutionEnabled:", noop },
+    { "-setInsertionPointColor:", noop }, { "-setSelectedTextAttributes:", noop }, { "-setUsesFindPanel:", noop },
+    { "-didChangeText", noop }, { "-shouldChangeTextInRange:replacementString:", yes_ret },
+    { "-isFlipped", yes_ret }, { "-isOpaque", txv_drawsBg }, { "-acceptsFirstResponder", txv_isSelectable },
+    { "-setFrameSize:", txv_setFrameSize }, { "-drawRect:", txv_drawRect },
+    { NULL }
+};
+
 #define QD_CONTROL_CLASSES \
     { "NSImage", "NSObject", 32, m_NSImage }, \
     { "NSImageRep", "NSObject", 36, m_NSImageRep }, \
@@ -3589,7 +4077,12 @@ static const qd_objc_method_t m_NSWorkspace[] = {
     { "NSViewController", "NSResponder", 52, m_NSViewController }, \
     { "NSAnimation", "NSObject", 100, m_NSAnimation }, \
     { "NSViewAnimation", "NSAnimation", 120, m_NSViewAnimation }, \
-    { "NSWorkspace", "NSObject", 16, m_NSWorkspace },
+    { "NSWorkspace", "NSObject", 16, m_NSWorkspace }, \
+    { "NSAttributedString", "NSObject", 8, m_NSAttributedString }, \
+    { "NSMutableAttributedString", "NSAttributedString", 8, m_NSMutableAttributedString }, \
+    { "NSTextStorage", "NSMutableAttributedString", 16, m_NSTextStorage }, \
+    { "NSText", "NSView", 84, m_NSText }, \
+    { "NSTextView", "NSText", 120, m_none },
 
 /* ---- the toolbar strip of a window: item views (or a button per image item) in a row; flexible spaces and
    items with a larger maximum width share what is left ---- */

@@ -452,6 +452,7 @@ static void f_inet_ntop(qd_t *q)
 typedef struct {
     uint32_t h;                        /* the program's handle */
     int used, added, signaled, valid;
+    uint32_t rl;                       /* the run loop it was added to */
     uint32_t perform, info;            /* version 0: perform(info) */
     int sock;                          /* a CFSocket's source: index + 1 */
 } src_t;
@@ -496,6 +497,7 @@ static void f_CFRunLoopAddSource(qd_t *q)
     if (!s || !s->valid) return;
     if (!s->added && s->sock) socks[s->sock - 1].types |= socks[s->sock - 1].client;
     s->added = 1;
+    s->rl = A(0) ? A(0) : RUN_LOOP;
 }
 static void f_CFRunLoopRemoveSource(qd_t *q) { src_t *s = find_src(A(1)); if (s) s->added = 0; }
 static void f_CFRunLoopContainsSource(qd_t *q) { src_t *s = find_src(A(1)); RET(s && s->added); }
@@ -590,13 +592,15 @@ static void f_SCDynamicStoreCopyProxies(qd_t *q) { RET(0); }
 uint32_t qd_cf_data(qd_t *q, const void *bytes, uint32_t n);
 void qd_net_pump(qd_t *q)
 {
-    static int busy;
+    static uint8_t busy_tab[256];
     static uint32_t errword;
-    if (busy) return;
-    busy = 1;
+    uint8_t *busy = &busy_tab[((qd_thread_self(q) - 0x8F3FF000u) >> 4) & 0xFF];
+    uint32_t rl = qd_cf_current_runloop(q);
+    if (*busy) return;
+    *busy = 1;
     for (int i = 0; i < MAX_SRC; i++) {
         src_t *r = &srcs[i];
-        if (!r->used || !r->valid || !r->added) continue;
+        if (!r->used || !r->valid || !r->added || r->rl != rl) continue;
         if (r->sock) {
             cfs_t *s = &socks[r->sock - 1];
             if (!s->used || !s->valid) continue;
@@ -655,8 +659,33 @@ void qd_net_pump(qd_t *q)
             qd_call(q, r->perform, 1, a);
         }
     }
-    busy = 0;
+    *busy = 0;
 }
+
+/* ---- Bonjour (dns_sd): there is no mDNSResponder, but the calls succeed as on a network where
+ * nothing is advertised: each DNSServiceRef is a word whose socket (one end of a socketpair that
+ * stays quiet) never has a reply to process ---- */
+static int dnssd_fd = -1;
+static void dnssd_ok(qd_t *q)                  /* (DNSServiceRef *out, ...) */
+{
+    if (A(0)) qd_w32(q, A(0), qd_data_alloc(q, 16, 4));
+    RET(0);
+}
+static void f_DNSServiceRefSockFD(qd_t *q)
+{
+    if (dnssd_fd < 0) {
+        int sv[2];
+        if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0, sv)) { RET((uint32_t)-1); return; }
+        dnssd_fd = sv[0];                     /* sv[1] stays open and silent */
+        if (dnssd_fd < MAX_FD) { is_sock[dnssd_fd] = 1; guest_nb[dnssd_fd] = 0; }
+    }
+    RET((uint32_t)dnssd_fd);
+}
+static void f_DNSServiceProcessResult(qd_t *q) { RET(0); }
+static void f_DNSServiceRefDeallocate(qd_t *q) { (void)q; }
+/* SystemConfiguration reachability: no target object; callers treat the host as unreachable */
+static void f_SCNetworkReachabilityCreateWithName(qd_t *q) { RET(0); }
+static void f_SCNetworkReachabilityGetFlags(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET(0); }
 
 static void loopback6(qd_t *q, uint32_t a) { q->mem[a + 15] = 1; }
 #define X(n) { "_" #n, f_##n, 0, NULL }
@@ -668,6 +697,10 @@ const qd_export_t qd_net[] = {
     X(CFRunLoopSourceCreate), X(CFRunLoopSourceSignal), X(CFRunLoopSourceInvalidate), X(CFRunLoopSourceIsValid),
     X(CFRunLoopAddSource), X(CFRunLoopRemoveSource), X(CFRunLoopContainsSource), X(CFRunLoopWakeUp),
     X(GetCFRunLoopFromEventLoop),
+    { "_DNSServiceCreateConnection", dnssd_ok }, { "_DNSServiceBrowse", dnssd_ok }, { "_DNSServiceRegister", dnssd_ok },
+    { "_DNSServiceResolve", dnssd_ok }, { "_DNSServiceQueryRecord", dnssd_ok }, { "_DNSServiceGetAddrInfo", dnssd_ok },
+    X(DNSServiceRefSockFD), X(DNSServiceProcessResult), X(DNSServiceRefDeallocate),
+    X(SCNetworkReachabilityCreateWithName), X(SCNetworkReachabilityGetFlags),
     X(CFSocketCreate), X(CFSocketCreateWithNative), X(CFSocketGetNative), X(CFSocketIsValid), X(CFSocketGetSocketFlags),
     X(CFSocketSetSocketFlags), X(CFSocketEnableCallBacks), X(CFSocketDisableCallBacks), X(CFSocketInvalidate),
     X(CFSocketCreateRunLoopSource), X(CFSocketConnectToAddress), X(SCDynamicStoreCopyProxies),

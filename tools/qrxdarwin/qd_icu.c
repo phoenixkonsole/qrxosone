@@ -134,6 +134,9 @@ static void *HP(qd_t *q, int i, int kind) { hobj_t *o = h_get(A(i), kind); (void
 static void f_u_charDirection(qd_t *q) { RET(u_charDirection((UChar32)A(0))); }
 static void f_u_charMirror(qd_t *q) { RET(u_charMirror((UChar32)A(0))); }
 static void f_u_charType(qd_t *q) { RET(u_charType((UChar32)A(0))); }
+static int icu_type(uint32_t c) { return u_charType((UChar32)c); }
+static int icu_dir(uint32_t c) { return u_charDirection((UChar32)c); }
+static int icu_ccc(uint32_t c) { return u_getCombiningClass((UChar32)c); }
 static void f_u_foldCase(qd_t *q) { RET(u_foldCase((UChar32)A(0), A(1))); }
 static void f_u_getCombiningClass(qd_t *q) { RET(u_getCombiningClass((UChar32)A(0))); }
 static void f_u_getIntPropertyValue(qd_t *q) { RET(u_getIntPropertyValue((UChar32)A(0), (UProperty)A(1))); }
@@ -737,6 +740,9 @@ static void f_u_charType(qd_t *q)
     uint32_t c = wc(q, 0);
     RET(iswupper(c) ? 1 : iswlower(c) ? 2 : iswdigit(c) ? 9 : iswspace(c) ? 12 : iswpunct(c) ? 23 : iswcntrl(c) ? 15 : iswalpha(c) ? 5 : 0);
 }
+static int icu_type(uint32_t c) { return iswupper(c) ? 1 : iswlower(c) ? 2 : iswdigit(c) ? 9 : iswspace(c) ? 12 : iswpunct(c) ? 23 : iswcntrl(c) ? 15 : iswalpha(c) ? 5 : 0; }
+static int icu_dir(uint32_t c) { return c >= 0x590 && c < 0x900 ? 1 : c >= '0' && c <= '9' ? 2 : c == ' ' ? 9 : c < 0x80 && !iswalnum(c) ? 10 : 0; }
+static int icu_ccc(uint32_t c) { return c >= 0x300 && c < 0x370 ? 230 : 0; }
 static void f_u_foldCase(qd_t *q) { RET(towlower(wc(q, 0))); }
 static void f_u_getCombiningClass(qd_t *q) { uint32_t c = wc(q, 0); RET(c >= 0x300 && c < 0x370 ? 230 : 0); }
 static void f_u_getIntPropertyValue(qd_t *q) { RET(0); }
@@ -1019,6 +1025,31 @@ static void f_ucsdet_getName(qd_t *q) { RET(0); }
 static void f_ucsdet_getConfidence(qd_t *q) { RET(0); }
 #endif
 
+/* UCGetCharProperty(const UniChar *, UniCharCount, UCCharPropertyType, UCCharPropertyValue *): Apple's general category
+ * (1), combining class (2), bidi category (3) and decimal digit value (4) of the first character */
+static void f_UCGetCharProperty(qd_t *q)
+{
+    static const uint8_t gc[30] = { 0, 14, 15, 16, 17, 18, 5, 7, 6, 8, 9, 10, 11, 12, 13, 1, 2, 4, 3, 21, 22, 23, 20, 26, 28, 29, 30, 31, 24, 25 };
+    static const uint8_t bd[19] = { 1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 13, 15, 12, 14, 16, 17, 18, 19 };
+    uint32_t p = A(0), n = A(1), type = A(2), out = A(3);
+    if (!p || !n || !out) { RET(-50); return; }
+    uint32_t c = qd_r16(q, p);
+    if (c >= 0xD800 && c < 0xDC00 && n > 1) {
+        uint32_t lo = qd_r16(q, p + 2);
+        if (lo >= 0xDC00 && lo < 0xE000) c = 0x10000 + ((c - 0xD800) << 10) + (lo - 0xDC00);
+    }
+    uint32_t v;
+    switch (type) {
+    case 1: { int t = icu_type(c); v = t >= 0 && t < 30 ? gc[t] : 0; break; }
+    case 2: v = (uint32_t)icu_ccc(c); break;
+    case 3: { int d = icu_dir(c); v = d >= 0 && d < 19 ? bd[d] : 0; break; }
+    case 4: if (icu_type(c) != 9) { RET(-25341); return; } v = c >= '0' && c <= '9' ? c - '0' : (c & 15) % 10; break;
+    default: RET(-50); return;
+    }
+    qd_w32(q, out, v);
+    RET(0);
+}
+
 /* UTF-8 appending (used by the U8_APPEND macros): (s, i, length, c, *isError) -> the new index */
 static void f_utf8_appendCharSafeBody(qd_t *q)
 {
@@ -1042,6 +1073,7 @@ static void f_UCNV_CALLBACK(qd_t *q) { (void)q; }
 
 #define X(n) { "_" #n, f_##n }
 const qd_export_t qd_icu[] = {
+    X(UCGetCharProperty),
     X(u_charDirection), X(u_charMirror), X(u_charType), X(u_foldCase), X(u_getCombiningClass), X(u_getIntPropertyValue),
     X(u_hasBinaryProperty), X(u_getPropertyValueEnum), X(u_isUWhiteSpace), X(u_isprint), X(u_ispunct), X(u_isspace),
     X(u_isalpha), X(u_isalnum), X(u_isdigit), X(u_islower), X(u_isupper), X(u_tolower), X(u_toupper), X(u_totitle),

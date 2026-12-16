@@ -834,11 +834,21 @@ static void f_CFURLCreateDataAndPropertiesFromResource(qd_t *q)
     if (A(5)) qd_w32(q, A(5), 0);
     RET(1);
 }
-/* XML property lists are not parsed yet: callers get no list and handle it as a damaged file */
+/* CFPropertyListCreateFromXMLData(allocator, data, options, errorString *): XML and binary lists, and the
+ * "strings" format that iTunes reads its Localizable.strings with */
+static uint32_t strings_parse(qd_t *q, const uint8_t *b, size_t n);
 static void f_CFPropertyListCreateFromXMLData(qd_t *q)
 {
-    if (A(3)) qd_w32(q, A(3), qd_cf_string(q, "property lists are not supported"));
-    RET(0);
+    uint32_t d = A(1), r = 0;
+    if (d && type_of(q, d) == TID_DATA && qd_r32(q, d + 8)) {
+        size_t n = qd_r32(q, d + 8);
+        uint8_t *b = malloc(n);
+        memcpy(b, qd_ptr(q, qd_r32(q, d + 12)), n);
+        r = strings_parse(q, b, n);
+        free(b);
+    }
+    if (A(3)) qd_w32(q, A(3), r ? 0 : qd_cf_string(q, "the property list could not be read"));
+    RET(r);
 }
 static void f_CFDataGetLength(qd_t *q) { RET(type_of(q, A(0)) == TID_DATA ? qd_r32(q, A(0) + 8) : 0); }
 static void f_CFDataGetBytePtr(qd_t *q) { RET(type_of(q, A(0)) == TID_DATA ? qd_r32(q, A(0) + 12) : 0); }
@@ -919,8 +929,36 @@ static void f_CFUUIDGetUUIDBytes(qd_t *q)
     if (type_of(q, u) == TID_UUID) memcpy(qd_ptr(q, out), qd_ptr(q, u + 8), 16);
     else memset(qd_ptr(q, out), 0, 16);
 }
-/* attributed strings: the plain string (attributes are not kept) */
-static void f_CFAttributedStringCreate(qd_t *q) { RET(A(1)); }
+/* attributed strings: the plain string; the attributes of the whole string are remembered for it (CoreText reads them
+   with qd_cf_attributes) */
+#define MAX_ATTR 512
+static void f_CFRetain(qd_t *q);
+static void f_CFRelease(qd_t *q);
+static struct { uint32_t s, attrs; } attr_tab[MAX_ATTR];
+static int attr_next;
+uint32_t qd_cf_attributes(qd_t *q, uint32_t s)
+{
+    (void)q;
+    for (int i = 0; i < MAX_ATTR; i++) if (attr_tab[i].s == s && s) return attr_tab[i].attrs;
+    return 0;
+}
+static void f_CFAttributedStringCreate(qd_t *q)
+{
+    uint32_t s = A(1), d = A(2);
+    if (s && d) {
+        int i;
+        for (i = 0; i < MAX_ATTR && attr_tab[i].s != s; i++) {}
+        if (i == MAX_ATTR) { i = attr_next; attr_next = (attr_next + 1) % MAX_ATTR; }
+        if (attr_tab[i].attrs != d) {
+            uint32_t old = attr_tab[i].attrs;
+            q->p.cpu.gpr[3] = d; f_CFRetain(q);
+            if (old) { q->p.cpu.gpr[3] = old; f_CFRelease(q); }
+        }
+        attr_tab[i].s = s;
+        attr_tab[i].attrs = d;
+    }
+    RET(s);
+}
 static void f_CFAttributedStringGetString(qd_t *q) { RET(A(0)); }
 static void f_CFAttributedStringGetLength(qd_t *q) { const char *s = qd_cf_cstr(q, A(0)); RET(s ? (uint32_t)strlen(s) : 0); }
 static void f_CFUUIDCreate(qd_t *q)     /* a random (version 4) UUID */
@@ -1264,16 +1302,17 @@ TYPEID(CFURLGetTypeID, TID_URL)
 TYPEID(CFUUIDGetTypeID, TID_UUID)
 /* Quartz objects (qd_cg.c) count their references; our CF objects live for the process */
 int qd_cg_refcount(qd_t *q, uint32_t h, int delta);
+int qd_ct_refcount(qd_t *q, uint32_t h, int delta);
 static void f_CFRetain(qd_t *q)
 {
     if (!type_of(q, A(0)) && qd_objc_is_object(q, A(0))) qd_objc_retain(q, A(0));
-    else qd_cg_refcount(q, A(0), 1);
+    else if (qd_ct_refcount(q, A(0), 1) < 0) qd_cg_refcount(q, A(0), 1);
     RET(A(0));
 }
 static void f_CFRelease(qd_t *q)
 {
     if (!type_of(q, A(0)) && qd_objc_is_object(q, A(0))) qd_objc_release(q, A(0));
-    else qd_cg_refcount(q, A(0), -1);
+    else if (qd_ct_refcount(q, A(0), -1) < 0) qd_cg_refcount(q, A(0), -1);
 }
 static void f_CFEqual(qd_t *q) { RET(cf_equal(q, A(0), A(1))); }
 static void f_CFHash(qd_t *q)
@@ -1408,8 +1447,19 @@ static void f_CFPreferencesAppSynchronize(qd_t *q) { RET(1); }
 static void f_CFPreferencesGetAppBooleanValue(qd_t *q) { if (A(2)) *qd_ptr(q, A(2)) = 0; RET(0); }
 static void f_CFPreferencesGetAppIntegerValue(qd_t *q) { if (A(2)) *qd_ptr(q, A(2)) = 0; RET(0); }
 
-/* run loop: nothing runs in it yet */
-static void f_CFRunLoopGetCurrent(qd_t *q) { RET(0x51524C50); }
+/* run loops: the main thread's is the constant 0x51524C50 (CFRunLoopGetMain); every other thread
+ * gets its own, so the timers and sources a program adds to it fire when that thread runs it */
+#define MAIN_RL 0x51524C50u
+static uint32_t thread_rls[256];
+uint32_t qd_cf_current_runloop(qd_t *q)
+{
+    uint32_t slot = ((qd_thread_self(q) - 0x8F3FF000u) >> 4) & 0xFF;
+    if (!slot) return MAIN_RL;
+    if (!thread_rls[slot]) thread_rls[slot] = qd_data_alloc(q, 16, 8);
+    return thread_rls[slot];
+}
+static void f_CFRunLoopGetCurrent(qd_t *q) { RET(qd_cf_current_runloop(q)); }
+static void f_CFRunLoopGetMain(qd_t *q) { RET(MAIN_RL); }
 /* CFRunLoopRunInMode(mode, seconds in f1, returnAfterSourceHandled): one pass of timers and events */
 static void f_CFRunLoopRunInMode(qd_t *q)
 {
@@ -1426,7 +1476,7 @@ static void f_CFRunLoopContainsSource(qd_t *q) { RET(0); }
 /* ---- run loop timers: CFRunLoopTimerCreate(alloc, fireDate, interval, flags, order, callout, context) ----
  * the doubles take GPR words too: fireDate A(1..2), interval A(3..4), flags A(5), order A(6), callout A(7), context A(8) */
 enum { TID_TIMER = 42, TID_RSTREAM = 38 };
-typedef struct { uint32_t obj, callout, info; double fire, interval; int added, valid; } cftmr_t;
+typedef struct { uint32_t obj, callout, info, rl; double fire, interval; int added, valid; } cftmr_t;
 static cftmr_t *cftmrs;
 static int ncftmrs, capcftmrs;
 static double cf_now(void)
@@ -1453,7 +1503,7 @@ static void f_CFRunLoopTimerCreate(qd_t *q)
     t->valid = 1;
     RET(t->obj);
 }
-static void f_CFRunLoopAddTimer(qd_t *q) { cftmr_t *t = cftmr_of(A(1)); if (t) t->added = 1; }
+static void f_CFRunLoopAddTimer(qd_t *q) { cftmr_t *t = cftmr_of(A(1)); if (t) { t->added = 1; t->rl = A(0) ? A(0) : MAIN_RL; } }
 static void f_CFRunLoopRemoveTimer(qd_t *q) { cftmr_t *t = cftmr_of(A(1)); if (t) t->added = 0; }
 static void f_CFRunLoopTimerInvalidate(qd_t *q) { cftmr_t *t = cftmr_of(A(0)); if (t) t->valid = 0; }
 static void f_CFRunLoopTimerIsValid(qd_t *q) { cftmr_t *t = cftmr_of(A(0)); RET(t && t->valid); }
@@ -1461,16 +1511,19 @@ static void f_CFRunLoopTimerSetNextFireDate(qd_t *q) { cftmr_t *t = cftmr_of(A(0
 static void f_CFRunLoopTimerGetNextFireDate(qd_t *q) { cftmr_t *t = cftmr_of(A(0)); qd_fret(q, t ? t->fire : 0); }
 static void f_CFRunLoopTimerGetInterval(qd_t *q) { cftmr_t *t = cftmr_of(A(0)); qd_fret(q, t ? t->interval : 0); }
 static void f_CFRunLoopTimerGetTypeID(qd_t *q) { RET(TID_TIMER); }
-/* fire the CF timers that are due; returns the seconds until the next one (at most max) */
+/* fire the CF timers of the current thread's run loop that are due; returns the seconds until
+ * the next one (at most max) */
 double qd_cf_run_timers(qd_t *q, double max)
 {
-    static int busy;
+    static uint8_t busy_tab[256];
+    uint32_t rl = qd_cf_current_runloop(q);
+    uint8_t *busy = &busy_tab[((qd_thread_self(q) - 0x8F3FF000u) >> 4) & 0xFF];
     double t = cf_now(), next = max;
-    if (busy) return max;
-    busy = 1;
+    if (*busy) return max;
+    *busy = 1;
     for (int i = 0; i < ncftmrs; i++) {
         cftmr_t *e = &cftmrs[i];
-        if (!e->valid || !e->added || e->fire > t) continue;
+        if (!e->valid || !e->added || e->rl != rl || e->fire > t) continue;
         if (e->interval > 0) { e->fire += e->interval; if (e->fire < t) e->fire = t + e->interval; }
         else e->added = 0, e->valid = 0;
         uint32_t a[2] = { e->obj, e->info }, fn = e->callout;
@@ -1478,8 +1531,8 @@ double qd_cf_run_timers(qd_t *q, double max)
         e = NULL;                       /* the callout may have created timers (realloc) */
     }
     for (int i = 0; i < ncftmrs; i++)
-        if (cftmrs[i].valid && cftmrs[i].added && cftmrs[i].fire - t < next) next = cftmrs[i].fire - t;
-    busy = 0;
+        if (cftmrs[i].valid && cftmrs[i].added && cftmrs[i].rl == rl && cftmrs[i].fire - t < next) next = cftmrs[i].fire - t;
+    *busy = 0;
     return next < 0 ? 0 : next;
 }
 
@@ -1718,7 +1771,9 @@ static void f_CFURLCreateAbsoluteURLWithBytes(qd_t *q)
         free(s);
         s = b;
     }
-    RET(url_for(q, s, 0));
+    uint32_t u = url_for(q, s, 0);
+    if (getenv("QRX_DARWIN_DEBUG_REQ")) fprintf(stderr, "qrx-darwin: CFURLCreateAbsoluteURLWithBytes '%s' -> %08x\n", s, u);
+    RET(u);
     free(s);
 }
 static void f_CFURLCreateWithBytes(qd_t *q)
@@ -2929,17 +2984,26 @@ static void f_CFPreferencesSynchronize(qd_t *q) { RET(1); }
 static void f_CFPreferencesCopyKeyList(qd_t *q) { RET(0); }
 static void f_CFPreferencesCopyMultiple(qd_t *q) { RET(qd_cf_dict(q)); }
 
-/* ---- run loop: CFRunLoopRun runs until CFRunLoopStop; other threads yield meanwhile ---- */
-static int rl_stop;
+/* ---- run loop: CFRunLoopRun runs the current thread's run loop until CFRunLoopStop on it;
+ * other threads yield meanwhile ---- */
+static uint32_t rl_stopped[64];
+static int rl_take_stop(uint32_t rl)
+{
+    for (int i = 0; i < 64; i++) if (rl_stopped[i] == rl) { rl_stopped[i] = 0; return 1; }
+    return 0;
+}
 static void f_CFRunLoopRun(qd_t *q)
 {
-    while (!rl_stop && !q->exited) {
-        if (qd_thread_self(q) == 0x8F3FF000u) qd_ns_run_once(q, 0.05);
-        else qd_yield(q, 0.01);
-    }
-    rl_stop = 0;
+    uint32_t rl = qd_cf_current_runloop(q);
+    while (!rl_take_stop(rl) && !q->exited)
+        qd_ns_run_once(q, 0.05);           /* on another thread: its timers, sources and performs */
 }
-static void f_CFRunLoopStop(qd_t *q) { (void)q; rl_stop = 1; }
+static void f_CFRunLoopStop(qd_t *q)
+{
+    uint32_t rl = A(0) ? A(0) : MAIN_RL;
+    for (int i = 0; i < 64; i++) if (rl_stopped[i] == rl) return;
+    for (int i = 0; i < 64; i++) if (!rl_stopped[i]) { rl_stopped[i] = rl; return; }
+}
 static void f_CFRunLoopCopyCurrentMode(qd_t *q) { RET(qd_cf_string(q, "kCFRunLoopDefaultMode")); }
 static void f_CFRunLoopIsWaiting(qd_t *q) { RET(0); }
 static void f_CFRunLoopSourceGetContext(qd_t *q) { if (A(1)) memset(qd_ptr(q, A(1)), 0, 40); }
@@ -3343,6 +3407,8 @@ CSTR(k_bundle_info_version, "CFBundleInfoDictionaryVersion")
 CSTR(k_bundle_localizations, "CFBundleLocalizations")
 CSTR(k_bundle_dev_region, "CFBundleDevelopmentRegion")
 CSTR(k_err_posix, "NSPOSIXErrorDomain")
+CSTR(k_rl_default, "kCFRunLoopDefaultMode")
+CSTR(k_rl_common, "kCFRunLoopCommonModes")
 CSTR(k_err_osstatus, "NSOSStatusErrorDomain")
 CSTR(k_err_mach, "NSMachErrorDomain")
 CSTR(k_err_cocoa, "NSCocoaErrorDomain")
@@ -3401,7 +3467,7 @@ const qd_export_t qd_corefoundation[] = {
     { "_kCFAllocatorNull", NULL, 4 }, { "_kCFBooleanTrue", NULL, 4, true_init }, { "_kCFBooleanFalse", NULL, 4, false_init }, { "_kCFNull", NULL, 4, null_init },
     { "_kCFTypeArrayCallBacks", NULL, 32 }, { "_kCFTypeDictionaryKeyCallBacks", NULL, 32 },
     { "_kCFTypeDictionaryValueCallBacks", NULL, 32 }, { "_kCFCopyStringDictionaryKeyCallBacks", NULL, 32 },
-    { "_kCFRunLoopDefaultMode", NULL, 4 }, { "_kCFRunLoopCommonModes", NULL, 4 },
+    { "_kCFRunLoopDefaultMode", NULL, 4, k_rl_default }, { "_kCFRunLoopCommonModes", NULL, 4, k_rl_common },
     { "_kCFPreferencesCurrentApplication", NULL, 4 }, { "_kCFPreferencesCurrentUser", NULL, 4 },
     { "_kCFPreferencesAnyHost", NULL, 4 }, { "_kCFPreferencesCurrentHost", NULL, 4 },
     X(CFStringCreateWithCString), X(CFStringCreateWithPascalString), X(CFStringCreateWithBytes),
@@ -3441,7 +3507,7 @@ const qd_export_t qd_corefoundation[] = {
     X(CFRetain), X(CFRelease), X(CFEqual), X(CFHash), X(CFShow), X(CFCopyDescription), X(CFAbsoluteTimeGetCurrent),
     X(CFPreferencesCopyAppValue), X(CFPreferencesSetAppValue), X(CFPreferencesAppSynchronize),
     X(CFPreferencesGetAppBooleanValue), X(CFPreferencesGetAppIntegerValue),
-    X(CFRunLoopGetCurrent), { "_CFRunLoopGetMain", f_CFRunLoopGetCurrent }, X(CFRunLoopRunInMode), X(CFRunLoopAddSource), X(CFRunLoopRemoveSource),
+    X(CFRunLoopGetCurrent), X(CFRunLoopGetMain), X(CFRunLoopRunInMode), X(CFRunLoopAddSource), X(CFRunLoopRemoveSource),
     X(CFRunLoopObserverCreate), X(CFRunLoopAddObserver), X(CFRunLoopRemoveObserver), X(CFRunLoopObserverInvalidate),
     X(CFRunLoopObserverIsValid), X(CFRunLoopObserverGetActivities), X(CFRunLoopObserverGetTypeID),
     X(CFRunLoopTimerCreate), X(CFRunLoopAddTimer), X(CFRunLoopRemoveTimer), X(CFRunLoopTimerInvalidate), X(CFRunLoopTimerIsValid),

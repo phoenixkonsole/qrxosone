@@ -1855,6 +1855,14 @@ static uint32_t i_easyrequestargs(qrx_mos_t *m)
     hes.es_Title = (CONST_STRPTR)(title[0] ? title : "Request");
     hes.es_TextFormat = (CONST_STRPTR)text;
     hes.es_GadgetFormat = (CONST_STRPTR)(gads[0] ? gads : "Ok");
+    {   /* QRX_MOS_REQANSWER=n: tests answer every requester with gadget n (1 = the leftmost,
+         * 0 = the rightmost), without showing it */
+        const char *ra = getenv("QRX_MOS_REQANSWER");
+        if (ra && *ra) {
+            qrx_mos_log(m, "requester \"%s\" [%s]: answered %s (QRX_MOS_REQANSWER)", title, gads, ra);
+            return (uint32_t)atoi(ra);
+        }
+    }
     if (m->time_over) {
         /* QRXOS3 with --seconds: the requester waits only while the program's time lasts */
         struct Window *rw = BuildEasyRequestArgs(host_win(m, QRX_A(0)), &hes, 0, NULL);
@@ -2996,7 +3004,7 @@ static uint32_t pixel8(qrx_mos_t *m, int write, int line)
 {
     struct RastPort *rp = host_rp(m, QRX_A(0));   /* (A0 here, not A1) */
     int32_t x0 = (int16_t)QRX_D(0), y0 = (int16_t)QRX_D(1), x1, y1, x, y;
-    uint32_t arr = line ? QRX_A(2) : QRX_A(1), mod, n = 0;
+    uint32_t arr = QRX_A(2), mod, n = 0;      /* (array A2, temprp A1: graphics_lib.fd) */
     UBYTE pen;
     if (!rp)
         return 0;
@@ -3775,39 +3783,103 @@ static void planar_close(qrx_mos_t *m, uint32_t gscr)
     }
 }
 
+/* the first and the last row (of bpr bytes) in which two planes differ; 0 when none: compared 8
+ * bytes at a time (a byte loop over the eight planes of an 800x600 screen took a quarter of
+ * FireFront's time, it draws point by point and the picture is compared every frame) */
+static int rows_differ(const uint8_t *x, const uint8_t *y, uint32_t bpr, uint32_t rows, uint32_t *r0, uint32_t *r1)
+{
+    /* (8 bytes at a time only at addresses that are multiples of 8 in both: the 68100EC64's 64-bit
+     * loads want that; the planes of AllocRaster need not be) */
+    size_t n = (size_t)bpr * rows, i = 0, j = n, first, last;
+    int wide = (((uintptr_t)x ^ (uintptr_t)y) & 7u) == 0;
+    while (i < n && x[i] == y[i] && (!wide || ((uintptr_t)(x + i) & 7u)))
+        i++;
+    if (wide)
+        while (i + 8 <= n && *(const uint64_t *)(x + i) == *(const uint64_t *)(y + i))
+            i += 8;
+    while (i < n && x[i] == y[i])
+        i++;
+    if (i >= n)
+        return 0;
+    first = i;
+    while (j > first && x[j - 1] == y[j - 1] && (!wide || ((uintptr_t)(x + j) & 7u)))
+        j--;
+    if (wide)
+        while (j >= first + 8 && *(const uint64_t *)(x + j - 8) == *(const uint64_t *)(y + j - 8))
+            j -= 8;
+    while (j > first && x[j - 1] == y[j - 1])
+        j--;
+    last = j - 1;
+    *r0 = (uint32_t)(first / bpr);
+    *r1 = (uint32_t)(last / bpr);
+    return 1;
+}
+
 static void planar_show(qrx_mos_t *m, struct planar *p, int force)
 {
     gobj_t *o = find_guest(m, K_SCR, p->scr);
     struct Screen *s = o ? (struct Screen *)o->host : NULL;
-    uint32_t sz = (uint32_t)p->bpr * p->rows, i, changed = 0, a;
-    if (!s)
+    uint32_t sz = (uint32_t)p->bpr * p->rows, i, a, y0 = p->rows, y1 = 0, r0, r1;
+    /* the picture as converted last: which screen, its palette (rows only redone where the
+     * planes changed, all of them when the palette or the screen did) */
+    static const struct planar *last_p;
+    static uint32_t last_argb[256], last_w, last_h;
+    if (!s || !p->rows || !p->bpr)
         return;
     for (i = 0; i < p->depth; i++) {
         a = RD32(p->shown + 8 + i * 4);
         if (!a || !qrx_mos_valid(m, a, sz))
             return;
-        if (force || memcmp(p->snap + (size_t)i * sz, G(a), sz)) {
-            memcpy(p->snap + (size_t)i * sz, G(a), sz);
-            changed = 1;
-        }
     }
-    if (!changed)
-        return;
+    for (i = 0; i < p->depth; i++) {
+        a = RD32(p->shown + 8 + i * 4);
+        if (force) {
+            r0 = 0;
+            r1 = p->rows - 1u;
+        } else if (!rows_differ(p->snap + (size_t)i * sz, G(a), p->bpr, p->rows, &r0, &r1))
+            continue;
+        memcpy(p->snap + (size_t)i * sz + (size_t)r0 * p->bpr, G(a) + (size_t)r0 * p->bpr,
+               (size_t)(r1 - r0 + 1u) * p->bpr);
+        if (r0 < y0)
+            y0 = r0;
+        if (r1 > y1)
+            y1 = r1;
+    }
     {   /* planes to ARGB through the screen's palette, then scaled onto it */
         static uint8_t *buf;
         static size_t bufsz;
+        static uint64_t spread[256];          /* a byte's 8 bits, one per byte, leftmost first */
         ULONG pal[256 * 3];
-        uint32_t argb[256], x, y, n = 1u << p->depth;
+        uint32_t argb[256], x, y, n = 1u << p->depth, bytes = (p->w + 7u) / 8u;
         const uint8_t *pl[8];
+        if (!spread[255]) {
+            uint32_t b, k;
+            for (b = 0; b < 256; b++)
+                for (k = 0; k < 8; k++)
+                    spread[b] |= (uint64_t)((b >> (7 - k)) & 1u) << (8 * k);
+        }
         if (bufsz < (size_t)p->w * p->h * 4) {
             free(buf);
             bufsz = (size_t)p->w * p->h * 4;
             buf = (uint8_t *)malloc(bufsz);
             if (!buf) { bufsz = 0; return; }
+            last_p = NULL;
         }
         GetRGB32(s->ViewPort.ColorMap, 0, n, pal);
         for (i = 0; i < n; i++)
             argb[i] = 0xFF000000u | (pal[i * 3] >> 24) << 16 | (pal[i * 3 + 1] >> 24) << 8 | pal[i * 3 + 2] >> 24;
+        if (last_p != p || last_w != p->w || last_h != p->h || memcmp(last_argb, argb, n * 4u)) {
+            y0 = 0;                           /* another picture or other colours: all of it */
+            y1 = p->rows - 1u;
+            last_p = p;
+            last_w = p->w;
+            last_h = p->h;
+            memcpy(last_argb, argb, n * 4u);
+        }
+        if (y0 > y1)
+            return;                           /* nothing changed */
+        if (y1 >= p->h)
+            y1 = p->h - 1u;
         for (i = 0; i < p->depth; i++)
             pl[i] = p->snap + (size_t)i * sz;
         if (qrx_mos_env_on("QRX_PLANARDEBUG")) {
@@ -3819,15 +3891,18 @@ static void planar_show(qrx_mos_t *m, struct planar *p, int force)
                 qrx_mos_log(m, "planar: %ux%ux%u shown %08x, %u bytes set, colours %08x %08x %08x %08x",
                             p->w, p->h, p->depth, p->shown, nz, argb[1], argb[2], argb[7], argb[15]);
         }
-        for (y = 0; y < p->h; y++) {
+        for (y = y0; y <= y1; y++) {
             uint8_t *d = buf + (size_t)y * p->w * 4;
-            uint32_t row = y * p->bpr;
-            for (x = 0; x < p->w; x++, d += 4) {
-                uint32_t byte = row + (x >> 3), bit = 7u - (x & 7u), c = 0, v;
+            uint32_t row = y * p->bpr, bx;
+            for (bx = 0, x = 0; bx < bytes; bx++) {
+                uint64_t idx = 0;
+                uint32_t k;
                 for (i = 0; i < p->depth; i++)
-                    c |= (uint32_t)(pl[i][byte] >> bit & 1u) << i;
-                v = argb[c];
-                d[0] = 0xFF; d[1] = (uint8_t)(v >> 16); d[2] = (uint8_t)(v >> 8); d[3] = (uint8_t)v;
+                    idx |= spread[pl[i][row + bx]] << i;
+                for (k = 0; k < 8 && x < p->w; k++, x++, d += 4) {
+                    uint32_t v = argb[(idx >> (8 * k)) & 0xFFu & (n - 1u)];
+                    d[0] = 0xFF; d[1] = (uint8_t)(v >> 16); d[2] = (uint8_t)(v >> 8); d[3] = (uint8_t)v;
+                }
             }
         }
         scale_present(s, buf, p->w, p->h);
@@ -6593,6 +6668,14 @@ static uint32_t i_getprefs(qrx_mos_t *m)
     return dst;
 }
 
+/* MakeScreen(A0 screen), RemakeDisplay(), RethinkDisplay(): the host's screens are always up to
+ * date; a planar screen's picture is made again from its planes now (FireFront after LoadRGB32) */
+static uint32_t i_rethinkdisplay(qrx_mos_t *m)
+{
+    qrx_mos_gui_planar(m);
+    return 0;
+}
+
 static const qrx_mos_func_t intuition_funcs[] = {
     { -558, "ObtainGIRPort", i_obtaingirport, 0 },
     { -564, "ReleaseGIRPort", any_nop, 0 },
@@ -6617,6 +6700,9 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -552, "PubScreenStatus", i_pubscreenstatus, 0 },
     { -414, "LockIBase", i_lockibase, 0 },
     { -420, "UnlockIBase", any_nop, 0 },
+    { -378, "MakeScreen", i_rethinkdisplay, 0 },
+    { -384, "RemakeDisplay", i_rethinkdisplay, 0 },
+    { -390, "RethinkDisplay", i_rethinkdisplay, 0 },
     { -522, "LockPubScreenList", i_lockpubscreenlist, 0 },
     { -528, "UnlockPubScreenList", any_nop, 0 },
     { -54, "ClearMenuStrip", i_clearmenustrip, 0 },

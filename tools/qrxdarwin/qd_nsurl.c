@@ -55,7 +55,7 @@ static void nil_ret(qd_t *q) { RET(0); }
 static void yes_ret(qd_t *q) { RET(1); }
 static void noop(qd_t *q) { (void)q; }
 static void ret64(qd_t *q, int64_t v) { q->p.cpu.gpr[3] = (uint32_t)((uint64_t)v >> 32); q->p.cpu.gpr[4] = (uint32_t)v; }
-static uint32_t mdict(qd_t *q) { return send0(q, obj_new(q, "NSMutableDictionary"), "init"); }
+static uint32_t mdict(qd_t *q) { return qd_cf_dict(q); }   /* a CF dictionary: +alloc of the class makes the same */
 static uint32_t url_obj(qd_t *q, const char *s) { return qd_url_from_text(q, s); }
 static const char *url_s(qd_t *q, uint32_t u, char *b, size_t n)
 {
@@ -89,7 +89,9 @@ static rec_t *recx(uint32_t o)
         if (r->self == o) return r;
     return NULL;
 }
-static rec_t *rec(uint32_t o)
+/* noipa: rec() can return fresh calloc memory, and GCC would otherwise treat it like malloc and drop the stores
+   made through its result (the same trap as ak() in qd_appkit.c) */
+__attribute__((noipa)) static rec_t *rec(uint32_t o)
 {
     rec_t *r = recx(o);
     if (r || !o) return r ? r : (rec_t *)calloc(1, sizeof(rec_t));
@@ -156,7 +158,7 @@ static void req_initWithURLPolicy(qd_t *q) { RET(req_make(q, SELF, ARG(0), (int)
 static void req_init(qd_t *q) { RET(req_make(q, SELF, 0, 0, default_timeout)); }
 static void reqc_setDefaultTimeout(qd_t *q) { default_timeout = qd_farg(q, 0); }
 static void reqc_defaultTimeout(qd_t *q) { qd_fret(q, default_timeout); }
-static void req_URL(qd_t *q) { RET(rec(SELF)->url); }
+static void req_URL(qd_t *q) { if (getenv("QRX_DARWIN_DEBUG_REQ")) fprintf(stderr, "qrx-darwin: req %08x URL -> %08x\n", SELF, rec(SELF)->url); RET(rec(SELF)->url); }
 static void req_cachePolicy(qd_t *q) { RET(rec(SELF)->policy); }
 static void req_timeout(qd_t *q) { qd_fret(q, rec(SELF)->timeout); }
 static void req_mainDocumentURL(qd_t *q) { RET(rec(SELF)->main_url); }
@@ -224,7 +226,7 @@ static void req_setPropertyForKey(qd_t *q)
     if (ARG(0)) send2(q, r->props, "setObject:forKey:", ARG(0), ARG(1));
 }
 /* mutable */
-static void mreq_setURL(qd_t *q) { set_obj(q, &rec(SELF)->url, ARG(0)); }
+static void mreq_setURL(qd_t *q) { if (getenv("QRX_DARWIN_DEBUG_REQ")) fprintf(stderr, "qrx-darwin: req %08x setURL %08x(%s)\n", SELF, ARG(0), qd_objc_class_name(q, ARG(0))); set_obj(q, &rec(SELF)->url, ARG(0)); }
 static void mreq_setPolicy(qd_t *q) { rec(SELF)->policy = (int)ARG(0); }
 static void mreq_setTimeout(qd_t *q) { rec(SELF)->timeout = qd_farg(q, 0); }
 static void mreq_setMainDocumentURL(qd_t *q) { set_obj(q, &rec(SELF)->main_url, ARG(0)); }
@@ -387,7 +389,7 @@ static const qd_objc_method_t m_NSCachedURLResponse[] = {
 static uint32_t protocols;
 static void protoc_register(qd_t *q)
 {
-    if (!protocols) protocols = retain(q, send0(q, obj_new(q, "NSMutableArray"), "init"));
+    if (!protocols) protocols = retain(q, send0(q, send0(q, C(q, "NSMutableArray"), "alloc"), "init"));
     send2(q, protocols, "insertObject:atIndex:", SELF == C(q, "NSURLProtocol") ? ARG(0) : ARG(0), 0);
     RET(1);
 }
@@ -485,7 +487,7 @@ static const qd_objc_method_t m_NSURLAuthenticationChallenge[] = {
 /* ---- cookies: curl's engine holds them; the Foundation API answers with empty lists ---- */
 static uint32_t shared_jar;
 static void jarc_shared(qd_t *q) { if (!shared_jar) shared_jar = obj_new(q, "NSHTTPCookieStorage"); RET(shared_jar); }
-static void empty_array(qd_t *q) { RET(ar(q, send0(q, obj_new(q, "NSArray"), "init"))); }
+static void empty_array(qd_t *q) { RET(ar(q, send0(q, send0(q, C(q, "NSArray"), "alloc"), "init"))); }
 static void empty_dict(qd_t *q) { RET(ar(q, mdict(q))); }
 static int cookie_policy;
 static void jar_policy(qd_t *q) { RET(cookie_policy); }
@@ -851,8 +853,14 @@ void qd_nsurl_pump(qd_t *q)
             }
     }
 #endif
-    for (conn_t *c = conns; c; c = c->next) {
-        if (c->state < 1 || c->state >= 3) continue;
+    /* the delegate callbacks can release and so free any connection: walk a snapshot of the ids and look each
+       one up again after a callback */
+    uint32_t ids[256];
+    int nid = 0;
+    for (conn_t *c = conns; c && nid < 256; c = c->next) ids[nid++] = c->self;
+    for (int k = 0; k < nid; k++) {
+        conn_t *c = conn_of(ids[k]);
+        if (!c || c->state < 1 || c->state >= 3) continue;
         uint32_t self = c->self, d = c->delegate;
         if (c->failed && c->state < 2) {
             uint32_t e = make_error(q, c);
@@ -883,7 +891,7 @@ void qd_nsurl_pump(qd_t *q)
             retain(q, self);
             if (responds(q, d, "connection:didReceiveResponse:")) send2(q, d, "connection:didReceiveResponse:", self, resp);
             release(q, self);
-            if (c->state != 2) continue;        /* cancelled by the delegate */
+            if (!(c = conn_of(self)) || c->state != 2) continue;        /* cancelled by the delegate */
         }
         if (c->state == 2 && c->nbuf) {
             size_t n = c->nbuf;
@@ -896,7 +904,7 @@ void qd_nsurl_pump(qd_t *q)
             } else if (responds(q, d, "connection:didReceiveData:"))
                 send2(q, d, "connection:didReceiveData:", self, data);
             release(q, self);
-            if (c->state != 2) continue;
+            if (!(c = conn_of(self)) || c->state != 2) continue;
         }
         if (c->state == 2 && c->done && !c->nbuf) {
             c->state = 3;
@@ -931,6 +939,7 @@ static uint32_t conn_make(qd_t *q, uint32_t self, uint32_t req, uint32_t delegat
         if (responds(q, delegate, "connection:willSendRequest:redirectResponse:")) {
             uint32_t v[3] = { self, c->request, 0 };
             uint32_t nr = qd_objc_send(q, delegate, "connection:willSendRequest:redirectResponse:", 3, v);
+            if (getenv("QRX_DARWIN_TRACE_NET")) fprintf(stderr, "qrx-darwin: NSURLConnection willSendRequest -> %08x\n", nr);
             if (!nr) { c->state = 4; conn_finish(q, c); return self; }
             if (nr != c->request) { uint32_t o = c->request; c->request = send0(q, nr, "copy"); release(q, o); }
         }
@@ -943,7 +952,14 @@ static void conn_initWith(qd_t *q) { RET(conn_make(q, SELF, ARG(0), ARG(1), 1));
 static void conn_initWithStart(qd_t *q) { RET(conn_make(q, SELF, ARG(0), ARG(1), ARG(2) & 0xFF)); }
 static void conn_private_init(qd_t *q)   /* _initWithRequest:delegate:usesCache:maxContentLength:startImmediately:connectionProperties: */
 {
-    RET(conn_make(q, SELF, ARG(0), ARG(1), ARG(4) & 0xFF));
+    /* maxContentLength is a long long: two argument words, so startImmediately is the sixth word */
+    if (getenv("QRX_DARWIN_TRACE_NET")) {
+        fprintf(stderr, "qrx-darwin: NSURLConnection private init start %u, called from", ARG(5) & 0xFF);
+        uint32_t sp = q->p.cpu.gpr[1];
+        for (int i = 0; i < 8 && sp && sp < QD_SPACE - 12; i++) { sp = qd_r32(q, sp); if (sp) fprintf(stderr, " %08x", qd_r32(q, sp + 8)); }
+        fprintf(stderr, "\n");
+    }
+    RET(conn_make(q, SELF, ARG(0), ARG(1), ARG(5) & 0xFF));
 }
 static void conn_startm(qd_t *q)
 {
@@ -994,7 +1010,7 @@ static void connc_sync(qd_t *q)
     uint32_t self = obj_new(q, "NSURLConnection");
     conn_make(q, self, ARG(0), 0, 1);
     conn_t *c = conn_of(self);
-    uint32_t data = send0(q, obj_new(q, "NSMutableData"), "init");
+    uint32_t data = send0(q, send0(q, C(q, "NSMutableData"), "alloc"), "init");
     double until = 0;
     struct timespec ts;
     clock_gettime(CLOCK_MONOTONIC, &ts);

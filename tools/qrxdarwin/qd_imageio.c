@@ -92,6 +92,15 @@ static void f_CGImageSourceCreateWithData(qd_t *q)
     uint32_t n = qd_cf_data_len(q, d), p = qd_cf_data_ptr(q, d);
     RET(src_new(q, n ? qd_ptr(q, p) : NULL, n, 1));
 }
+/* CGImageSourceCreateWithDataProvider(provider, options): the provider's bytes, read once */
+uint32_t qd_cg_provider_copy(qd_t *q, uint32_t h, uint8_t **out);
+static void f_CGImageSourceCreateWithDataProvider(qd_t *q)
+{
+    uint8_t *d;
+    uint32_t n = qd_cg_provider_copy(q, A(0), &d);
+    RET(src_new(q, d, n, 1));
+    free(d);
+}
 static void f_CGImageSourceCreateWithURL(qd_t *q)
 {
     const char *path = qd_cf_url_path(q, A(0));
@@ -283,6 +292,21 @@ static void f_UTTypeCopyPreferredTagWithClass(qd_t *q)
         }
     RET(0);
 }
+/* UTCreateStringForOSType(OSType): the four characters as a CFString */
+static void f_UTCreateStringForOSType(qd_t *q)
+{
+    uint32_t t = A(0);
+    char b[5] = { (char)(t >> 24), (char)(t >> 16), (char)(t >> 8), (char)t, 0 };
+    RET(qd_cf_string(q, b));
+}
+/* UTGetOSTypeFromString(CFString): its first four characters */
+static void f_UTGetOSTypeFromString(qd_t *q)
+{
+    const char *s = qd_cf_cstr(q, A(0));
+    uint32_t t = 0;
+    for (int k = 0; k < 4; k++) t = t << 8 | (uint8_t)(s && strlen(s) > (size_t)k ? s[k] : ' ');
+    RET(s && *s ? t : 0);
+}
 /* UTTypeCreatePreferredIdentifierForTag(tagClass, tag, conformingTo): unknown tags get a dyn. identifier */
 static void f_UTTypeCreatePreferredIdentifierForTag(qd_t *q)
 {
@@ -334,12 +358,12 @@ static void f_UTTypeCopyDeclaration(qd_t *q) { RET(0); }
 #define X(n) { "_" #n, f_##n }
 #define KX(var, sym) { "_" #sym, NULL, 4, init_##var }
 const qd_export_t qd_imageio[] = {
-    X(CGImageSourceCreateWithData), X(CGImageSourceCreateWithURL), X(CGImageSourceCreateIncremental),
+    X(CGImageSourceCreateWithData), X(CGImageSourceCreateWithDataProvider), X(CGImageSourceCreateWithURL), X(CGImageSourceCreateIncremental),
     X(CGImageSourceUpdateData), X(CGImageSourceGetStatus), X(CGImageSourceGetStatusAtIndex), X(CGImageSourceGetCount),
     X(CGImageSourceGetType), X(CGImageSourceGetTypeID), X(CGImageSourceCopyPropertiesAtIndex), X(CGImageSourceCopyProperties),
     X(CGImageSourceCreateImageAtIndex), { "_CGImageSourceCreateThumbnailAtIndex", f_CGImageSourceCreateImageAtIndex },
     X(CGImageSourceCopyTypeIdentifiers),
-    X(UTTypeCopyPreferredTagWithClass), X(UTTypeCreatePreferredIdentifierForTag), X(UTTypeCreateAllIdentifiersForTag),
+    X(UTTypeCopyPreferredTagWithClass), X(UTCreateStringForOSType), X(UTGetOSTypeFromString), X(UTTypeCreatePreferredIdentifierForTag), X(UTTypeCreateAllIdentifiersForTag),
     X(UTTypeConformsTo), X(UTTypeEqual), X(UTTypeCopyDescription), X(UTTypeCopyDeclaration),
     KX(ut_tag_ext, kUTTagClassFilenameExtension), KX(ut_tag_mime, kUTTagClassMIMEType), KX(ut_tag_ostype, kUTTagClassOSType),
     KX(ut_t_html, kUTTypeHTML), KX(ut_t_text, kUTTypeText), KX(ut_t_plain, kUTTypePlainText), KX(ut_t_image, kUTTypeImage),

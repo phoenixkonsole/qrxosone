@@ -694,6 +694,23 @@ static const char *font_family(qd_t *q, uint32_t f)
     if (!strncmp(n, "Monaco", 6)) return "Monaco";
     return n;
 }
+/* for CoreText (qd_coretext.c): NSFont and NSColor objects, which are toll-free bridged with CTFont and CGColor there */
+int qd_ns_font_info(qd_t *q, uint32_t f, const char **family, double *size, int *bold)
+{
+    if (!f || !qd_objc_is_object(q, f) || !qd_objc_is_kind(q, f, C(q, "NSFont"))) return 0;
+    *family = font_family(q, f);
+    *size = font_size(q, f);
+    *bold = font_bold(q, f);
+    return 1;
+}
+int qd_ns_color_rgba(qd_t *q, uint32_t c, float rgba[4])
+{
+    if (!c || !qd_objc_is_object(q, c) || !qd_objc_is_kind(q, c, C(q, "NSColor"))) return 0;
+    double v[4];
+    color_rgba(q, c, v);
+    for (int i = 0; i < 4; i++) rgba[i] = (float)v[i];
+    return 1;
+}
 static double fsz(qd_t *q, int i) { double s = qd_farg(q, i); return s > 0 ? s : 13; }
 static void fc_withName(qd_t *q) { RET(font_new(q, S(q, ARG(0)), fsz(q, 0))); }
 static void fc_system(qd_t *q) { RET(font_new(q, "LucidaGrande", fsz(q, 0))); }
@@ -737,9 +754,22 @@ static void f_initWithCoder(qd_t *q)
     uint32_t name = send1(q, coder, "decodeObjectForKey:", str(q, "NSName"));
     double size;
     qd_objc_send1(q, coder, "decodeDoubleForKey:", str(q, "NSSize"));   /* the result is in f1 */
-    memcpy(&size, &q->p.cpu.fpr[1], 8);
+    size = qd_call_fret(q);
+    if (!(size > 0 && size < 1000)) size = 13;
     uint32_t f = font_new(q, name ? S(q, name) : "LucidaGrande", size);
     RET(retain(q, f));
+}
+/* -matrix: const CGFloat[6], the font size as a scale */
+static void f_matrix(qd_t *q)
+{
+    static struct { uint32_t font, m; } cache[128];
+    static int n;
+    for (int i = 0; i < n; i++) if (cache[i].font == SELF) { RET(cache[i].m); return; }
+    float sz = (float)font_size(q, SELF);
+    uint32_t m = qd_data_alloc(q, 24, 4);
+    qd_w32(q, m, fw(sz)); qd_w32(q, m + 4, 0); qd_w32(q, m + 8, 0); qd_w32(q, m + 12, fw(sz)); qd_w32(q, m + 16, 0); qd_w32(q, m + 20, 0);
+    if (n < 128) { cache[n].font = SELF; cache[n++].m = m; }
+    RET(m);
 }
 static void f_isFixedPitch(qd_t *q) { const char *n = S(q, qd_r32(q, SELF + 4)); RET(strstr(n, "Monaco") || strstr(n, "Courier")); }
 static void f_familyName(qd_t *q) { RET(str(q, font_family(q, SELF))); }
@@ -763,7 +793,7 @@ static const qd_objc_method_t m_NSFont[] = {
     { "-screenFontWithRenderingMode:", self_ret }, { "-numberOfGlyphs", f_numberOfGlyphs },
     { "-initWithCoder:", f_initWithCoder }, { "-encodeWithCoder:", noop }, { "-copyWithZone:", self_ret }, { "-copy", self_ret },
     { "-fontDescriptor", nil_ret }, { "-coveredCharacterSet", nil_ret }, { "-mostCompatibleStringEncoding", f_mostCompatible },
-    { "-renderingMode", nil_ret }, { "-matrix", nil_ret }, { "-isVertical", nil_ret }, { "-verticalFont", self_ret },
+    { "-renderingMode", nil_ret }, { "-matrix", f_matrix }, { "-textTransform", f_matrix }, { "-isVertical", nil_ret }, { "-verticalFont", self_ret },
     { "-glyphWithName:", nil_ret }, { "-_atsFontID", nil_ret },
     { NULL }
 };
@@ -788,18 +818,63 @@ static void fm_convertTrait(qd_t *q)
 }
 static void fm_traits(qd_t *q) { RET(font_bold(q, ARG(0)) ? 2 : 0); }
 static void fm_weight(qd_t *q) { RET(font_bold(q, ARG(0)) ? 9 : 5); }
+/* the Mac font families programs look for, with their PostScript names (regular, bold, italic, bold italic);
+   qd_text.c draws each with a sans, serif or monospaced host face */
+static const struct { const char *family, *ps[4]; } mac_fonts[] = {
+    { "Lucida Grande", { "LucidaGrande", "LucidaGrande-Bold", NULL, NULL } },
+    { "Helvetica", { "Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique" } },
+    { "Helvetica Neue", { "HelveticaNeue", "HelveticaNeue-Bold", "HelveticaNeue-Italic", "HelveticaNeue-BoldItalic" } },
+    { "Arial", { "ArialMT", "Arial-BoldMT", "Arial-ItalicMT", "Arial-BoldItalicMT" } },
+    { "Verdana", { "Verdana", "Verdana-Bold", "Verdana-Italic", "Verdana-BoldItalic" } },
+    { "Geneva", { "Geneva", NULL, NULL, NULL } },
+    { "Times", { "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic" } },
+    { "Times New Roman", { "TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT", "TimesNewRomanPS-ItalicMT", "TimesNewRomanPS-BoldItalicMT" } },
+    { "Georgia", { "Georgia", "Georgia-Bold", "Georgia-Italic", "Georgia-BoldItalic" } },
+    { "Courier", { "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique" } },
+    { "Courier New", { "CourierNewPSMT", "CourierNewPS-BoldMT", "CourierNewPS-ItalicMT", "CourierNewPS-BoldItalicMT" } },
+    { "Monaco", { "Monaco", NULL, NULL, NULL } },
+};
 static void fm_families(qd_t *q)
 {
     uint32_t a = ar(q, arr_new(q));
-    for (const char **f = (const char *[]){ "Lucida Grande", "Helvetica", "Times", "Courier", "Monaco", NULL }; *f; f++)
-        send1(q, a, "addObject:", str(q, *f));
+    for (size_t i = 0; i < sizeof mac_fonts / sizeof mac_fonts[0]; i++) send1(q, a, "addObject:", str(q, mac_fonts[i].family));
     RET(a);
+}
+static void fm_fonts(qd_t *q)
+{
+    uint32_t a = ar(q, arr_new(q));
+    for (size_t i = 0; i < sizeof mac_fonts / sizeof mac_fonts[0]; i++)
+        for (int k = 0; k < 4; k++) if (mac_fonts[i].ps[k]) send1(q, a, "addObject:", str(q, mac_fonts[i].ps[k]));
+    RET(a);
+}
+/* -availableMembersOfFontFamily: -> ( (PostScript name, style name, weight, traits), ... ) */
+static void fm_members(qd_t *q)
+{
+    const char *fam = ARG(0) ? S(q, ARG(0)) : "";
+    static const char *const style[4] = { "Regular", "Bold", "Italic", "Bold Italic" };
+    for (size_t i = 0; i < sizeof mac_fonts / sizeof mac_fonts[0]; i++) {
+        if (strcasecmp(fam, mac_fonts[i].family)) continue;
+        uint32_t a = ar(q, arr_new(q));
+        for (int k = 0; k < 4; k++) {
+            if (!mac_fonts[i].ps[k]) continue;
+            uint32_t m = arr_new(q);
+            send1(q, m, "addObject:", str(q, mac_fonts[i].ps[k]));
+            send1(q, m, "addObject:", str(q, style[k]));
+            send1(q, m, "addObject:", qd_cf_number(q, (k & 1) ? 9 : 5));
+            send1(q, m, "addObject:", qd_cf_number(q, ((k & 1) ? 2 : 0) | ((k & 2) ? 1 : 0)));   /* NSBoldFontMask, NSItalicFontMask */
+            send1(q, a, "addObject:", m);
+            release(q, m);
+        }
+        RET(a);
+        return;
+    }
+    RET(0);
 }
 static const qd_objc_method_t m_NSFontManager[] = {
     { "+sharedFontManager", fm_shared }, { "-fontWithFamily:traits:weight:size:", fm_fontWithFamily },
     { "-convertFont:toSize:", fm_convertSize }, { "-convertFont:toHaveTrait:", fm_convertTrait },
     { "-convertFont:toNotHaveTrait:", fm_convertSize }, { "-traitsOfFont:", fm_traits }, { "-weightOfFont:", fm_weight },
-    { "-availableFontFamilies", fm_families }, { "-availableFonts", fm_families }, { "-availableMembersOfFontFamily:", nil_ret },
+    { "-availableFontFamilies", fm_families }, { "-availableFonts", fm_fonts }, { "-availableMembersOfFontFamily:", fm_members },
     { "-setDelegate:", noop }, { "-delegate", nil_ret }, { "-setAction:", noop }, { "-setTarget:", noop },
     { "-setSelectedFont:isMultiple:", noop }, { "-selectedFont", nil_ret }, { "-convertFont:", self_ret },
     { "-fontMenu:", nil_ret }, { "-setFontMenu:", noop }, { "-localizedNameForFamily:face:", self_ret },
@@ -1492,7 +1567,12 @@ static void w_set_frame(qd_t *q, uint32_t w, double x, double y, double fw_, dou
     if (resized) notify(q, "NSWindowDidResizeNotification", w, a->delegate, "windowDidResize:");
     if (moved) notify(q, "NSWindowDidMoveNotification", w, a->delegate, "windowDidMove:");
 }
-static void w_setFrameDisplay(qd_t *q) { w_set_frame(q, SELF, wf(ARG(0)), wf(ARG(1)), wf(ARG(2)), wf(ARG(3))); }
+static void w_setFrameDisplay(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_TRACE_UI"))
+        fprintf(stderr, "qrx-darwin: window %x setFrame %.0f,%.0f %.0fx%.0f (lr %x)\n", SELF, wf(ARG(0)), wf(ARG(1)), wf(ARG(2)), wf(ARG(3)), q->p.cpu.lr);
+    w_set_frame(q, SELF, wf(ARG(0)), wf(ARG(1)), wf(ARG(2)), wf(ARG(3)));
+}
 static void w_setFrameOrigin(qd_t *q) { ak_t *a = ak(q, SELF); w_set_frame(q, SELF, wf(ARG(0)), wf(ARG(1)), a->wfr[2], a->wfr[3]); }
 static void w_setFrameTopLeft(qd_t *q) { ak_t *a = ak(q, SELF); w_set_frame(q, SELF, wf(ARG(0)), wf(ARG(1)) - a->wfr[3], a->wfr[2], a->wfr[3]); }
 static void w_cascade(qd_t *q)           /* -cascadeTopLeftFromPoint: (stret) */
@@ -2616,6 +2696,7 @@ static uint32_t next_event(qd_t *q, uint32_t mask, double until, int dequeue)
                 return e;
             }
         }
+        qd_nsurl_pump(q);                   /* connections deliver on the main run loop */
         qd_ns_run_timers(q);
         qd_tb_event_t ev;
         int r = qd_tb_poll(q, &ev);
@@ -2992,6 +3073,7 @@ static int load_nib(qd_t *q, const char *path, uint32_t owner, uint32_t tops)
 {
     char p[4096];
     snprintf(p, sizeof p, "%s", path);
+    if (getenv("QRX_DARWIN_TRACE_NIB")) fprintf(stderr, "qrx-darwin: nib: loading %s\n", path);
     size_t l = strlen(p);
     if (l > 4 && !strcmp(p + l - 4, ".nib")) {
         char k[4096];

@@ -52,6 +52,8 @@ struct qd {
     int exited, exit_code;
     const char *exe_path;
     unsigned long long calls, runs;
+    uint64_t call_f1;       /* qd_call: the callee's f1 (a floating-point result; the caller's registers are restored) */
+    uint32_t call_r4;       /* and r4 (the low word of a long long result) */
 };
 
 /* memory: PowerPC is big-endian */
@@ -70,6 +72,7 @@ static inline uint32_t qd_arg(qd_t *q, int i)
 }
 static inline void qd_ret(qd_t *q, uint32_t v) { q->p.cpu.gpr[3] = v; }
 double qd_farg(qd_t *q, int i);             /* i-th floating-point argument (f1..f13) */
+static inline double qd_call_fret(qd_t *q) { double d; __builtin_memcpy(&d, &q->call_f1, 8); return d; }   /* f1 of the last qd_call */
 void qd_fret(qd_t *q, double d);
 
 /* allocation in the PowerPC space */
@@ -110,6 +113,10 @@ void qd_yield(qd_t *q, double sleep_s);
 uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg);
 void qd_thread_set_coop(uint32_t id);
 uint32_t qd_thread_self(qd_t *q);
+void qd_thread_stack(uint32_t id, uint32_t *top, uint32_t *size);
+void qd_tsd_reset(uint32_t id);
+int qd_thread_regs(qd_t *q, uint32_t id, qrx_ppc_state_t *out);
+int qd_thread_suspend(uint32_t id, int on);
 int qd_thread_join(qd_t *q, uint32_t id, uint32_t *result);
 void qd_thread_exit(qd_t *q, uint32_t value);
 void qd_exit(qd_t *q, int code);
@@ -138,6 +145,10 @@ void qd_ae_queue_url(const char *url);   /* delivered as a 'GURL' Apple event on
 extern const qd_export_t qd_iokit[];
 extern const qd_export_t qd_sound[];
 void qd_sound_pump(qd_t *q);
+int qd_sound_ring_room(void);                 /* CoreAudio output into the mixer (qd_sound.c) */
+void qd_sound_ring_write(const int16_t *stereo, int frames);
+extern const qd_export_t qd_coreaudio[];
+extern const qd_export_t qd_coretext[];    /* CTFont, CTLine, CTFrame (qd_coretext.c) */   /* CoreAudio output units and the HAL (qd_coreaudio.c) */
 void qd_classic_pump(qd_t *q);
 void qd_thread_set_stopped(qd_t *q, uint32_t id, int stopped);
 void qd_thread_set_switcher(uint32_t id, uint32_t proc, uint32_t param, int in);
@@ -147,6 +158,7 @@ extern const qd_export_t qd_classic[];
 extern const qd_export_t qd_cg[];          /* Quartz 2D (qd_cg.c) */
 extern const qd_export_t qd_text[];
 extern const qd_export_t qd_net[];         /* sockets, name lookups, CFSocket (qd_net.c) */
+uint32_t qd_cf_current_runloop(qd_t *q);  /* this thread's CFRunLoop */
 void qd_net_pump(qd_t *q);                 /* CFSocket and run loop source callbacks */
 int qd_net_is_socket(int fd);
 int qd_net_nonblock(int fd);
@@ -217,6 +229,7 @@ uint32_t qd_cf_bool(qd_t *q, int v);
 uint32_t qd_cf_array(qd_t *q);
 void qd_cf_array_append(qd_t *q, uint32_t a, uint32_t v);
 uint32_t qd_cf_dict(qd_t *q);
+uint32_t qd_cf_data(qd_t *q, const void *bytes, uint32_t n);
 void qd_cf_dict_set(qd_t *q, uint32_t d, uint32_t key, uint32_t v);
 uint32_t qd_cf_dict_get(qd_t *q, uint32_t d, const char *key);
 const char *qd_cf_url_path(qd_t *q, uint32_t url);

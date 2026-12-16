@@ -287,8 +287,13 @@ Rechtecken), `QRX_DARWIN_2D_SKIP=n` (das n-te Fenster von vorn nicht zeichnen), 
 CGImage einmal als PAM-Datei, z. B. für Skin-Grafiken), `QRX_DARWIN_EXIT_STACK` (Rücksprungadressen bei `ExitToShell`),
 mit `QRX_DARWIN_JIT=0`: `QRX_DARWIN_BTRACE=n` (Ring der letzten Sprünge, Ausgabe bei Ende oder SIGUSR1),
 `QRX_DARWIN_BTRACE_AT=pc`, `QRX_DARWIN_REGS_AT=pc` (Register, Stapel und 12 Rücksprungadressen der Rahmenkette beim
-Erreichen von pc), `QRX_DARWIN_REGS_MEM=reg:offset:wörter[,..]` (dazu Speicher ab einem Register),
-`QRX_DARWIN_STACK_ON=Name` (Rücksprungkette bei jedem Aufruf dieser HLE-Funktion, Name ohne Unterstrich).
+Erreichen von pc), `QRX_DARWIN_REGS_MEM=reg:offset:wörter[,..]` (dazu Speicher ab einem Register, mit `*reg:..`
+über das Wort, auf das das Register zeigt), `QRX_DARWIN_TRACE_STACK` (Thread-Erzeugung, `pthread_setspecific`,
+Stapelgrenzen),
+`QRX_DARWIN_TRACE_NIB` (geladene Nibs), `QRX_DARWIN_TRACE_UI` (auch Fensterrahmen und Zellentexte),
+`QRX_DARWIN_STACK_ON=Name` (Rücksprungkette bei jedem Aufruf dieser HLE-Funktion, Name ohne Unterstrich),
+`QRX_DARWIN_TRACE_RET=hex` (jede HLE-Funktion, die genau diesen Wert zurückgibt, z. B. `ffffffd5` für -43),
+`QRX_DARWIN_TRACE_MACH` (gesendete und empfangene Mach-Nachrichten).
 
 Stand 2026-12-15:
 - **Erster Start mit leerem Profil:** Das Browserfenster hat jetzt die volle Größe. Vorher war es 1000×40 groß.
@@ -408,12 +413,82 @@ Neu in `tools/qrxdarwin/`:
   CFNotificationCenter (alle Zentren lokal), CFHTTPMessage und CFHTTPAuthentication (nur Basic). Cookies, CFHost
   und Proxys sind Platzhalter.
 
+- Schriften für WebCore: `CTFontCopyGraphicsFont`, `CGFontGetGlyphsForUnichars`, `CGFontGetGlyphAdvancesForStyle`
+  (Schrift, Matrix, Stil, Glyphen, Anzahl, Vorschübe), Leading, x-Höhe, Versalhöhe, Tabellen (`CGFontCopyTableForTag`),
+  `CTFontGetBoundingRectsForGlyphs`, `-[NSFont matrix]`. NSFontManager kennt die üblichen Mac-Familien (Lucida Grande,
+  Helvetica, Times, Courier, Monaco, Georgia, Verdana …) mit PostScript-Namen und Schnitten; gezeichnet werden sie
+  mit einer serifenlosen, Serifen- oder dicktengleichen Host-Schrift (DejaVu, Liberation oder Free).
+- libSystem: `vm_map` (anonymer, ausgerichteter Speicher für JavaScriptCore), `nextafter`, `backtrace` (leer),
+  CommonCrypto `CC_SHA256*`. CoreFoundation: `kCFRunLoopDefaultMode`/`kCFRunLoopCommonModes` haben jetzt Werte
+  (ohne sie plant WebCore keine Verbindung ein und startet sie nie). NSMapTable (Instanzen sind CF-Wörterbücher).
+- NSURLConnection: `startImmediately:` steht beim privaten Initialisierer im sechsten Argumentwort
+  (`maxContentLength` ist `long long`); die Verbindungsliste übersteht Rückrufe, die die Verbindung freigeben.
+- Text in CGContext: die Textposition ist die Verschiebung der Textmatrix (wie bei Apple); WebCore setzt die
+  Schriftgröße 1 und die Größe in die Textmatrix. Scherung und Drehung aus Textmatrix und CTM gibt FreeType
+  weiter (WebCores künstliche Kursivschrift). `CGContextGetUserSpaceToDeviceSpaceTransform`, CommonCrypto `CC_MD5*`.
+- Bei einem Fehler im Host-Code nennt qrx-darwin die native Funktion und gibt die Host-Aufrufkette aus
+  (`addr2line -e qrx-darwin`).
+- Threads richtig getrennt (Voraussetzung für JavaScript): `pthread_getspecific`/`setspecific` gelten je Thread
+  (vorher teilten sich alle Threads die Werte, z. B. JavaScriptCores `WTFThreadData`); `pthread_main_np` ist nur im
+  Haupt-Thread 1; `pthread_get_stackaddr_np`/`stacksize_np` liefern den echten Stapel des Threads;
+  `pthread_mach_thread_np`, `mach_thread_self` (je Thread), `thread_suspend`/`thread_resume`/`thread_get_state`
+  (PPC_THREAD_STATE) für den konservativen Garbage Collector, der die Stapel der anderen Threads absucht.
+- Lauf-Schleife: `performSelectorOnMainThread:` aus einem anderen Thread wird in die Haupt-Schleife gestellt (mit
+  `waitUntilDone:` wartet der Aufrufer); Timer, Sockets und NSURLConnection-Rückrufe laufen nur im Haupt-Thread,
+  die AppKit-Ereignisschleife bedient NSURLConnection jetzt selbst. Vorher lud WebKit Seiten in einem
+  Hintergrund-Thread, und JavaScriptCores Parser brach wegen falscher Stapelgrenzen mit „Parse error“ ab.
+
 Safari 5.0.6 kommt damit durch die WebKit-Initialisierung (PubSub mit C++-Ausnahmen), lädt `Browser.nib` und zeigt
 sein Browserfenster auf QRXDesktop: Symbolleiste mit Vor/Zurück, Adressfeld und Google-Suchfeld,
-Lesezeichenleiste und WebView. Es fehlen noch: Schriftfunktionen von CGFont und CoreText (Seitentext),
-`CGContextGetType`, die privaten CFURLRequest/CFURLConnection-Funktionen (Laden von Seiten), QuartzCore,
-NSBezierPath, NSTextView und NSTableView. Das Fenster wird noch zu oft neu gezeichnet.
+Lesezeichenleiste und WebView. Die Startseite wird über NSURLConnection angefragt; ohne Netz zeigt WebCore Safaris
+Fehlerseite. Lokale HTML-Seiten (`file://`) werden mit CSS, Tabellen, Farben und serifenlosen, Serifen- und
+dicktengleichen Schriften dargestellt; JavaScript läuft (`document.write`, `innerHTML`, DOM-Zugriffe). Es fehlen
+noch: QuartzCore, NSBezierPath und NSTableView. Das Fenster wird noch zu oft neu gezeichnet.
 Opera 10b1 (Carbon) läuft unverändert weiter.
+
+iTunes 10.6.3 (nur lokal; `CoreFP.framework` aus dem iTunes-Paket muss mit unter
+`System/Library/PrivateFrameworks` liegen) startet bis zum Lizenz-Dialog. Dafür nötig waren:
+- Dateizweige: `FSGetForkSize`, `FSGetForkPosition`, `FSSetForkPosition`, `FSWriteFork`, `FSFlushFork`,
+  `FSGetDataForkName`/`FSGetResourceForkName`. Vorher las iTunes seine `Localizable.strings` als leere Datei und
+  zeigte einen leeren Fehlerdialog.
+- `CFPropertyListCreateFromXMLData` liest XML-, Binär- und „strings“-Listen (UTF-16), `sscanf` beachtet `h`/`hh`
+  und die Feldbreite bei Zahlen (iTunes zerlegt Schlüssel wie „128.001“ mit `%hd.%hd`).
+- Security: ein leerer Schlüsselbund (`SecKeychainSearchCopyNext` meldet errSecItemNotFound; vorher lief die
+  Suche endlos), `getpwuid_r`/`getpwnam_r`, `CSCopyUserName`, `arc4random`, `task_get_special_port`,
+  `GetApplicationTextEncoding`.
+Stand 2026-12-16 (nur lokal getestet, keine Apple-Dateien im Repo):
+- **Lizenzdialog:** NSAttributedString/NSMutableAttributedString/NSTextStorage und NSText/NSTextView mit
+  Zeilenumbruch und Bildlauf; RTF wird zu Text umgewandelt (`License.rtf` erscheint lesbar). „Agree“ funktioniert.
+  Im automatischen Test hat `QRX_DARWIN_KEYS="40000:click@757;525"` den Knopf „Agree“ geklickt.
+- **Dateien:** `FSGetVolumeInfo`/`FSGetVolumeParms` (beschreibbares H+-Volume), Zugriffsrechte in
+  `FSCatalogInfo.permissions` (vorher „gesperrtes Volume“), `FSGetForkCBInfo` (auch Iteration über alle offenen
+  Zweige), `FSMoveObject`, `FSRenameUnicode`, `FNNotify`/`FNSubscribe`; `FSFindFolder` kennt `pfrm`, `sdat`, `trsh`,
+  und System-Frameworks werden zuerst unter `QRX_DARWIN_ROOT` gesucht.
+- **Ressourcen:** `Contents/Resources/<Programm>.rsrc` eines gebündelten Mach-O-Programms ist beim Start die
+  aktuelle Ressourcendatei, wie bei Carbon (iTunes merkt sich `CurResFile()`).
+- **`dlopen`:** private Frameworks, die der Installer unter `QRX_DARWIN_ROOT/System/Library/PrivateFrameworks`
+  ablegt (CoreFP, CoreFP1), werden als echter PowerPC-Code geladen.
+- **CoreAudio (neu, `qd_coreaudio.c`):** AudioComponent/Component Manager für Ausgabe-Units, AudioUnit-Eigenschaften
+  und Render-Callback, ein Ausgabe-Thread mischt in den Ring von `qd_sound.c`; HAL-Objekte (System, Gerät, Stream).
+  Vorher meldete iTunes „-200“.
+- **CoreText (neu, `qd_coretext.c`):** CTFont, CTLine (Zeichnen, Maße, Kürzen), CTFramesetter/CTFrame mit
+  Zeilenumbruch.
+- **Mach-IPC im Prozess:** echte Ports mit Nachrichtenwarteschlangen (`mach_msg` senden/empfangen, Zeitlimit,
+  Antwort-Ports). iTunes' Hauptthread wartet per `mach_msg` auf Hilfsthreads.
+- **Run Loops je Thread:** `CFRunLoopGetCurrent` liefert auf Nebenthreads einen eigenen Run Loop; Timer und
+  Quellen laufen in dem Thread, dessen Run Loop sie hinzugefügt wurden (`CFRunLoopRun`/`CFRunLoopStop` je Run Loop).
+  Vorher hingen iTunes' Hilfsthreads an Timern, die nie feuerten.
+- Weiteres: `___memcpy_chk` und andere `_chk`-Varianten, `__dynamic_cast`, `UCGetCharProperty`,
+  `UCCompareTextDefault`, `CGColorGetComponents`/`NumberOfComponents`/`ColorSpace`, `CGImageCreateWithImageInRect`,
+  `CGDataProviderCreateDirect`, `CGImageSourceCreateWithDataProvider`, Bonjour (`DNSService*` ohne gefundene
+  Dienste), DiskArbitration/FSEvents-Sitzungen ohne Ereignisse.
+- **CoreText-Speicher:** Zeilen und Absatzstile werden beim letzten `CFRelease` freigegeben. iTunes erzeugt
+  zehntausende; vorher lief die Kennungstabelle voll, und die Seitenleiste verlor nach einigen Bildern ihre Texte.
+iTunes zeigt danach „Checking iTunes Library…“ und das Hauptfenster: Wiedergabeknöpfe, Lautstärke, LCD-Anzeige,
+Ansichtsknöpfe, Suchfeld, Seitenleiste mit Symbolen und Texten (Mediathek, Store, Geteilt, Genius,
+Wiedergabelisten) und die untere Leiste. Ohne Netz meldet iTunes danach korrekt „could not connect to the iTunes
+Store“. Offen sind ein Fehlerdialog „An unknown error occurred (-50)“ beim Anlegen der Mediathek (die Ursache liegt
+in iTunes' asynchroner Fehlerwarteschlange) und NSTableView für die Titelliste.
 
 ## Fahrplan
 
