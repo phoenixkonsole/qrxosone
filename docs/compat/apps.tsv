@@ -152,9 +152,9 @@ Animal Keeper	0.2	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	ohne 
 Hollywood Player	11.0	Laufzeit (Applets)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	HollyMan.hwa ok; AsyncFX.hwa bricht ab; kein Ton	docs/QRXOS4.md (State 2026-11-29)	docs/qrxos4-hollywood-hollyman.png		
 5inarow	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	brauchte ReAction-Klassen (Stand 29.11.)	docs/QRXOS4.md (State 2026-11-29)			
 MineSweeper (2007)	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	braucht minigl.library	docs/QRXOS4.md (State 2026-11-29)			
-Quasar	0.9.2	Browser (WebKit)	AmigaOS 4 (PPC)	QRXOS4	läuft	Startseite und Seiten über HTTP	docs/QRXOS4.md (Quasar); docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-quasar-host-headless.png		
+Quasar	0.9.3 Beta	Browser (WebKit)	AmigaOS 4 (PPC)	QRXOS4	läuft	ersetzt 0.9.2; Startseite gezeichnet (Host, headless); vorher getestet: 0.9.2 (läuft). Ein alter T:quasar.load blockiert den Start (start-busy)	amiga-news 12-00029; quasar-browser.neocities.org	docs/compat/screenshots/quasar-0.9.3-os4-host-qrxos4.png	friendly-newton	2026-12-16
 Game of Life (Allegro 4)	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	langsam (Klicks brauchen Sekunden)	docs/QRXOS4.md (Allegro)			
-Odyssey (odyssey4)	-	Browser (WebKit)	AmigaOS 4 (PPC)	QRXOS4	läuft	startet per Name/Workbench bis Startseite (09.12.); amiga-news-Liste nennt noch kein Fenster	docs/QRXOS4.md (Started by name); docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-odyssey.png		
+Odyssey (odyssey4)	4.1.0	Browser (WebKit)	AmigaOS 4 (PPC)	QRXOS4	läuft	Version 4.1.0 (16.11.2026) bestätigt; startet bis Startseite, HTTPS	docs/QRXOS4.md (Started by name); docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-odyssey.png	friendly-newton	2026-12-16
 plasma	1.0	Demo	AmigaOS 4 (PPC)	QRXOS4	läuft	~5 Bilder/s	docs/QRXOS4.md (Games and demos)	docs/qrxos4-desktop-plasma.png		
 BoingDemo	-	Demo	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	kein Ton	docs/QRXOS4.md (Games and demos)	docs/qrxos4-desktop-boingdemo.png		
 LBreakout2	2.5beta	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft	bis Hauptmenü	docs/QRXOS4.md (Games and demos)	docs/qrxos4-desktop-lbreakout2.png		
@@ -175,7 +175,7 @@ The Battle for Wesnoth	1.19.28	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschrä
 Video Vortex	2.0	Multimedia	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	MUI-Royale-Fenster; meldet kein Internet (kein DNS)	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-videovortex.png		
 Installer LG (OS4)	-	Installer	AmigaOS 4 (PPC)	QRXOS4	läuft	Zune-Fenster	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-installerlg.png		
 Accord	1.1.3	Kommunikation (Discord)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	bis Login-Fenster; Login braucht DNS	docs/QRXOS4.md (amiga-news releases)	docs/qrxos4-desktop-accord.png		
-LumiGram (OS4)	0.4	Kommunikation (Telegram)	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	Hauptfenster, verbindet, dann Absturz (NULL-Zeiger)	docs/QRXOS4.md; docs/AMINET_2026-11-28.md (comm/net)	docs/qrxos4-desktop-lumigram.png		
+LumiGram (OS4)	0.5	Kommunikation (Telegram)	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	ersetzt 0.4; Hauptfenster in QRX OS One 64, Inhalt unvollständig (IMUIMaster-Slots 30/34/35 fehlen); Anmeldung nicht prüfbar; vorher getestet: 0.4 (Absturz nach Verbinden)	Aminet comm/net/LumiGram_OS4.lha	docs/compat/screenshots/lumigram-0.5-os4-qrxdesktop.png	friendly-newton	2026-12-16
 Vault	1.30	Werkzeug (App-Katalog)	AmigaOS 4 (PPC)	QRXOS4	läuft	Katalog per HTTPS, Kategorien, Logos	docs/QRXOS4.md; docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-vault.png		
 Amelinium	1.9.0	Browser/E-Mail	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	JS-Demo-Seite stürzt nicht mehr ab (FreeGadgets/Text()-Fix), 4 Läufe fehlerfrei	OS4Depot	docs/qrxos4-desktop-amelinium-jsdemo.png	QRXOS4	2026-12-15
 PuTTY	1.0	Kommunikation (SSH)	AmigaOS 4 (PPC)	QRXOS4	läuft	SSH-Sitzung, Host-Key, Login, ANSI	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md (second round)	docs/qrxos4-desktop-putty.png		
@@ -184,7 +184,7 @@ V-MPlayer	-	Multimedia	AmigaOS 4 (PPC)	QRXOS4	läuft	spielt Video mit -vo wpa	do
 Sandra's Game	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft	Menü	docs/QRXOS4.md (second round); docs/AMIGANEWS_2026-12-02.md	docs/qrxos4-desktop-sandrasgame.png		
 Aveterna (OS4)	-	Spiel (online)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Fenster zeichnet; Spiel braucht Server	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	docs/qrxos4-desktop-aveterna.png		
 Mupen64Plus	-	Emulator (N64)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	Homebrew-ROMs (goose64 27 fps); Plugin-Fehler bei Rice/Cube	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	docs/qrxos4-desktop-mupen64plus-mandelbrot.png		
-Abadia Extensum (OS4)	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	endet beim Start (no task left to run, Host)	docs/AMIGANEWS_2026-12-02.md	docs/screenshots/qrxmos-abadia.png		
+Abadia Extensum (OS4)	0.6	Spiel	AmigaOS 4 (PPC)	QRXOS4	läuft	ersetzt Paket vom 02.12. (ohne AbadiaExtensum.dat); Sprachwahl per Tastatur, dann Titelbild (Host, headless)	OS4Depot game/adventure/abadiaextensum.lha (11.12.)	docs/compat/screenshots/abadiaextensum-0.6-os4-host-qrxos4.png	friendly-newton	2026-12-16
 CADCraft	-	CAD	AmigaOS 4 (PPC)	QRXOS4	läuft	OpenGL ES 3.1 (wgpu) über GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md			
 DeckCraft	-	Büro (Präsentation)	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md	docs/qrxos4-desktop-deckcraft.png		
 DesignCraft	-	Büro (DTP)	AmigaOS 4 (PPC)	QRXOS4	läuft	GL3-Tür	docs/AMIGANEWS_2026-12-02.md; docs/QRXOS4.md			
@@ -602,3 +602,18 @@ charmap.exe (ReactOS 0.4.15)	0.4.15	Werkzeug	Windows (32/64)	qrx-win32	läuft	Ge
 osk.exe (ReactOS 0.4.15)	0.4.15	Werkzeug	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Bildschirmtastatur; ActivateKeyboardLayout + CopyImage	ReactOS-0.4.15-Live-ISO	docs/compat/screenshots/osk-reactos-qrxdesktop.png	win-linux	2026-12-15
 mspaint.exe (ReactOS 0.4.15)	0.4.15	Grafik	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Fenster+Menü+Leinwand; Werkzeugleiste/Palette (comctl32) noch Platzhalter	ReactOS-0.4.15-Live-ISO	docs/compat/screenshots/mspaint-reactos-qrxdesktop.png	win-linux	2026-12-15
 wordpad.exe (ReactOS 0.4.15)	0.4.15	Werkzeug	Windows (32/64)	qrx-win32	läuft mit Einschränkungen	Voller Editor (Menüs, ReBar, Lineal, RichEdit); Icons/Schrift-Comboboxen noch leer	ReactOS-0.4.15-Live-ISO	docs/compat/screenshots/wordpad-reactos-qrxdesktop.png	win-linux	2026-12-15
+AmiSSL (OS4)	6.2	Bibliothek	AmigaOS 4 (PPC)	QRXOS4	läuft	amissl_v41x/amisslmaster 6.2 (2.12.2026) installiert; Vault lädt damit den Katalog per HTTPS (QRX OS One 64), wget per HTTPS (Host)	OS4Depot library/misc/amissl.lha; amiga-news 12-00017	docs/compat/screenshots/vault-amissl-6.2-os4-qrxdesktop.png	friendly-newton	2026-12-16
+libegl_wrap	0.7.22 Beta	Bibliothek (Entwicklung)	AmigaOS 4 (PPC)	-	nicht anwendbar	Linkbibliotheken (.a) für Entwickler, kein Programm; Meldung nennt keinen Download	amiga-news 11-00079		friendly-newton	2026-12-16
+Neon Blast (OS4)	-	Spiel	AmigaOS 4 (PPC)	QRXOS4	ungetestet-geplant	Download nur auf itch.io: aus dieser Umgebung gesperrt	amiga-news 11-00162		friendly-newton	2026-12-16
+Kyvos (OS4)	2.5.0	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	ungetestet-geplant	nur über ko-fi (kostenpflichtig)	amiga-news 12-00024		friendly-newton	2026-12-16
+cabextract (OS4)	1.12	Werkzeug (Archiv)	AmigaOS 4 (PPC)	QRXOS4	läuft	entpackt eine CAB-Datei; dafür im Lader behoben: gestripptes Programm mit Relokationen ohne Symboltabelle	OS4Depot utility/filetool/cabextract.lha		friendly-newton	2026-12-16
+wget (OS4)	-	Netzwerk	AmigaOS 4 (PPC)	QRXOS4	läuft	lädt aminet.net per HTTP (wget-nossl) und HTTPS (AmiSSL 6.2), Host	OS4Depot network/misc/wget.lha		friendly-newton	2026-12-16
+VortexTeletext	-	Netzwerk (Videotext)	AmigaOS 4 (PPC)	QRXOS4	läuft mit Einschränkungen	ReAction-Fenster vollständig (Host); Seitenabruf nicht geprüft	OS4Depot utility/misc/vortexteletext.lha	docs/compat/screenshots/vortexteletext-os4-host-qrxos4.png	friendly-newton	2026-12-16
+MegaZoid	-	Spiel (Shooter)	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	braucht minigl.library (nicht in QRXOS4)	OS4Depot game/shmup/megazoid.lha		friendly-newton	2026-12-16
+XmasLights	-	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	verlangt Workbench-Compositing (SA_Compositing), das QRXOS4 nicht nachbildet	OS4Depot utility/misc/xmaslights.zip		friendly-newton	2026-12-16
+KickstartStudio	-	Audio (MIDI)	AmigaOS 4 (PPC)	QRXOS4	startet, nicht nutzbar	camd.library fehlt (CreateMidi); wartet dann endlos (Host)	OS4Depot audio/edit/kickstartstudio.lha		friendly-newton	2026-12-16
+SilkRAW	-	Grafik	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	Hollywood: "Error loading plugin RapaGUI.hwp" (Plugins per LoadSeg)	OS4Depot graphics/misc/silkraw.lha		friendly-newton	2026-12-16
+Image2PDF (OS4)	-	Werkzeug	AmigaOS 4 (PPC)	QRXOS4	läuft nicht	Hollywood: "Error loading plugin pcx.hwp" (Plugins per LoadSeg; Lader lädt sie jetzt, Hollywood lehnt sie danach ab)	OS4Depot utility/text/convert/image2pdf.lha		friendly-newton	2026-12-16
+FireFront Final	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	68k-Programm im OS4Depot-Paket; an QRXOS3 übergeben	OS4Depot game/action/finalfront_final.lha		friendly-newton	2026-12-16
+Blackflow (Demo)	-	Spiel	AmigaOS 3.x (68k)	QRXOS3	ungetestet-geplant	68k-Programm im OS4Depot-Paket; an QRXOS3 übergeben	OS4Depot game/strategy/blackflow_demo.lha		friendly-newton	2026-12-16
+amissl-sdk / json-c / sdl3 / pgi-collection / winbar-docky / odfilesystem	-	Entwicklung/Bibliothek/Icons/Docky/Dateisystem	AmigaOS 4 (PPC)	-	nicht anwendbar	SDK, Linkbibliotheken, Icons, AmiDock-Docky, Dateisystem-Handler: kein eigenständiges Programm	OS4Depot-Uploads 12-00045, 11-00174, 11-00093		friendly-newton	2026-12-16

@@ -1423,6 +1423,7 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         case 982: /* icbi */
         case 306: /* tlbie */
         case 566: /* tlbsync */
+            break;      /* no caches or TLB to keep */
         case 6: case 38: case 7: case 39: case 71: case 103: case 359:   /* AltiVec loads */
         case 135: case 167: case 199: case 231: case 487:              /* and stores */
             if (vec_ldst(p, insn, xo, pc0) != QRX_PPC_OK)

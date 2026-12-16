@@ -1,0 +1,63 @@
+name: BlackFlow_Demo
+description: Blackflow Oil & Industry is a standalone economi
+version: Demo0.9.3
+date: 20261204-09.41
+author: Christian Foltin
+submitter: Christian Foltin
+email: cfoltin/t-online de
+url: https://tuxermuh.itch.io/blackflow-oil-industry
+donateurl: https://paypal.me/cfoltin
+category: game/strategy
+replaces: game/strategy/blackflow_demo.lha
+license: Other
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14369
+hend:
+
+
+Blackflow &#8211; Oil & Industry
+About the game
+
+Blackflow &#8211; Oil & Industry is a turn-based economic simulation for the Amiga, inspired by the classic Oil Imperium. You run a small oil company and grow it into an industrial group: buy concessions, develop fields, produce, store, sell, refine &#8211; and hold your own against computer-controlled rivals.
+
+More production does not automatically mean more profit. What counts is production cost, staff, maintenance, market prices, loans and good timing when you sell.
+The world
+
+    A world map with eight regions and 24 fields each, acquired through concessions and purchase
+    Four offices to upgrade, from which you control everything (computer, coffee cup, archive &#8230;)
+    Isometric field view with pumps, tanks, housing and other field buildings
+    Company grounds on the main map: headquarters, laboratory, disaster control, material store, factory, refinery, training centre
+
+Economy and production
+
+    Send geologists, buy and drill fields (also yourself in a mini-game), equip pumps and tanks
+    Hire, house and protect workers (barracks, housing, guard building)
+    Sell crude oil or refine it into petrol, diesel, heating oil, biodiesel and kerosene
+    Oil sands with steam generator and upgrader, rapeseed farms for biodiesel
+    Research in the lab, bank loans, field auctions, market prices and news
+    Disasters: fires (fought in a mini-game), sabotage and espionage, pump wear
+
+Competition
+
+One to three computer-controlled companies fight for fields, markets and the highest net worth. A ranking shows where you stand.
+Game modes
+
+Six missions with fixed goals, for example the highest net worth after three years, be first to $ 60 million in cash, ruin all competitors, own 154 of 192 oil fields, or survive the price crisis. Plus a free game with no end. When a game is over, an end window shows the result and the ranking.
+More
+
+German and English, save and load, background music with volume control, player manual as PDF.
+Target platforms
+
+Blackflow is developed with classic Amiga systems in mind. It has been tested on:
+
+    PiStorm with AmigaOS 3.2
+    Amiga 2000 with 68030 and AmigaOS 3.2
+    Pegasos2 with AmigaOS 4.1
+
+All test systems use Picasso96.
+
+Minimum requirements: Amiga with a 68030 and RTG graphics (Picasso96).
+
+
