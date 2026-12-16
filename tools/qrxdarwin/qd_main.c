@@ -576,6 +576,7 @@ static int load_image(qd_t *q, const char *path, int is_main)
     seg_range(im, &im->lo, &im->hi);
     im->lo += im->slide;
     im->hi += im->slide;
+    if (getenv("QRX_DARWIN_IMAGES")) fprintf(stderr, "qrx-darwin: image %08x-%08x %s\n", im->lo, im->hi, im->path);
     if (im->slide && getenv("QRX_DARWIN_TRACE_FILES"))
         fprintf(stderr, "qrx-darwin: %s slid by %08x\n", im->path, im->slide);
     map_segments(q, im);
@@ -846,8 +847,12 @@ static void run(qd_t *q, int until_depth)
             fprintf(stderr, "qrx-darwin: bad access at %08x, pc %08x, lr %08x\n", q->p.fault_addr, q->p.cpu.pc, q->p.cpu.lr);
         } else {
             uint32_t pc = st == QRX_PPC_TRAP ? q->p.cpu.srr0 : q->p.cpu.pc;
-            fprintf(stderr, "qrx-darwin: %s at %08x: %08x\n", st == QRX_PPC_TRAP ? "trap" : "unknown instruction",
+            fprintf(stderr, "qrx-darwin: %s at %08x: %08x", st == QRX_PPC_TRAP ? "trap" : "unknown instruction",
                     pc, pc < QD_SPACE ? qd_r32(q, pc) : 0);
+            for (int k = 0; k < nimages; k++)       /* where: image and offset from its first segment */
+                if (pc >= images[k].lo && pc < images[k].hi)
+                    fprintf(stderr, " (%s +%x, lr %08x)", images[k].path, pc - images[k].lo, q->p.cpu.lr);
+            fputc('\n', stderr);
         }
         qd_exit(q, 139);
         return;

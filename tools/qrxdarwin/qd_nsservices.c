@@ -65,6 +65,7 @@ static const char *home(void)
     }
     return h;
 }
+const char *qd_ns_home(void) { return home(); }
 static const char *home_root(void)
 {
     static char h[4096];
@@ -1327,6 +1328,7 @@ double qd_ns_run_timers(qd_t *q)
     }
     ntmrs = k;
     for (int i = 0; i < nperfs; i++) if (perfs[i].when - t < next) next = perfs[i].when - t;
+    next = qd_cf_run_timers(q, next);
     in_timers = 0;
     return next < 0 ? 0 : next;
 }

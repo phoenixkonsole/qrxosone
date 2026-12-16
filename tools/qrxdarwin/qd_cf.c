@@ -12,6 +12,7 @@
 #include "qd_objc.h"
 
 #include <dirent.h>
+#include <fcntl.h>
 #include <limits.h>
 #include <math.h>
 #include <stdlib.h>
@@ -230,6 +231,19 @@ static void f_CFStringGetCString(qd_t *q)
     memcpy(qd_ptr(q, buf), b, n + 1);
     RET(1);
 }
+/* the file system's names are UTF-8 (decomposed on HFS+; the host keeps them as given) */
+static void f_CFStringGetFileSystemRepresentation(qd_t *q)
+{
+    const char *s = qd_cf_cstr(q, A(0));
+    if (!s || !A(1)) { RET(0); return; }
+    size_t n = strlen(s);
+    if (n + 1 > A(2)) { RET(0); return; }
+    memcpy(qd_ptr(q, A(1)), s, n + 1);
+    RET(1);
+}
+static void f_CFStringGetMaximumSizeOfFileSystemRepresentation(qd_t *q) { const char *s = qd_cf_cstr(q, A(0)); RET(s ? strlen(s) * 3 + 1 : 1); }
+/* CFStringGetMaximumSizeForEncoding(length, encoding) */
+static void f_CFStringGetMaximumSizeForEncoding(qd_t *q) { RET(A(1) == ENC_UTF8 ? A(0) * 3 : (A(1) & 0xFFFF) == 0x100 ? A(0) * 2 : A(0) * 2); }
 static void f_CFStringGetCStringPtr(qd_t *q)
 {
     /* ASCII text is the same in every 8-bit encoding */
@@ -1246,11 +1260,227 @@ static void f_CFPreferencesGetAppIntegerValue(qd_t *q) { if (A(2)) *qd_ptr(q, A(
 
 /* run loop: nothing runs in it yet */
 static void f_CFRunLoopGetCurrent(qd_t *q) { RET(0x51524C50); }
-static void f_CFRunLoopRunInMode(qd_t *q) { RET(3); }   /* kCFRunLoopRunTimedOut */
+/* CFRunLoopRunInMode(mode, seconds in f1, returnAfterSourceHandled): one pass of timers and events */
+static void f_CFRunLoopRunInMode(qd_t *q)
+{
+    double secs = qd_farg(q, 0);
+    qd_ns_run_once(q, secs > 0 ? secs : 0);
+    RET(3);                                 /* kCFRunLoopRunTimedOut */
+}
 /* run loop sources: kept nowhere (the sources programs add here never fire) */
 static void f_CFRunLoopAddSource(qd_t *q) { (void)q; }
 static void f_CFRunLoopRemoveSource(qd_t *q) { (void)q; }
 static void f_CFRunLoopContainsSource(qd_t *q) { RET(0); }
+
+
+/* ---- run loop timers: CFRunLoopTimerCreate(alloc, fireDate, interval, flags, order, callout, context) ----
+ * the doubles take GPR words too: fireDate A(1..2), interval A(3..4), flags A(5), order A(6), callout A(7), context A(8) */
+enum { TID_TIMER = 42, TID_RSTREAM = 38 };
+typedef struct { uint32_t obj, callout, info; double fire, interval; int added, valid; } cftmr_t;
+static cftmr_t *cftmrs;
+static int ncftmrs, capcftmrs;
+static double cf_now(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (double)ts.tv_sec - 978307200.0 + ts.tv_nsec / 1e9;
+}
+static cftmr_t *cftmr_of(uint32_t o)
+{
+    for (int i = 0; i < ncftmrs; i++) if (cftmrs[i].obj == o) return &cftmrs[i];
+    return NULL;
+}
+static void f_CFRunLoopTimerCreate(qd_t *q)
+{
+    if (ncftmrs == capcftmrs) { capcftmrs = capcftmrs ? 2 * capcftmrs : 32; cftmrs = realloc(cftmrs, capcftmrs * sizeof *cftmrs); }
+    cftmr_t *t = &cftmrs[ncftmrs++];
+    memset(t, 0, sizeof *t);
+    t->obj = new_obj(q, TID_TIMER, 12);
+    t->fire = qd_farg(q, 0);
+    t->interval = qd_farg(q, 1);
+    t->callout = A(7);
+    t->info = A(8) ? qd_r32(q, A(8) + 4) : 0;
+    t->valid = 1;
+    RET(t->obj);
+}
+static void f_CFRunLoopAddTimer(qd_t *q) { cftmr_t *t = cftmr_of(A(1)); if (t) t->added = 1; }
+static void f_CFRunLoopRemoveTimer(qd_t *q) { cftmr_t *t = cftmr_of(A(1)); if (t) t->added = 0; }
+static void f_CFRunLoopTimerInvalidate(qd_t *q) { cftmr_t *t = cftmr_of(A(0)); if (t) t->valid = 0; }
+static void f_CFRunLoopTimerIsValid(qd_t *q) { cftmr_t *t = cftmr_of(A(0)); RET(t && t->valid); }
+static void f_CFRunLoopTimerSetNextFireDate(qd_t *q) { cftmr_t *t = cftmr_of(A(0)); if (t) t->fire = qd_farg(q, 0); }
+static void f_CFRunLoopTimerGetNextFireDate(qd_t *q) { cftmr_t *t = cftmr_of(A(0)); qd_fret(q, t ? t->fire : 0); }
+static void f_CFRunLoopTimerGetInterval(qd_t *q) { cftmr_t *t = cftmr_of(A(0)); qd_fret(q, t ? t->interval : 0); }
+static void f_CFRunLoopTimerGetTypeID(qd_t *q) { RET(TID_TIMER); }
+/* fire the CF timers that are due; returns the seconds until the next one (at most max) */
+double qd_cf_run_timers(qd_t *q, double max)
+{
+    static int busy;
+    double t = cf_now(), next = max;
+    if (busy) return max;
+    busy = 1;
+    for (int i = 0; i < ncftmrs; i++) {
+        cftmr_t *e = &cftmrs[i];
+        if (!e->valid || !e->added || e->fire > t) continue;
+        if (e->interval > 0) { e->fire += e->interval; if (e->fire < t) e->fire = t + e->interval; }
+        else e->added = 0, e->valid = 0;
+        uint32_t a[2] = { e->obj, e->info }, fn = e->callout;
+        if (fn) qd_call(q, fn, 2, a);
+        e = NULL;                       /* the callout may have created timers (realloc) */
+    }
+    for (int i = 0; i < ncftmrs; i++)
+        if (cftmrs[i].valid && cftmrs[i].added && cftmrs[i].fire - t < next) next = cftmrs[i].fire - t;
+    busy = 0;
+    return next < 0 ? 0 : next;
+}
+
+/* ---- read streams on files: CFReadStreamCreateWithFile(alloc, url) ---- */
+static void f_CFReadStreamCreateWithFile(qd_t *q)
+{
+    const char *p = qd_cf_url_path(q, A(1));
+    if (!p) { RET(0); return; }
+    if (!strncmp(p, "file://localhost", 16)) p += 16;
+    else if (!strncmp(p, "file://", 7)) p += 7;
+    uint32_t o = new_obj(q, TID_RSTREAM, 24);
+    char hb[4096];
+    qd_w32(q, o + 8, qd_strdup(q, qd_host_path(q, p, hb, sizeof hb)));
+    qd_w32(q, o + 12, (uint32_t)-1);
+    RET(o);
+}
+static void f_CFReadStreamOpen(qd_t *q)
+{
+    uint32_t o = A(0);
+    if (type_of(q, o) != TID_RSTREAM) { RET(0); return; }
+    int fd = open(qd_str(q, qd_r32(q, o + 8)), O_RDONLY);
+    qd_w32(q, o + 12, (uint32_t)fd);
+    qd_w32(q, o + 16, fd < 0 ? 7 : 2);     /* kCFStreamStatusError / Open */
+    RET(fd >= 0);
+}
+static void f_CFReadStreamRead(qd_t *q)
+{
+    uint32_t o = A(0);
+    if (type_of(q, o) != TID_RSTREAM || (int32_t)qd_r32(q, o + 12) < 0) { RET((uint32_t)-1); return; }
+    ssize_t n = read((int)qd_r32(q, o + 12), qd_ptr(q, A(1)), A(2));
+    if (n == 0) qd_w32(q, o + 16, 5);      /* kCFStreamStatusAtEnd */
+    RET((uint32_t)(n < 0 ? -1 : n));
+}
+static void f_CFReadStreamClose(qd_t *q)
+{
+    uint32_t o = A(0);
+    if (type_of(q, o) != TID_RSTREAM) return;
+    if ((int32_t)qd_r32(q, o + 12) >= 0) close((int)qd_r32(q, o + 12));
+    qd_w32(q, o + 12, (uint32_t)-1);
+    qd_w32(q, o + 16, 6);                  /* kCFStreamStatusClosed */
+}
+static void f_CFReadStreamGetStatus(qd_t *q) { RET(type_of(q, A(0)) == TID_RSTREAM ? qd_r32(q, A(0) + 16) : 7); }
+static void f_CFReadStreamHasBytesAvailable(qd_t *q) { RET(type_of(q, A(0)) == TID_RSTREAM && qd_r32(q, A(0) + 16) == 2); }
+static void f_CFReadStreamGetError(qd_t *q) { uint32_t r = A(0); qd_w32(q, r, 0); qd_w32(q, r + 4, 0); }
+static void f_CFReadStreamSetProperty(qd_t *q) { RET(1); }
+static void f_CFReadStreamCopyProperty(qd_t *q) { RET(0); }
+static void f_CFReadStreamSetClient(qd_t *q) { RET(0); }
+static void f_CFReadStreamScheduleWithRunLoop(qd_t *q) { (void)q; }
+static void f_CFReadStreamUnscheduleFromRunLoop(qd_t *q) { (void)q; }
+static void f_CFReadStreamGetTypeID(qd_t *q) { RET(TID_RSTREAM); }
+
+/* ---- more strings and URLs ---- */
+static void f_CFStringCreateWithFormatAndArguments(qd_t *q)
+{
+    const char *fmt = qd_cf_cstr(q, A(2));
+    if (!fmt) { RET(0); return; }
+    char *s = qd_format_objc(q, fmt, 0, A(3));
+    RET(qd_cf_string(q, s ? s : ""));
+    free(s);
+}
+static void f_CFStringTrimWhitespace(qd_t *q)
+{
+    const char *s = qd_cf_cstr(q, A(0));
+    if (!s) return;
+    size_t n = strlen(s), a = 0;
+    while (a < n && isspace((unsigned char)s[a])) a++;
+    while (n > a && isspace((unsigned char)s[n - 1])) n--;
+    char *c = strndup(s + a, n - a);
+    qd_cf_string_set(q, A(0), c, n - a);
+    free(c);
+}
+static void f_CFStringConvertEncodingToIANACharSetName(qd_t *q)
+{
+    const char *n;
+    switch (A(0)) {
+    case 0: n = "macintosh"; break;
+    case 0x0201: n = "iso-8859-1"; break;
+    case 0x0500: n = "windows-1252"; break;
+    case 0x0600: n = "us-ascii"; break;
+    case 0x0100: case 0x10000100: n = "utf-16"; break;
+    case 0x08000100: n = "utf-8"; break;
+    case 0x0A01: n = "shift_jis"; break;
+    case 0x0921: n = "euc-jp"; break;
+    case 0x0631: n = "gb2312"; break;
+    case 0x0A03: n = "big5"; break;
+    case 0x0940: n = "euc-kr"; break;
+    case 0x0A02: n = "koi8-r"; break;
+    case 0x0202: n = "iso-8859-2"; break;
+    case 0x020F: n = "iso-8859-15"; break;
+    case 0x0501: n = "windows-1250"; break;
+    case 0x0502: n = "windows-1251"; break;
+    default: n = NULL;
+    }
+    RET(n ? qd_cf_string(q, n) : 0);
+}
+/* CFURLCreateAbsoluteURLWithBytes(alloc, bytes, length, encoding, baseURL, useCompatibilityMode) */
+static void f_CFURLCreateAbsoluteURLWithBytes(qd_t *q)
+{
+    size_t n = A(2);
+    char *s = malloc(n + 1);
+    memcpy(s, qd_ptr(q, A(1)), n);
+    s[n] = 0;
+    const char *base = A(4) ? qd_cf_url_path(q, A(4)) : NULL;
+    if (!strstr(s, ":") && base) {
+        char *b = malloc(strlen(base) + n + 2);
+        strcpy(b, base);
+        if (s[0] == '/') { char *h = strstr(b, "://"); char *sl = h ? strchr(h + 3, '/') : NULL; if (sl) *sl = 0; else if (!h) b[0] = 0; }
+        else { char *sl = strrchr(b, '/'); if (sl) sl[1] = 0; }
+        strcat(b, s);
+        free(s);
+        s = b;
+    }
+    RET(url_for(q, s, 0));
+    free(s);
+}
+static void f_CFURLCreateWithBytes(qd_t *q)
+{
+    size_t n = A(2);
+    char *s = strndup((const char *)qd_ptr(q, A(1)), n);
+    RET(url_for(q, s, 0));
+    free(s);
+}
+static void f_CFURLCreateWithString(qd_t *q)
+{
+    const char *s = qd_cf_cstr(q, A(1));
+    RET(s ? url_for(q, s, 0) : 0);
+}
+/* CFCopySearchPathForDirectoriesInDomains(directory, domainMask, expandTilde): the user's folders */
+static void f_CFCopySearchPathForDirectoriesInDomains(qd_t *q)
+{
+    uint32_t arr = qd_cf_array(q);
+    const char *sub = NULL;
+    switch (A(0)) {
+    case 5: sub = "Library"; break;
+    case 12: sub = "Desktop"; break;
+    case 13: sub = "Library/Caches"; break;
+    case 14: sub = "Library/Application Support"; break;
+    case 9: sub = "Documents"; break;
+    case 15: sub = "Downloads"; break;
+    case 17: sub = "Movies"; break;
+    case 18: sub = "Music"; break;
+    case 19: sub = "Pictures"; break;
+    }
+    if (sub && (A(1) & 1)) {
+        char b[4096];
+        snprintf(b, sizeof b, "%s/%s", A(2) ? qd_ns_home() : "~", sub);
+        qd_cf_array_append(q, arr, url_for(q, b, 1));
+    }
+    RET(arr);
+}
+static void f_CFURLProtocolRegisterImplementation(qd_t *q) { RET(1); }
 
 /* no garbage collector: objects stay retained */
 static void f_CFMakeCollectable(qd_t *q) { RET(A(0)); }
@@ -1259,7 +1489,8 @@ static void f_CFAllocatorCreate(qd_t *q) { RET(0); }
 
 #define X(n) { "_" #n, f_##n }
 const qd_export_t qd_corefoundation[] = {
-    X(CFMakeCollectable), X(CFAllocatorCreate), X(CFStringCompareWithOptions),
+    X(CFMakeCollectable), X(CFAllocatorCreate), X(CFStringCompareWithOptions), X(CFStringGetFileSystemRepresentation),
+    X(CFStringGetMaximumSizeOfFileSystemRepresentation), X(CFStringGetMaximumSizeForEncoding),
     { "_CFStringCreateWithCStringNoCopy", f_CFStringCreateWithCString },
     { "___CFConstantStringClassReference", NULL, 64, isa_init },
     { "_kCFAllocatorDefault", NULL, 4 }, { "_kCFAllocatorSystemDefault", NULL, 4 }, { "_kCFAllocatorMalloc", NULL, 4 },
@@ -1301,6 +1532,14 @@ const qd_export_t qd_corefoundation[] = {
     X(CFPreferencesCopyAppValue), X(CFPreferencesSetAppValue), X(CFPreferencesAppSynchronize),
     X(CFPreferencesGetAppBooleanValue), X(CFPreferencesGetAppIntegerValue),
     X(CFRunLoopGetCurrent), X(CFRunLoopRunInMode), X(CFRunLoopAddSource), X(CFRunLoopRemoveSource),
+    X(CFRunLoopTimerCreate), X(CFRunLoopAddTimer), X(CFRunLoopRemoveTimer), X(CFRunLoopTimerInvalidate), X(CFRunLoopTimerIsValid),
+    X(CFRunLoopTimerSetNextFireDate), X(CFRunLoopTimerGetNextFireDate), X(CFRunLoopTimerGetInterval), X(CFRunLoopTimerGetTypeID),
+    X(CFReadStreamCreateWithFile), X(CFReadStreamOpen), X(CFReadStreamRead), X(CFReadStreamClose), X(CFReadStreamGetStatus),
+    X(CFReadStreamHasBytesAvailable), X(CFReadStreamGetError), X(CFReadStreamSetProperty), X(CFReadStreamCopyProperty),
+    X(CFReadStreamSetClient), X(CFReadStreamScheduleWithRunLoop), X(CFReadStreamUnscheduleFromRunLoop), X(CFReadStreamGetTypeID),
+    X(CFStringCreateWithFormatAndArguments), X(CFStringTrimWhitespace), X(CFStringConvertEncodingToIANACharSetName),
+    X(CFURLCreateAbsoluteURLWithBytes), X(CFURLCreateWithBytes), X(CFURLCreateWithString), X(CFCopySearchPathForDirectoriesInDomains),
+    X(CFURLProtocolRegisterImplementation),
     X(CFRunLoopContainsSource), X(CFURLCreateDataAndPropertiesFromResource), X(CFPropertyListCreateFromXMLData),
     { NULL, NULL },
 };

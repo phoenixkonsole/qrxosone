@@ -347,9 +347,26 @@ Neu in `tools/qrxdarwin/`:
 - Das Heimatverzeichnis bekommt beim ersten Zugriff die üblichen Ordner (`Library/Preferences`,
   `Library/Caches`, `Documents` …), weil Programme ihre Unterordner ohne Zwischenordner anlegen.
 
-Safari 5.0.6 lädt damit seine Hauptmenü-Nib, verbindet die Aktionen, führt `awakeFromNib` aus und beginnt
-die WebKit-Initialisierung. Es fehlen noch ICU (Unicode, Zeichensätze, Textgrenzen), CFNetwork/NSURLConnection,
-weitere CF- und CG-Funktionen, QuartzCore und Steuerelemente (NSButton, NSTextField, NSTabView …).
+- `qd_icu.c`: ICU-Brücke (`libicucore`) zur ICU des Hosts (`pkg-config icu-uc icu-i18n`, mit `ICU=0` abschaltbar,
+  dann einfache libc-Ersatzfunktionen). Abgedeckt: Zeicheneigenschaften und Groß-/Kleinschreibung (`u_*`),
+  Normalisierung, IDNA, Textgrenzen (`ubrk_*`), Zeichensatzwandler (`ucnv_*` mit den Standard-Callbacks),
+  Kollation, Suche, reguläre Ausdrücke, Zeichenmengen und Zeichensatzerkennung. Gast-UTF-16 ist Big-Endian und wird
+  an der Grenze umgewandelt; ICU-Objekte sind Handles in einer Host-Tabelle.
+- libSystem: `OSAtomic*` (Vergleichen-und-Tauschen, Addieren, Bitoperationen, 64 Bit, Spinlocks), `statfs`,
+  `pread`/`pwrite`, `confstr`, `host_info`, `getpwuid`, ASL (Ausgabe mit `QRX_DARWIN_ASL=1`), `kill(pid, 0)` fragt
+  den Host (veraltete Sperrdateien).
+- CoreFoundation: `CFRunLoopTimer*` (laufen in derselben Schleife wie NSTimer), `CFReadStream` auf Dateien,
+  `CFStringCreateWithFormatAndArguments`, `CFURLCreateAbsoluteURLWithBytes`, `CFCopySearchPathForDirectoriesInDomains`;
+  `CFRunLoopRunInMode` arbeitet Timer und Ereignisse ab.
+- QRXPPC: AltiVec-Grundmenge im Interpreter (`lvx`/`stvx`, Element-Laden/Speichern, `lvsl`/`lvsr`, `vperm`,
+  `vsel`, `vsldoi`, logische Operationen, `vsplt*`, VRSAVE, VSCR). Die ppc_7400-Ausgaben von WebCore und
+  JavaScriptCore verwenden sie ohne Prüfung.
+- `QRX_DARWIN_IMAGES=1` zeigt die Adressbereiche der geladenen Images.
+
+Safari 5.0.6 lädt damit seine Hauptmenü-Nib, verbindet die Aktionen, führt `awakeFromNib` aus und kommt durch die
+WebKit-Initialisierung bis zu PubSub (RSS), das über Mach-Ports seinen Agenten sucht und bei Fehlern eine
+C++-Ausnahme wirft. Es fehlen noch das Abwickeln von C++-Ausnahmen, CFNetwork/NSURLConnection, weitere CG-Funktionen,
+QuartzCore und Steuerelemente (NSButton, NSTextField, NSTabView …).
 Opera 10b1 (Carbon) läuft unverändert weiter.
 
 ## Fahrplan

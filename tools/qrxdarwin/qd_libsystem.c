@@ -19,6 +19,8 @@
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <signal.h>
 
 #define A(i) qd_arg(q, i)
 #define S(i) qd_str(q, A(i))
@@ -845,6 +847,9 @@ static void f_lseek(qd_t *q)
     ret64(q, (uint64_t)r);
 }
 static void f_fsync(qd_t *q) { CHECK(fsync((int)A(0))); }
+/* pread/pwrite(fd, buf, n, off_t in two words) */
+static void f_pread(qd_t *q) { CHECK(pread((int)A(0), P(1), A(2), (off_t)((uint64_t)A(3) << 32 | A(4)))); }
+static void f_pwrite(qd_t *q) { CHECK(pwrite((int)A(0), P(1), A(2), (off_t)((uint64_t)A(3) << 32 | A(4)))); }
 static void f_ftruncate(qd_t *q) { CHECK(ftruncate((int)A(0), (off_t)((uint64_t)A(1) << 32 | A(2)))); }
 static void f_unlink(qd_t *q) { char b[4096]; CHECK(unlink(host(q, A(0), b))); }
 static void f_rmdir(qd_t *q) { char b[4096]; CHECK(rmdir(host(q, A(0), b))); }
@@ -1237,6 +1242,84 @@ static int nkeys;
 static void f_pthread_key_create(qd_t *q) { qd_w32(q, A(0), (uint32_t)nkeys); nkeys = (nkeys + 1) & 255; RET(0); }
 static void f_pthread_getspecific(qd_t *q) { RET(pthread_keys[A(0) & 255]); }
 static void f_pthread_setspecific(qd_t *q) { pthread_keys[A(0) & 255] = A(1); RET(0); }
+/* ---- OSAtomic: the PowerPC threads are host threads, so these are real atomics on the big-endian words ---- */
+static uint32_t *aw(qd_t *q, uint32_t a) { return (uint32_t *)(void *)qd_ptr(q, a); }
+static int cas_be(qd_t *q, uint32_t a, uint32_t old, uint32_t nw)
+{
+    uint32_t o = __builtin_bswap32(old);
+    return __atomic_compare_exchange_n(aw(q, a), &o, __builtin_bswap32(nw), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+static uint32_t load_be(qd_t *q, uint32_t a) { return __builtin_bswap32(__atomic_load_n(aw(q, a), __ATOMIC_SEQ_CST)); }
+static void f_OSAtomicCompareAndSwap32(qd_t *q) { qd_ret(q, cas_be(q, qd_arg(q, 2), qd_arg(q, 0), qd_arg(q, 1))); }
+enum { OP_ADD, OP_OR, OP_AND, OP_XOR };
+static void atomic_op(qd_t *q, int op, uint32_t v, uint32_t a, int orig)
+{
+    uint32_t o, n;
+    do {
+        o = load_be(q, a);
+        n = op == OP_ADD ? o + v : op == OP_OR ? (o | v) : op == OP_AND ? (o & v) : (o ^ v);
+    } while (!cas_be(q, a, o, n));
+    qd_ret(q, orig ? o : n);
+}
+static void f_OSAtomicAdd32(qd_t *q) { atomic_op(q, OP_ADD, qd_arg(q, 0), qd_arg(q, 1), 0); }
+static void f_OSAtomicIncrement32(qd_t *q) { atomic_op(q, OP_ADD, 1, qd_arg(q, 0), 0); }
+static void f_OSAtomicDecrement32(qd_t *q) { atomic_op(q, OP_ADD, (uint32_t)-1, qd_arg(q, 0), 0); }
+static void f_OSAtomicOr32(qd_t *q) { atomic_op(q, OP_OR, qd_arg(q, 0), qd_arg(q, 1), 0); }
+static void f_OSAtomicAnd32(qd_t *q) { atomic_op(q, OP_AND, qd_arg(q, 0), qd_arg(q, 1), 0); }
+static void f_OSAtomicXor32(qd_t *q) { atomic_op(q, OP_XOR, qd_arg(q, 0), qd_arg(q, 1), 0); }
+static void f_OSAtomicOr32Orig(qd_t *q) { atomic_op(q, OP_OR, qd_arg(q, 0), qd_arg(q, 1), 1); }
+static void f_OSAtomicAnd32Orig(qd_t *q) { atomic_op(q, OP_AND, qd_arg(q, 0), qd_arg(q, 1), 1); }
+static void f_OSAtomicXor32Orig(qd_t *q) { atomic_op(q, OP_XOR, qd_arg(q, 0), qd_arg(q, 1), 1); }
+/* 64-bit: (amount high, low, address) -> the new value in r3:r4, under a lock */
+static pthread_mutex_t atomic64_lock = PTHREAD_MUTEX_INITIALIZER;
+static void f_OSAtomicAdd64(qd_t *q)
+{
+    uint32_t a = qd_arg(q, 2);
+    pthread_mutex_lock(&atomic64_lock);
+    uint64_t v = ((uint64_t)qd_r32(q, a) << 32 | qd_r32(q, a + 4)) + ((uint64_t)qd_arg(q, 0) << 32 | qd_arg(q, 1));
+    qd_w32(q, a, (uint32_t)(v >> 32));
+    qd_w32(q, a + 4, (uint32_t)v);
+    pthread_mutex_unlock(&atomic64_lock);
+    q->p.cpu.gpr[4] = (uint32_t)v;
+    qd_ret(q, (uint32_t)(v >> 32));
+}
+/* CompareAndSwap64(old high, low, new high, low, address) */
+static void f_OSAtomicCompareAndSwap64(qd_t *q)
+{
+    uint32_t a = qd_arg(q, 4);
+    pthread_mutex_lock(&atomic64_lock);
+    int ok = qd_r32(q, a) == qd_arg(q, 0) && qd_r32(q, a + 4) == qd_arg(q, 1);
+    if (ok) { qd_w32(q, a, qd_arg(q, 2)); qd_w32(q, a + 4, qd_arg(q, 3)); }
+    pthread_mutex_unlock(&atomic64_lock);
+    qd_ret(q, ok);
+}
+/* bit n counts from the most significant bit of the byte at address + n/8 */
+static void test_bit(qd_t *q, int set)
+{
+    uint32_t n = qd_arg(q, 0);
+    uint8_t *b = qd_ptr(q, qd_arg(q, 1) + (n >> 3)), m = (uint8_t)(0x80u >> (n & 7));
+    uint8_t o = set ? __atomic_fetch_or(b, m, __ATOMIC_SEQ_CST) : __atomic_fetch_and(b, (uint8_t)~m, __ATOMIC_SEQ_CST);
+    qd_ret(q, (o & m) != 0);
+}
+static void f_OSAtomicTestAndSet(qd_t *q) { test_bit(q, 1); }
+static void f_OSAtomicTestAndClear(qd_t *q) { test_bit(q, 0); }
+static void f_OSMemoryBarrier(qd_t *q) { (void)q; __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+static void f_OSSpinLockTry(qd_t *q) { qd_ret(q, cas_be(q, qd_arg(q, 0), 0, 1)); }
+static void f_OSSpinLockLock(qd_t *q)
+{
+    while (!cas_be(q, qd_arg(q, 0), 0, 1)) qd_yield(q, 0);
+}
+static void f_OSSpinLockUnlock(qd_t *q) { __atomic_store_n(aw(q, qd_arg(q, 0)), 0, __ATOMIC_SEQ_CST); }
+static void f_pthread_equal(qd_t *q) { qd_ret(q, qd_arg(q, 0) == qd_arg(q, 1)); }
+/* kill: signals to this process are ignored, others are refused */
+static void f_kill(qd_t *q)
+{
+    uint32_t pid = qd_arg(q, 0), sig = qd_arg(q, 1);
+    if (pid == (uint32_t)getpid()) { qd_ret(q, 0); return; }
+    /* Signal 0 is an existence probe (stale lock files): ask the host. */
+    if (sig == 0 && (int32_t)pid > 0 && kill((pid_t)pid, 0) == 0) { qd_ret(q, 0); return; }
+    qd_set_errno(q, 3); qd_ret(q, (uint32_t)-1);
+}
 static void f_pthread_main_np(qd_t *q) { qd_ret(q, 1); }
 /* a thread's stack: the main thread's is fixed, the others' are taken from the stack pointer */
 static void f_pthread_get_stackaddr_np(qd_t *q)
@@ -1314,6 +1397,68 @@ static void f_NSGetExecutablePath(qd_t *q)
     RET(0);
 }
 static void f_mach_task_self(qd_t *q) { RET(0x103); }
+
+/* mach host queries: one PowerPC G4 with 512 MB */
+static void f_mach_host_self(qd_t *q) { RET(0x107); }
+static void f_host_info(qd_t *q)
+{
+    uint32_t flavor = A(1), info = A(2), cnt = A(3), n = cnt ? qd_r32(q, cnt) : 0;
+    if (flavor != 1 || n < 5) { RET(4); return; }          /* KERN_INVALID_ARGUMENT */
+    uint32_t v[12] = { 1, 1, 512u << 20, 18, 10, 0, 1, 1, 1, 1, 0, 512u << 20 };
+    if (n > 12) n = 12;
+    for (uint32_t i = 0; i < n; i++) qd_w32(q, info + 4 * i, v[i]);
+    qd_w32(q, cnt, n);
+    RET(0);
+}
+static void f___floatundisf(qd_t *q) { qd_fret(q, (float)(uint64_t)LL(0)); }
+static void f___fixunssfdi(qd_t *q) { double d = qd_farg(q, 0); ret64(q, d <= 0 ? 0 : (uint64_t)d); }
+static void f___fixsfdi(qd_t *q) { ret64(q, (uint64_t)(int64_t)qd_farg(q, 0)); }
+static void f_log2f(qd_t *q) { qd_fret(q, log2f((float)qd_farg(q, 0))); }
+static void f_exp2f(qd_t *q) { qd_fret(q, exp2f((float)qd_farg(q, 0))); }
+/* the user database: one entry, the Mac user (struct passwd as on Darwin, 40 bytes) */
+static uint32_t pw_entry(qd_t *q)
+{
+    static uint32_t pw;
+    if (!pw) {
+        const char *u = getenv("USER") ? getenv("USER") : "qrx", *r = getenv("QRX_DARWIN_HOME");
+        char dir[4096];
+        if (r) snprintf(dir, sizeof dir, "%s/Users/%s", r, u);
+        else snprintf(dir, sizeof dir, "%s/.qrx-darwin/Users/%s", getenv("HOME") ? getenv("HOME") : "/tmp", u);
+        pw = qd_malloc(q, 40);
+        memset(qd_ptr(q, pw), 0, 40);
+        qd_w32(q, pw, qd_strdup(q, u));
+        qd_w32(q, pw + 4, qd_strdup(q, "*"));
+        qd_w32(q, pw + 8, getuid());
+        qd_w32(q, pw + 12, getgid());
+        qd_w32(q, pw + 20, qd_strdup(q, ""));
+        qd_w32(q, pw + 24, qd_strdup(q, "QRX User"));
+        qd_w32(q, pw + 28, qd_strdup(q, dir));
+        qd_w32(q, pw + 32, qd_strdup(q, "/bin/sh"));
+    }
+    return pw;
+}
+static void f_getpwuid(qd_t *q) { RET(pw_entry(q)); }
+static void f_getpwnam(qd_t *q) { RET(pw_entry(q)); }
+/* Apple System Log: messages go to stderr when QRX_DARWIN_ASL is set */
+static void f_asl_new(qd_t *q) { RET(qd_malloc(q, 16)); }
+static void f_asl_open(qd_t *q) { RET(qd_malloc(q, 16)); }
+static void f_asl_set(qd_t *q) { RET(0); }
+static void f_asl_free(qd_t *q) { (void)q; }
+static void f_asl_close(qd_t *q) { (void)q; }
+static void f_asl_log(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_ASL")) {
+        char *s = qd_format_objc(q, S(3), 4, 0);
+        fprintf(stderr, "asl: %s\n", s ? s : "");
+        free(s);
+    }
+    RET(0);
+}
+static void f_asl_vlog(qd_t *q) { RET(0); }
+static void f_asl_send(qd_t *q) { RET(0); }
+/* TECGetWebTextEncodings(region, buffer, max, *actual): none beyond what ICU offers */
+static void f_TECGetWebTextEncodings(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0); RET(0); }
+
 static void f_vm_allocate(qd_t *q)        /* (task, &addr, size, anywhere) */
 {
     uint32_t want = qd_r32(q, A(1)), a = !(A(3) & 1) ? qd_vm_alloc_at(q, want, A(2), 0) : qd_vm_alloc(q, A(2));
@@ -1525,7 +1670,7 @@ const qd_export_t qd_libsystem[] = {
     { "_asprintf", f_asprintf }, { "_vasprintf", f_vasprintf }, { "_sscanf", f_sscanf },
     /* files */
     { "_stat", f_stat }, { "_lstat", f_lstat }, { "_fstat", f_fstat }, { "_open", f_open }, { "_close", f_close },
-    { "_read", f_read }, { "_write", f_write }, { "_lseek", f_lseek }, { "_ftruncate", f_ftruncate }, { "_fsync", f_fsync }, { "_unlink", f_unlink }, { "_rmdir", f_rmdir },
+    { "_read", f_read }, { "_write", f_write }, { "_lseek", f_lseek }, { "_ftruncate", f_ftruncate }, { "_fsync", f_fsync }, { "_pread", f_pread }, { "_pread$UNIX2003", f_pread }, { "_pwrite", f_pwrite }, { "_pwrite$UNIX2003", f_pwrite }, { "_unlink", f_unlink }, { "_rmdir", f_rmdir },
     { "_mkdir", f_mkdir }, { "_rename", f_rename }, { "_access", f_access }, { "_chdir", f_chdir },
     { "_getcwd", f_getcwd }, { "_isatty", f_isatty }, { "_dup", f_dup }, { "_dup2", f_dup2 },
     { "_readlink", f_readlink }, { "_symlink", f_symlink }, { "_chmod", f_chmod }, { "_umask", f_umask }, { "_sigaction", f_sigaction }, { "_fnmatch", f_fnmatch }, { "_signal", f_signal }, { "_mkstemp", f_mkstemp }, { "_flock", f_flock }, { "___fegetfltrounds", f_fegetfltrounds }, { "_tempnam", f_tempnam }, { "_mkdtemp", f_mkdtemp },
@@ -1553,7 +1698,26 @@ const qd_export_t qd_libsystem[] = {
     { "_pthread_cond_init", f_zero }, { "_pthread_cond_destroy", f_zero }, { "_pthread_cond_signal", f_zero },
     { "_pthread_cond_broadcast", f_zero }, { "_pthread_key_create", f_pthread_key_create },
     { "_pthread_getspecific", f_pthread_getspecific }, { "_pthread_setspecific", f_pthread_setspecific },
-    { "_pthread_self", f_pthread_self }, { "_pthread_main_np", f_pthread_main_np }, { "_statfs", f_statfs }, { "_fstatfs", f_fstatfs },
+    { "_pthread_self", f_pthread_self }, { "_pthread_main_np", f_pthread_main_np },
+    { "_OSAtomicCompareAndSwap32", f_OSAtomicCompareAndSwap32 }, { "_OSAtomicCompareAndSwap32Barrier", f_OSAtomicCompareAndSwap32 },
+    { "_OSAtomicCompareAndSwapInt", f_OSAtomicCompareAndSwap32 }, { "_OSAtomicCompareAndSwapIntBarrier", f_OSAtomicCompareAndSwap32 },
+    { "_OSAtomicCompareAndSwapLong", f_OSAtomicCompareAndSwap32 }, { "_OSAtomicCompareAndSwapLongBarrier", f_OSAtomicCompareAndSwap32 },
+    { "_OSAtomicCompareAndSwapPtr", f_OSAtomicCompareAndSwap32 }, { "_OSAtomicCompareAndSwapPtrBarrier", f_OSAtomicCompareAndSwap32 },
+    { "_OSAtomicAdd32", f_OSAtomicAdd32 }, { "_OSAtomicAdd32Barrier", f_OSAtomicAdd32 },
+    { "_OSAtomicIncrement32", f_OSAtomicIncrement32 }, { "_OSAtomicIncrement32Barrier", f_OSAtomicIncrement32 },
+    { "_OSAtomicDecrement32", f_OSAtomicDecrement32 }, { "_OSAtomicDecrement32Barrier", f_OSAtomicDecrement32 },
+    { "_OSAtomicOr32", f_OSAtomicOr32 }, { "_OSAtomicOr32Barrier", f_OSAtomicOr32 },
+    { "_OSAtomicAnd32", f_OSAtomicAnd32 }, { "_OSAtomicAnd32Barrier", f_OSAtomicAnd32 },
+    { "_OSAtomicXor32", f_OSAtomicXor32 }, { "_OSAtomicXor32Barrier", f_OSAtomicXor32 },
+    { "_OSAtomicOr32Orig", f_OSAtomicOr32Orig }, { "_OSAtomicOr32OrigBarrier", f_OSAtomicOr32Orig },
+    { "_OSAtomicAnd32Orig", f_OSAtomicAnd32Orig }, { "_OSAtomicAnd32OrigBarrier", f_OSAtomicAnd32Orig },
+    { "_OSAtomicXor32Orig", f_OSAtomicXor32Orig }, { "_OSAtomicXor32OrigBarrier", f_OSAtomicXor32Orig },
+    { "_OSAtomicAdd64", f_OSAtomicAdd64 }, { "_OSAtomicAdd64Barrier", f_OSAtomicAdd64 },
+    { "_OSAtomicCompareAndSwap64", f_OSAtomicCompareAndSwap64 }, { "_OSAtomicCompareAndSwap64Barrier", f_OSAtomicCompareAndSwap64 },
+    { "_OSAtomicTestAndSet", f_OSAtomicTestAndSet }, { "_OSAtomicTestAndSetBarrier", f_OSAtomicTestAndSet },
+    { "_OSAtomicTestAndClear", f_OSAtomicTestAndClear }, { "_OSAtomicTestAndClearBarrier", f_OSAtomicTestAndClear },
+    { "_OSMemoryBarrier", f_OSMemoryBarrier }, { "_OSSpinLockTry", f_OSSpinLockTry }, { "_OSSpinLockLock", f_OSSpinLockLock }, { "_OSSpinLockUnlock", f_OSSpinLockUnlock },
+    { "_pthread_equal", f_pthread_equal }, { "_kill", f_kill }, { "_kill$UNIX2003", f_kill }, { "_statfs", f_statfs }, { "_fstatfs", f_fstatfs },
     { "_pthread_get_stackaddr_np", f_pthread_get_stackaddr_np }, { "_pthread_get_stacksize_np", f_pthread_get_stacksize_np },
     { "_confstr", f_confstr }, { "_confstr$UNIX2003", f_confstr }, { "_CRCopyCrashHistory", f_CRCopyCrashHistory },
     { "_NSVersionOfLinkTimeLibrary", f_NSVersionOfLinkTimeLibrary }, { "_NSVersionOfRunTimeLibrary", f_NSVersionOfLinkTimeLibrary }, { "_pthread_create", f_pthread_create }, { "_pthread_join", f_pthread_join },
@@ -1570,6 +1734,12 @@ const qd_export_t qd_libsystem[] = {
     { "__dyld_register_func_for_add_image", f_dyld_register }, { "__dyld_register_func_for_remove_image", f_dyld_register },
     { "__dyld_make_delayed_module_initializer_calls", f_zero }, { "__dyld_mod_term_funcs", f_zero },
     { "__NSGetExecutablePath", f_NSGetExecutablePath },
+    { "_mach_host_self", f_mach_host_self }, { "_host_info", f_host_info }, { "___floatundisf", f___floatundisf },
+    { "___fixunssfdi", f___fixunssfdi }, { "___fixsfdi", f___fixsfdi }, { "_log2f", f_log2f },
+    { "_exp2f", f_exp2f }, { "_getpwuid", f_getpwuid }, { "_getpwnam", f_getpwnam }, { "_asl_new", f_asl_new }, { "_asl_open", f_asl_open },
+    { "_asl_set", f_asl_set }, { "_asl_free", f_asl_free }, { "_asl_close", f_asl_close }, { "_asl_log", f_asl_log },
+    { "_asl_log$LDBL128", f_asl_log }, { "_asl_vlog", f_asl_vlog }, { "_asl_send", f_asl_send },
+    { "_TECGetWebTextEncodings", f_TECGetWebTextEncodings },
     { "_mach_task_self", f_mach_task_self }, { "_vm_allocate", f_vm_allocate }, { "_vm_deallocate", f_vm_deallocate },
     { "_mmap", f_mmap }, { "_munmap", f_munmap }, { "_getpagesize", f_getpagesize }, { "_sysctl", f_sysctl }, { "_sysctlbyname", f_sysctlbyname },
     { "_creat", f_creat }, { "_fcntl", f_fcntl }, { "_fchmod", f_fchmod }, { "_mprotect", f_ok0 }, { "_msync", f_ok0 },
@@ -1585,7 +1755,7 @@ const qd_export_t qd_libsystem[] = {
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_objc, qd_foundation, qd_nsservices, qd_appkit, qd_cxx, qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
+static const qd_export_t *const tables[] = { qd_objc, qd_foundation, qd_nsservices, qd_appkit, qd_cxx, qd_icu, qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 
