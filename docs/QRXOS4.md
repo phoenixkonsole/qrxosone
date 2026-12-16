@@ -528,3 +528,27 @@ menu's "All Apps" tab starts them with QRXOS4; AmiCommander started that way in 
 
 ![Start menu, All Apps, AmigaOS 4](compat/screenshots/startmenu-all-apps-amigaos4-qrxdesktop.png)
 ![AmiCommander started from the start menu](compat/screenshots/amicommander-1.2-os4-startmenu-qrxdesktop.png)
+
+## amiga-news list 13.11.–10.12., OS4 part (2026-12-16)
+
+State per app in `docs/compat/apps.tsv`. Newer versions: Quasar 0.9.3 Beta runs (start page,
+`compat/screenshots/quasar-0.9.3-os4-host-qrxos4.png`; a stale `T:quasar.load` from an earlier run
+makes its launcher stop with "start-busy"). The Abbey of Crime OS4 0.6 runs to its title screen
+(the package of 2 December lacked `AbadiaExtensum.dat`). AmiSSL 6.2 (installed in the test system):
+Vault loads its catalogue over HTTPS with it, and OS4 wget fetches aminet.net over HTTPS. LumiGram
+0.5 opens its main window in QRX OS One 64, but its contents stay incomplete (IMUIMaster slots
+30/34/35). Odyssey is 4.1.0. Not testable here: Neon Blast (itch.io), Kyvos (ko-fi), YAM nightly
+(GitHub release page 403); libegl_wrap is a set of link libraries.
+
+Fixed in the loader (`qrx_os4.c`) for the OS4Depot uploads:
+
+- A program stripped after `ld -q` (cabextract 1.12) keeps its relocations, but their symbol
+  table is gone (`sh_link` 0). Such an image is now placed at the same offset within 64 KiB as its
+  link address, and only the absolute words and high halves move by the distance. cabextract
+  extracts a CAB file.
+- A load segment with only bss (FileSiz 0) may name an offset past the end of the file (Hollywood
+  plugins such as `pcx.hwp`). It is no longer refused.
+
+Still open: Hollywood programs that load their plugins with LoadSeg (Image2PDF, SilkRAW) reject
+them after loading. MegaZoid needs minigl.library, XmasLights the Workbench compositing, and
+KickstartStudio camd.library.
