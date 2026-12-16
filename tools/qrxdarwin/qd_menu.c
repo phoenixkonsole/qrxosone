@@ -499,6 +499,47 @@ int qd_menu_item(qd_t *q, uint32_t menu, int index, const char **text, int *enab
     return 1;
 }
 
+/* ---- menus built natively (AppKit) ---- */
+uint32_t qd_menu_new(qd_t *q, const char *title)
+{
+    menu_t *m = create(q, (int16_t)(1000 + nmenus));
+    if (!m) return 0;
+    snprintf(m->title, sizeof m->title, "%s", title ? title : "");
+    return m->ref;
+}
+void qd_menu_clear(qd_t *q, uint32_t menu) { menu_t *m = find(q, menu); if (m) m->n = 0; }
+void qd_menu_set_title_c(qd_t *q, uint32_t menu, const char *title) { menu_t *m = find(q, menu); if (m) snprintf(m->title, sizeof m->title, "%s", title ? title : ""); }
+/* key: the equivalent's character (0 none); mods: Carbon menu modifiers (shift 1, option 2, control 4, no command 8) */
+void qd_menu_add(qd_t *q, uint32_t menu, const char *text, int key, int mods, uint32_t cmd, uint32_t submenu, int enabled, int mark)
+{
+    menu_t *m = find(q, menu);
+    if (!m || m->n >= MAX_ITEMS) return;
+    item_t *it = &m->it[m->n++];
+    memset(it, 0, sizeof *it);
+    snprintf(it->text, sizeof it->text, "%s", text ? text : "");
+    it->key = (uint16_t)(key > 0 && key < 0x80 ? toupper(key) : key);
+    it->mods = (uint8_t)mods;
+    it->cmd = cmd;
+    it->submenu = submenu;
+    it->enabled = (uint8_t)(enabled != 0);
+    it->mark = (uint8_t)(mark ? 0x12 : 0);
+}
+void qd_menu_set_enabled(qd_t *q, uint32_t menu, int index, int enabled)
+{
+    item_t *it = item(find(q, menu), (uint32_t)index);
+    if (it) it->enabled = (uint8_t)(enabled != 0);
+}
+void qd_menu_set_bar(qd_t *q, const uint32_t *refs, int n)
+{
+    nbar = 0;
+    for (int i = 0; i < n && nbar < 32; i++)
+        if (find(q, refs[i])) {
+            bar[nbar++] = refs[i];
+            find(q, refs[i])->in_bar = 1;
+        }
+    qd_host_mark_2d();
+}
+
 #define X(n) { "_" #n, f_##n }
 const qd_export_t qd_menu[] = {
     X(CreateNewMenu), X(NewMenu), X(DisposeMenu), { "_ReleaseMenu", f_DisposeMenu }, X(GetMenuID), X(SetMenuID),

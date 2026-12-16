@@ -737,6 +737,15 @@ static void f_QDEndCGContext(qd_t *q)
 static void f_CreateCGContextForPort(qd_t *q) { f_QDBeginCGContext(q); }
 static void f_CGContextRelease(qd_t *q) { ctx_release(q, A(0)); }
 static void f_CGContextRetain(qd_t *q) { retain_count(q, A(0), 1); RET(A(0)); }
+/* font rendering switches: our glyphs are always antialiased and whole-pixel positioned */
+static void f_CGContextSetShouldAntialiasFonts(qd_t *q) { (void)q; }
+static void f_CGContextSetShouldSubpixelPositionFonts(qd_t *q) { (void)q; }
+static void f_CGContextSetShouldSubpixelQuantizeFonts(qd_t *q) { (void)q; }
+static void f_CGContextSetAllowsFontSmoothing(qd_t *q) { (void)q; }
+static void f_CGContextSetAllowsFontSubpixelPositioning(qd_t *q) { (void)q; }
+static void f_CGContextSetAllowsFontSubpixelQuantization(qd_t *q) { (void)q; }
+/* kCGContextTypeWindow (3) for window ports, kCGContextTypeBitmap (4) otherwise */
+static void f_CGContextGetType(qd_t *q) { ctx_t *c = C(q, A(0)); RET(c ? (c->port ? 3 : 4) : 0); }
 static void f_CGContextFlush(qd_t *q) { ctx_t *c = C(q, A(0)); if (c && c->port && c->dirty) { qd_port_dirty(q, c->port); c->dirty = 0; } }
 static void f_CGContextSynchronize(qd_t *q) { f_CGContextFlush(q); }
 static void f_QDFlushPortBuffer(qd_t *q) { qd_port_dirty(q, A(0)); }
@@ -845,6 +854,30 @@ static void f_CGColorCreate(qd_t *q)
     comps(q, A(1), s ? s->ncomp : 3, &k->c);
     RET(new_handle(q, K_COLOR, k));
 }
+static uint32_t color_make(qd_t *q, double r, double g, double b, double a)
+{
+    color_t *k = calloc(1, sizeof *k);
+    k->c.r = r; k->c.g = g; k->c.b = b; k->c.a = a;
+    return new_handle(q, K_COLOR, k);
+}
+/* CGColorCreateGenericRGB(r, g, b, a) / CGColorCreateGenericGray(gray, a) (10.5) */
+static void f_CGColorCreateGenericRGB(qd_t *q) { RET(color_make(q, qd_farg(q, 0), qd_farg(q, 1), qd_farg(q, 2), qd_farg(q, 3))); }
+static void f_CGColorCreateGenericGray(qd_t *q) { double g = qd_farg(q, 0); RET(color_make(q, g, g, g, qd_farg(q, 1))); }
+/* CGColorGetConstantColor(kCGColorWhite / kCGColorBlack / kCGColorClear) */
+static void f_CGColorGetConstantColor(qd_t *q)
+{
+    static uint32_t white, black, clear;
+    const char *n = qd_cf_cstr(q, A(0));
+    if (!n) { RET(0); return; }
+    if (!strcmp(n, "kCGColorWhite")) { if (!white) white = color_make(q, 1, 1, 1, 1); RET(white); }
+    else if (!strcmp(n, "kCGColorClear")) { if (!clear) clear = color_make(q, 0, 0, 0, 0); RET(clear); }
+    else { if (!black) black = color_make(q, 0, 0, 0, 1); RET(black); }
+}
+static void f_CGColorGetAlpha(qd_t *q) { color_t *k = get(q, A(0), K_COLOR); qd_fret(q, k ? k->c.a : 1); }
+static void kcol_init(qd_t *q, uint32_t a, const char *n) { qd_w32(q, a, qd_cf_string(q, n)); }
+static void kcol_white(qd_t *q, uint32_t a) { kcol_init(q, a, "kCGColorWhite"); }
+static void kcol_black(qd_t *q, uint32_t a) { kcol_init(q, a, "kCGColorBlack"); }
+static void kcol_clear(qd_t *q, uint32_t a) { kcol_init(q, a, "kCGColorClear"); }
 static void f_CGContextSetFillColorWithColor(qd_t *q) { ctx_t *c = C(q, A(0)); color_t *k = get(q, A(1), K_COLOR); if (c && k) { c->gs.fill = k->c; c->gs.fill_pattern = 0; } }
 static void f_CGContextSetStrokeColorWithColor(qd_t *q) { ctx_t *c = C(q, A(0)); color_t *k = get(q, A(1), K_COLOR); if (c && k) { c->gs.stroke = k->c; c->gs.stroke_pattern = 0; } }
 
@@ -1278,6 +1311,24 @@ static void f_CGImageCreate(qd_t *q)
     }
     RET(new_handle(q, K_IMAGE, im));
 }
+/* a CGImage from straight (not premultiplied) RGBA pixels: for ImageIO and NSImage */
+uint32_t qd_cg_image_rgba(qd_t *q, const uint8_t *rgba, int w, int h)
+{
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return 0;
+    image_t *im = calloc(1, sizeof *im);
+    im->w = w; im->h = h; im->bpc = 8; im->bpp = 32; im->bpr = w * 4; im->ncomp = 3;
+    im->info = 3;                                   /* kCGImageAlphaLast */
+    im->interp = 1;
+    im->pix = malloc((size_t)w * h * 4);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        unsigned a = rgba[4 * i + 3];
+        im->pix[4 * i] = (uint8_t)(rgba[4 * i] * a / 255);
+        im->pix[4 * i + 1] = (uint8_t)(rgba[4 * i + 1] * a / 255);
+        im->pix[4 * i + 2] = (uint8_t)(rgba[4 * i + 2] * a / 255);
+        im->pix[4 * i + 3] = (uint8_t)a;
+    }
+    return new_handle(q, K_IMAGE, im);
+}
 /* CGImageMaskCreate(w, h, bpc, bpp, bpr, provider, decode, interpolate) */
 static void f_CGImageMaskCreate(qd_t *q)
 {
@@ -1316,6 +1367,13 @@ static void f_CGImageRelease(qd_t *q)
     free(im->pix); free(im); drop(q, A(0));
 }
 static void f_CGImageRetain(qd_t *q) { retain_count(q, A(0), 1); RET(A(0)); }
+int qd_cg_image_dims(qd_t *q, uint32_t cg, int *w, int *h)
+{
+    image_t *im = cg ? IM(q, cg) : NULL;
+    if (!im) return 0;
+    *w = im->w; *h = im->h;
+    return 1;
+}
 static void f_CGImageGetWidth(qd_t *q) { image_t *im = IM(q, A(0)); RET(im ? im->w : 0); }
 static void f_CGImageGetHeight(qd_t *q) { image_t *im = IM(q, A(0)); RET(im ? im->h : 0); }
 static void f_CGImageGetAlphaInfo(qd_t *q) { image_t *im = IM(q, A(0)); RET(im ? im->info & 0x1F : 0); }
@@ -2327,7 +2385,144 @@ void qd_cg_release(qd_t *q, uint32_t h) { ctx_release(q, h); }
 #define X(n) { "_" #n, f_##n }
 #define N(n) { "_" #n, noop_ }
 static void noop_(qd_t *q) { (void)q; }
+/* ---- CGGeometry: rects by value in four GPR words (after the hidden result pointer, if any) ---- */
+typedef struct { float x, y, w, h; } grect_t;
+static grect_t rect_at(qd_t *q, int i) { grect_t r = { wf(A(i)), wf(A(i + 1)), wf(A(i + 2)), wf(A(i + 3)) }; return r; }
+static grect_t rect_std(grect_t r)
+{
+    if (r.w < 0) { r.x += r.w; r.w = -r.w; }
+    if (r.h < 0) { r.y += r.h; r.h = -r.h; }
+    return r;
+}
+static int rect_null(grect_t r) { return isinf(r.x) || isinf(r.y); }
+static void rect_out(qd_t *q, grect_t r)
+{
+    uint32_t o = A(0);
+    wrf(q, o, r.x); wrf(q, o + 4, r.y); wrf(q, o + 8, r.w); wrf(q, o + 12, r.h);
+}
+static void f_CGRectGetMinX(qd_t *q) { grect_t r = rect_std(rect_at(q, 0)); qd_fret(q, r.x); }
+static void f_CGRectGetMinY(qd_t *q) { grect_t r = rect_std(rect_at(q, 0)); qd_fret(q, r.y); }
+static void f_CGRectGetMaxX(qd_t *q) { grect_t r = rect_std(rect_at(q, 0)); qd_fret(q, r.x + r.w); }
+static void f_CGRectGetMaxY(qd_t *q) { grect_t r = rect_std(rect_at(q, 0)); qd_fret(q, r.y + r.h); }
+static void f_CGRectGetMidX(qd_t *q) { grect_t r = rect_std(rect_at(q, 0)); qd_fret(q, r.x + r.w / 2); }
+static void f_CGRectGetMidY(qd_t *q) { grect_t r = rect_std(rect_at(q, 0)); qd_fret(q, r.y + r.h / 2); }
+static void f_CGRectGetWidth(qd_t *q) { qd_fret(q, fabsf(rect_at(q, 0).w)); }
+static void f_CGRectGetHeight(qd_t *q) { qd_fret(q, fabsf(rect_at(q, 0).h)); }
+static void f_CGRectIsEmpty(qd_t *q) { grect_t r = rect_at(q, 0); RET(rect_null(r) || r.w == 0 || r.h == 0); }
+static void f_CGRectIsNull(qd_t *q) { RET(rect_null(rect_at(q, 0))); }
+static void f_CGRectIsInfinite(qd_t *q) { grect_t r = rect_at(q, 0); RET(r.w > 1e30f && r.h > 1e30f); }
+static void f_CGRectEqualToRect(qd_t *q)
+{
+    grect_t a = rect_std(rect_at(q, 0)), b = rect_std(rect_at(q, 4));
+    RET(a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h);
+}
+static void f_CGRectContainsPoint(qd_t *q)
+{
+    grect_t r = rect_std(rect_at(q, 0));
+    float x = wf(A(4)), y = wf(A(5));
+    RET(!rect_null(r) && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+}
+static void f_CGRectContainsRect(qd_t *q)
+{
+    grect_t a = rect_std(rect_at(q, 0)), b = rect_std(rect_at(q, 4));
+    RET(!rect_null(a) && b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h);
+}
+static grect_t rect_isect(grect_t a, grect_t b)
+{
+    grect_t r = { INFINITY, INFINITY, 0, 0 };
+    if (rect_null(a) || rect_null(b)) return r;
+    float x0 = fmaxf(a.x, b.x), y0 = fmaxf(a.y, b.y), x1 = fminf(a.x + a.w, b.x + b.w), y1 = fminf(a.y + a.h, b.y + b.h);
+    if (x1 <= x0 || y1 <= y0) return r;
+    r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0;
+    return r;
+}
+static void f_CGRectIntersectsRect(qd_t *q) { RET(!rect_null(rect_isect(rect_std(rect_at(q, 0)), rect_std(rect_at(q, 4))))); }
+static void f_CGRectIntersection(qd_t *q) { rect_out(q, rect_isect(rect_std(rect_at(q, 1)), rect_std(rect_at(q, 5)))); }
+static void f_CGRectUnion(qd_t *q)
+{
+    grect_t a = rect_std(rect_at(q, 1)), b = rect_std(rect_at(q, 5));
+    if (rect_null(a)) { rect_out(q, b); return; }
+    if (rect_null(b)) { rect_out(q, a); return; }
+    float x0 = fminf(a.x, b.x), y0 = fminf(a.y, b.y), x1 = fmaxf(a.x + a.w, b.x + b.w), y1 = fmaxf(a.y + a.h, b.y + b.h);
+    grect_t r = { x0, y0, x1 - x0, y1 - y0 };
+    rect_out(q, r);
+}
+static void f_CGRectInset(qd_t *q)
+{
+    grect_t r = rect_std(rect_at(q, 1));
+    float dx = (float)qd_farg(q, 0), dy = (float)qd_farg(q, 1);
+    r.x += dx; r.y += dy; r.w -= 2 * dx; r.h -= 2 * dy;
+    if (r.w < 0 || r.h < 0) { grect_t n = { INFINITY, INFINITY, 0, 0 }; r = n; }
+    rect_out(q, r);
+}
+static void f_CGRectOffset(qd_t *q)
+{
+    grect_t r = rect_at(q, 1);
+    r.x += (float)qd_farg(q, 0); r.y += (float)qd_farg(q, 1);
+    rect_out(q, r);
+}
+static void f_CGRectIntegral(qd_t *q)
+{
+    grect_t r = rect_std(rect_at(q, 1));
+    if (!rect_null(r)) {
+        float x1 = ceilf(r.x + r.w), y1 = ceilf(r.y + r.h);
+        r.x = floorf(r.x); r.y = floorf(r.y); r.w = x1 - r.x; r.h = y1 - r.y;
+    }
+    rect_out(q, r);
+}
+static void f_CGRectStandardize(qd_t *q) { rect_out(q, rect_std(rect_at(q, 1))); }
+/* CGRectDivide(rect, CGRect *slice, CGRect *remainder, float amount, CGRectEdge edge) */
+static void f_CGRectDivide(qd_t *q)
+{
+    grect_t r = rect_std(rect_at(q, 0)), sl = r, re = r;
+    double amt = qd_farg(q, 0);
+    uint32_t edge = A(7);
+    int horiz = edge == 0 || edge == 2;
+    double len = horiz ? r.w : r.h;
+    if (amt < 0) amt = 0;
+    if (amt > len) amt = len;
+    if (horiz) { sl.w = (float)amt; re.w = r.w - (float)amt; if (edge == 0) re.x = r.x + (float)amt; else { sl.x = r.x + r.w - (float)amt; } }
+    else { sl.h = (float)amt; re.h = r.h - (float)amt; if (edge == 1) re.y = r.y + (float)amt; else { sl.y = r.y + r.h - (float)amt; } }
+    uint32_t ps = A(4), pr = A(5);
+    if (ps) { wrf(q, ps, sl.x); wrf(q, ps + 4, sl.y); wrf(q, ps + 8, sl.w); wrf(q, ps + 12, sl.h); }
+    if (pr) { wrf(q, pr, re.x); wrf(q, pr + 4, re.y); wrf(q, pr + 8, re.w); wrf(q, pr + 12, re.h); }
+}
+static void f_CGPointEqualToPoint(qd_t *q) { RET(wf(A(0)) == wf(A(2)) && wf(A(1)) == wf(A(3))); }
+static void f_CGSizeEqualToSize(qd_t *q) { RET(wf(A(0)) == wf(A(2)) && wf(A(1)) == wf(A(3))); }
+static void null_rect_init(qd_t *q, uint32_t a)
+{
+    wrf(q, a, INFINITY); wrf(q, a + 4, INFINITY); wrf(q, a + 8, 0); wrf(q, a + 12, 0);
+}
+
+/* for AppKit: draw a CGImage into a rect of a context (the same path as CGContextDrawImage) */
+void qd_cg_draw_image(qd_t *q, uint32_t ctx, uint32_t img, double x, double y, double w, double h)
+{
+    uint32_t save[6];
+    memcpy(save, &q->p.cpu.gpr[3], sizeof save);
+    q->p.cpu.gpr[3] = ctx;
+    q->p.cpu.gpr[4] = fw((float)x); q->p.cpu.gpr[5] = fw((float)y);
+    q->p.cpu.gpr[6] = fw((float)w); q->p.cpu.gpr[7] = fw((float)h);
+    q->p.cpu.gpr[8] = img;
+    f_CGContextDrawImage(q);
+    memcpy(&q->p.cpu.gpr[3], save, sizeof save);
+}
+
 const qd_export_t qd_cg[] = {
+    X(CGContextGetType), X(CGContextSetShouldAntialiasFonts), X(CGContextSetShouldSubpixelPositionFonts),
+    X(CGContextSetShouldSubpixelQuantizeFonts), X(CGContextSetAllowsFontSmoothing), X(CGContextSetAllowsFontSubpixelPositioning),
+    X(CGContextSetAllowsFontSubpixelQuantization),
+    { "_CGRectGetMinX", f_CGRectGetMinX }, { "_CGRectGetMinY", f_CGRectGetMinY }, { "_CGRectGetMaxX", f_CGRectGetMaxX },
+    { "_CGRectGetMaxY", f_CGRectGetMaxY }, { "_CGRectGetMidX", f_CGRectGetMidX }, { "_CGRectGetMidY", f_CGRectGetMidY },
+    { "_CGRectGetWidth", f_CGRectGetWidth }, { "_CGRectGetHeight", f_CGRectGetHeight }, { "_CGRectIsEmpty", f_CGRectIsEmpty },
+    { "_CGRectIsNull", f_CGRectIsNull }, { "_CGRectIsInfinite", f_CGRectIsInfinite }, { "_CGRectEqualToRect", f_CGRectEqualToRect },
+    { "_CGRectContainsPoint", f_CGRectContainsPoint }, { "_CGRectContainsRect", f_CGRectContainsRect },
+    { "_CGRectIntersectsRect", f_CGRectIntersectsRect }, { "_CGRectIntersection", f_CGRectIntersection },
+    { "_CGRectUnion", f_CGRectUnion }, { "_CGRectInset", f_CGRectInset }, { "_CGRectOffset", f_CGRectOffset },
+    { "_CGRectIntegral", f_CGRectIntegral }, { "_CGRectStandardize", f_CGRectStandardize },
+    { "_CGPointEqualToPoint", f_CGPointEqualToPoint }, { "_CGRectDivide", f_CGRectDivide },
+    { "_CGColorCreateGenericRGB", f_CGColorCreateGenericRGB }, { "_CGColorCreateGenericGray", f_CGColorCreateGenericGray },
+    { "_CGColorGetConstantColor", f_CGColorGetConstantColor }, { "_CGColorGetAlpha", f_CGColorGetAlpha },
+    { "_kCGColorWhite", NULL, 4, kcol_white }, { "_kCGColorBlack", NULL, 4, kcol_black }, { "_kCGColorClear", NULL, 4, kcol_clear }, { "_CGSizeEqualToSize", f_CGSizeEqualToSize },
     X(HIThemeDrawButton), X(HIThemeGetButtonContentBounds), X(HIThemeGetButtonBackgroundBounds), X(HIThemeDrawHeader),
     X(HIThemeDrawPlacard), X(HIThemeDrawBackground), X(HIThemeDrawFrame), X(HIThemeDrawFocusRect), X(HIThemeDrawGenericWell),
     X(HIThemeDrawGroupBox), X(HIThemeDrawTabPane), X(HIThemeDrawTab), X(HIThemeDrawSeparator), X(HIThemeDrawPopupArrow),
@@ -2373,7 +2568,7 @@ const qd_export_t qd_cg[] = {
     X(CGAffineTransformMake), X(CGAffineTransformConcat), X(CGAffineTransformInvert), X(CGAffineTransformScale),
     X(CGAffineTransformTranslate), X(CGAffineTransformRotate), X(CGAffineTransformIsIdentity),
     X(CGPointApplyAffineTransform), X(CGSizeApplyAffineTransform),
-    { "_CGAffineTransformIdentity", NULL, 24, identity_init }, { "_CGRectZero", NULL, 16, zero_init },
+    { "_CGAffineTransformIdentity", NULL, 24, identity_init }, { "_CGRectZero", NULL, 16, zero_init }, { "_CGRectNull", NULL, 16, null_rect_init },
     { "_CGPointZero", NULL, 8, zero_init }, { "_CGSizeZero", NULL, 8, zero_init },
     X(CGDataProviderCreateWithData), X(CGDataProviderCreateDirectAccess), X(CGDataProviderCreateWithCFData),
     X(CGDataProviderRelease), X(CGDataProviderRetain),
@@ -2386,3 +2581,87 @@ const qd_export_t qd_cg[] = {
     X(CGContextSetTextMatrix), X(CGContextGetTextMatrix), X(CGContextSetTextDrawingMode), X(CGContextSetFont),
     { NULL, NULL, 0, NULL }
 };
+
+/* ---- for AppKit (qd_appkit.c): the graphics state and simple drawing without PowerPC calls ---- */
+void qd_cg_gsave(qd_t *q, uint32_t h)
+{
+    ctx_t *c = C(q, h);
+    if (!c) return;
+    if (c->nstack == c->cstack) { c->cstack = c->cstack ? c->cstack * 2 : 8; c->stack = realloc(c->stack, sizeof(gstate_t) * c->cstack); }
+    gs_copy(&c->stack[c->nstack++], &c->gs, c->w, c->h);
+}
+void qd_cg_grestore(qd_t *q, uint32_t h)
+{
+    ctx_t *c = C(q, h);
+    if (!c || !c->nstack) return;
+    free(c->gs.clip);
+    c->gs = c->stack[--c->nstack];
+}
+void qd_cg_concat(qd_t *q, uint32_t h, double a, double b, double cc, double d, double tx, double ty)
+{
+    ctx_t *c = C(q, h);
+    xf_t m = { a, b, cc, d, tx, ty };
+    if (c) c->gs.ctm = xf_mul(m, c->gs.ctm);
+}
+void qd_cg_clip_rect(qd_t *q, uint32_t h, double x, double y, double w, double hh)
+{
+    ctx_t *c = C(q, h);
+    if (!c) return;
+    path_t p = { 0 };
+    path_rect(&p, &c->gs.ctm, x, y, w, hh);
+    clip_to_path(c, &p, 0);
+    path_free(&p);
+}
+void qd_cg_set_fill(qd_t *q, uint32_t h, double r, double g, double b, double a)
+{
+    ctx_t *c = C(q, h);
+    if (!c) return;
+    c->gs.fill.r = r; c->gs.fill.g = g; c->gs.fill.b = b; c->gs.fill.a = a;
+    c->gs.fill_pattern = 0;
+}
+void qd_cg_set_stroke(qd_t *q, uint32_t h, double r, double g, double b, double a)
+{
+    ctx_t *c = C(q, h);
+    if (!c) return;
+    c->gs.stroke.r = r; c->gs.stroke.g = g; c->gs.stroke.b = b; c->gs.stroke.a = a;
+    c->gs.stroke_pattern = 0;
+}
+void qd_cg_fill_rect(qd_t *q, uint32_t h, double x, double y, double w, double hh)
+{
+    ctx_t *c = C(q, h);
+    if (!c) return;
+    path_t p = { 0 };
+    path_rect(&p, &c->gs.ctm, x, y, w, hh);
+    src_t s;
+    source_for(q, c, 0, &s);
+    fill_with(c, &p, 0, &s);
+    path_free(&p);
+    c->dirty = 1;
+}
+void qd_cg_stroke_rect(qd_t *q, uint32_t h, double x, double y, double w, double hh, double lw)
+{
+    ctx_t *c = C(q, h);
+    if (!c) return;
+    path_t keep = c->path;
+    memset(&c->path, 0, sizeof c->path);
+    path_rect(&c->path, &c->gs.ctm, x, y, w, hh);
+    double old = c->gs.line_width;
+    c->gs.line_width = lw;
+    do_stroke(q, c);
+    c->gs.line_width = old;
+    path_free(&c->path);
+    c->path = keep;
+    c->dirty = 1;
+}
+/* the current transformation (user -> device pixels, device y up from the bottom) */
+void qd_cg_get_ctm(qd_t *q, uint32_t h, double m[6])
+{
+    ctx_t *c = C(q, h);
+    xf_t t = c ? c->gs.ctm : ident;
+    m[0] = t.a; m[1] = t.b; m[2] = t.c; m[3] = t.d; m[4] = t.tx; m[5] = t.ty;
+}
+void qd_cg_set_ctm(qd_t *q, uint32_t h, const double m[6])
+{
+    ctx_t *c = C(q, h);
+    if (c) { xf_t t = { m[0], m[1], m[2], m[3], m[4], m[5] }; c->gs.ctm = t; }
+}

@@ -1,0 +1,14 @@
+Short:        Kikstart clone: Rescue a ship in distress
+Author:       MorphOS port by Herbert 'HAK' Klackl
+Uploader:     Herbert Klackl <hak vip at>
+Type:         game/race
+Version:      1.0.1-2
+Requires:     powersdl.library
+Architecture: ppc-morphos
+
+Your mission is to rescue a ship in distress by steering your own ship to it.
+However various obstacles and of course the rough sea will not make it that easy.
+
+More info here:
+
+http://bloboats.dy.fi/about.php

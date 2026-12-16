@@ -237,6 +237,9 @@ static void fire_timers(qd_t *q)
 static uint32_t window_at(qd_t *q, int x, int y, int *part);
 static uint32_t key_focus_window(qd_t *q);
 static uint32_t ev_mods(void);
+static int appkit_mouse;
+extern void (*qd_appkit_menu_hook)(qd_t *q, uint32_t cmd, uint32_t menu, int index);
+extern void (*qd_appkit_menu_open_hook)(qd_t *q, uint32_t menu);
 static void get_rect(qd_t *q, uint32_t a, int *t, int *l, int *b, int *r);
 static int title_height(qd_t *q, uint32_t w);
 static void select_window(qd_t *q, uint32_t w);
@@ -267,7 +270,7 @@ static uint32_t mouse_event(qd_t *q)
             return 0;
         }
     }
-    if (!wants_mouse() || (x == px && y == py && d == pdown)) return 0;
+    if ((!wants_mouse() && !appkit_mouse) || (x == px && y == py && d == pdown)) return 0;
     uint32_t kind = d != pdown ? (d ? 1 : 2) : (d ? 6 : 5);
     int part = 0;
     uint32_t w = window_at(q, x, y, &part);
@@ -654,6 +657,7 @@ static uint32_t dispatch_event(qd_t *q, uint32_t e, uint32_t target)
 /* a menu command (key equivalent or menu bar choice): kEventCommandProcess with an HICommand from the menu */
 void qd_send_menu_command(qd_t *q, uint32_t cmd, uint32_t menu, int index, uint32_t target)
 {
+    if (qd_appkit_menu_hook) { qd_appkit_menu_hook(q, cmd, menu, index); return; }
     uint32_t c = new_event(q, FOURCC('c', 'm', 'd', 's'), 1);
     qd_w32(q, c + EV_CMD, cmd);
     qd_w32(q, c + EV_KCOD, menu);
@@ -668,6 +672,7 @@ void qd_send_menu_command(qd_t *q, uint32_t cmd, uint32_t menu, int index, uint3
  * the MenuRef as the direct object), to the user focus and on to the application */
 void qd_menu_event(qd_t *q, uint32_t kind, uint32_t menu, uint32_t context)
 {
+    if (qd_appkit_menu_open_hook) { if (kind == 4 || kind == 9) qd_appkit_menu_open_hook(q, menu); return; }
     uint32_t e = new_event(q, FOURCC('m', 'e', 'n', 'u'), kind);
     qd_w32(q, e + EV_KCOD, menu);
     qd_w32(q, e + EV_KMOD, context);
@@ -1859,6 +1864,9 @@ static void f_AuthorizationCopyInfo(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET
 static void f_LSCopyDefaultRoleHandlerForContentType(qd_t *q) { RET(0); }
 static void f_LSCopyDefaultHandlerForURLScheme(qd_t *q) { RET(0); }
 static void f_LSSetDefaultRoleHandlerForContentType(qd_t *q) { RET(noErr); }
+/* LSCopyItemAttribute(FSRef *, roles, attribute, CFTypeRef *value): no item attributes (kLSAttributeNotFoundErr) */
+static void f_LSCopyItemAttribute(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0); RET((uint32_t)-10813); }
+static void f_LSCopyItemAttributes(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0); RET((uint32_t)-10813); }
 static void f_LSSetDefaultHandlerForURLScheme(qd_t *q) { RET(noErr); }
 static void f_LSOpenApplication(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET((uint32_t)-10814); }
 static void f_EnableSecureEventInput(qd_t *q) { RET(noErr); }
@@ -2482,6 +2490,8 @@ static uint8_t *decode_image(const uint8_t *data, size_t len, int *w, int *h)
     int c;
     return stbi_load_from_memory(data, (int)len, w, h, &c, 4);
 }
+/* for ImageIO and NSImage: PNG, JPEG, GIF, BMP, TGA, TIFF -> straight RGBA (malloc'ed) */
+uint8_t *qd_decode_image(const uint8_t *data, size_t len, int *w, int *h) { return decode_image(data, len, w, h); }
 static void open_importer(qd_t *q, const char *path, uint32_t out)
 {
     size_t len;
@@ -2833,7 +2843,7 @@ const qd_export_t qd_toolbox[] = {
     N(DisposeControlUserPaneDrawUPP), { "_NewControlActionUPP", f_NewUPP },
     X(CreateNewMenu), X(GetMenuID), X(CopyMenuItemTextAsCFString), X(GetMenuItemAttributes),
     X(GetIndMenuItemWithCommandID), X(HMGetHelpMenu), X(GetProcessBundleLocation), X(AuthorizationCreate),
-    X(LSCopyDefaultRoleHandlerForContentType), X(LSCopyDefaultHandlerForURLScheme), X(LSSetDefaultRoleHandlerForContentType),
+    X(LSCopyItemAttribute), X(LSCopyItemAttributes), X(LSCopyDefaultRoleHandlerForContentType), X(LSCopyDefaultHandlerForURLScheme), X(LSSetDefaultRoleHandlerForContentType),
     X(LSSetDefaultHandlerForURLScheme), X(LSOpenApplication), X(EnableSecureEventInput), X(DisableSecureEventInput),
     X(IsSecureEventInputEnabled), X(PasteboardCreate), X(PasteboardSynchronize), X(PasteboardClear), X(PasteboardGetItemCount),
     X(PasteboardGetItemIdentifier), X(PasteboardPutItemFlavor), X(PasteboardCopyItemFlavors), X(PasteboardCopyItemFlavorData),
@@ -2906,3 +2916,74 @@ const qd_export_t qd_toolbox[] = {
 };
 
 __attribute__((constructor)) static void toolbox_init(void) { boot_s = now_s(); }
+
+/* ---- the window and event layer for AppKit (qd_appkit.c) ----
+ * NSWindows are toolbox windows (same composition on QRXDesktop); AppKit takes the raw input events and
+ * gets the menu bar's choices through hooks instead of Carbon events. */
+void (*qd_appkit_menu_hook)(qd_t *q, uint32_t cmd, uint32_t menu, int index);
+void (*qd_appkit_menu_open_hook)(qd_t *q, uint32_t menu);
+
+uint32_t qd_tb_window_new(qd_t *q, int t, int l, int b, int r, int wclass)
+{
+    uint32_t w = new_window(q, t, l, b, r);
+    qd_w32(q, w + WN_CLASS, (uint32_t)wclass);
+    return w;
+}
+int qd_tb_title_height(qd_t *q, uint32_t w) { return is_window(q, w) ? title_height(q, w) : 0; }
+void qd_tb_window_show(qd_t *q, uint32_t w, int on)
+{
+    if (!is_window(q, w)) return;
+    qd_w32(q, w + WN_VISIBLE, on ? 1 : 0);
+    if (on) invalidate_window(q, w);
+    qd_host_mark_2d();
+}
+void qd_tb_window_set_bounds(qd_t *q, uint32_t w, int t, int l, int b, int r)
+{
+    if (!is_window(q, w)) return;
+    put_rect(q, w + WN_BOUNDS, t, l, b, r);
+    resize_window_port(q, w, r - l, b - t);
+    qd_host_mark_2d();
+}
+void qd_tb_window_dispose(qd_t *q, uint32_t w)
+{
+    if (!is_window(q, w)) return;
+    if (front_window == w) front_window = 0;
+    if (focus_window == w) focus_window = 0;
+    unlist_window(w);
+    qd_host_mark_2d();
+}
+void qd_tb_window_select(qd_t *q, uint32_t w) { if (is_window(q, w)) select_window(q, w); }
+uint32_t qd_tb_front_window(void) { return front_window; }
+
+/* the next raw input event: 0 none; kinds 1 mouse down, 2 up, 5 moved, 6 dragged, 10 key down, 11 key up,
+ * 20 quit requested. Menu bar clicks are handled before (and reach qd_appkit_menu_hook). */
+int qd_tb_poll(qd_t *q, qd_tb_event_t *ev)
+{
+    appkit_mouse = 1;
+    memset(ev, 0, sizeof *ev);
+    fire_timers(q);
+    uint32_t e = next_event(q);
+    if (!e) return 0;
+    uint32_t cls = qd_r32(q, e + EV_CLASS), kind = qd_r32(q, e + EV_KIND);
+    ev->x = (int)qd_r32(q, e + EV_MX);
+    ev->y = (int)qd_r32(q, e + EV_MY);
+    ev->mods = qd_r32(q, e + EV_KMOD);
+    ev->window = qd_r32(q, e + EV_WIN);
+    if (cls == FOURCC('m', 'o', 'u', 's')) {
+        ev->kind = (int)kind;
+        ev->clicks = (int)qd_r32(q, e + EV_KCOD);
+    } else if (cls == FOURCC('k', 'e', 'y', 'b')) {
+        ev->kind = kind == 1 ? 10 : 11;
+        ev->code = (int)qd_r32(q, e + EV_KCOD);
+        ev->ch = (int)qd_r32(q, e + EV_KCHR);
+        uint32_t t = qd_r32(q, e + EV_TARGET);
+        ev->window = t ? t ^ 0x80000000u : 0;
+    } else if (cls == FOURCC('a', 'p', 'p', 'l') && kind == 3) {
+        ev->kind = 20;
+    } else if (cls == FOURCC('w', 'i', 'n', 'd')) {
+        ev->kind = kind == 1 ? 30 : kind == 6 ? 31 : 0;     /* update, deactivated */
+        if (kind == 1) upd_clear(q, ev->window);
+    }
+    qd_free(q, e);
+    return ev->kind ? 1 : -1;
+}

@@ -310,7 +310,7 @@ Growl und GStreamer) und springt für `objc_msgSend` direkt an die feste Adresse
 
 Nächste Schritte: Messung auf echter Pi-4-Hardware, Leistung im Spiel, Opera-Funktionen.
 
-### M6: Objective-C-Laufzeit und Foundation (in Arbeit)
+### M6: Objective-C-Laufzeit, Foundation und AppKit (in Arbeit)
 
 Neu in `tools/qrxdarwin/`:
 - `qd_objc.c`/`qd_objc.h`: eigene Objective-C-1-Laufzeit. Klassen, Kategorien, Protokolle, Selektoren und
@@ -327,12 +327,106 @@ Neu in `tools/qrxdarwin/`:
 - `qd_nsservices.c`: NSDate, NSProcessInfo, NSBundle, NSUserDefaults (`~/Library/Preferences`),
   Benachrichtigungen, NSFileManager, NSError, NSException, NSThread, Sperren, NSTimer/NSRunLoop,
   NSInvocation, KVC, `NSLog` und die gängigen C-Funktionen.
-- `qd_appkit.c`: Platz für AppKit (noch leer).
+- `qd_cxx.c`: nativer Ausschnitt der libstdc++ (COW-`std::string`, Rot-Schwarz-Bäume, Listen, Ausnahmeklassen
+  mit vtables und typeinfo, `__cxa_*`) und `malloc_zone_*`. C++-Ausnahmen werden über die `__eh_frame`-Tabellen
+  der Programme abgewickelt (DWARF-CFI, LSDA, native gxx-Personality mit Typvergleich über Basisklassen);
+  Aufräumblöcke und `_Unwind_Resume`, `catch (...)`, Rethrow und `__cxa_end_catch` mit Destruktor gehen.
+  Ohne passenden Handler wird der Typ gemeldet und das Programm beendet. `QRX_DARWIN_TRACE_EH=1` zeigt die Sprünge.
+- `qd_nscoder.c`: NSCoder/NSKeyedUnarchiver für Schlüsselarchive (`$objects`, UIDs, Klassenzuordnung,
+  `unarchiver:didDecodeObject:`), Grundlage der Nibs.
+- `qd_appkit.c`: AppKit-Kern. Der Zustand der AppKit-Objekte liegt in einer Host-Tabelle nach Objektadresse, weil
+  die Unterklassen der Programme Apples Instanzgrößen voraussetzen. Enthalten: NSApplication (Ereignisschleife über
+  die Toolbox-Eingabe, `sendAction:to:from:` über die Responder-Kette, Fenster, Delegat und Dokument-Controller),
+  NSWindow (Toolbox-Fenster auf QRXDesktop, Cocoa-Koordinaten mit Ursprung unten links), NSView (Rahmen, Bounds,
+  gespiegelte Ansichten, Autoresizing, Zeichnen per Quartz in die Fensterpixel), NSEvent, NSMenu/NSMenuItem (als
+  native Menüs in der gemeinsamen Menüleiste, Tastenkürzel, Validierung), NSGraphicsContext, NSColor, NSFont,
+  NSScreen, NSCursor, NSWindowController, NSDocument/NSDocumentController (Typen aus `CFBundleDocumentTypes`) und
+  das Laden von `keyedobjects.nib` (NSIBObjectData, NSCustomObject, NSCustomView, NSClassSwapper,
+  NSWindowTemplate, Outlet- und Action-Verbindungen, `awakeFromNib`). `NSApplicationMain` liest
+  `NSPrincipalClass` und `NSMainNibFile`.
+- `qd_main.c`: Datensymbole, die nach Konstanten aussehen (`kFoo`, `NSFooNotification`, `NSFooKey` …), bekommen
+  beim Binden einen CFString mit ihrem Namen, wenn es sie noch nicht gibt.
+- Das Heimatverzeichnis bekommt beim ersten Zugriff die üblichen Ordner (`Library/Preferences`,
+  `Library/Caches`, `Documents` …), weil Programme ihre Unterordner ohne Zwischenordner anlegen.
 
-Safari 5.0.6 läuft damit bis in `main` und weit in die Foundation-Initialisierung. Es fehlen noch die
-libstdc++-Funktionen (`std::string`, Rot-Schwarz-Bäume), `malloc_zone_*`, AppKit samt NSKeyedUnarchiver für die
-`keyedobjects.nib`-Dateien, Netzwerk (NSURLConnection/CFNetwork), WebKit-Abhängigkeiten wie ICU und
-QuartzCore. Opera 10b1 (Carbon) läuft unverändert weiter.
+- `qd_icu.c`: ICU-Brücke (`libicucore`) zur ICU des Hosts (`pkg-config icu-uc icu-i18n`, mit `ICU=0` abschaltbar,
+  dann einfache libc-Ersatzfunktionen). Abgedeckt: Zeicheneigenschaften und Groß-/Kleinschreibung (`u_*`),
+  Normalisierung, IDNA, Textgrenzen (`ubrk_*`), Zeichensatzwandler (`ucnv_*` mit den Standard-Callbacks),
+  Kollation, Suche, reguläre Ausdrücke, Zeichenmengen und Zeichensatzerkennung. Gast-UTF-16 ist Big-Endian und wird
+  an der Grenze umgewandelt; ICU-Objekte sind Handles in einer Host-Tabelle.
+- libSystem: `OSAtomic*` (Vergleichen-und-Tauschen, Addieren, Bitoperationen, 64 Bit, Spinlocks), `statfs`,
+  `pread`/`pwrite`, `confstr`, `host_info`, `getpwuid`, ASL (Ausgabe mit `QRX_DARWIN_ASL=1`), `kill(pid, 0)` fragt
+  den Host (veraltete Sperrdateien).
+- CoreFoundation: `CFRunLoopTimer*` (laufen in derselben Schleife wie NSTimer), `CFReadStream` auf Dateien,
+  `CFStringCreateWithFormatAndArguments`, `CFURLCreateAbsoluteURLWithBytes`, `CFCopySearchPathForDirectoriesInDomains`;
+  `CFRunLoopRunInMode` arbeitet Timer und Ereignisse ab.
+- QRXPPC: AltiVec-Grundmenge im Interpreter (`lvx`/`stvx`, Element-Laden/Speichern, `lvsl`/`lvsr`, `vperm`,
+  `vsel`, `vsldoi`, logische Operationen, `vsplt*`, VRSAVE, VSCR). Die ppc_7400-Ausgaben von WebCore und
+  JavaScriptCore verwenden sie ohne Prüfung.
+- `qd_nsurl.c`: URL-Ladesystem von Foundation. NSURLRequest/NSMutableURLRequest, NSURLResponse/NSHTTPURLResponse,
+  NSURLConnection (http und https über libcurl des Hosts, `CURL=0` baut ohne; `file:` und `data:` direkt; die
+  Delegat-Aufrufe kommen in der Run-Loop in Apples Reihenfolge), NSURLCache (speichert nichts), NSURLProtocol,
+  Zugangsdaten, Cookies (curls Cookie-Speicher in `~/Library/Cookies`), NSAppleEventManager, NSTimeZone,
+  NSScriptSuiteRegistry. `QRX_DARWIN_TRACE_NET=1` zeigt die Ladevorgänge.
+- `qd_imageio.c`: ImageIO-Bildquellen (`CGImageSource*`, auch inkrementell für WebKit) über die Decoder von
+  `qd_toolbox.c` (PNG, JPEG, GIF, BMP, TGA, TIFF).
+- CoreFoundation: `CFRunLoopObserver*` (vor Timern, vor und nach dem Warten), `CFWriteStream` in den Speicher,
+  `CFPropertyListCreateFromStream`. libSystem: Multiprocessing Services (Semaphoren, kritische Bereiche),
+  `pthread_rwlock_*`, Mach-Ports und `bootstrap_look_up` (Dienste gibt es nicht: PubSub fängt das ab).
+- `QRX_DARWIN_IMAGES=1` zeigt die Adressbereiche der geladenen Images.
+
+- `qd_controls.inc` (in `qd_appkit.c` eingebunden): Steuerelemente für Nibs und Code. NSControl/NSCell mit
+  Aktionen, NSButton(Cell) (Druck-, Häkchen-, Radio-Knöpfe), NSTextField(Cell) mit Eingabe, NSSearchField,
+  NSPopUpButton, NSSlider, NSSegmentedControl, NSMatrix, NSBox, NSProgressIndicator, NSTabView, NSSplitView,
+  NSScrollView/NSClipView/NSScroller, NSToolbar/NSToolbarItem, NSImage/NSBitmapImageRep (Größen aus PNG-, GIF-,
+  JPEG-, TIFF-, BMP- und ICNS-Köpfen), NSTrackingArea, NSShadow,
+  NSViewController, NSAnimation (springt zum Ende), NSWorkspace. Ausklappmenüs öffnen sich noch nicht auf dem
+  Bildschirm.
+- CoreFoundation: `CFSet*`, `CFStringFind(WithOptions)`, `CFStringCreateWithSubstring`, Zeichensatz-Umrechnungen
+  zwischen CF, NSString und IANA-Namen, `CFURLGetBytes`, `CFURLGetByteRangeForComponent`. CoreGraphics: die
+  `CGRect*`-Geometriefunktionen und `CGRectNull`. LaunchServices: Uniform Type Identifiers (`UTType*`,
+  `kUTType*`, `kUTTagClass*`) aus einer festen Tabelle der üblichen Typen. Foundation: NSScriptCommand.
+- Wichtig für alle Seitentabellen: `ak()` ist `noipa`. GCC hatte aus dem `calloc` darin ein malloc-Attribut
+  abgeleitet und Schreibzugriffe über das Ergebnis als tot entfernt (`setContentView:` verlor die Clip-Ansicht).
+
+- Objective-C: Weiterleitung von Nachrichten. Überschreibt eine Klasse `-forwardInvocation:` und kennt einen
+  Selektor nicht, baut die Laufzeit über `methodSignatureForSelector:` eine NSInvocation, ruft
+  `forwardInvocation:` und liefert den Rückgabewert (nicht für Struktur-Rückgaben und Metaklassen). Das braucht
+  WebKits `_WebSafeForwarder`.
+- Strukturen wie CFRange gibt Darwin-PPC über einen versteckten Zeiger in r3 zurück, die Argumente rücken eins
+  weiter (`CFStringFind`, `CFURLGetByteRangeForComponent`).
+- AppKit: Symbolleiste über dem Inhalt (`NSToolbar` mit Element-Ansichten, Bild-Elementen als Knöpfe, flexiblen
+  Abständen), Bilder werden jetzt gezeichnet (PNG, JPEG, GIF, TIFF, BMP aus Datei oder Daten, auch in Zellen und
+  Knöpfen; PDF noch nicht), `NSDrawThreePartImage`, `NSDrawNinePartImage` und das private
+  `_NSDrawThreeSectionImage` (Reihenfolge Anfang, Ende, Mitte). Ohne gesetzte Größe gilt die Pixelgröße.
+- Foundation/WebKit-Kategorien: `-_web_domainFromHost`, `-_web_domainMatches:`, die
+  `…StringWith…Mapping`-Methoden, `-_web_createDirectoryAtPathWithIntermediateDirectories:attributes:`,
+  NSURLConnectionDelegateProxy. CoreGraphics: `CGColorCreateGenericRGB/Gray`, `CGColorGetConstantColor`,
+  `kCGColorWhite/Black/Clear`, `CGRectDivide`.
+- CoreFoundation-Lücken (`qd_cf.c`) und CFNetwork (`qd_cfnet.c`): veränderliche Strings, CFCharacterSet,
+  URL-Bestandteile und Auflösung gegen eine Basis-URL (RFC 3986), CFDate/CFTimeZone/CFError, Bundle-Lokalisierung,
+  CFNotificationCenter (alle Zentren lokal), CFHTTPMessage und CFHTTPAuthentication (nur Basic). Cookies, CFHost
+  und Proxys sind Platzhalter.
+
+- Schriften für WebCore: `CTFontCopyGraphicsFont`, `CGFontGetGlyphsForUnichars`, `CGFontGetGlyphAdvancesForStyle`
+  (Schrift, Matrix, Stil, Glyphen, Anzahl, Vorschübe), Leading, x-Höhe, Versalhöhe, Tabellen (`CGFontCopyTableForTag`),
+  `CTFontGetBoundingRectsForGlyphs`, `-[NSFont matrix]`. NSFontManager kennt die üblichen Mac-Familien (Lucida Grande,
+  Helvetica, Times, Courier, Monaco, Georgia, Verdana …) mit PostScript-Namen und Schnitten; gezeichnet werden sie
+  mit einer serifenlosen, Serifen- oder dicktengleichen Host-Schrift (DejaVu, Liberation oder Free).
+- libSystem: `vm_map` (anonymer, ausgerichteter Speicher für JavaScriptCore), `nextafter`, `backtrace` (leer),
+  CommonCrypto `CC_SHA256*`. CoreFoundation: `kCFRunLoopDefaultMode`/`kCFRunLoopCommonModes` haben jetzt Werte
+  (ohne sie plant WebCore keine Verbindung ein und startet sie nie). NSMapTable (Instanzen sind CF-Wörterbücher).
+- NSURLConnection: `startImmediately:` steht beim privaten Initialisierer im sechsten Argumentwort
+  (`maxContentLength` ist `long long`); die Verbindungsliste übersteht Rückrufe, die die Verbindung freigeben.
+- Bei einem Fehler im Host-Code nennt qrx-darwin die native Funktion und gibt die Host-Aufrufkette aus
+  (`addr2line -e qrx-darwin`).
+
+Safari 5.0.6 kommt damit durch die WebKit-Initialisierung (PubSub mit C++-Ausnahmen), lädt `Browser.nib` und zeigt
+sein Browserfenster auf QRXDesktop: Symbolleiste mit Vor/Zurück, Adressfeld und Google-Suchfeld,
+Lesezeichenleiste und WebView. Die Startseite wird über NSURLConnection angefragt; ohne Netz zeigt WebCore Safaris
+Fehlerseite (Layout und Hintergründe werden gezeichnet, Seitentext noch nicht). Es fehlen noch: Glyphen im
+WebView, QuartzCore, NSBezierPath, NSTextView und NSTableView. Das Fenster wird noch zu oft neu gezeichnet.
+Opera 10b1 (Carbon) läuft unverändert weiter.
 
 ## Fahrplan
 

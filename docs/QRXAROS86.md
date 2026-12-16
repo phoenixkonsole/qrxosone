@@ -360,6 +360,33 @@ libraries, reading its applet from the program file, input.device and the mouse 
 stops with "Error loading plugin oggvorbis.hwp": the player loads the plugin embedded in the
 applet with dos InternalLoadSeg and its own read functions. QRXAROS86 has no LoadSeg yet.
 
+## LoadSeg, InternalLoadSeg; --budget and --sample (2026-12-15)
+
+dos.library now has LoadSeg, InternalLoadSeg, UnLoadSeg and InternalUnLoadSeg.
+
+- **LoadSeg(name)** reads the ELF from the host file.
+- **InternalLoadSeg(fh, table, funcs, stack)** reads it through the caller's own read
+  function (`funcs[0]`, called as `read(fh, buffer, length, DOSBase)`). This is how the
+  Hollywood player loads the plugins that are embedded in its applet.
+
+Both load the ELF's allocated sections as hunks after the loaded images, the same way AROS'
+ELF loader does: each section gets "ULONG size; BPTR next" in front of it, and the BPTR
+points to the next hunk's next field. The relocations are applied, and the result is the
+BPTR of the first hunk. UnLoadSeg keeps the memory.
+
+Two options help when a program runs for a long time without library calls (x86 only):
+
+- `--budget N` stops the run after N instructions and reports where.
+- `--sample N` logs the place and the frame chain (eip, esp and the return addresses along
+  ebp) every N instructions, then carries on.
+
+Sandra's Game (i386) now loads oggvorbis.hwp as 4 hunks, and the plugin error is gone. Next
+it decodes its pictures (a libjpeg colour conversion was sampled at 0x5fda1a). Inside the
+QRX OS One 64 guest, the x86 interpreter runs on the emulated 68k at about 1.5 million
+instructions per second. That is too slow: after 5 minutes there is still no game window. After 10 to 15 minutes the
+player asks for ahi.device, which QRXAROS86 does not have, and briefly opens a window
+"Sandra's Game:"; the game's content was not seen.
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.

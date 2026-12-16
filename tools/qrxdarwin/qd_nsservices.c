@@ -46,6 +46,7 @@ static double dget(qd_t *q, uint32_t a) { uint64_t b = (uint64_t)qd_r32(q, a) <<
 static void dput(qd_t *q, uint32_t a, double d) { uint64_t b; memcpy(&b, &d, 8); qd_w32(q, a, (uint32_t)(b >> 32)); qd_w32(q, a + 4, (uint32_t)b); }
 
 /* the Mac home folder: QRX_DARWIN_HOME/Users/<user> (like the File Manager, qd_carbon.c) */
+static int mkdirs(const char *path);
 static const char *home(void)
 {
     static char h[4096];
@@ -53,9 +54,18 @@ static const char *home(void)
         const char *r = getenv("QRX_DARWIN_HOME"), *u = getenv("USER");
         if (r) snprintf(h, sizeof h, "%s/Users/%s", r, u ? u : "qrx");
         else snprintf(h, sizeof h, "%s/.qrx-darwin/Users/%s", getenv("HOME") ? getenv("HOME") : "/tmp", u ? u : "qrx");
+        /* the folders every Mac OS X home has: programs create theirs inside without making these */
+        for (const char **d = (const char *[]){ "Library/Preferences", "Library/Caches", "Library/Application Support",
+                                                "Library/Cookies", "Documents", "Desktop", "Downloads", "Movies",
+                                                "Music", "Pictures", "Public", NULL }; *d; d++) {
+            char b[4096];
+            snprintf(b, sizeof b, "%s/%s", h, *d);
+            mkdirs(b);
+        }
     }
     return h;
 }
+const char *qd_ns_home(void) { return home(); }
 static const char *home_root(void)
 {
     static char h[4096];
@@ -785,7 +795,10 @@ static void fm_createDirectory(qd_t *q)
 {
     char b[4096];
     const char *p = hp(q, ARG(0), b, sizeof b);
-    int ok = SEL_IS("createDirectoryAtPath:withIntermediateDirectories:attributes:error:") && (ARG(1) & 0xFF) ? mkdirs(p) : !mkdir(p, 0755);
+    int deep = SEL_IS("_web_createDirectoryAtPathWithIntermediateDirectories:attributes:") ||
+               (SEL_IS("createDirectoryAtPath:withIntermediateDirectories:attributes:error:") && (ARG(1) & 0xFF));
+    int ok = deep ? mkdirs(p) : !mkdir(p, 0755);
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: mkdir %s (%s) -> %d\n", p, qd_ns_cstr(q, ARG(0)) ? qd_ns_cstr(q, ARG(0)) : "?", ok);
     if (!ok && SEL_IS("createDirectoryAtPath:withIntermediateDirectories:attributes:error:")) set_error(q, ARG(3), errno);
     RET(ok);
 }
@@ -969,6 +982,7 @@ static const qd_objc_method_t m_NSFileManager[] = {
     { "-isReadableFileAtPath:", fm_access }, { "-isWritableFileAtPath:", fm_access },
     { "-isExecutableFileAtPath:", fm_access }, { "-isDeletableFileAtPath:", fm_access },
     { "-createDirectoryAtPath:attributes:", fm_createDirectory },
+    { "-_web_createDirectoryAtPathWithIntermediateDirectories:attributes:", fm_createDirectory },
     { "-createDirectoryAtPath:withIntermediateDirectories:attributes:error:", fm_createDirectory },
     { "-contentsOfDirectoryAtPath:error:", fm_contents }, { "-directoryContentsAtPath:", fm_contents },
     { "-subpathsAtPath:", fm_subpaths }, { "-subpathsOfDirectoryAtPath:error:", fm_subpaths },
@@ -1039,7 +1053,7 @@ static void err_description(qd_t *q)
 static const qd_objc_method_t m_NSError[] = {
     { "+errorWithDomain:code:userInfo:", errc_error }, { "-initWithDomain:code:userInfo:", erri_init },
     { "-domain", err_domain }, { "-code", err_code }, { "-userInfo", err_userInfo },
-    { "-localizedDescription", err_localized }, { "-localizedFailureReason", err_localized },
+    { "-localizedDescription", err_localized }, { "-_web_localizedDescription", err_localized }, { "-localizedFailureReason", err_localized },
     { "-localizedRecoverySuggestion", err_localized }, { "-localizedRecoveryOptions", nil_ret },
     { "-recoveryAttempter", nil_ret }, { "-description", err_description }, { NULL }
 };
@@ -1317,6 +1331,7 @@ double qd_ns_run_timers(qd_t *q)
     }
     ntmrs = k;
     for (int i = 0; i < nperfs; i++) if (perfs[i].when - t < next) next = perfs[i].when - t;
+    next = qd_cf_run_timers(q, next);
     in_timers = 0;
     return next < 0 ? 0 : next;
 }
@@ -1327,10 +1342,14 @@ void qd_ns_run_once(qd_t *q, double max_wait)
 {
     qd_host_pump(q);
     qd_net_pump(q);
+    qd_nsurl_pump(q);
+    qd_cf_run_observers(q, 2);              /* kCFRunLoopBeforeTimers */
     double next = qd_ns_run_timers(q);
     if (next > max_wait) next = max_wait;
     if (next > 0.02) next = 0.02;
+    qd_cf_run_observers(q, 0x20);           /* kCFRunLoopBeforeWaiting */
     qd_yield(q, next > 0 ? next : 0);
+    qd_cf_run_observers(q, 0x40);           /* kCFRunLoopAfterWaiting */
 }
 static void rl_runUntil(qd_t *q)
 {
@@ -1370,7 +1389,7 @@ static void oc_cancelPrevious(qd_t *q)
             perfs[i].live = 0;
 }
 /* key-value coding: an accessor, else an instance variable _key or key */
-static uint32_t ivar_offset(qd_t *q, uint32_t cls, const char *name, char *type)
+uint32_t qd_objc_ivar_offset(qd_t *q, uint32_t cls, const char *name, char *type)
 {
     for (uint32_t c = cls, d = 0; c && d < 64; c = qd_r32(q, c + 4), d++) {
         uint32_t il = qd_r32(q, c + 24), n = il ? qd_r32(q, il) : 0;
@@ -1390,8 +1409,8 @@ static void o_valueForKey(qd_t *q)
     snprintf(sel, sizeof sel, "is%c%s", toupper((unsigned char)k[0]), k + 1);
     if (*k && qd_objc_responds(q, SELF, sel)) { RET(qd_cf_bool(q, qd_objc_send0(q, SELF, sel) & 0xFF)); return; }
     snprintf(iv, sizeof iv, "_%s", k);
-    uint32_t off = ivar_offset(q, qd_r32(q, SELF), iv, &t);
-    if (!off) off = ivar_offset(q, qd_r32(q, SELF), k, &t);
+    uint32_t off = qd_objc_ivar_offset(q, qd_r32(q, SELF), iv, &t);
+    if (!off) off = qd_objc_ivar_offset(q, qd_r32(q, SELF), k, &t);
     if (off) {
         uint32_t v = qd_r32(q, SELF + off);
         if (t == '@' || t == '#') RET(v);
@@ -1422,8 +1441,8 @@ static void o_setValueForKey(qd_t *q)
         return;
     }
     snprintf(iv, sizeof iv, "_%s", k);
-    uint32_t off = ivar_offset(q, qd_r32(q, SELF), iv, &t);
-    if (!off) off = ivar_offset(q, qd_r32(q, SELF), k, &t);
+    uint32_t off = qd_objc_ivar_offset(q, qd_r32(q, SELF), iv, &t);
+    if (!off) off = qd_objc_ivar_offset(q, qd_r32(q, SELF), k, &t);
     if (off) {
         if (t == '@') { uint32_t old = qd_r32(q, SELF + off); qd_w32(q, SELF + off, retain(q, ARG(0))); release(q, old); }
         else qd_w32(q, SELF + off, (uint32_t)(int32_t)qd_cf_number_value(q, ARG(0)));

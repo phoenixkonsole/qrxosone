@@ -668,4 +668,9 @@ extern unsigned long qrx_mos_ahi_frames;
 struct Region;
 struct Region *qrx_mos_take_region(qrx_mos_t *m, uint32_t gr);
 
+/* asl.library's requesters, also muimaster's MUI_AllocAslRequest/AslRequest/FreeAslRequest */
+uint32_t qrx_mos_asl_alloc_req(qrx_mos_t *m);
+uint32_t qrx_mos_asl_request(qrx_mos_t *m);
+uint32_t qrx_mos_asl_free_req(qrx_mos_t *m);
+
 #endif

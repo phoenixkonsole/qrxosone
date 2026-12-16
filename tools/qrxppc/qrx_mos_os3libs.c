@@ -1331,6 +1331,12 @@ static uint32_t asl_requestfile(qrx_mos_t *m)
     return asl_request(m, QRX_A(0), 0);
 }
 
+/* muimaster's MUI_AllocAslRequest (D0, A0), MUI_AslRequest (A0, A1) and MUI_FreeAslRequest (A0)
+ * take asl.library's registers */
+uint32_t qrx_mos_asl_alloc_req(qrx_mos_t *m) { return asl_allocaslrequest(m); }
+uint32_t qrx_mos_asl_request(qrx_mos_t *m) { return asl_aslrequest(m); }
+uint32_t qrx_mos_asl_free_req(qrx_mos_t *m) { return asl_free(m); }
+
 static const qrx_mos_func_t asl_funcs[] = {
     { -30, "AllocFileRequest", asl_allocfilerequest, 0 },
     { -36, "FreeFileRequest", asl_free, 0 },

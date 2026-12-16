@@ -74,6 +74,7 @@ enum { MT_UINT = 0, MT_SINT, MT_STR, MT_OBJ, MT_STRARR, MT_HOOK, MT_PTR, MT_MIXE
 #define NL_M_InsertSingle 0x9d510076u
 #define NL_M_Construct 0x9d5100a1u    /* Entry, Pool: returns the entry to keep */
 #define NL_M_Display 0x9d5100a4u      /* Entry, EntryPos, Strings, Preparses */
+#define NLT_M_Display 0xfec81122u     /* TreeNode, EntryPos, Array, Preparse */
 #define NLT_A_Active 0xfec81201u
 #define NLT_A_ActiveList 0xfec81202u
 #define NLT_A_CloseHook 0xfec81203u
@@ -1319,6 +1320,11 @@ static int tb_value(qrx_mos_t *m, uint32_t tag, uint32_t d, IPTR *out)
     return 0;
 }
 
+/* Textinput.mcc (MCC_TI_ID(1914)) and TextEditor.mcc's attributes the bridge translates */
+#define QRX_MUIA_Textinput_Contents   0x851b077au
+#define QRX_MUIA_TextEditor_Contents  0xad000002u
+#define QRX_MUIM_TextEditor_ExportText 0xad000025u
+
 static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
 {
     struct TagItem *t;
@@ -1352,6 +1358,15 @@ static struct TagItem *tags_to_host(qrx_mos_t *m, uint32_t list)
          * Without the tag the Dataspace makes a pool of its own. */
         if (tag == QRX_MUIA_Dataspace_Pool)
             t[n].ti_Tag = TAG_IGNORE;
+        /* Textinput.mcc's MUIA_Textinput_Contents: the bridge makes Textinput a String and
+         * Textinputscroll a TextEditor, the text goes to whichever of the two it is */
+        if (tag == QRX_MUIA_Textinput_Contents) {
+            t[n].ti_Tag = MUIA_String_Contents;
+            t[n].ti_Data = d && qrx_mos_valid(m, d, 1) ? (IPTR)(m->mem + d) : (IPTR)"";
+            n++;
+            t[n].ti_Tag = QRX_MUIA_TextEditor_Contents;
+            t[n].ti_Data = t[n - 1].ti_Data;
+        }
         /* a picture file of the program (Dtpic.mui "PROGDIR:Icons/play.png", an image spec
          * "5:PROGDIR:..."): Zune opens it as QRXMorphOS, so the path goes as the host has it */
         if ((tag == 0x80423d72u || tag == 0x804233d5u) && d && qrx_mos_valid(m, d, 1))
@@ -2578,7 +2593,7 @@ static uint32_t super_dispatch(qrx_mos_t *m, gcls_t *c, uint32_t obj, uint32_t m
                 ld_arr_sync(m, RD32(msg + 8), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->array, 1);
                 ld_arr_sync(m, RD32(msg + 16), (IPTR *)((struct MUIP_List_Display *)p->hmsg)->preparses, 0);
             }
-            if (id == NL_M_Display) {
+            if (id == NL_M_Display || id == NLT_M_Display) {
                 ld_arr_sync(m, RD32(msg + 12), (IPTR *)((IPTR *)p->hmsg)[3], 1);
                 ld_arr_sync(m, RD32(msg + 16), (IPTR *)((IPTR *)p->hmsg)[4], 0);
             }
@@ -2977,6 +2992,13 @@ static uint32_t msg_to_guest(qrx_mos_t *m, Msg msg)
         WR32(g + 12, ld_arr_to_guest(m, (IPTR *)a[3], 1));
         WR32(g + 16, ld_arr_to_guest(m, (IPTR *)a[4], 0));
         break;
+    case NLT_M_Display:           /* NListtree asks its own class: tree node, entry_pos, strings,
+                                   * preparses (AmiReplace's file list is a subclass) */
+        WR32(g + 4, lt_to_guest(m, a[1]));
+        WR32(g + 8, (uint32_t)a[2]);
+        WR32(g + 12, ld_arr_to_guest(m, (IPTR *)a[3], 1));
+        WR32(g + 16, ld_arr_to_guest(m, (IPTR *)a[4], 0));
+        break;
     case QRX_MUIM_List_Display:   /* entry, array, entry_pos, preparses */
         WR32(g + 4, a[1] ? hook_arg(m, a[1]) : 0);
         WR32(g + 8, ld_arr_to_guest(m, (IPTR *)a[2], 1));
@@ -3090,10 +3112,14 @@ AROS_UFH3(IPTR, mcc_dispatch,
     case NL_M_Construct:
         /* the entry NList keeps: a guest pointer becomes a host pointer, as the result of
          * MUIA_NList_ConstructHook (LumiSMB's lists; the display hook reads it) */
-        if (r >= 0x1000u && qrx_mos_valid(m, r, 1))
+        if (r >= 0x1000u && r == (uint32_t)((IPTR *)msg)[1] &&
+            !((uint8_t *)((IPTR *)msg)[1] >= m->mem && (uint8_t *)((IPTR *)msg)[1] < m->mem + m->mem_size))
+            hr = ((IPTR *)msg)[1];    /* Zune's own entry back (NListtree's node: AmiReplace) */
+        else if (r >= 0x1000u && qrx_mos_valid(m, r, 1))
             hr = (IPTR)G(r);
         break;
     case NL_M_Display:
+    case NLT_M_Display:
         ld_arr_back(m, RD32(gmsg + 12), (IPTR *)((IPTR *)msg)[3]);
         ld_arr_back(m, RD32(gmsg + 16), (IPTR *)((IPTR *)msg)[4]);
         break;
@@ -3128,6 +3154,8 @@ static void mcc_alias(char *cls, size_t size)
         snprintf(cls, size, "%s", MUIC_String);
     else if (strcmp(cls, "Textinputscroll.mcc") == 0 || strcmp(cls, "Scintilla.mcc") == 0)
         snprintf(cls, size, "%s", "TextEditor.mcc");
+    else if (strcmp(cls, "ImageButton.mcc") == 0)
+        snprintf(cls, size, "%s", MUIC_Text);
 }
 
 /* MUI_CreateCustomClass(base A0, supername A1, supermcc A2, datasize D0, dispatcher A3) */
@@ -4051,6 +4079,33 @@ uint32_t qrx_mos_boopsi_setattrs(qrx_mos_t *m)
     return (uint32_t)r;
 }
 
+/* GetAttr(MUIA_Textinput_Contents): a String's contents, or a TextEditor's text (its last line
+ * break dropped: Textinput's multi-line contents end with the text) */
+static uint32_t ti_contents(qrx_mos_t *m, Object *o, uint32_t store)
+{
+    IPTR v = 0;
+    char *text = NULL;
+    uint32_t g = 0;
+    size_t n;
+    if (!GetAttr(MUIA_String_Contents, o, &v) || !v) {
+        text = (char *)DoMethod(o, QRX_MUIM_TextEditor_ExportText);
+        v = (IPTR)text;
+    }
+    if (v) {
+        n = strlen((const char *)v);
+        if (text && n && text[n - 1] == '\n')
+            n--;
+        g = qrx_mos_alloc(m, (uint32_t)n + 1u, MEMF_CLEAR);
+        if (g)
+            qrx_mos_put(m, g, (const void *)v, (uint32_t)n);
+    }
+    if (text)
+        FreeVec(text);
+    if (store)
+        WR32(store, g);
+    return 1;
+}
+
 uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
 {
     Object *o;
@@ -4068,6 +4123,8 @@ uint32_t qrx_mos_boopsi_getattr(qrx_mos_t *m)
             WR32(QRX_A(1), proc_alive(m, p) ? p->task : 0);
         return 1;
     }
+    if (QRX_D(0) == QRX_MUIA_Textinput_Contents)
+        return ti_contents(m, o, QRX_A(1));
     if (m->trace)
         qrx_mos_log(m, "GetAttr(0x%08x) on host object %p", QRX_D(0), (void *)o);
     r = GetAttr(QRX_D(0), o, &v);
@@ -4244,6 +4301,9 @@ static const qrx_mos_func_t muimaster_funcs[] = {
     { -30, "MUI_NewObjectA", mm_newobject, 0 },
     { -36, "MUI_DisposeObject", mm_disposeobject, 0 },
     { -42, "MUI_RequestA", mm_request, 0 },
+    { -48, "MUI_AllocAslRequest", qrx_mos_asl_alloc_req, 0 },
+    { -54, "MUI_AslRequest", qrx_mos_asl_request, 0 },
+    { -60, "MUI_FreeAslRequest", qrx_mos_asl_free_req, 0 },
     { -66, "MUI_Error", mm_error, 0 },
     { -72, "MUI_SetError", mm_seterror, 0 },
     { -90, "MUI_RequestIDCMP", mm_requestidcmp, 0 },

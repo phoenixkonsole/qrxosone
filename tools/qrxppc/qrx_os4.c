@@ -92,6 +92,7 @@ static void near_reserve(qrx_mos_t *m, uint32_t image_size);
 static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size, os4img_t *img)
 {
     uint32_t phoff, phnum, phentsize, shoff, shnum, shentsize, i, lo = 0xFFFFFFFFu, hi = 0, raw;
+    int nosyms = 0;
 
     memset(img, 0, sizeof(*img));
     if (!qrx_os4_is_os4(d, size))
@@ -117,10 +118,22 @@ static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size
     }
     if (hi <= lo)
         return fail(m, QRX_MOS_ERR_FORMAT, "no loadable segment");
-    raw = qrx_mos_alloc(m, hi - lo + 64u, MEMF_CLEAR);
+    /* A program stripped after linking with -q keeps its relocations but loses the symbol
+     * table they name (sh_link 0). Its sections hold the final values for the link address,
+     * so moving it by a multiple of 64 KiB only adds the distance to the absolute words and
+     * high halves; the low halves stay. */
+    for (i = 0; i < shnum; i++) {
+        const uint8_t *sh = d + shoff + i * shentsize;
+        uint32_t ln = be32(sh + 24), ti = be32(sh + 28);
+        if (be32(sh + 4) != 4 /* SHT_RELA */ || ti >= shnum || !(be32(d + shoff + ti * shentsize + 8) & 2u))
+            continue;
+        if (ln == 0 || ln >= shnum || be32(d + shoff + ln * shentsize + 4) != 2 /* SHT_SYMTAB */)
+            nosyms = 1;
+    }
+    raw = qrx_mos_alloc(m, hi - lo + (nosyms ? 0x20000u : 64u), MEMF_CLEAR);
     if (!raw)
         return fail(m, QRX_MOS_ERR_MEMORY, "no memory for the %u-byte image", hi - lo);
-    img->image = (raw + 31u) & ~31u;
+    img->image = nosyms ? ((raw + 0xFFFFu) & ~0xFFFFu) + (lo & 0xFFFFu) : (raw + 31u) & ~31u;
     img->image_size = hi - lo;
     if (nimages < 256) {
         images[nimages].lo = img->image;
@@ -136,7 +149,7 @@ static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size
         uint32_t off = be32(ph + 4), va = be32(ph + 8), fsz = be32(ph + 16);
         if (be32(ph) != 1)
             continue;
-        if ((uint64_t)off + fsz > size)
+        if (fsz && (uint64_t)off + fsz > size)      /* a bss-only segment may name any offset */
             return fail(m, QRX_MOS_ERR_FORMAT, "segment outside the file");
         qrx_mos_put(m, va + img->delta, d + off, fsz);
         if ((be32(ph + 24) & 2u) && !img->data_lo) {                 /* PF_W */
@@ -187,7 +200,24 @@ static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size
             continue;
         symsh = d + shoff + be32(sh + 24) * shentsize;
         n = be32(sh + 20) / 12;
-        for (k = 0; k < n; k++) {
+        for (k = 0; k < n && nosyms; k++) {        /* no symbol table: see above */
+            const uint8_t *r = d + be32(sh + 16) + k * 12;
+            uint32_t where = be32(r) + img->delta, type = be32(r + 4) & 0xFF;
+            if (!qrx_mos_valid(m, where, 4))
+                return fail(m, QRX_MOS_ERR_RELOC, "relocation outside the image at 0x%08x", where);
+            switch (type) {
+            case 1:  /* ADDR32 */
+            case 24: qrx_mos_wr32(m, where, qrx_mos_rd32(m, where) + img->delta); break;  /* UADDR32 */
+            case 5:  /* ADDR16_HI */
+            case 6:  qrx_mos_wr16(m, where, (uint16_t)(qrx_mos_rd16(m, where) + (img->delta >> 16))); break;
+            case 2: case 7: case 8: case 9:     /* absolute branches */
+                return fail(m, QRX_MOS_ERR_RELOC, "relocation type %u without a symbol table", type);
+            default:
+                break;  /* relative ones and low halves stay */
+            }
+            m->relocs++;
+        }
+        for (k = 0; k < n && !nosyms; k++) {
             const uint8_t *r = d + be32(sh + 16) + k * 12;
             uint32_t where = be32(r) + img->delta, info = be32(r + 4), add = be32(r + 8);
             uint32_t type = info & 0xFF, symi = info >> 8;

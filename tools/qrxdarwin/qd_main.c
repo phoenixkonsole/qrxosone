@@ -6,6 +6,7 @@
 #include "qrx_ppc_a64.h"
 
 #include <errno.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <libgen.h>
 #include <limits.h>
@@ -255,6 +256,36 @@ static uint32_t *bound_slot(const char *name)
 }
 
 static uint32_t unresolved_count;
+static int bind_lazy;             /* the symbol being bound is called through a lazy pointer: a function */
+
+/* names of the frameworks' constant strings (kCFBundleIdentifierKey, NSWindowDidResizeNotification,
+ * NSAccessibilityRoleAttribute, ...): an unknown one referenced as data becomes a string constant with
+ * its own name, so that programs can compare, store and pass it around */
+static int const_like(const char *n)
+{
+    static const char *const no[] = { "CallBacks", "Allocator", "Template", "IntervalSince", "Infinity", "NaN",
+                                      "Post", "Raise", "Unignored", "Zero", "Version", "Number", NULL };
+    static const char *const suffix[] = { "Notification", "Key", "Attribute", "Role", "Subrole", "Action", "Value",
+                                          "Type", "Exception", "Domain", "Mode", "Identifier", "Name", "Option",
+                                          "Property", "Scheme", "Orientation", "Direction", NULL };
+    if (n[0] != '_')
+        return 0;
+    n++;
+    for (int i = 0; no[i]; i++)
+        if (strstr(n, no[i]))
+            return 0;
+    if (n[0] == 'k' && n[1] >= 'A' && n[1] <= 'Z')
+        return 1;
+    if (strncmp(n, "NS", 2))
+        return 0;
+    size_t l = strlen(n);
+    for (int i = 0; suffix[i]; i++) {
+        size_t sl = strlen(suffix[i]);
+        if (l > sl && !strcmp(n + l - sl, suffix[i]))
+            return 1;
+    }
+    return 0;
+}
 
 /* a system symbol: native function or HLE data */
 uint32_t qd_system_symbol(qd_t *q, const char *name)
@@ -271,6 +302,11 @@ uint32_t qd_system_symbol(qd_t *q, const char *name)
             e->init(q, *slot);
     } else if (e) {
         *slot = qd_stub_for(q, e->name, e->fn);
+    } else if (!bind_lazy && const_like(name)) {
+        *slot = qd_data_alloc(q, 4, 4);
+        qd_w32(q, *slot, qd_cf_string(q, name + 1));
+        if (getenv("QRX_DARWIN_MISSING"))
+            fprintf(stderr, "qrx-darwin: missing %s (a string constant with its name)\n", name);
     } else {
         unresolved_count++;
         if (getenv("QRX_DARWIN_MISSING"))
@@ -541,6 +577,7 @@ static int load_image(qd_t *q, const char *path, int is_main)
     seg_range(im, &im->lo, &im->hi);
     im->lo += im->slide;
     im->hi += im->slide;
+    if (getenv("QRX_DARWIN_IMAGES")) fprintf(stderr, "qrx-darwin: image %08x-%08x %s\n", im->lo, im->hi, im->path);
     if (im->slide && getenv("QRX_DARWIN_TRACE_FILES"))
         fprintf(stderr, "qrx-darwin: %s slid by %08x\n", im->path, im->slide);
     map_segments(q, im);
@@ -613,7 +650,9 @@ static void bind_image(qd_t *q, image_t *im)
                         }
                         if (ind >= im->nsyms)
                             continue;
+                        bind_lazy = type == S_LAZY_SYMBOL_POINTERS;
                         v = sym_undefined(im, ind) ? resolve_symbol(q, im, ind) : sym_value(im, ind) + im->slide;
+                        bind_lazy = 0;
                         qd_w32(q, addr + 4 * k, v);
                     }
                 } else if (type == S_SYMBOL_STUBS) {
@@ -686,7 +725,15 @@ static void segv(int sig, siginfo_t *si, void *uc)
                 Q.p.cpu.pc >= QD_STUBS && Q.p.cpu.pc < QD_STUBS_END && Q.p.cpu.gpr[0] < (uint32_t)nstubs
                     ? stubs[Q.p.cpu.gpr[0]].name : "", Q.p.cpu.lr);
     else
-        fprintf(stderr, "qrx-darwin: host fault at %p (signal %d), PowerPC pc %08x\n", si->si_addr, sig, Q.p.cpu.pc);
+        fprintf(stderr, "qrx-darwin: host fault at %p (signal %d), PowerPC pc %08x%s%s, lr %08x\n", si->si_addr, sig, Q.p.cpu.pc,
+                Q.p.cpu.pc >= QD_STUBS && Q.p.cpu.pc < QD_STUBS_END ? " in " : "",
+                Q.p.cpu.pc >= QD_STUBS && Q.p.cpu.pc < QD_STUBS_END && Q.p.cpu.gpr[0] < (uint32_t)nstubs ? stubs[Q.p.cpu.gpr[0]].name : "",
+                Q.p.cpu.lr);
+    if (!(a >= (uintptr_t)Q.mem && a < (uintptr_t)Q.mem + ((size_t)1 << 32))) {
+        void *bt[24];                          /* host frames, for addr2line */
+        int n = backtrace(bt, 24);
+        backtrace_symbols_fd(bt, n, 2);
+    }
     _exit(139);
 }
 
@@ -809,8 +856,12 @@ static void run(qd_t *q, int until_depth)
             fprintf(stderr, "qrx-darwin: bad access at %08x, pc %08x, lr %08x\n", q->p.fault_addr, q->p.cpu.pc, q->p.cpu.lr);
         } else {
             uint32_t pc = st == QRX_PPC_TRAP ? q->p.cpu.srr0 : q->p.cpu.pc;
-            fprintf(stderr, "qrx-darwin: %s at %08x: %08x\n", st == QRX_PPC_TRAP ? "trap" : "unknown instruction",
+            fprintf(stderr, "qrx-darwin: %s at %08x: %08x", st == QRX_PPC_TRAP ? "trap" : "unknown instruction",
                     pc, pc < QD_SPACE ? qd_r32(q, pc) : 0);
+            for (int k = 0; k < nimages; k++)       /* where: image and offset from its first segment */
+                if (pc >= images[k].lo && pc < images[k].hi)
+                    fprintf(stderr, " (%s +%x, lr %08x)", images[k].path, pc - images[k].lo, q->p.cpu.lr);
+            fputc('\n', stderr);
         }
         qd_exit(q, 139);
         return;
@@ -825,6 +876,33 @@ uint32_t qd_code_ptr(qd_t *q, uint32_t fn, uint32_t *toc)
             return qd_r32(q, fn);
         }
     return fn;
+}
+
+
+/* the __eh_frame section of the image that holds pc (for C++ exception unwinding, qd_cxx.c) */
+int qd_eh_frame_for(qd_t *q, uint32_t pc, uint32_t *start, uint32_t *size)
+{
+    (void)q;
+    for (int k = 0; k < nimages; k++) {
+        image_t *im = &images[k];
+        if (pc < im->lo || pc >= im->hi) continue;
+        uint32_t off = 28;
+        for (uint32_t i = 0; i < im->ncmds; i++) {
+            uint32_t cmd = mrd32(im, off), cs = mrd32(im, off + 4);
+            if (cmd == LC_SEGMENT) {
+                uint32_t ns = mrd32(im, off + 48), so = off + 56;
+                for (uint32_t j = 0; j < ns; j++, so += 68)
+                    if (!strncmp((const char *)im->m + so, "__eh_frame", 16)) {
+                        *start = mrd32(im, so + 32) + im->slide;
+                        *size = mrd32(im, so + 36);
+                        return 1;
+                    }
+            }
+            off += cs;
+        }
+        return 0;
+    }
+    return 0;
 }
 
 uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args)

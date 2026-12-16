@@ -37,7 +37,8 @@ typedef struct {
 static chan ch[16];
 static uint16_t dmacon = 0x0200, dmacon2;   /* DMAEN is on, as the system leaves it */
 static uint16_t other_req;                  /* INTREQ's other requests: VERTB (vbl_run), raised by programs */
-static uint16_t intena = 0x4000, aud_req;   /* INTENA (INTEN on); AUD0-3 interrupts raised, not yet run */
+static uint16_t intena = 0x602C, aud_req;   /* INTENA as AmigaOS leaves it (INTEN EXTER VERTB PORTS SOFT: programs
+                                             * save INTENAR and put it back, Maldita Castilla so); AUD0-3 raised, not yet run */
 static uint64_t last_us;
 
 static uint64_t now_us(void)
@@ -202,6 +203,8 @@ static void mix(qrx_mos_t *m, unsigned n, int32_t *acc, uint32_t frames)
 
 static int16_t clip(int32_t v) { return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v); }
 
+static void aq_pump(qrx_mos_t *m);
+
 void qrx_os3_audio_tick(qrx_mos_t *m)
 {
     static uint32_t buf[CHUNK];
@@ -209,6 +212,7 @@ void qrx_os3_audio_tick(qrx_mos_t *m)
     int queued;
     uint32_t want, i;
     unsigned n, active = 0;
+    aq_pump(m);
     qrx_os3_audio_regs(m);
     for (n = 0; n < 16; n++)
         active |= (unsigned)ch[n].on << n;
@@ -285,27 +289,32 @@ unsigned qrx_os3_audio_irq(void)
     return (intena & 0x4000u) ? (unsigned)(aud_req & (intena >> 7) & 0xFu) : 0u;
 }
 
-/* audio.device's CMD_WRITE (struct IOAudio: ioa_Data 34, ioa_Length 38, ioa_Period 42, ioa_Volume 44,
- * ioa_Cycles 46) on the channels in io_Unit, as the device does it: Paula's registers and DMA. With
- * ioa_Cycles 0 the sample loops until AbortIO (GLQuake's sound: a ring it tracks by the channel's
- * interrupt); returns 1 then (the request stays in progress), 0 when the request is done.
- * abort: AbortIO or CMD_FLUSH/ADCMD_FINISH/CMD_RESET, the channels stop. */
-int qrx_os3_audio_io(qrx_mos_t *m, uint32_t io, int abort)
+/* audio.device's queue: a CMD_WRITE with ioa_Cycles 1 or more plays for its time (cycles x length x
+ * period / the colour clock) and is replied then; the next request of its channel takes over
+ * from it, as the device does (programs double-buffer by keeping two in flight and waiting for
+ * the older: WWIII's sound task did nothing else, and with requests done at once it never let the
+ * game's own task run) */
+#define AQ_MAX 16
+static struct { qrx_mos_t *m; uint32_t io; uint64_t us; } aq[4][AQ_MAX];
+static unsigned aq_n[4];
+static uint64_t aq_due[4];              /* when the head of the channel's queue has played */
+
+static uint64_t aq_len_us(qrx_mos_t *m, uint32_t io)
+{
+    uint32_t len = qrx_mos_rd32(m, io + 38);
+    uint16_t per = qrx_mos_rd16(m, io + 42), cycles = qrx_mos_rd16(m, io + 46);
+    if (per < 124u)
+        per = 124u;
+    return (uint64_t)((double)cycles * (len & ~1u) * per * 1e6 / PAULA_HZ);
+}
+
+/* Paula's registers for a request's channels, and their DMA on */
+static void aq_start(qrx_mos_t *m, uint32_t io)
 {
     uint32_t unit = qrx_mos_rd32(m, io + 24) & 0xFu, data = qrx_mos_rd32(m, io + 34), len = qrx_mos_rd32(m, io + 38);
-    uint16_t cmd = qrx_mos_rd16(m, io + 28), per = qrx_mos_rd16(m, io + 42), vol = qrx_mos_rd16(m, io + 44);
-    uint16_t cycles = qrx_mos_rd16(m, io + 46);
+    uint16_t per = qrx_mos_rd16(m, io + 42), vol = qrx_mos_rd16(m, io + 44);
     uint8_t flags = qrx_mos_rd8(m, io + 30);
     unsigned n;
-    if (abort || cmd == 1 || cmd == 4 || cmd == 8 || cmd == 9) {   /* RESET, FLUSH, ADCMD_FINISH, STOP */
-        if (unit) {
-            qrx_mos_wr16(m, 0xDFF096u, (uint16_t)unit);
-            qrx_os3_audio_regs(m);
-        }
-        return 0;
-    }
-    if (cmd != 3 || !unit || !data || len < 2)       /* CMD_WRITE */
-        return 0;
     for (n = 0; n < 4; n++)
         if (unit & (1u << n)) {
             uint32_t r = 0xDFF0A0u + 16u * n;
@@ -319,5 +328,110 @@ int qrx_os3_audio_io(qrx_mos_t *m, uint32_t io, int abort)
         }
     qrx_mos_wr16(m, 0xDFF096u, (uint16_t)(0x8200u | unit));
     qrx_os3_audio_regs(m);
+}
+
+/* the requests that have played are replied; the next of each channel starts */
+static void aq_pump(qrx_mos_t *m)
+{
+    uint64_t t = now_us();
+    unsigned n;
+    for (n = 0; n < 4; n++)
+        while (aq_n[n] && aq[n][0].m == m && t >= aq_due[n]) {
+            uint32_t io = aq[n][0].io;
+            memmove(&aq[n][0], &aq[n][1], (aq_n[n] - 1u) * sizeof(aq[n][0]));
+            aq_n[n]--;
+            qrx_mos_wr8(m, io + 31, 0);
+            qrx_mos_reply_io(m, io);
+            if (aq_n[n]) {
+                aq_due[n] += aq[n][0].us;
+                if (aq_due[n] < t)
+                    aq_due[n] = t + aq[n][0].us;  /* (late: the program was not running) */
+                aq_start(m, aq[n][0].io);
+            } else {                                /* nothing more: the channel stops */
+                qrx_mos_wr16(m, 0xDFF096u, (uint16_t)(1u << n));
+                qrx_os3_audio_regs(m);
+            }
+        }
+}
+
+/* the request's place in the queues: channel in *n, index returned (-1: not queued) */
+static int aq_find(qrx_mos_t *m, uint32_t io, unsigned *n)
+{
+    unsigned c, i;
+    for (c = 0; c < 4; c++)
+        for (i = 0; i < aq_n[c]; i++)
+            if (aq[c][i].m == m && aq[c][i].io == io) {
+                *n = c;
+                return (int)i;
+            }
+    return -1;
+}
+
+/* audio.device's CMD_WRITE (struct IOAudio: ioa_Data 34, ioa_Length 38, ioa_Period 42, ioa_Volume 44,
+ * ioa_Cycles 46) on the channels in io_Unit, as the device does it: Paula's registers and DMA. With
+ * ioa_Cycles 0 the sample loops until AbortIO (GLQuake's sound: a ring it tracks by the channel's
+ * interrupt); returns 1 then (the request stays in progress). Other requests go into their
+ * channel's queue (above) and return 1 too; 0 when the request is done.
+ * abort 1: AbortIO or CMD_FLUSH/ADCMD_FINISH/CMD_RESET, the channels stop (queued requests are
+ * replied, IOERR_ABORTED). abort 2: 1 while the request is in a queue (CheckIO, WaitIO). */
+int qrx_os3_audio_io(qrx_mos_t *m, uint32_t io, int abort)
+{
+    uint32_t unit = qrx_mos_rd32(m, io + 24) & 0xFu, data = qrx_mos_rd32(m, io + 34), len = qrx_mos_rd32(m, io + 38);
+    uint16_t cmd = qrx_mos_rd16(m, io + 28);
+    uint16_t cycles = qrx_mos_rd16(m, io + 46);
+    unsigned n, c;
+    int i;
+    if (abort == 2) {
+        aq_pump(m);
+        return aq_find(m, io, &c) >= 0;
+    }
+    if (abort && (i = aq_find(m, io, &c)) >= 0) {   /* AbortIO of a queued request: that one */
+        memmove(&aq[c][i], &aq[c][i + 1], (aq_n[c] - (unsigned)i - 1u) * sizeof(aq[c][0]));
+        aq_n[c]--;
+        qrx_mos_wr8(m, io + 31, (uint8_t)-2);       /* IOERR_ABORTED */
+        qrx_mos_reply_io(m, io);
+        if (i == 0) {
+            if (aq_n[c]) {
+                aq_due[c] = now_us() + aq[c][0].us;
+                aq_start(m, aq[c][0].io);
+            } else {
+                qrx_mos_wr16(m, 0xDFF096u, (uint16_t)(1u << c));
+                qrx_os3_audio_regs(m);
+            }
+        }
+        return 0;
+    }
+    if (abort || cmd == 1 || cmd == 4 || cmd == 8 || cmd == 9) {   /* RESET, FLUSH, ADCMD_FINISH, STOP */
+        if (!abort && (cmd == 1 || cmd == 4))
+            for (n = 0; n < 4; n++)
+                while ((unit & (1u << n)) && aq_n[n]) {
+                    uint32_t q = aq[n][--aq_n[n]].io;
+                    qrx_mos_wr8(m, q + 31, (uint8_t)-2);
+                    qrx_mos_reply_io(m, q);
+                }
+        if (unit) {
+            qrx_mos_wr16(m, 0xDFF096u, (uint16_t)unit);
+            qrx_os3_audio_regs(m);
+        }
+        return 0;
+    }
+    if (cmd != 3 || !unit || !data || len < 2)       /* CMD_WRITE */
+        return 0;
+    if (cycles) {
+        for (c = 0; c < 4 && !(unit & (1u << c)); c++)
+            ;
+        aq_pump(m);
+        if (aq_n[c] < AQ_MAX) {
+            aq[c][aq_n[c]].m = m;
+            aq[c][aq_n[c]].io = io;
+            aq[c][aq_n[c]].us = aq_len_us(m, io);
+            if (aq_n[c]++ == 0) {
+                aq_due[c] = now_us() + aq[c][0].us;
+                aq_start(m, io);
+            }
+            return 1;
+        }
+    }
+    aq_start(m, io);
     return cycles == 0;
 }

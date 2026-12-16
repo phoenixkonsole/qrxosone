@@ -15,9 +15,12 @@
 #include <string.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <sys/time.h>
 #include <time.h>
 #include <unistd.h>
+#include <pthread.h>
+#include <signal.h>
 
 #define A(i) qd_arg(q, i)
 #define S(i) qd_str(q, A(i))
@@ -844,9 +847,45 @@ static void f_lseek(qd_t *q)
     ret64(q, (uint64_t)r);
 }
 static void f_fsync(qd_t *q) { CHECK(fsync((int)A(0))); }
+/* pread/pwrite(fd, buf, n, off_t in two words) */
+static void f_pread(qd_t *q) { CHECK(pread((int)A(0), P(1), A(2), (off_t)((uint64_t)A(3) << 32 | A(4)))); }
+static void f_pwrite(qd_t *q) { CHECK(pwrite((int)A(0), P(1), A(2), (off_t)((uint64_t)A(3) << 32 | A(4)))); }
 static void f_ftruncate(qd_t *q) { CHECK(ftruncate((int)A(0), (off_t)((uint64_t)A(1) << 32 | A(2)))); }
 static void f_unlink(qd_t *q) { char b[4096]; CHECK(unlink(host(q, A(0), b))); }
 static void f_rmdir(qd_t *q) { char b[4096]; CHECK(rmdir(host(q, A(0), b))); }
+/* statfs: Darwin's 32-bit struct statfs (272 bytes): a local HFS volume with the host's sizes */
+static void put_statfs(qd_t *q, uint32_t a, const struct statvfs *v)
+{
+    memset(qd_ptr(q, a), 0, 272);
+    qd_w32(q, a + 4, (uint32_t)v->f_frsize);
+    qd_w32(q, a + 8, (uint32_t)v->f_bsize);
+    uint64_t scale = v->f_frsize ? 1 : 1;
+    qd_w32(q, a + 12, (uint32_t)(v->f_blocks * scale > 0xFFFFFFFFu ? 0xFFFFFFFFu : v->f_blocks));
+    qd_w32(q, a + 16, (uint32_t)(v->f_bfree > 0xFFFFFFFFu ? 0xFFFFFFFFu : v->f_bfree));
+    qd_w32(q, a + 20, (uint32_t)(v->f_bavail > 0xFFFFFFFFu ? 0xFFFFFFFFu : v->f_bavail));
+    qd_w32(q, a + 24, (uint32_t)(v->f_files > 0xFFFFFFFFu ? 0xFFFFFFFFu : v->f_files));
+    qd_w32(q, a + 28, (uint32_t)(v->f_ffree > 0xFFFFFFFFu ? 0xFFFFFFFFu : v->f_ffree));
+    qd_w32(q, a + 32, 0x0E000002u);
+    qd_w32(q, a + 48, 0x5000u);                     /* MNT_LOCAL | MNT_ROOTFS */
+    memcpy(qd_ptr(q, a + 60), "hfs", 3);
+    memcpy(qd_ptr(q, a + 75), "/", 1);
+    memcpy(qd_ptr(q, a + 165), "/dev/disk0s2", 12);
+}
+static void f_statfs(qd_t *q)
+{
+    char b[4096];
+    struct statvfs v;
+    if (statvfs(host(q, A(0), b), &v)) { fail(q); RET(-1); return; }
+    put_statfs(q, A(1), &v);
+    RET(0);
+}
+static void f_fstatfs(qd_t *q)
+{
+    struct statvfs v;
+    if (fstatvfs((int)A(0), &v)) { fail(q); RET(-1); return; }
+    put_statfs(q, A(1), &v);
+    RET(0);
+}
 static void f_mkdir(qd_t *q) { char b[4096]; CHECK(mkdir(host(q, A(0), b), (mode_t)A(1))); }
 static void f_rename(qd_t *q) { char b[4096], c[4096]; CHECK(rename(host(q, A(0), b), host(q, A(1), c))); }
 static void f_access(qd_t *q) { char b[4096]; CHECK(access(host(q, A(0), b), (int)A(1))); }
@@ -1203,6 +1242,108 @@ static int nkeys;
 static void f_pthread_key_create(qd_t *q) { qd_w32(q, A(0), (uint32_t)nkeys); nkeys = (nkeys + 1) & 255; RET(0); }
 static void f_pthread_getspecific(qd_t *q) { RET(pthread_keys[A(0) & 255]); }
 static void f_pthread_setspecific(qd_t *q) { pthread_keys[A(0) & 255] = A(1); RET(0); }
+/* ---- OSAtomic: the PowerPC threads are host threads, so these are real atomics on the big-endian words ---- */
+static uint32_t *aw(qd_t *q, uint32_t a) { return (uint32_t *)(void *)qd_ptr(q, a); }
+static int cas_be(qd_t *q, uint32_t a, uint32_t old, uint32_t nw)
+{
+    uint32_t o = __builtin_bswap32(old);
+    return __atomic_compare_exchange_n(aw(q, a), &o, __builtin_bswap32(nw), 0, __ATOMIC_SEQ_CST, __ATOMIC_SEQ_CST);
+}
+static uint32_t load_be(qd_t *q, uint32_t a) { return __builtin_bswap32(__atomic_load_n(aw(q, a), __ATOMIC_SEQ_CST)); }
+static void f_OSAtomicCompareAndSwap32(qd_t *q) { qd_ret(q, cas_be(q, qd_arg(q, 2), qd_arg(q, 0), qd_arg(q, 1))); }
+enum { OP_ADD, OP_OR, OP_AND, OP_XOR };
+static void atomic_op(qd_t *q, int op, uint32_t v, uint32_t a, int orig)
+{
+    uint32_t o, n;
+    do {
+        o = load_be(q, a);
+        n = op == OP_ADD ? o + v : op == OP_OR ? (o | v) : op == OP_AND ? (o & v) : (o ^ v);
+    } while (!cas_be(q, a, o, n));
+    qd_ret(q, orig ? o : n);
+}
+static void f_OSAtomicAdd32(qd_t *q) { atomic_op(q, OP_ADD, qd_arg(q, 0), qd_arg(q, 1), 0); }
+static void f_OSAtomicIncrement32(qd_t *q) { atomic_op(q, OP_ADD, 1, qd_arg(q, 0), 0); }
+static void f_OSAtomicDecrement32(qd_t *q) { atomic_op(q, OP_ADD, (uint32_t)-1, qd_arg(q, 0), 0); }
+static void f_OSAtomicOr32(qd_t *q) { atomic_op(q, OP_OR, qd_arg(q, 0), qd_arg(q, 1), 0); }
+static void f_OSAtomicAnd32(qd_t *q) { atomic_op(q, OP_AND, qd_arg(q, 0), qd_arg(q, 1), 0); }
+static void f_OSAtomicXor32(qd_t *q) { atomic_op(q, OP_XOR, qd_arg(q, 0), qd_arg(q, 1), 0); }
+static void f_OSAtomicOr32Orig(qd_t *q) { atomic_op(q, OP_OR, qd_arg(q, 0), qd_arg(q, 1), 1); }
+static void f_OSAtomicAnd32Orig(qd_t *q) { atomic_op(q, OP_AND, qd_arg(q, 0), qd_arg(q, 1), 1); }
+static void f_OSAtomicXor32Orig(qd_t *q) { atomic_op(q, OP_XOR, qd_arg(q, 0), qd_arg(q, 1), 1); }
+/* 64-bit: (amount high, low, address) -> the new value in r3:r4, under a lock */
+static pthread_mutex_t atomic64_lock = PTHREAD_MUTEX_INITIALIZER;
+static void f_OSAtomicAdd64(qd_t *q)
+{
+    uint32_t a = qd_arg(q, 2);
+    pthread_mutex_lock(&atomic64_lock);
+    uint64_t v = ((uint64_t)qd_r32(q, a) << 32 | qd_r32(q, a + 4)) + ((uint64_t)qd_arg(q, 0) << 32 | qd_arg(q, 1));
+    qd_w32(q, a, (uint32_t)(v >> 32));
+    qd_w32(q, a + 4, (uint32_t)v);
+    pthread_mutex_unlock(&atomic64_lock);
+    q->p.cpu.gpr[4] = (uint32_t)v;
+    qd_ret(q, (uint32_t)(v >> 32));
+}
+/* CompareAndSwap64(old high, low, new high, low, address) */
+static void f_OSAtomicCompareAndSwap64(qd_t *q)
+{
+    uint32_t a = qd_arg(q, 4);
+    pthread_mutex_lock(&atomic64_lock);
+    int ok = qd_r32(q, a) == qd_arg(q, 0) && qd_r32(q, a + 4) == qd_arg(q, 1);
+    if (ok) { qd_w32(q, a, qd_arg(q, 2)); qd_w32(q, a + 4, qd_arg(q, 3)); }
+    pthread_mutex_unlock(&atomic64_lock);
+    qd_ret(q, ok);
+}
+/* bit n counts from the most significant bit of the byte at address + n/8 */
+static void test_bit(qd_t *q, int set)
+{
+    uint32_t n = qd_arg(q, 0);
+    uint8_t *b = qd_ptr(q, qd_arg(q, 1) + (n >> 3)), m = (uint8_t)(0x80u >> (n & 7));
+    uint8_t o = set ? __atomic_fetch_or(b, m, __ATOMIC_SEQ_CST) : __atomic_fetch_and(b, (uint8_t)~m, __ATOMIC_SEQ_CST);
+    qd_ret(q, (o & m) != 0);
+}
+static void f_OSAtomicTestAndSet(qd_t *q) { test_bit(q, 1); }
+static void f_OSAtomicTestAndClear(qd_t *q) { test_bit(q, 0); }
+static void f_OSMemoryBarrier(qd_t *q) { (void)q; __atomic_thread_fence(__ATOMIC_SEQ_CST); }
+static void f_OSSpinLockTry(qd_t *q) { qd_ret(q, cas_be(q, qd_arg(q, 0), 0, 1)); }
+static void f_OSSpinLockLock(qd_t *q)
+{
+    while (!cas_be(q, qd_arg(q, 0), 0, 1)) qd_yield(q, 0);
+}
+static void f_OSSpinLockUnlock(qd_t *q) { __atomic_store_n(aw(q, qd_arg(q, 0)), 0, __ATOMIC_SEQ_CST); }
+static void f_pthread_equal(qd_t *q) { qd_ret(q, qd_arg(q, 0) == qd_arg(q, 1)); }
+/* kill: signals to this process are ignored, others are refused */
+static void f_kill(qd_t *q)
+{
+    uint32_t pid = qd_arg(q, 0), sig = qd_arg(q, 1);
+    if (pid == (uint32_t)getpid()) { qd_ret(q, 0); return; }
+    /* Signal 0 is an existence probe (stale lock files): ask the host. */
+    if (sig == 0 && (int32_t)pid > 0 && kill((pid_t)pid, 0) == 0) { qd_ret(q, 0); return; }
+    qd_set_errno(q, 3); qd_ret(q, (uint32_t)-1);
+}
+static void f_pthread_main_np(qd_t *q) { qd_ret(q, 1); }
+/* a thread's stack: the main thread's is fixed, the others' are taken from the stack pointer */
+static void f_pthread_get_stackaddr_np(qd_t *q)
+{
+    uint32_t sp = q->p.cpu.gpr[1];
+    qd_ret(q, sp > QD_STACK_TOP - QD_STACK_SIZE && sp <= QD_STACK_TOP ? QD_STACK_TOP : (sp | 0xFFFFFu) + 1);
+}
+static void f_pthread_get_stacksize_np(qd_t *q)
+{
+    uint32_t sp = q->p.cpu.gpr[1];
+    qd_ret(q, sp > QD_STACK_TOP - QD_STACK_SIZE && sp <= QD_STACK_TOP ? QD_STACK_SIZE : 512u << 10);
+}
+/* confstr: the per-user temporary and cache folders */
+static void f_confstr(qd_t *q)
+{
+    const char *v = qd_arg(q, 0) == 65537 ? "/tmp/" : qd_arg(q, 0) == 65538 ? "/tmp/" : qd_arg(q, 0) == 1 ? "/usr/bin:/bin:/usr/sbin:/sbin" : NULL;
+    if (!v) { qd_ret(q, 0); return; }
+    uint32_t buf = qd_arg(q, 1), len = qd_arg(q, 2), n = (uint32_t)strlen(v) + 1;
+    if (buf && len) { uint32_t k = n < len ? n : len; memcpy(qd_ptr(q, buf), v, k); qd_ptr(q, buf)[k - 1] = 0; }
+    qd_ret(q, n);
+}
+static void f_CRCopyCrashHistory(qd_t *q) { qd_ret(q, 0); }
+/* the library versions a program was linked with and runs with: recent enough for the paths of current programs */
+static void f_NSVersionOfLinkTimeLibrary(qd_t *q) { qd_ret(q, 0x02200000); }
 static void f_pthread_self(qd_t *q) { RET(qd_thread_self(q)); }
 /* pthread_create(pthread_t *, attr, start, arg) */
 static void f_pthread_create(qd_t *q)
@@ -1255,7 +1396,160 @@ static void f_NSGetExecutablePath(qd_t *q)
     memcpy(P(0), q->exe_path, n + 1);
     RET(0);
 }
+static void f_zero_ret(qd_t *q) { RET(0); }
+static void f_cgs_conn(qd_t *q) { q->p.cpu.gpr[3] = 1; }
 static void f_mach_task_self(qd_t *q) { RET(0x103); }
+
+/* ---- Multiprocessing Services (CarbonCore): semaphores and critical regions over the green threads.
+ * A semaphore is {value, max} in PowerPC memory; waits yield until it can be taken or the time is up. ---- */
+static double mp_deadline(int32_t d)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    double now = ts.tv_sec + ts.tv_nsec / 1e9;
+    if (d == 0x7FFFFFFF) return 1e300;                      /* kDurationForever */
+    return now + (d >= 0 ? d / 1000.0 : -d / 1e6);          /* ms, or -µs */
+}
+static double mp_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec / 1e9; }
+static void f_MPCreateSemaphore(qd_t *q)        /* (max, initial, MPSemaphoreID *) */
+{
+    uint32_t s = qd_malloc(q, 8);
+    qd_w32(q, s, A(1));
+    qd_w32(q, s + 4, A(0));
+    if (A(2)) qd_w32(q, A(2), s);
+    RET(0);
+}
+static void f_MPDeleteSemaphore(qd_t *q) { if (A(0)) qd_free(q, A(0)); RET(0); }
+static void f_MPSignalSemaphore(qd_t *q)
+{
+    uint32_t s = A(0), v = qd_r32(q, s);
+    if (v >= qd_r32(q, s + 4)) { RET((uint32_t)-29276); return; }   /* kMPInsufficientResourcesErr */
+    qd_w32(q, s, v + 1);
+    RET(0);
+}
+static void f_MPWaitOnSemaphore(qd_t *q)        /* (id, Duration) */
+{
+    uint32_t s = A(0);
+    double until = mp_deadline((int32_t)A(1));
+    while (!qd_r32(q, s)) {
+        if (mp_now() >= until) { RET((uint32_t)-29273); return; }  /* kMPTimeoutErr */
+        qd_yield(q, 0.001);
+    }
+    qd_w32(q, s, qd_r32(q, s) - 1);
+    RET(0);
+}
+/* critical regions: {owner thread, depth} */
+static void f_MPCreateCriticalRegion(qd_t *q) { uint32_t c = qd_malloc(q, 8); qd_w32(q, c, 0); qd_w32(q, c + 4, 0); if (A(0)) qd_w32(q, A(0), c); RET(0); }
+static void f_MPDeleteCriticalRegion(qd_t *q) { if (A(0)) qd_free(q, A(0)); RET(0); }
+static void f_MPEnterCriticalRegion(qd_t *q)
+{
+    uint32_t c = A(0), me = qd_thread_self(q) + 1;
+    double until = mp_deadline((int32_t)A(1));
+    while (qd_r32(q, c + 4) && qd_r32(q, c) != me) {
+        if (mp_now() >= until) { RET((uint32_t)-29273); return; }
+        qd_yield(q, 0.001);
+    }
+    qd_w32(q, c, me);
+    qd_w32(q, c + 4, qd_r32(q, c + 4) + 1);
+    RET(0);
+}
+static void f_MPExitCriticalRegion(qd_t *q)
+{
+    uint32_t c = A(0), d = qd_r32(q, c + 4);
+    if (d) qd_w32(q, c + 4, d - 1);
+    if (d <= 1) qd_w32(q, c, 0);
+    RET(0);
+}
+static void f_MPYield(qd_t *q) { qd_yield(q, 0); }
+static void f_MPProcessors(qd_t *q) { RET(1); }
+static void f_MPCurrentTaskID(qd_t *q) { RET(qd_thread_self(q) + 1); }
+static void f_MPLibraryIsLoaded(qd_t *q) { RET(1); }
+
+
+static void f_ptrace(qd_t *q) { RET(0); }               /* PT_DENY_ATTACH and friends: nothing to deny */
+static uint32_t next_port = 0x2003;
+static void f_mach_port_allocate(qd_t *q) { if (A(2)) qd_w32(q, A(2), next_port += 4); RET(0); }
+
+
+static void f_roundf(qd_t *q) { qd_fret(q, roundf((float)qd_farg(q, 0))); }
+static void f_lroundf(qd_t *q) { RET((uint32_t)lroundf((float)qd_farg(q, 0))); }
+static void f_issetugid(qd_t *q) { RET(0); }
+/* Mach IPC: no other tasks or services to talk to; lookups fail as with a service that is not running */
+static void f_bootstrap_look_up(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET(1102); }   /* BOOTSTRAP_UNKNOWN_SERVICE */
+static void f_mig_get_reply_port(qd_t *q) { RET(0x10B); }
+static void f_mach_msg(qd_t *q) { RET(0x10000003); }                                    /* MACH_SEND_INVALID_DEST */
+static void f_mach_error_string(qd_t *q)
+{
+    static uint32_t s[4];
+    uint32_t e = A(0);
+    int k = e == 1102 ? 0 : e == 0x10000003 ? 1 : e == 0 ? 2 : 3;
+    static const char *const t[] = { "(ipc/bootstrap) unknown service", "(ipc/send) invalid destination port", "(os/kern) successful", "(os/kern) failure" };
+    if (!s[k]) s[k] = qd_strdup(q, t[k]);
+    RET(s[k]);
+}
+
+
+/* mach host queries: one PowerPC G4 with 512 MB */
+static void f_mach_host_self(qd_t *q) { RET(0x107); }
+static void f_host_info(qd_t *q)
+{
+    uint32_t flavor = A(1), info = A(2), cnt = A(3), n = cnt ? qd_r32(q, cnt) : 0;
+    if (flavor != 1 || n < 5) { RET(4); return; }          /* KERN_INVALID_ARGUMENT */
+    uint32_t v[12] = { 1, 1, 512u << 20, 18, 10, 0, 1, 1, 1, 1, 0, 512u << 20 };
+    if (n > 12) n = 12;
+    for (uint32_t i = 0; i < n; i++) qd_w32(q, info + 4 * i, v[i]);
+    qd_w32(q, cnt, n);
+    RET(0);
+}
+static void f___floatundisf(qd_t *q) { qd_fret(q, (float)(uint64_t)LL(0)); }
+static void f___fixunssfdi(qd_t *q) { double d = qd_farg(q, 0); ret64(q, d <= 0 ? 0 : (uint64_t)d); }
+static void f___fixsfdi(qd_t *q) { ret64(q, (uint64_t)(int64_t)qd_farg(q, 0)); }
+static void f_log2f(qd_t *q) { qd_fret(q, log2f((float)qd_farg(q, 0))); }
+static void f_exp2f(qd_t *q) { qd_fret(q, exp2f((float)qd_farg(q, 0))); }
+/* the user database: one entry, the Mac user (struct passwd as on Darwin, 40 bytes) */
+static uint32_t pw_entry(qd_t *q)
+{
+    static uint32_t pw;
+    if (!pw) {
+        const char *u = getenv("USER") ? getenv("USER") : "qrx", *r = getenv("QRX_DARWIN_HOME");
+        char dir[4096];
+        if (r) snprintf(dir, sizeof dir, "%s/Users/%s", r, u);
+        else snprintf(dir, sizeof dir, "%s/.qrx-darwin/Users/%s", getenv("HOME") ? getenv("HOME") : "/tmp", u);
+        pw = qd_malloc(q, 40);
+        memset(qd_ptr(q, pw), 0, 40);
+        qd_w32(q, pw, qd_strdup(q, u));
+        qd_w32(q, pw + 4, qd_strdup(q, "*"));
+        qd_w32(q, pw + 8, getuid());
+        qd_w32(q, pw + 12, getgid());
+        qd_w32(q, pw + 20, qd_strdup(q, ""));
+        qd_w32(q, pw + 24, qd_strdup(q, "QRX User"));
+        qd_w32(q, pw + 28, qd_strdup(q, dir));
+        qd_w32(q, pw + 32, qd_strdup(q, "/bin/sh"));
+    }
+    return pw;
+}
+static void f_getpwuid(qd_t *q) { RET(pw_entry(q)); }
+static void f_getpwnam(qd_t *q) { RET(pw_entry(q)); }
+/* Apple System Log: messages go to stderr when QRX_DARWIN_ASL is set */
+static void f_asl_new(qd_t *q) { RET(qd_malloc(q, 16)); }
+static void f_asl_open(qd_t *q) { RET(qd_malloc(q, 16)); }
+static void f_asl_set(qd_t *q) { RET(0); }
+static void f_asl_free(qd_t *q) { (void)q; }
+static void f_asl_close(qd_t *q) { (void)q; }
+static void f_asl_log(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_ASL")) {
+        char *s = qd_format_objc(q, S(3), 4, 0);
+        fprintf(stderr, "asl: %s\n", s ? s : "");
+        free(s);
+    }
+    RET(0);
+}
+static void f_asl_vlog(qd_t *q) { RET(0); }
+static void f_asl_send(qd_t *q) { RET(0); }
+/* TECGetWebTextEncodings(region, buffer, max, *actual): none beyond what ICU offers */
+static void f_TECGetWebTextEncodings(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0); RET(0); }
+
 static void f_vm_allocate(qd_t *q)        /* (task, &addr, size, anywhere) */
 {
     uint32_t want = qd_r32(q, A(1)), a = !(A(3) & 1) ? qd_vm_alloc_at(q, want, A(2), 0) : qd_vm_alloc(q, A(2));
@@ -1263,6 +1557,30 @@ static void f_vm_allocate(qd_t *q)        /* (task, &addr, size, anywhere) */
     RET(a ? 0 : 3);                    /* KERN_NO_SPACE */
 }
 static void f_vm_deallocate(qd_t *q) { qd_vm_free(q, A(1), A(2)); RET(0); }
+/* vm_map(task, &addr, size, mask, flags, object, offset (64 bits), copy, cur, max, inheritance): anonymous memory
+   only (object 0), aligned to mask + 1 (JavaScriptCore's collector blocks) */
+static void f_vm_map(qd_t *q)
+{
+    uint32_t size = (A(2) + 4095) & ~4095u, mask = A(3) | 4095, flags = A(4), a = 0;
+    if (A(5)) { RET(4); return; }                         /* KERN_INVALID_ARGUMENT: no memory objects */
+    if (!(flags & 1)) a = (qd_r32(q, A(1)) & ~mask) == qd_r32(q, A(1)) ? qd_vm_alloc_at(q, qd_r32(q, A(1)), size, 0) : 0;
+    else {
+        uint32_t raw = qd_vm_alloc(q, size + mask + 1);
+        if (raw) {
+            a = (raw + mask) & ~mask;
+            if (a > raw) qd_vm_free(q, raw, a - raw);
+            uint32_t end = raw + size + mask + 1;
+            if (end > a + size) qd_vm_free(q, a + size, end - (a + size));
+        }
+    }
+    if (!a) { RET(3); return; }                           /* KERN_NO_SPACE */
+    memset(qd_ptr(q, a), 0, size);
+    qd_w32(q, A(1), a);
+    RET(0);
+}
+static void f_backtrace(qd_t *q) { RET(0); }
+static void f_nextafter(qd_t *q) { qd_fret(q, nextafter(qd_farg(q, 0), qd_farg(q, 1))); }
+static void f_nextafterf(qd_t *q) { qd_fret(q, nextafterf((float)qd_farg(q, 0), (float)qd_farg(q, 1))); }               /* no frames to report */
 static void f_mmap(qd_t *q)        /* (addr, len, prot, flags, fd, off64) */
 {
     uint32_t len = A(1), flags = A(3);
@@ -1394,14 +1712,108 @@ static void init_zero(qd_t *q, uint32_t a) { (void)q; (void)a; }
 
 /* the errno word: libSystem exports both errno (data) and __error() (its address) */
 static void init_errno(qd_t *q, uint32_t a) { q->errno_addr = a; }
-static void f_error(qd_t *q) { RET(q->errno_addr); }
+static void f_error(qd_t *q)
+{
+    if (!q->errno_addr) q->errno_addr = qd_data_alloc(q, 4, 4);   /* no image imported _errno */
+    RET(q->errno_addr);
+}
 
 void qd_libsystem_init(qd_t *q)
 {
     (void)q;
 }
 
+/* ---- CommonCrypto SHA-256: CC_SHA256_CTX (104 bytes) holds the hash words, the byte count and one block ---- */
+static const uint32_t sha_k[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
+    0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+    0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08,
+    0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 };
+#define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+static void sha_block(uint32_t h[8], const uint8_t *p)
+{
+    uint32_t w[64], a, b, c, d, e, f, g, k;
+    for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ (w[i - 15] >> 3), s1 = ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    a = h[0]; b = h[1]; c = h[2]; d = h[3]; e = h[4]; f = h[5]; g = h[6]; k = h[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t t1 = k + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + ((e & f) ^ (~e & g)) + sha_k[i] + w[i];
+        uint32_t t2 = (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+        k = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+}
+#undef ROR
+typedef struct { uint32_t h[8]; uint64_t n; uint8_t buf[64]; } sha_t;
+static void sha_load(qd_t *q, uint32_t a, sha_t *s) { for (int i = 0; i < 8; i++) s->h[i] = qd_r32(q, a + 4 * i); s->n = (uint64_t)qd_r32(q, a + 32) << 32 | qd_r32(q, a + 36); memcpy(s->buf, qd_ptr(q, a + 40), 64); }
+static void sha_store(qd_t *q, uint32_t a, const sha_t *s) { for (int i = 0; i < 8; i++) qd_w32(q, a + 4 * i, s->h[i]); qd_w32(q, a + 32, (uint32_t)(s->n >> 32)); qd_w32(q, a + 36, (uint32_t)s->n); memcpy(qd_ptr(q, a + 40), s->buf, 64); }
+static void sha_update(sha_t *s, const uint8_t *d, uint64_t n)
+{
+    while (n) {
+        uint32_t used = (uint32_t)(s->n & 63), take = 64 - used;
+        if (take > n) take = (uint32_t)n;
+        memcpy(s->buf + used, d, take);
+        s->n += take; d += take; n -= take;
+        if (!(s->n & 63)) sha_block(s->h, s->buf);
+    }
+}
+static void sha_final(sha_t *s, uint8_t out[32])
+{
+    uint64_t bits = s->n * 8;
+    uint8_t pad[72] = { 0x80 }, len[8];
+    uint32_t used = (uint32_t)(s->n & 63), np = used < 56 ? 56 - used : 120 - used;
+    for (int i = 0; i < 8; i++) len[i] = (uint8_t)(bits >> (56 - 8 * i));
+    sha_update(s, pad, np);
+    sha_update(s, len, 8);
+    for (int i = 0; i < 32; i++) out[i] = (uint8_t)(s->h[i / 4] >> (24 - 8 * (i % 4)));
+}
+static void f_CC_SHA256_Init(qd_t *q)
+{
+    static const uint32_t iv[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+    sha_t s = { { 0 }, 0, { 0 } };
+    memcpy(s.h, iv, sizeof iv);
+    if (A(0)) sha_store(q, A(0), &s);
+    RET(1);
+}
+static void f_CC_SHA256_Update(qd_t *q)
+{
+    sha_t s;
+    if (!A(0)) { RET(0); return; }
+    sha_load(q, A(0), &s);
+    if (A(2)) sha_update(&s, qd_ptr(q, A(1)), A(2));
+    sha_store(q, A(0), &s);
+    RET(1);
+}
+static void f_CC_SHA256_Final(qd_t *q)   /* (unsigned char *md, CC_SHA256_CTX *) */
+{
+    sha_t s;
+    uint8_t out[32];
+    if (!A(1)) { RET(0); return; }
+    sha_load(q, A(1), &s);
+    sha_final(&s, out);
+    if (A(0)) memcpy(qd_ptr(q, A(0)), out, 32);
+    RET(1);
+}
+static void f_CC_SHA256(qd_t *q)         /* (data, len, md) -> md */
+{
+    sha_t s = { { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 }, 0, { 0 } };
+    uint8_t out[32];
+    if (A(1)) sha_update(&s, qd_ptr(q, A(0)), A(1));
+    sha_final(&s, out);
+    if (A(2)) memcpy(qd_ptr(q, A(2)), out, 32);
+    RET(A(2));
+}
+
 const qd_export_t qd_libsystem[] = {
+    { "_vm_map", f_vm_map }, { "_backtrace", f_backtrace }, { "_nextafter", f_nextafter }, { "_nextafterf", f_nextafterf },
+    { "_CC_SHA256_Init", f_CC_SHA256_Init }, { "_CC_SHA256_Update", f_CC_SHA256_Update },
+    { "_CC_SHA256_Final", f_CC_SHA256_Final }, { "_CC_SHA256", f_CC_SHA256 },
     /* data */
     { "_errno", NULL, 4, init_errno },
     { "___sF", NULL, 3 * FILE_SIZE, init_sF },
@@ -1463,7 +1875,7 @@ const qd_export_t qd_libsystem[] = {
     { "_asprintf", f_asprintf }, { "_vasprintf", f_vasprintf }, { "_sscanf", f_sscanf },
     /* files */
     { "_stat", f_stat }, { "_lstat", f_lstat }, { "_fstat", f_fstat }, { "_open", f_open }, { "_close", f_close },
-    { "_read", f_read }, { "_write", f_write }, { "_lseek", f_lseek }, { "_ftruncate", f_ftruncate }, { "_fsync", f_fsync }, { "_unlink", f_unlink }, { "_rmdir", f_rmdir },
+    { "_read", f_read }, { "_write", f_write }, { "_lseek", f_lseek }, { "_ftruncate", f_ftruncate }, { "_fsync", f_fsync }, { "_pread", f_pread }, { "_pread$UNIX2003", f_pread }, { "_pwrite", f_pwrite }, { "_pwrite$UNIX2003", f_pwrite }, { "_unlink", f_unlink }, { "_rmdir", f_rmdir },
     { "_mkdir", f_mkdir }, { "_rename", f_rename }, { "_access", f_access }, { "_chdir", f_chdir },
     { "_getcwd", f_getcwd }, { "_isatty", f_isatty }, { "_dup", f_dup }, { "_dup2", f_dup2 },
     { "_readlink", f_readlink }, { "_symlink", f_symlink }, { "_chmod", f_chmod }, { "_umask", f_umask }, { "_sigaction", f_sigaction }, { "_fnmatch", f_fnmatch }, { "_signal", f_signal }, { "_mkstemp", f_mkstemp }, { "_flock", f_flock }, { "___fegetfltrounds", f_fegetfltrounds }, { "_tempnam", f_tempnam }, { "_mkdtemp", f_mkdtemp },
@@ -1485,13 +1897,37 @@ const qd_export_t qd_libsystem[] = {
     { "_modf", f_modf }, { "_lround", f_lround },
     { "_qsort", f_qsort }, { "_bsearch", f_bsearch },
     /* threads */
+    { "_pthread_rwlock_init", f_zero }, { "_pthread_rwlock_init$UNIX2003", f_zero }, { "_pthread_rwlock_destroy", f_zero }, { "_pthread_rwlock_destroy$UNIX2003", f_zero }, { "_pthread_rwlock_rdlock", f_zero }, { "_pthread_rwlock_rdlock$UNIX2003", f_zero }, { "_pthread_rwlock_wrlock", f_zero }, { "_pthread_rwlock_wrlock$UNIX2003", f_zero }, { "_pthread_rwlock_unlock", f_zero }, { "_pthread_rwlock_unlock$UNIX2003", f_zero }, { "_pthread_rwlock_tryrdlock", f_zero }, { "_pthread_rwlock_tryrdlock$UNIX2003", f_zero }, { "_pthread_rwlock_trywrlock", f_zero }, { "_pthread_rwlock_trywrlock$UNIX2003", f_zero },
+    { "_pthread_rwlockattr_init", f_zero }, { "_pthread_rwlockattr_destroy", f_zero },
     { "_pthread_mutex_init", f_zero }, { "_pthread_mutex_lock", f_zero }, { "_pthread_mutex_unlock", f_zero },
     { "_pthread_mutex_trylock", f_zero }, { "_pthread_mutex_destroy", f_zero }, { "_pthread_mutexattr_init", f_zero },
     { "_pthread_mutexattr_settype", f_zero }, { "_pthread_mutexattr_destroy", f_zero },
     { "_pthread_cond_init", f_zero }, { "_pthread_cond_destroy", f_zero }, { "_pthread_cond_signal", f_zero },
     { "_pthread_cond_broadcast", f_zero }, { "_pthread_key_create", f_pthread_key_create },
     { "_pthread_getspecific", f_pthread_getspecific }, { "_pthread_setspecific", f_pthread_setspecific },
-    { "_pthread_self", f_pthread_self }, { "_pthread_create", f_pthread_create }, { "_pthread_join", f_pthread_join },
+    { "_pthread_self", f_pthread_self }, { "_pthread_main_np", f_pthread_main_np },
+    { "_OSAtomicCompareAndSwap32", f_OSAtomicCompareAndSwap32 }, { "_OSAtomicCompareAndSwap32Barrier", f_OSAtomicCompareAndSwap32 },
+    { "_OSAtomicCompareAndSwapInt", f_OSAtomicCompareAndSwap32 }, { "_OSAtomicCompareAndSwapIntBarrier", f_OSAtomicCompareAndSwap32 },
+    { "_OSAtomicCompareAndSwapLong", f_OSAtomicCompareAndSwap32 }, { "_OSAtomicCompareAndSwapLongBarrier", f_OSAtomicCompareAndSwap32 },
+    { "_OSAtomicCompareAndSwapPtr", f_OSAtomicCompareAndSwap32 }, { "_OSAtomicCompareAndSwapPtrBarrier", f_OSAtomicCompareAndSwap32 },
+    { "_OSAtomicAdd32", f_OSAtomicAdd32 }, { "_OSAtomicAdd32Barrier", f_OSAtomicAdd32 },
+    { "_OSAtomicIncrement32", f_OSAtomicIncrement32 }, { "_OSAtomicIncrement32Barrier", f_OSAtomicIncrement32 },
+    { "_OSAtomicDecrement32", f_OSAtomicDecrement32 }, { "_OSAtomicDecrement32Barrier", f_OSAtomicDecrement32 },
+    { "_OSAtomicOr32", f_OSAtomicOr32 }, { "_OSAtomicOr32Barrier", f_OSAtomicOr32 },
+    { "_OSAtomicAnd32", f_OSAtomicAnd32 }, { "_OSAtomicAnd32Barrier", f_OSAtomicAnd32 },
+    { "_OSAtomicXor32", f_OSAtomicXor32 }, { "_OSAtomicXor32Barrier", f_OSAtomicXor32 },
+    { "_OSAtomicOr32Orig", f_OSAtomicOr32Orig }, { "_OSAtomicOr32OrigBarrier", f_OSAtomicOr32Orig },
+    { "_OSAtomicAnd32Orig", f_OSAtomicAnd32Orig }, { "_OSAtomicAnd32OrigBarrier", f_OSAtomicAnd32Orig },
+    { "_OSAtomicXor32Orig", f_OSAtomicXor32Orig }, { "_OSAtomicXor32OrigBarrier", f_OSAtomicXor32Orig },
+    { "_OSAtomicAdd64", f_OSAtomicAdd64 }, { "_OSAtomicAdd64Barrier", f_OSAtomicAdd64 },
+    { "_OSAtomicCompareAndSwap64", f_OSAtomicCompareAndSwap64 }, { "_OSAtomicCompareAndSwap64Barrier", f_OSAtomicCompareAndSwap64 },
+    { "_OSAtomicTestAndSet", f_OSAtomicTestAndSet }, { "_OSAtomicTestAndSetBarrier", f_OSAtomicTestAndSet },
+    { "_OSAtomicTestAndClear", f_OSAtomicTestAndClear }, { "_OSAtomicTestAndClearBarrier", f_OSAtomicTestAndClear },
+    { "_OSMemoryBarrier", f_OSMemoryBarrier }, { "_OSSpinLockTry", f_OSSpinLockTry }, { "_OSSpinLockLock", f_OSSpinLockLock }, { "_OSSpinLockUnlock", f_OSSpinLockUnlock },
+    { "_pthread_equal", f_pthread_equal }, { "_kill", f_kill }, { "_kill$UNIX2003", f_kill }, { "_statfs", f_statfs }, { "_fstatfs", f_fstatfs },
+    { "_pthread_get_stackaddr_np", f_pthread_get_stackaddr_np }, { "_pthread_get_stacksize_np", f_pthread_get_stacksize_np },
+    { "_confstr", f_confstr }, { "_confstr$UNIX2003", f_confstr }, { "_CRCopyCrashHistory", f_CRCopyCrashHistory },
+    { "_NSVersionOfLinkTimeLibrary", f_NSVersionOfLinkTimeLibrary }, { "_NSVersionOfRunTimeLibrary", f_NSVersionOfLinkTimeLibrary }, { "_pthread_create", f_pthread_create }, { "_pthread_join", f_pthread_join },
     { "_pthread_exit", f_pthread_exit }, { "_pthread_cond_wait", f_pthread_cond_wait },
     { "_pthread_cond_timedwait", f_pthread_cond_timedwait }, { "_pthread_cond_timedwait_relative_np", f_pthread_cond_timedwait },
     { "_sched_yield", f_sched_yield }, { "_pthread_yield_np", f_sched_yield }, { "_pthread_detach", f_zero },
@@ -1505,6 +1941,23 @@ const qd_export_t qd_libsystem[] = {
     { "__dyld_register_func_for_add_image", f_dyld_register }, { "__dyld_register_func_for_remove_image", f_dyld_register },
     { "__dyld_make_delayed_module_initializer_calls", f_zero }, { "__dyld_mod_term_funcs", f_zero },
     { "__NSGetExecutablePath", f_NSGetExecutablePath },
+    { "_MPCreateSemaphore", f_MPCreateSemaphore }, { "_MPDeleteSemaphore", f_MPDeleteSemaphore },
+    { "_MPSignalSemaphore", f_MPSignalSemaphore }, { "_MPWaitOnSemaphore", f_MPWaitOnSemaphore },
+    { "_MPCreateCriticalRegion", f_MPCreateCriticalRegion }, { "_MPDeleteCriticalRegion", f_MPDeleteCriticalRegion },
+    { "_MPEnterCriticalRegion", f_MPEnterCriticalRegion }, { "_MPExitCriticalRegion", f_MPExitCriticalRegion },
+    { "_MPYield", f_MPYield }, { "_MPProcessors", f_MPProcessors }, { "_MPProcessorsScheduled", f_MPProcessors },
+    { "_MPCurrentTaskID", f_MPCurrentTaskID }, { "__MPIsFullyInitialized", f_MPLibraryIsLoaded },
+    { "_ptrace", f_ptrace }, { "_mach_port_allocate", f_mach_port_allocate }, { "_mach_port_insert_right", f_zero_ret },
+    { "_mach_port_destroy", f_zero_ret }, { "_mach_port_mod_refs", f_zero_ret }, { "_mach_port_request_notification", f_zero_ret },
+    { "_CGSSetConnectionProperty", f_zero_ret }, { "__CGSDefaultConnection", f_cgs_conn }, { "_CGSMainConnectionID", f_cgs_conn },
+    { "_roundf", f_roundf }, { "_lroundf", f_lroundf }, { "_issetugid", f_issetugid }, { "_bootstrap_look_up", f_bootstrap_look_up },
+    { "_mig_get_reply_port", f_mig_get_reply_port }, { "_mach_msg", f_mach_msg }, { "_mach_error_string", f_mach_error_string },
+    { "_mach_host_self", f_mach_host_self }, { "_host_info", f_host_info }, { "___floatundisf", f___floatundisf },
+    { "___fixunssfdi", f___fixunssfdi }, { "___fixsfdi", f___fixsfdi }, { "_log2f", f_log2f },
+    { "_exp2f", f_exp2f }, { "_getpwuid", f_getpwuid }, { "_getpwnam", f_getpwnam }, { "_asl_new", f_asl_new }, { "_asl_open", f_asl_open },
+    { "_asl_set", f_asl_set }, { "_asl_free", f_asl_free }, { "_asl_close", f_asl_close }, { "_asl_log", f_asl_log },
+    { "_asl_log$LDBL128", f_asl_log }, { "_asl_vlog", f_asl_vlog }, { "_asl_send", f_asl_send },
+    { "_TECGetWebTextEncodings", f_TECGetWebTextEncodings },
     { "_mach_task_self", f_mach_task_self }, { "_vm_allocate", f_vm_allocate }, { "_vm_deallocate", f_vm_deallocate },
     { "_mmap", f_mmap }, { "_munmap", f_munmap }, { "_getpagesize", f_getpagesize }, { "_sysctl", f_sysctl }, { "_sysctlbyname", f_sysctlbyname },
     { "_creat", f_creat }, { "_fcntl", f_fcntl }, { "_fchmod", f_fchmod }, { "_mprotect", f_ok0 }, { "_msync", f_ok0 },
@@ -1520,7 +1973,8 @@ const qd_export_t qd_libsystem[] = {
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_objc, qd_foundation, qd_nsservices, qd_cxx, qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
+extern const qd_export_t qd_cfnet[];   /* CFNetwork (qd_cfnet.c) */
+static const qd_export_t *const tables[] = { qd_objc, qd_cfnet, qd_foundation, qd_nsservices, qd_appkit, qd_cxx, qd_icu, qd_imageio, qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 
