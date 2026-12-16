@@ -85,6 +85,9 @@ uint32_t qd_strdup(qd_t *q, const char *s);
 
 /* call PowerPC code from native code (callbacks): up to 8 word arguments */
 uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args);
+int qd_eh_frame_for(qd_t *q, uint32_t pc, uint32_t *start, uint32_t *size);
+uint8_t *qd_decode_image(const uint8_t *data, size_t len, int *w, int *h);   /* straight RGBA, malloc'ed (qd_toolbox.c) */
+uint32_t qd_cg_image_rgba(qd_t *q, const uint8_t *rgba, int w, int h);      /* a CGImage from straight RGBA (qd_cg.c) */
 /* a function pointer as code address and TOC (r2): CFM transition vectors are followed */
 uint32_t qd_code_ptr(qd_t *q, uint32_t fn, uint32_t *toc);
 uint32_t qd_system_symbol(qd_t *q, const char *name);
@@ -114,6 +117,7 @@ void qd_exit(qd_t *q, int code);
 extern const qd_export_t qd_libsystem[];
 extern const qd_export_t qd_cxx[];          /* C++ runtime and malloc zones (qd_cxx.c) */
 extern const qd_export_t qd_icu[];          /* ICU for WebKit, bridged to the host (qd_icu.c) */
+extern const qd_export_t qd_imageio[];      /* ImageIO image sources (qd_imageio.c) */
 extern const qd_export_t qd_dyld[];       /* dyld's image and NSSymbol API (qd_main.c) */
 extern const qd_export_t qd_carbon_files[];
 extern qd_export_t qd_opengl[];

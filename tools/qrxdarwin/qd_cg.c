@@ -1278,6 +1278,24 @@ static void f_CGImageCreate(qd_t *q)
     }
     RET(new_handle(q, K_IMAGE, im));
 }
+/* a CGImage from straight (not premultiplied) RGBA pixels: for ImageIO and NSImage */
+uint32_t qd_cg_image_rgba(qd_t *q, const uint8_t *rgba, int w, int h)
+{
+    if (w <= 0 || h <= 0 || w > 16384 || h > 16384) return 0;
+    image_t *im = calloc(1, sizeof *im);
+    im->w = w; im->h = h; im->bpc = 8; im->bpp = 32; im->bpr = w * 4; im->ncomp = 3;
+    im->info = 3;                                   /* kCGImageAlphaLast */
+    im->interp = 1;
+    im->pix = malloc((size_t)w * h * 4);
+    for (size_t i = 0; i < (size_t)w * h; i++) {
+        unsigned a = rgba[4 * i + 3];
+        im->pix[4 * i] = (uint8_t)(rgba[4 * i] * a / 255);
+        im->pix[4 * i + 1] = (uint8_t)(rgba[4 * i + 1] * a / 255);
+        im->pix[4 * i + 2] = (uint8_t)(rgba[4 * i + 2] * a / 255);
+        im->pix[4 * i + 3] = (uint8_t)a;
+    }
+    return new_handle(q, K_IMAGE, im);
+}
 /* CGImageMaskCreate(w, h, bpc, bpp, bpr, provider, decode, interpolate) */
 static void f_CGImageMaskCreate(qd_t *q)
 {

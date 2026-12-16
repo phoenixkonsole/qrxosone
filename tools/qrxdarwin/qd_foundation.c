@@ -2645,11 +2645,11 @@ static const qd_objc_ncls_t classes[] = {
     { NULL }
 };
 extern const qd_objc_ncls_t qd_foundation_classes2[];
-extern const qd_objc_ncls_t qd_appkit_classes[], qd_coder_classes[];
+extern const qd_objc_ncls_t qd_appkit_classes[], qd_coder_classes[], qd_nsurl_classes[];
 
 static const qd_objc_ncls_t *find_ncls(const char *name)
 {
-    static const qd_objc_ncls_t *const tabs[] = { classes, qd_foundation_classes2, qd_coder_classes, qd_appkit_classes };
+    static const qd_objc_ncls_t *const tabs[] = { classes, qd_foundation_classes2, qd_coder_classes, qd_appkit_classes, qd_nsurl_classes };
     for (size_t t = 0; t < sizeof tabs / sizeof *tabs; t++)
         for (const qd_objc_ncls_t *c = tabs[t]; c->name; c++)
             if (!strcmp(c->name, name)) return c;
