@@ -24,7 +24,7 @@
 #define A(i) qd_arg(q, i)
 #define RET(v) qd_ret(q, (uint32_t)(v))
 
-enum { TID_STRING = 7, TID_DICT = 17, TID_ARRAY = 18, TID_DATA = 20, TID_BOOLEAN = 21, TID_NUMBER = 22,
+enum { TID_SET = 16, TID_STRING = 7, TID_DICT = 17, TID_ARRAY = 18, TID_DATA = 20, TID_BOOLEAN = 21, TID_NUMBER = 22,
        TID_BUNDLE = 25, TID_URL = 29, TID_UUID = 31, TID_NULL = 1 };
 
 static uint32_t const_isa;      /* address of __CFConstantStringClassReference */
@@ -312,6 +312,68 @@ static void f_CFStringCompareWithOptions(qd_t *q)
     if (!r) r = len < lb ? -1 : len > lb;
     RET(r < 0 ? -1 : r > 0);
 }
+/* character index (UTF-16 units, BMP only) <-> byte offset in the UTF-8 copy */
+static size_t u8_off(const char *s, size_t idx)
+{
+    size_t b = 0;
+    while (s[b] && idx) { b++; while ((s[b] & 0xC0) == 0x80) b++; idx--; }
+    return b;
+}
+static size_t u8_idx(const char *s, size_t off)
+{
+    size_t k = 0;
+    for (size_t b = 0; b < off && s[b]; b++) if ((s[b] & 0xC0) != 0x80) k++;
+    return k;
+}
+/* search find in s[loc, loc+len) (character units); options: 1 case-insensitive, 4 backwards, 8 anchored */
+static int str_find(const char *s, const char *f, size_t loc, size_t len, uint32_t opt, size_t *rloc, size_t *rlen)
+{
+    s = s ? s : ""; f = f ? f : "";
+    size_t b0 = u8_off(s, loc), b1 = u8_off(s, loc + len), lf = strlen(f);
+    if (!lf || b1 < b0 || b1 - b0 < lf) return 0;
+    size_t first = b0, last = b1 - lf;
+    if (opt & 8) { if (opt & 4) first = last; else last = first; }
+    for (size_t k = 0; k <= last - first; k++) {
+        size_t b = (opt & 4) ? last - k : first + k;
+        if ((s[b] & 0xC0) == 0x80) continue;
+        if ((opt & 1) ? !strncasecmp(s + b, f, lf) : !strncmp(s + b, f, lf)) {
+            *rloc = u8_idx(s, b);
+            *rlen = u8_idx(s, b + lf) - *rloc;
+            return 1;
+        }
+    }
+    return 0;
+}
+/* CFStringFindWithOptions(s, find, CFRange (two words), options, CFRange *result) -> Boolean */
+static void f_CFStringFindWithOptions(qd_t *q)
+{
+    size_t l = 0, n = 0;
+    int ok = str_find(qd_cf_cstr(q, A(0)), qd_cf_cstr(q, A(1)), A(2), A(3), A(4), &l, &n);
+    if (ok && A(5)) { qd_w32(q, A(5), (uint32_t)l); qd_w32(q, A(5) + 4, (uint32_t)n); }
+    RET(ok);
+}
+/* CFStringFind(s, find, options) -> CFRange in r3:r4, {kCFNotFound, 0} when absent */
+static void f_CFStringFind(qd_t *q)
+{
+    const char *s = qd_cf_cstr(q, A(0));
+    size_t l = 0, n = 0, all = s ? u8_idx(s, strlen(s)) : 0;
+    int ok = str_find(s, qd_cf_cstr(q, A(1)), 0, all, A(2), &l, &n);
+    q->p.cpu.gpr[3] = ok ? (uint32_t)l : 0xFFFFFFFFu;
+    q->p.cpu.gpr[4] = ok ? (uint32_t)n : 0;
+}
+static void f__CFAppVersionCheckLessThan(qd_t *q) { RET(0); }
+/* CFStringCreateWithSubstring(alloc, s, CFRange (two words)) */
+static void f_CFStringCreateWithSubstring(qd_t *q)
+{
+    const char *s = qd_cf_cstr(q, A(1));
+    s = s ? s : "";
+    size_t b0 = u8_off(s, A(2)), b1 = u8_off(s, (size_t)A(2) + A(3));
+    char *t = malloc(b1 - b0 + 1);
+    memcpy(t, s + b0, b1 - b0);
+    t[b1 - b0] = 0;
+    RET(qd_cf_string(q, t));
+    free(t);
+}
 static void f_CFStringCreateCopy(qd_t *q) { RET(A(1)); }
 static void f_CFStringHasPrefix(qd_t *q)
 {
@@ -590,6 +652,90 @@ static void f_CFArrayGetFirstIndexOfValue(qd_t *q)
         if (cf_equal(q, qd_r32(q, qd_r32(q, a + 16) + 4 * i), v)) { RET(i); return; }
     RET(-1);
 }
+/* ---- CFSet: the array layout under its own type id; values compare like dictionary keys ---- */
+static uint32_t set_new(qd_t *q)
+{
+    uint32_t o = new_obj(q, TID_SET, 24);
+    qd_w32(q, o + 12, 16);
+    qd_w32(q, o + 16, qd_malloc(q, 64));
+    return o;
+}
+static int set_find(qd_t *q, uint32_t s, uint32_t v)
+{
+    if (type_of(q, s) != TID_SET) return -1;
+    uint32_t n = qd_r32(q, s + 8), vals = qd_r32(q, s + 16);
+    for (uint32_t i = 0; i < n; i++)
+        if (cf_equal(q, qd_r32(q, vals + 4 * i), v)) return (int)i;
+    return -1;
+}
+static void set_add(qd_t *q, uint32_t s, uint32_t v)
+{
+    if (type_of(q, s) == TID_SET && set_find(q, s, v) < 0) qd_cf_array_append(q, s, v);
+}
+static void set_copy_from(qd_t *q, uint32_t s, uint32_t src)
+{
+    uint32_t t = type_of(q, src);
+    if (t == TID_SET || t == TID_ARRAY)
+        for (uint32_t i = 0; i < qd_r32(q, src + 8); i++)
+            set_add(q, s, qd_r32(q, qd_r32(q, src + 16) + 4 * i));
+}
+static void f_CFSetCreate(qd_t *q)
+{
+    uint32_t s = set_new(q);
+    for (uint32_t i = 0; i < A(2); i++) set_add(q, s, qd_r32(q, A(1) + 4 * i));
+    RET(s);
+}
+static void f_CFSetCreateMutable(qd_t *q) { RET(set_new(q)); }
+static void f_CFSetCreateCopy(qd_t *q) { uint32_t s = set_new(q); set_copy_from(q, s, A(1)); RET(s); }
+static void f_CFSetCreateMutableCopy(qd_t *q) { uint32_t s = set_new(q); set_copy_from(q, s, A(2)); RET(s); }
+static void f_CFSetGetCount(qd_t *q) { RET(type_of(q, A(0)) == TID_SET ? qd_r32(q, A(0) + 8) : 0); }
+static void f_CFSetContainsValue(qd_t *q) { RET(set_find(q, A(0), A(1)) >= 0); }
+static void f_CFSetGetCountOfValue(qd_t *q) { RET(set_find(q, A(0), A(1)) >= 0); }
+static void f_CFSetGetValue(qd_t *q)
+{
+    int i = set_find(q, A(0), A(1));
+    RET(i >= 0 ? qd_r32(q, qd_r32(q, A(0) + 16) + 4 * (uint32_t)i) : 0);
+}
+static void f_CFSetGetValueIfPresent(qd_t *q)
+{
+    int i = set_find(q, A(0), A(1));
+    if (i >= 0 && A(2)) qd_w32(q, A(2), qd_r32(q, qd_r32(q, A(0) + 16) + 4 * (uint32_t)i));
+    RET(i >= 0);
+}
+static void f_CFSetGetValues(qd_t *q)
+{
+    if (type_of(q, A(0)) != TID_SET || !A(1)) return;
+    for (uint32_t i = 0; i < qd_r32(q, A(0) + 8); i++)
+        qd_w32(q, A(1) + 4 * i, qd_r32(q, qd_r32(q, A(0) + 16) + 4 * i));
+}
+static void f_CFSetAddValue(qd_t *q) { set_add(q, A(0), A(1)); }
+static void f_CFSetSetValue(qd_t *q)
+{
+    int i = set_find(q, A(0), A(1));
+    if (i >= 0) qd_w32(q, qd_r32(q, A(0) + 16) + 4 * (uint32_t)i, A(1));
+    else set_add(q, A(0), A(1));
+}
+static void f_CFSetReplaceValue(qd_t *q)
+{
+    int i = set_find(q, A(0), A(1));
+    if (i >= 0) qd_w32(q, qd_r32(q, A(0) + 16) + 4 * (uint32_t)i, A(1));
+}
+static void f_CFSetRemoveValue(qd_t *q)
+{
+    int i = set_find(q, A(0), A(1));
+    if (i >= 0) qd_cf_array_remove(q, A(0), (uint32_t)i);
+}
+static void f_CFSetRemoveAllValues(qd_t *q) { if (type_of(q, A(0)) == TID_SET) qd_w32(q, A(0) + 8, 0); }
+static void f_CFSetApplyFunction(qd_t *q)
+{
+    uint32_t s = A(0), fn = A(1), ctx = A(2);
+    if (type_of(q, s) != TID_SET) return;
+    for (uint32_t i = 0; i < qd_r32(q, s + 8); i++) {
+        uint32_t args[2] = { qd_r32(q, qd_r32(q, s + 16) + 4 * i), ctx };
+        qd_call(q, fn, 2, args);
+    }
+}
+
 static void f_CFDictionaryCreate(qd_t *q)
 {
     uint32_t d = qd_cf_dict(q);
@@ -1105,6 +1251,7 @@ static void f_CFGetTypeID(qd_t *q) { RET(type_of(q, A(0))); }
 #define TYPEID(name, id) static void f_##name(qd_t *q) { RET(id); }
 TYPEID(CFStringGetTypeID, TID_STRING)
 TYPEID(CFArrayGetTypeID, TID_ARRAY)
+TYPEID(CFSetGetTypeID, TID_SET)
 TYPEID(CFDictionaryGetTypeID, TID_DICT)
 TYPEID(CFNumberGetTypeID, TID_NUMBER)
 TYPEID(CFBooleanGetTypeID, TID_BOOLEAN)
@@ -1443,29 +1590,113 @@ static void f_CFStringTrimWhitespace(qd_t *q)
     qd_cf_string_set(q, A(0), c, n - a);
     free(c);
 }
+static const struct { uint32_t enc, ns; const char *iana; } enc_tab[] = {
+    { 0x08000100, 4, "utf-8" }, { 0, 30, "macintosh" }, { 0x0201, 5, "iso-8859-1" }, { 0x0500, 12, "windows-1252" },
+    { 0x0600, 1, "us-ascii" }, { 0x0100, 10, "utf-16" }, { 0x10000100, 0x90000100, "utf-16be" },
+    { 0x14000100, 0x94000100, "utf-16le" }, { 0x0A01, 8, "shift_jis" }, { 0x0921, 3, "euc-jp" },
+    { 0x0820, 21, "iso-2022-jp" }, { 0x0631, 0x80000631, "gb2312" }, { 0x0632, 0x80000632, "gbk" },
+    { 0x0A03, 0x80000A03, "big5" }, { 0x0940, 0x80000940, "euc-kr" }, { 0x0A02, 0x80000A02, "koi8-r" },
+    { 0x0202, 9, "iso-8859-2" }, { 0x020F, 0x8000020F, "iso-8859-15" }, { 0x0501, 15, "windows-1250" },
+    { 0x0502, 11, "windows-1251" }, { 0x0503, 13, "windows-1253" }, { 0x0504, 14, "windows-1254" },
+    { 0x0205, 0x80000205, "iso-8859-5" }, { 0x0207, 0x80000207, "iso-8859-7" },
+};
+#define ENC_N (sizeof enc_tab / sizeof enc_tab[0])
 static void f_CFStringConvertEncodingToIANACharSetName(qd_t *q)
 {
-    const char *n;
-    switch (A(0)) {
-    case 0: n = "macintosh"; break;
-    case 0x0201: n = "iso-8859-1"; break;
-    case 0x0500: n = "windows-1252"; break;
-    case 0x0600: n = "us-ascii"; break;
-    case 0x0100: case 0x10000100: n = "utf-16"; break;
-    case 0x08000100: n = "utf-8"; break;
-    case 0x0A01: n = "shift_jis"; break;
-    case 0x0921: n = "euc-jp"; break;
-    case 0x0631: n = "gb2312"; break;
-    case 0x0A03: n = "big5"; break;
-    case 0x0940: n = "euc-kr"; break;
-    case 0x0A02: n = "koi8-r"; break;
-    case 0x0202: n = "iso-8859-2"; break;
-    case 0x020F: n = "iso-8859-15"; break;
-    case 0x0501: n = "windows-1250"; break;
-    case 0x0502: n = "windows-1251"; break;
-    default: n = NULL;
+    for (unsigned i = 0; i < ENC_N; i++)
+        if (enc_tab[i].enc == A(0)) { RET(qd_cf_string(q, enc_tab[i].iana)); return; }
+    RET(0);
+}
+static void f_CFStringConvertIANACharSetNameToEncoding(qd_t *q)
+{
+    const char *n = qd_cf_cstr(q, A(0));
+    if (n) {
+        if (!strcasecmp(n, "latin1") || !strcasecmp(n, "iso_8859-1")) { RET(0x0201); return; }
+        if (!strcasecmp(n, "utf8")) { RET(0x08000100); return; }
+        if (!strcasecmp(n, "x-mac-roman")) { RET(0); return; }
+        if (!strcasecmp(n, "sjis") || !strcasecmp(n, "x-sjis")) { RET(0x0A01); return; }
+        for (unsigned i = 0; i < ENC_N; i++)
+            if (!strcasecmp(enc_tab[i].iana, n)) { RET(enc_tab[i].enc); return; }
     }
-    RET(n ? qd_cf_string(q, n) : 0);
+    RET(0xFFFFFFFFu);    /* kCFStringEncodingInvalidId */
+}
+static void f_CFStringConvertEncodingToNSStringEncoding(qd_t *q)
+{
+    for (unsigned i = 0; i < ENC_N; i++)
+        if (enc_tab[i].enc == A(0)) { RET(enc_tab[i].ns); return; }
+    RET(A(0) == 0xFFFFFFFFu ? 0 : 0x80000000u | A(0));
+}
+static void f_CFStringConvertNSStringEncodingToEncoding(qd_t *q)
+{
+    for (unsigned i = 0; i < ENC_N; i++)
+        if (enc_tab[i].ns == A(0)) { RET(enc_tab[i].enc); return; }
+    RET(A(0) & 0x80000000u ? A(0) & 0x7FFFFFFFu : 0xFFFFFFFFu);
+}
+/* the URL text as CFURLGetString gives it, malloc'd */
+static char *url_text(qd_t *q, uint32_t u)
+{
+    const char *p = qd_cf_url_path(q, u);
+    if (!p) return NULL;
+    if (strstr(p, "://") || (strchr(p, ':') && p[0] != '/')) return strdup(p);
+    char *b = malloc(strlen(p) + 32);
+    sprintf(b, "file://localhost%s%s", p[0] == '/' ? "" : "/", p);
+    return b;
+}
+/* CFURLGetBytes(url, buffer, length): bytes needed when buffer is NULL, -1 when it is too small */
+static void f_CFURLGetBytes(qd_t *q)
+{
+    char *t = url_text(q, A(0));
+    uint32_t n = t ? (uint32_t)strlen(t) : 0;
+    if (!A(1)) RET(n);
+    else if (A(2) < n) RET(0xFFFFFFFFu);
+    else { memcpy(qd_ptr(q, A(1)), t, n); RET(n); }
+    free(t);
+}
+/* CFURLGetByteRangeForComponent(url, component, CFRange *withSeparators) -> CFRange in r3:r4 */
+static void f_CFURLGetByteRangeForComponent(qd_t *q)
+{
+    char *t = url_text(q, A(0));
+    long loc = -1, len = 0, sloc = -1, slen = 0;
+    if (t) {
+        size_t n = strlen(t);
+        const char *colon = strchr(t, ':');
+        long sch = colon && colon != t ? colon - t : -1;                  /* scheme end */
+        long hs = -1, he = -1;                                            /* authority */
+        long ps = sch >= 0 ? sch + 1 : 0;
+        if (sch >= 0 && t[sch + 1] == '/' && t[sch + 2] == '/') {
+            hs = sch + 3;
+            he = hs;
+            while (t[he] && t[he] != '/' && t[he] != '?' && t[he] != '#') he++;
+            ps = he;
+        }
+        long qs = -1, fs = -1, pe;
+        const char *hash = strchr(t + ps, '#');
+        if (hash) fs = hash - t + 1;
+        const char *qm = strchr(t + ps, '?');
+        if (qm && (!hash || qm < hash)) qs = qm - t + 1;
+        pe = qs >= 0 ? qs - 1 : fs >= 0 ? fs - 1 : (long)n;
+        long us = -1, ue = -1, hos = hs, hoe = he, po = -1, poe = -1;
+        if (hs >= 0) {
+            for (long k = hs; k < he; k++) if (t[k] == '@') { us = hs; ue = k; hos = k + 1; }
+            for (long k = hoe - 1; k >= hos && t[k] != ']'; k--) if (t[k] == ':') { po = k + 1; poe = hoe; hoe = k; break; }
+        }
+        switch (A(1)) {
+        case 1: if (sch >= 0) { loc = 0; len = sch; sloc = 0; slen = sch + 1; } break;                       /* scheme */
+        case 2: if (hs >= 0) { loc = hs; len = he - hs; sloc = hs - 2; slen = len + 2; } break;              /* net location */
+        case 3: loc = ps; len = pe - ps; sloc = loc; slen = len; break;                                       /* path */
+        case 4: if (sch >= 0) { loc = sch + 1; len = (long)n - loc; sloc = loc - 1; slen = len + 1; } break;  /* resource specifier */
+        case 5: case 7: if (us >= 0) { loc = us; len = ue - us; sloc = loc; slen = len + 1; } break;          /* user (info) */
+        case 8: if (hos >= 0) { loc = hos; len = hoe - hos; sloc = loc - (us >= 0 ? 1 : 2); slen = len + (loc - sloc); } break;
+        case 9: if (po >= 0) { loc = po; len = poe - po; sloc = loc - 1; slen = len + 1; } break;             /* port */
+        case 11: if (qs >= 0) { loc = qs; len = (fs >= 0 ? fs - 1 : (long)n) - qs; sloc = loc - 1; slen = len + 1; } break;
+        case 12: if (fs >= 0) { loc = fs; len = (long)n - fs; sloc = loc - 1; slen = len + 1; } break;
+        default: break;
+        }
+        free(t);
+    }
+    if (A(2)) { qd_w32(q, A(2), (uint32_t)sloc); qd_w32(q, A(2) + 4, (uint32_t)slen); }
+    q->p.cpu.gpr[3] = (uint32_t)loc;
+    q->p.cpu.gpr[4] = (uint32_t)len;
 }
 /* CFURLCreateAbsoluteURLWithBytes(alloc, bytes, length, encoding, baseURL, useCompatibilityMode) */
 static void f_CFURLCreateAbsoluteURLWithBytes(qd_t *q)
@@ -1604,6 +1835,12 @@ const qd_export_t qd_corefoundation[] = {
     X(CFArrayCreate), X(CFArrayCreateMutable), X(CFArrayCreateMutableCopy), X(CFArrayGetCount), X(CFArrayGetValueAtIndex),
     X(CFArrayAppendValue), X(CFArrayRemoveValueAtIndex), X(CFArrayRemoveAllValues), X(CFArrayApplyFunction),
     X(CFArrayGetFirstIndexOfValue),
+    X(CFSetCreate), X(CFSetCreateMutable), X(CFSetCreateCopy), X(CFSetCreateMutableCopy), X(CFSetGetCount),
+    X(CFSetContainsValue), X(CFSetGetCountOfValue), X(CFSetGetValue), X(CFSetGetValueIfPresent), X(CFSetGetValues),
+    X(CFSetAddValue), X(CFSetSetValue), X(CFSetReplaceValue), X(CFSetRemoveValue), X(CFSetRemoveAllValues),
+    X(CFSetApplyFunction), X(CFSetGetTypeID), X(CFStringFindWithOptions), X(CFStringFind),
+    X(_CFAppVersionCheckLessThan), X(CFStringConvertIANACharSetNameToEncoding), X(CFStringConvertEncodingToNSStringEncoding),
+    X(CFStringConvertNSStringEncodingToEncoding), X(CFURLGetBytes), X(CFURLGetByteRangeForComponent), X(CFStringCreateWithSubstring),
     X(CFDictionaryCreate), X(CFDictionaryCreateMutable), X(CFDictionaryCreateMutableCopy), X(CFDictionaryGetValue),
     X(CFDictionaryGetValueIfPresent), X(CFDictionaryContainsKey), X(CFDictionaryGetCount), X(CFDictionarySetValue),
     { "_CFDictionaryAddValue", f_CFDictionarySetValue }, { "_CFDictionaryReplaceValue", f_CFDictionarySetValue },

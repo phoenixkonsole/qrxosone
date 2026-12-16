@@ -1187,6 +1187,14 @@ static const qd_objc_method_t m_NSScriptSuiteRegistry[] = {
     { NULL }
 };
 
+/* ---- NSScriptCommand: no Apple event is ever being handled ---- */
+static const qd_objc_method_t m_NSScriptCommand[] = {
+    { "+currentCommand", nil_ret }, { "-suspendExecution", noop }, { "-resumeExecutionWithResult:", noop },
+    { "-evaluatedArguments", nil_ret }, { "-directParameter", nil_ret }, { "-evaluatedReceivers", nil_ret },
+    { "-arguments", nil_ret }, { "-setScriptErrorNumber:", noop }, { "-setScriptErrorString:", noop },
+    { NULL }
+};
+
 const qd_objc_ncls_t qd_nsurl_classes[] = {
     { "NSURLRequest", "NSObject", 8, m_NSURLRequest },
     { "NSMutableURLRequest", "NSURLRequest", 8, m_NSMutableURLRequest },
@@ -1206,5 +1214,6 @@ const qd_objc_ncls_t qd_nsurl_classes[] = {
     { "NSAppleEventManager", "NSObject", 8, m_NSAppleEventManager },
     { "NSTimeZone", "NSObject", 8, m_NSTimeZone },
     { "NSScriptSuiteRegistry", "NSObject", 8, m_NSScriptSuiteRegistry },
+    { "NSScriptCommand", "NSObject", 64, m_NSScriptCommand },
     { NULL }
 };
