@@ -678,7 +678,11 @@ static void cell_decode(qd_t *q, uint32_t self, uint32_t coder)
 }
 static void cell_initWithCoder(qd_t *q) { uint32_t self = SELF; cell_decode(q, self, ARG(0)); RET(self); }
 static void cell_stringValue(qd_t *q) { RET(cell_string(q, SELF)); }
-static void cell_setStringValue(qd_t *q) { cell_set_value(q, SELF, ARG(0) ? ARG(0) : str(q, "")); }
+static void cell_setStringValue(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_TRACE_UI") && ARG(0)) fprintf(stderr, "qrx-darwin: cell %x setStringValue \"%.300s\"\n", SELF, S(q, ARG(0)));
+    cell_set_value(q, SELF, ARG(0) ? ARG(0) : str(q, ""));
+}
 static void cell_objectValue(qd_t *q) { RET(ak(q, SELF)->value); }
 static void cell_setObjectValue(qd_t *q) { cell_set_value(q, SELF, ARG(0)); }
 static void cell_intValue(qd_t *q) { RET((uint32_t)(int32_t)ak(q, SELF)->dvalue); }

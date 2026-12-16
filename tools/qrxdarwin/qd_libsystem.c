@@ -754,21 +754,26 @@ static void f_sscanf(qd_t *q)
         if (isspace((unsigned char)*fmt)) { while (isspace((unsigned char)*in)) in++; fmt++; continue; }
         if (*fmt != '%') { if (*in != *fmt) break; in++; fmt++; continue; }
         fmt++;
-        int skip = 0, width = 0, lng = 0;
+        int skip = 0, width = 0, lng = 0, sht = 0;
         if (*fmt == '*') { skip = 1; fmt++; }
         while (isdigit((unsigned char)*fmt)) width = width * 10 + (*fmt++ - '0');
-        while (*fmt == 'l' || *fmt == 'h' || *fmt == 'q') { if (*fmt == 'l' || *fmt == 'q') lng++; fmt++; }
+        while (*fmt == 'l' || *fmt == 'h' || *fmt == 'q') { if (*fmt == 'l' || *fmt == 'q') lng++; else sht++; fmt++; }
         char c = *fmt++;
         char *end;
         if (c != 'c' && c != '[') while (isspace((unsigned char)*in)) in++;
         if (c == 'd' || c == 'i' || c == 'u' || c == 'x' || c == 'X' || c == 'o') {
             int base = c == 'x' || c == 'X' ? 16 : c == 'o' ? 8 : c == 'i' ? 0 : 10;
-            long long v = strtoll(in, &end, base);
-            if (end == in) break;
-            in = end;
+            char nb[64];
+            const char *src = in;
+            if (width > 0 && width < (int)sizeof nb) { snprintf(nb, sizeof nb, "%.*s", width, in); src = nb; }
+            long long v = strtoll(src, &end, base);
+            if (end == src) break;
+            in += end - src;
             if (!skip) {
                 uint32_t d = next_word(&a);
                 if (lng >= 2) { qd_w32(q, d, (uint32_t)((uint64_t)v >> 32)); qd_w32(q, d + 4, (uint32_t)v); }
+                else if (sht >= 2) qd_ptr(q, d)[0] = (uint8_t)v;           /* %hhd: a char */
+                else if (sht) qd_w16(q, d, (uint16_t)v);                   /* %hd: a short */
                 else qd_w32(q, d, (uint32_t)v);
                 count++;
             }
@@ -1544,6 +1549,23 @@ static uint32_t pw_entry(qd_t *q)
 }
 static void f_getpwuid(qd_t *q) { RET(pw_entry(q)); }
 static void f_getpwnam(qd_t *q) { RET(pw_entry(q)); }
+/* getpwuid_r / getpwnam_r(key, struct passwd *, buffer, size, struct passwd **result): the one user */
+static void f_getpw_r(qd_t *q)
+{
+    uint32_t pw = pw_entry(q);
+    memcpy(qd_ptr(q, A(1)), qd_ptr(q, pw), 40);
+    if (A(4)) qd_w32(q, A(4), A(1));
+    RET(0);
+}
+/* CSCopyUserName(useShortName) */
+static void f_CSCopyUserName(qd_t *q)
+{
+    uint32_t pw = pw_entry(q);
+    RET(qd_cf_string(q, qd_str(q, qd_r32(q, pw + ((A(0) & 0xFF) ? 0 : 24)))));
+}
+static void f_arc4random(qd_t *q) { RET((uint32_t)random() ^ (uint32_t)random() << 16); }
+static void f_arc4random_uniform(qd_t *q) { RET(A(0) ? ((uint32_t)random() ^ (uint32_t)random() << 16) % A(0) : 0); }
+static void f_task_get_special_port(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET(5); }    /* KERN_FAILURE */
 /* Apple System Log: messages go to stderr when QRX_DARWIN_ASL is set */
 static void f_asl_new(qd_t *q) { RET(qd_malloc(q, 16)); }
 static void f_asl_open(qd_t *q) { RET(qd_malloc(q, 16)); }
@@ -2068,7 +2090,7 @@ const qd_export_t qd_libsystem[] = {
     { "_mig_get_reply_port", f_mig_get_reply_port }, { "_mach_msg", f_mach_msg }, { "_mach_error_string", f_mach_error_string },
     { "_mach_host_self", f_mach_host_self }, { "_host_info", f_host_info }, { "___floatundisf", f___floatundisf },
     { "___fixunssfdi", f___fixunssfdi }, { "___fixsfdi", f___fixsfdi }, { "_log2f", f_log2f },
-    { "_exp2f", f_exp2f }, { "_getpwuid", f_getpwuid }, { "_getpwnam", f_getpwnam }, { "_asl_new", f_asl_new }, { "_asl_open", f_asl_open },
+    { "_exp2f", f_exp2f }, { "_getpwuid", f_getpwuid }, { "_getpwnam", f_getpwnam }, { "_getpwuid_r", f_getpw_r }, { "_getpwnam_r", f_getpw_r }, { "_CSCopyUserName", f_CSCopyUserName }, { "_arc4random", f_arc4random }, { "_arc4random_uniform", f_arc4random_uniform }, { "_task_get_special_port", f_task_get_special_port }, { "_asl_new", f_asl_new }, { "_asl_open", f_asl_open },
     { "_asl_set", f_asl_set }, { "_asl_free", f_asl_free }, { "_asl_close", f_asl_close }, { "_asl_log", f_asl_log },
     { "_asl_log$LDBL128", f_asl_log }, { "_asl_vlog", f_asl_vlog }, { "_asl_send", f_asl_send },
     { "_TECGetWebTextEncodings", f_TECGetWebTextEncodings },

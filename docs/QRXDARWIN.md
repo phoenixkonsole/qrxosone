@@ -290,6 +290,7 @@ mit `QRX_DARWIN_JIT=0`: `QRX_DARWIN_BTRACE=n` (Ring der letzten Sprünge, Ausgab
 Erreichen von pc), `QRX_DARWIN_REGS_MEM=reg:offset:wörter[,..]` (dazu Speicher ab einem Register, mit `*reg:..`
 über das Wort, auf das das Register zeigt), `QRX_DARWIN_TRACE_STACK` (Thread-Erzeugung, `pthread_setspecific`,
 Stapelgrenzen),
+`QRX_DARWIN_TRACE_NIB` (geladene Nibs), `QRX_DARWIN_TRACE_UI` (auch Fensterrahmen und Zellentexte),
 `QRX_DARWIN_STACK_ON=Name` (Rücksprungkette bei jedem Aufruf dieser HLE-Funktion, Name ohne Unterstrich).
 
 Stand 2026-12-15:
@@ -442,6 +443,18 @@ Fehlerseite. Lokale HTML-Seiten (`file://`) werden mit CSS, Tabellen, Farben und
 dicktengleichen Schriften dargestellt; JavaScript läuft (`document.write`, `innerHTML`, DOM-Zugriffe). Es fehlen
 noch: QuartzCore, NSBezierPath, NSTextView und NSTableView. Das Fenster wird noch zu oft neu gezeichnet.
 Opera 10b1 (Carbon) läuft unverändert weiter.
+
+iTunes 10.6.3 (nur lokal; `CoreFP.framework` aus dem iTunes-Paket muss mit unter
+`System/Library/PrivateFrameworks` liegen) startet bis zum Lizenz-Dialog. Dafür nötig waren:
+- Dateizweige: `FSGetForkSize`, `FSGetForkPosition`, `FSSetForkPosition`, `FSWriteFork`, `FSFlushFork`,
+  `FSGetDataForkName`/`FSGetResourceForkName`. Vorher las iTunes seine `Localizable.strings` als leere Datei und
+  zeigte einen leeren Fehlerdialog.
+- `CFPropertyListCreateFromXMLData` liest XML-, Binär- und „strings“-Listen (UTF-16), `sscanf` beachtet `h`/`hh`
+  und die Feldbreite bei Zahlen (iTunes zerlegt Schlüssel wie „128.001“ mit `%hd.%hd`).
+- Security: ein leerer Schlüsselbund (`SecKeychainSearchCopyNext` meldet errSecItemNotFound; vorher lief die
+  Suche endlos), `getpwuid_r`/`getpwnam_r`, `CSCopyUserName`, `arc4random`, `task_get_special_port`,
+  `GetApplicationTextEncoding`.
+Es fehlen noch NSAttributedString/NSTextView (Lizenztext aus `License.rtf`) und Knopftitel im Dialog.
 
 ## Fahrplan
 
