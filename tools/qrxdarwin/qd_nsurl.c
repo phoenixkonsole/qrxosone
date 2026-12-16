@@ -1187,6 +1187,45 @@ static const qd_objc_method_t m_NSScriptSuiteRegistry[] = {
     { NULL }
 };
 
+/* ---- NSURLConnectionDelegateProxy: passes connection delegate messages to its delegate (ivar at +4) ---- */
+static void dpx_setDelegate(qd_t *q) { qd_w32(q, SELF + 4, ARG(0)); }
+static void dpx_delegate(qd_t *q) { RET(qd_r32(q, SELF + 4)); }
+static void dpx_relay(qd_t *q)
+{
+    uint32_t d = qd_r32(q, SELF + 4);
+    const char *s = qd_str(q, A(1));
+    int n = 0;
+    for (const char *p = s; *p; p++) n += *p == ':';
+    if (d && qd_objc_responds(q, d, s)) {
+        uint32_t a[6];
+        for (int i = 0; i < n && i < 6; i++) a[i] = ARG(i);
+        RET(qd_objc_send(q, d, s, n, a));
+        return;
+    }
+    /* what NSURLConnection assumes for a delegate without the method */
+    if (!strcmp(s, "connection:willSendRequest:redirectResponse:") || !strcmp(s, "connection:willCacheResponse:")) RET(ARG(1));
+    else if (!strcmp(s, "connectionShouldUseCredentialStorage:")) RET(1);
+    else RET(0);
+}
+static void dpx_responds(qd_t *q)
+{
+    uint32_t d = qd_r32(q, SELF + 4);
+    const char *s = qd_str(q, ARG(0));
+    RET(qd_objc_responds(q, SELF, s) || (d && qd_objc_responds(q, d, s)));
+}
+static const qd_objc_method_t m_NSURLConnectionDelegateProxy[] = {
+    { "-setDelegate:", dpx_setDelegate }, { "-delegate", dpx_delegate }, { "-respondsToSelector:", dpx_responds },
+    { "-connection:willSendRequest:redirectResponse:", dpx_relay }, { "-connection:didReceiveResponse:", dpx_relay },
+    { "-connection:didReceiveData:lengthReceived:", dpx_relay }, { "-connection:didReceiveData:", dpx_relay },
+    { "-connectionDidFinishLoading:", dpx_relay }, { "-connection:didFailWithError:", dpx_relay },
+    { "-connection:willCacheResponse:", dpx_relay }, { "-connection:didReceiveAuthenticationChallenge:", dpx_relay },
+    { "-connection:didCancelAuthenticationChallenge:", dpx_relay },
+    { "-connection:canAuthenticateAgainstProtectionSpace:", dpx_relay },
+    { "-connectionShouldUseCredentialStorage:", dpx_relay }, { "-connection:needNewBodyStream:", dpx_relay },
+    { "-connection:didSendBodyData:totalBytesWritten:totalBytesExpectedToWrite:", dpx_relay },
+    { NULL }
+};
+
 /* ---- NSScriptCommand: no Apple event is ever being handled ---- */
 static const qd_objc_method_t m_NSScriptCommand[] = {
     { "+currentCommand", nil_ret }, { "-suspendExecution", noop }, { "-resumeExecutionWithResult:", noop },
@@ -1215,5 +1254,6 @@ const qd_objc_ncls_t qd_nsurl_classes[] = {
     { "NSTimeZone", "NSObject", 8, m_NSTimeZone },
     { "NSScriptSuiteRegistry", "NSObject", 8, m_NSScriptSuiteRegistry },
     { "NSScriptCommand", "NSObject", 64, m_NSScriptCommand },
+    { "NSURLConnectionDelegateProxy", "NSObject", 8, m_NSURLConnectionDelegateProxy },
     { NULL }
 };

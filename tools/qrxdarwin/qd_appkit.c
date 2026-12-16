@@ -91,7 +91,7 @@ typedef struct ak {
     uint32_t superview, window, subviews, menu, tooltip, next_key;
     int tag, hidden, needs_display, autoresize, no_autoresize_subviews, posts_frame;
     /* NSWindow */
-    uint32_t wref, content, delegate, first, title, ctrl, initial, bg, toolbar, autosave, default_cell, field_editor;
+    uint32_t wref, content, delegate, first, title, ctrl, initial, bg, toolbar, autosave, default_cell, field_editor, tbview;
     float wfr[4], minsz[2], maxsz[2], alpha;
     int style, visible, level, release_closed, is_key, is_main, edited, mouse_moved, views_dirty, closing;
     uint32_t mouse_view;               /* the view that got the mouse down */
@@ -114,6 +114,8 @@ typedef struct ak {
     int bezel_style, image_pos, transparent, indeterminate, displayed_stopped, animating, spinning, box_type, border_type;
     int title_pos, vertical, has_v, has_h, autohides, posts_bounds, tracking_mode;
     double dmin, dmax;
+    uint32_t img_data, cgimg;          /* NSImage / NSImageRep: encoded data, decoded CGImage */
+    int img_tried;
 } ak_t;
 
 #define AK_BUCKETS 16384
@@ -1394,6 +1396,11 @@ static const qd_objc_method_t m_NSView[] = {
 
 /* ---- NSWindow ---- */
 static int title_h(int style) { return style & 1 ? 22 : 0; }     /* NSTitledWindowMask */
+/* the toolbar strip sits between the title bar and the content view (qd_controls.inc lays it out) */
+#define TOOLBAR_H 36
+static int toolbar_h(qd_t *q, ak_t *a) { return a->toolbar && akx(a->toolbar) && akx(a->toolbar)->visible ? TOOLBAR_H : 0; }
+static int frame_top(qd_t *q, ak_t *a) { return title_h(a->style) + toolbar_h(q, a); }
+static void win_toolbar_layout(qd_t *q, uint32_t w);
 static void win_apply_frame(qd_t *q, uint32_t w)
 {
     ak_t *a = ak(q, w);
@@ -1402,7 +1409,8 @@ static void win_apply_frame(qd_t *q, uint32_t w)
     int b = H - (int)lround(a->wfr[1]), r = l + (int)lround(a->wfr[2]);
     if (b <= t) b = t + 1;
     if (a->wref) qd_tb_window_set_bounds(q, a->wref, t, l, b, r);
-    if (a->content) view_set_frame(q, a->content, 0, 0, a->wfr[2], a->wfr[3] - th);
+    if (a->content) view_set_frame(q, a->content, 0, 0, a->wfr[2], a->wfr[3] - frame_top(q, a));
+    if (a->toolbar) win_toolbar_layout(q, w);
     a->views_dirty = 1;
 }
 static void win_ensure_ref(qd_t *q, uint32_t w)
@@ -1466,7 +1474,7 @@ static void w_setContentView(qd_t *q)
         ak_t *va = ak(q, v);
         if (va->superview) view_remove(q, v);
         va->next = SELF;
-        view_set_frame(q, v, 0, 0, a->wfr[2], a->wfr[3] - title_h(a->style));
+        view_set_frame(q, v, 0, 0, a->wfr[2], a->wfr[3] - frame_top(q, a));
         view_set_window(q, v, SELF);
         va->autoresize = 18;
     }
@@ -1502,18 +1510,18 @@ static void w_cascade(qd_t *q)           /* -cascadeTopLeftFromPoint: (stret) */
 static void w_setContentSize(qd_t *q)
 {
     ak_t *a = ak(q, SELF);
-    double h = wf(ARG(1)) + title_h(a->style);
+    double h = wf(ARG(1)) + frame_top(q, a);
     w_set_frame(q, SELF, a->wfr[0], a->wfr[1] + a->wfr[3] - h, wf(ARG(0)), h);
 }
 static void w_contentRectForFrame(qd_t *q)
 {
     ak_t *a = ak(q, SELF_ST);
-    put_rect(q, A(0), wf(ARG_ST(0)), wf(ARG_ST(1)), wf(ARG_ST(2)), wf(ARG_ST(3)) - title_h(a->style));
+    put_rect(q, A(0), wf(ARG_ST(0)), wf(ARG_ST(1)), wf(ARG_ST(2)), wf(ARG_ST(3)) - frame_top(q, a));
 }
 static void w_frameRectForContent(qd_t *q)
 {
     ak_t *a = ak(q, SELF_ST);
-    put_rect(q, A(0), wf(ARG_ST(0)), wf(ARG_ST(1)), wf(ARG_ST(2)), wf(ARG_ST(3)) + title_h(a->style));
+    put_rect(q, A(0), wf(ARG_ST(0)), wf(ARG_ST(1)), wf(ARG_ST(2)), wf(ARG_ST(3)) + frame_top(q, a));
 }
 static void wc_contentRectForFrame(qd_t *q) { put_rect(q, A(0), wf(ARG_ST(0)), wf(ARG_ST(1)), wf(ARG_ST(2)), wf(ARG_ST(3)) - title_h((int)ARG_ST(4))); }
 static void wc_frameRectForContent(qd_t *q) { put_rect(q, A(0), wf(ARG_ST(0)), wf(ARG_ST(1)), wf(ARG_ST(2)), wf(ARG_ST(3)) + title_h((int)ARG_ST(4))); }
@@ -1677,7 +1685,16 @@ static void w_setBackgroundColor(qd_t *q) { ak_t *a = ak(q, SELF); uint32_t o = 
 static void w_alphaValue(qd_t *q) { qd_fret(q, ak(q, SELF)->alpha); }
 static void w_setAlphaValue(qd_t *q) { ak(q, SELF)->alpha = (float)qd_farg(q, 0); }
 static void w_toolbar(qd_t *q) { RET(ak(q, SELF)->toolbar); }
-static void w_setToolbar(qd_t *q) { ak_t *a = ak(q, SELF); uint32_t o = a->toolbar; a->toolbar = retain(q, ARG(0)); release(q, o); }
+static void w_setToolbar(qd_t *q)
+{
+    uint32_t self = SELF;
+    ak_t *a = ak(q, self);
+    uint32_t o = a->toolbar;
+    a->toolbar = retain(q, ARG(0));
+    if (ARG(0)) ak(q, ARG(0))->window = self;
+    release(q, o);
+    win_apply_frame(q, self);
+}
 static void w_screen(qd_t *q) { RET(send0(q, C(q, "NSScreen"), "mainScreen")); }
 static void w_graphicsContext(qd_t *q)
 {
@@ -1744,6 +1761,14 @@ static void w_update(qd_t *q) { notify(q, "NSWindowDidUpdateNotification", SELF,
 
 /* events in a window: mouse to the view under it (and the following drags and the up to that view),
  * keys to the first responder */
+static uint32_t win_hit(qd_t *q, ak_t *a, uint32_t *p)
+{
+    if (a->tbview && toolbar_h(q, a) && wf(p[1]) >= a->wfr[3] - frame_top(q, a)) {
+        uint32_t v = qd_objc_send(q, a->tbview, "hitTest:", 2, p);
+        if (v && v != a->tbview) return v;
+    }
+    return a->content ? qd_objc_send(q, a->content, "hitTest:", 2, p) : 0;
+}
 static void w_sendEvent(qd_t *q)
 {
     uint32_t e = ARG(0), self = SELF;
@@ -1751,7 +1776,8 @@ static void w_sendEvent(qd_t *q)
     int type = (int)qd_r32(q, e + EV_TYPE);
     if (type == 1 || type == 3 || type == 25) {
         uint32_t p[2] = { qd_r32(q, e + EV_X), qd_r32(q, e + EV_Y) };
-        uint32_t v = a->content ? qd_objc_send(q, a->content, "hitTest:", 2, p) : 0;
+        uint32_t v = win_hit(q, a, p);
+        a = ak(q, self);
         a->mouse_view = v;
         if (key_win != self && (send0(q, self, "canBecomeKeyWindow") & 0xFF)) make_key(q, self);
         if (v && v != a->first && (send0(q, v, "acceptsFirstResponder") & 0xFF)) send1(q, self, "makeFirstResponder:", v);
@@ -1766,7 +1792,7 @@ static void w_sendEvent(qd_t *q)
         if (a->mouse_moved && a->first) send1(q, a->first, "mouseMoved:", e);
     } else if (type == 22) {
         uint32_t p[2] = { qd_r32(q, e + EV_X), qd_r32(q, e + EV_Y) };
-        uint32_t v = a->content ? qd_objc_send(q, a->content, "hitTest:", 2, p) : 0;
+        uint32_t v = win_hit(q, a, p);
         if (v) send1(q, v, "scrollWheel:", e);
     } else if (type == 10) {
         uint32_t r = a->first ? a->first : self;
@@ -1923,6 +1949,14 @@ static void display_window(qd_t *q, uint32_t w, int force)
     if (a->bg) color_rgba(q, a->bg, bg);
     qd_cg_set_fill(q, ctx, bg[0], bg[1], bg[2], 1);
     qd_cg_fill_rect(q, ctx, 0, 0, a->wfr[2], a->wfr[3]);
+    if (a->tbview && toolbar_h(q, a)) {
+        float tw = a->wfr[2], ty = a->wfr[3] - frame_top(q, a);
+        qd_cg_set_fill(q, ctx, .80, .80, .80, 1);
+        qd_cg_fill_rect(q, ctx, 0, ty, tw, TOOLBAR_H);
+        qd_cg_set_fill(q, ctx, .55, .55, .55, 1);
+        qd_cg_fill_rect(q, ctx, 0, ty, tw, 1);
+        draw_view(q, a->tbview, ctx);
+    }
     if (a->content) draw_view(q, a->content, ctx);
     qd_cg_release(q, ctx);
     displaying = 0;
@@ -3473,8 +3507,9 @@ static void f_NSRunAlertPanel(qd_t *q)
     RET(1);
 }
 static void f_NSReleaseAlertPanel(qd_t *q) { (void)q; }
-static void f_NSDrawThreePartImage(qd_t *q) { (void)q; }
-static void f_NSDrawNinePartImage(qd_t *q) { (void)q; }
+static void f_NSDrawThreePartImage(qd_t *q);
+static void f_NSDrawNinePartImage(qd_t *q);
+static void f_NSDrawThreeSectionImage(qd_t *q);
 static void f_NSSetFocusRingStyle(qd_t *q) { (void)q; }
 static void f_NSDrawButton(qd_t *q) { f_NSFrameRect(q); }
 static void f_NSDrawGrayBezel(qd_t *q) { f_NSFrameRect(q); }
@@ -3497,6 +3532,8 @@ static void f_NSInterfaceStyleForKey(qd_t *q) { RET(3); }
 #define X(n) { "_" #n, f_##n }
 const qd_export_t qd_appkit[] = {
     X(NSApplicationMain), { "_NSApp", NULL, 4, f_NSApp_init },
+    { "__NSDrawThreeSectionImage", f_NSDrawThreeSectionImage },
+    { "__NSDrawThreeSectionImageWithOperation", f_NSDrawThreeSectionImage }, { "_NSDrawThreePartImageWithOperation", f_NSDrawThreePartImage },
     X(NSRectFill), X(NSRectFillUsingOperation), X(NSRectFillList), X(NSRectFillListWithColors),
     X(NSRectFillListUsingOperation), X(NSFrameRect), X(NSFrameRectWithWidth), X(NSRectClip), X(NSEraseRect),
     { "_NSFrameRectWithWidthUsingOperation", f_NSFrameRectWithWidth }, { "_NSRectClipList", f_NSRectClip },

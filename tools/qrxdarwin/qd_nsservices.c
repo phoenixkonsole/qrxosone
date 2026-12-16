@@ -795,7 +795,9 @@ static void fm_createDirectory(qd_t *q)
 {
     char b[4096];
     const char *p = hp(q, ARG(0), b, sizeof b);
-    int ok = SEL_IS("createDirectoryAtPath:withIntermediateDirectories:attributes:error:") && (ARG(1) & 0xFF) ? mkdirs(p) : !mkdir(p, 0755);
+    int deep = SEL_IS("_web_createDirectoryAtPathWithIntermediateDirectories:attributes:") ||
+               (SEL_IS("createDirectoryAtPath:withIntermediateDirectories:attributes:error:") && (ARG(1) & 0xFF));
+    int ok = deep ? mkdirs(p) : !mkdir(p, 0755);
     if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: mkdir %s (%s) -> %d\n", p, qd_ns_cstr(q, ARG(0)) ? qd_ns_cstr(q, ARG(0)) : "?", ok);
     if (!ok && SEL_IS("createDirectoryAtPath:withIntermediateDirectories:attributes:error:")) set_error(q, ARG(3), errno);
     RET(ok);
@@ -980,6 +982,7 @@ static const qd_objc_method_t m_NSFileManager[] = {
     { "-isReadableFileAtPath:", fm_access }, { "-isWritableFileAtPath:", fm_access },
     { "-isExecutableFileAtPath:", fm_access }, { "-isDeletableFileAtPath:", fm_access },
     { "-createDirectoryAtPath:attributes:", fm_createDirectory },
+    { "-_web_createDirectoryAtPathWithIntermediateDirectories:attributes:", fm_createDirectory },
     { "-createDirectoryAtPath:withIntermediateDirectories:attributes:error:", fm_createDirectory },
     { "-contentsOfDirectoryAtPath:error:", fm_contents }, { "-directoryContentsAtPath:", fm_contents },
     { "-subpathsAtPath:", fm_subpaths }, { "-subpathsOfDirectoryAtPath:error:", fm_subpaths },

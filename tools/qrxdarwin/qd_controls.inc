@@ -234,6 +234,8 @@ static void img_initWithData(qd_t *q)
     if (!n || !p || !image_size_of(qd_ptr(q, p), n, &w, &h)) { ak(q, SELF)->f[2] = ak(q, SELF)->f[3] = 0; RET(SELF); return; }
     ak_t *a = ak(q, SELF);
     a->f[2] = (float)w; a->f[3] = (float)h;
+    uint32_t keep = send0(q, d, "copy");
+    ak(q, SELF)->img_data = keep;
     RET(SELF);
 }
 static void img_size(qd_t *q) { ak_t *a = ak(q, SELF_ST); put_pt(q, A(0), a->f[2], a->f[3]); }
@@ -267,8 +269,121 @@ static void img_addRep(qd_t *q)
 }
 static void img_removeRep(qd_t *q) { ak_t *a = ak(q, SELF); if (a->items) send1(q, a->items, "removeObject:", ARG(0)); }
 static void img_bestRep(qd_t *q) { ak_t *a = ak(q, SELF); RET(arr_n(q, a->items) ? arr_at(q, a->items, 0) : 0); }
-/* drawing: the pixels are not decoded yet; a template's placeholder stays invisible */
-static void img_draw(qd_t *q) { (void)q; }
+/* ---- pixels: decoded once into a CGImage from the image's data, its file or its first representation ---- */
+static uint32_t cg_from_bytes(qd_t *q, const uint8_t *d, size_t n)
+{
+    int w = 0, h = 0;
+    uint8_t *px = qd_decode_image(d, n, &w, &h);
+    if (!px) return 0;
+    uint32_t cg = qd_cg_image_rgba(q, px, w, h);
+    free(px);
+    return cg;
+}
+static uint32_t cg_from_data_obj(qd_t *q, uint32_t d)
+{
+    uint32_t n = d ? (uint32_t)send0(q, d, "length") : 0, p = d ? send0(q, d, "bytes") : 0;
+    return n && p ? cg_from_bytes(q, qd_ptr(q, p), n) : 0;
+}
+static uint32_t rep_cg(qd_t *q, uint32_t r)
+{
+    ak_t *a = ak(q, r);
+    if (a->cgimg || a->img_tried) return a->cgimg;
+    a->img_tried = 1;
+    uint32_t cg = 0;
+    if (a->img_data) cg = cg_from_data_obj(q, a->img_data);
+    else if (a->extra[2] && a->extra[0] && a->extra[1]) {
+        /* a bitmap in memory: 8 bits per sample, RGB or RGBA (or grey), meshed */
+        uint32_t w = a->extra[0], h = a->extra[1], bpr = a->extra[3], spp = a->tag > 0 ? (uint32_t)a->tag : 4;
+        uint8_t *px = malloc((size_t)w * h * 4);
+        const uint8_t *src = qd_ptr(q, a->extra[2]);
+        for (uint32_t y = 0; y < h; y++)
+            for (uint32_t x = 0; x < w; x++) {
+                const uint8_t *p = src + (size_t)y * bpr + (size_t)x * spp;
+                uint8_t *o = px + ((size_t)y * w + x) * 4;
+                if (spp >= 3) { o[0] = p[0]; o[1] = p[1]; o[2] = p[2]; o[3] = spp == 4 ? p[3] : 255; }
+                else { o[0] = o[1] = o[2] = p[0]; o[3] = spp == 2 ? p[1] : 255; }
+                /* NSBitmapImageRep data is premultiplied: undo it for the straight-alpha CGImage */
+                if (spp == 4 && o[3] && o[3] < 255) for (int k = 0; k < 3; k++) { int v = o[k] * 255 / o[3]; o[k] = (uint8_t)(v > 255 ? 255 : v); }
+            }
+        cg = qd_cg_image_rgba(q, px, (int)w, (int)h);
+        free(px);
+    }
+    a = ak(q, r);
+    a->cgimg = cg;
+    return cg;
+}
+static uint32_t img_cg(qd_t *q, uint32_t img)
+{
+    if (!img) return 0;
+    ak_t *a = ak(q, img);
+    if (a->cgimg || a->img_tried) return a->cgimg;
+    a->img_tried = 1;
+    uint32_t cg = 0;
+    if (a->img_data) cg = cg_from_data_obj(q, a->img_data);
+    if (!cg && a->label) {
+        char hp[4096];
+        const char *path = qd_host_path(q, S(q, a->label), hp, sizeof hp);
+        FILE *f = path ? fopen(path, "rb") : NULL;
+        if (f) {
+            fseek(f, 0, SEEK_END);
+            long n = ftell(f);
+            fseek(f, 0, SEEK_SET);
+            if (n > 0 && n < (64 << 20)) {
+                uint8_t *b = malloc((size_t)n);
+                if (fread(b, 1, (size_t)n, f) == (size_t)n) cg = cg_from_bytes(q, b, (size_t)n);
+                free(b);
+            }
+            fclose(f);
+        }
+    }
+    a = ak(q, img);
+    for (uint32_t i = 0, n = arr_n(q, a->items); !cg && i < n; i++) cg = rep_cg(q, arr_at(q, ak(q, img)->items, i));
+    a = ak(q, img);
+    a->cgimg = cg;
+    if (getenv("QRX_DARWIN_TRACE_UI"))
+        fprintf(stderr, "qrx-darwin: image %s file %s data %08x reps %u -> %s\n", S(q, a->ident), a->label ? S(q, a->label) : "-",
+                a->img_data, arr_n(q, a->items), cg ? "pixels" : "none");
+    return cg;
+}
+/* draw an image into a rect of the current context, upright also in flipped views; a source rect (zero: all)
+   picks the part of the image that fills the rect */
+static void img_draw_rect(qd_t *q, uint32_t img, double x, double y, double w, double h,
+                          double sx, double sy, double sw, double sh)
+{
+    uint32_t ctx = cur_ctx(), cg = img_cg(q, img);
+    if (!ctx || !cg || w <= 0 || h <= 0) return;
+    ak_t *a = ak(q, img);
+    double iw = a->f[2] > 0 ? a->f[2] : w, ih = a->f[3] > 0 ? a->f[3] : h;
+    qd_cg_gsave(q, ctx);
+    if (flipped_now()) qd_cg_concat(q, ctx, 1, 0, 0, -1, 0, 2 * y + h);
+    if (sw > 0 && sh > 0 && (sx != 0 || sy != 0 || sw != iw || sh != ih)) {
+        qd_cg_clip_rect(q, ctx, x, y, w, h);
+        double kx = w / sw, ky = h / sh;
+        x -= sx * kx; y -= sy * ky; w = iw * kx; h = ih * ky;
+    }
+    qd_cg_draw_image(q, ctx, cg, x, y, w, h);
+    qd_cg_grestore(q, ctx);
+}
+static void img_draw(qd_t *q)
+{
+    uint32_t self = SELF;
+    ak_t *a = ak(q, self);
+    double iw = a->f[2], ih = a->f[3];
+    const char *s = qd_str(q, A(1));
+    if (!strncmp(s, "drawInRect:", 11)) {
+        img_draw_rect(q, self, wf(ARG(0)), wf(ARG(1)), wf(ARG(2)), wf(ARG(3)), wf(ARG(4)), wf(ARG(5)), wf(ARG(6)), wf(ARG(7)));
+    } else if (!strncmp(s, "drawAtPoint:", 12)) {
+        double sw = wf(ARG(4)), sh = wf(ARG(5));
+        if (sw <= 0 || sh <= 0) { sw = iw; sh = ih; }
+        img_draw_rect(q, self, wf(ARG(0)), wf(ARG(1)), sw, sh, wf(ARG(2)), wf(ARG(3)), sw, sh);
+    } else {
+        /* composite/dissolve: the point is the lower left corner, also in flipped views */
+        double px = wf(ARG(0)), py = wf(ARG(1)), sx = 0, sy = 0, sw = iw, sh = ih;
+        if (strstr(s, "fromRect:")) { sx = wf(ARG(2)); sy = wf(ARG(3)); sw = wf(ARG(4)); sh = wf(ARG(5)); }
+        if (flipped_now()) py -= sh;
+        img_draw_rect(q, self, px, py, sw, sh, sx, sy, sw, sh);
+    }
+}
 static void img_lockFocus(qd_t *q) { gctx_push(q, 0, 0); }
 static void img_unlockFocus(qd_t *q) { gctx_pop(); }
 static void img_isTemplate(qd_t *q) { RET(ak(q, SELF)->alternate); }
@@ -307,10 +422,10 @@ static void img_initWithCoder(qd_t *q)
 static void img_dealloc(qd_t *q)
 {
     ak_t *a = akx(SELF);
-    if (a) { release(q, a->items); release(q, a->label); release(q, a->ident); ak_drop(SELF); }
+    if (a) { release(q, a->items); release(q, a->label); release(q, a->ident); release(q, a->img_data); ak_drop(SELF); }
 }
 static void img_TIFF(qd_t *q) { RET(0); }
-static void img_CGImage(qd_t *q) { RET(0); }
+static void img_CGImage(qd_t *q) { RET(img_cg(q, SELF)); }
 static void img_alignmentRect(qd_t *q) { ak_t *a = ak(q, SELF_ST); put_rect(q, A(0), 0, 0, a->f[2], a->f[3]); }
 static const qd_objc_method_t m_NSImage[] = {
     { "+imageNamed:", imgc_imageNamed }, { "-init", img_init }, { "-initWithSize:", img_initWithSize },
@@ -351,6 +466,8 @@ static void rep_initWithData(qd_t *q)
     ak_t *a = ak(q, SELF);
     a->f[2] = (float)w; a->f[3] = (float)h; a->extra[0] = (uint32_t)w; a->extra[1] = (uint32_t)h;
     a->tag = 4; a->state = 1;
+    uint32_t keep = send0(q, d, "copy");
+    ak(q, SELF)->img_data = keep;
     RET(SELF);
 }
 static void repc_withData(qd_t *q)
@@ -412,11 +529,12 @@ static void rep_initWithCoder(qd_t *q)
         if (n && p && image_size_of(qd_ptr(q, p), n, &w, &h)) {
             a = ak(q, self);
             a->f[2] = (float)w; a->f[3] = (float)h; a->extra[0] = (uint32_t)w; a->extra[1] = (uint32_t)h;
+            ak(q, self)->img_data = retain(q, d);
         }
     }
     RET(self);
 }
-static void rep_dealloc(qd_t *q) { ak_drop(SELF); }
+static void rep_dealloc(qd_t *q) { ak_t *a = akx(SELF); if (a) { release(q, a->img_data); ak_drop(SELF); } }
 static const qd_objc_method_t m_NSImageRep[] = {
     { "+imageRepWithData:", repc_withData }, { "+imageRepWithContentsOfFile:", repc_withContentsOfFile },
     { "+imageRepsWithData:", nil_ret }, { "+imageRepClassForType:", nil_ret }, { "+imageUnfilteredTypes", nil_ret },
@@ -680,6 +798,15 @@ static void cell_text_color(qd_t *q, ak_t *a, float col[4])
     (void)q;
 }
 static int natural_align(int al) { return al == 4 || al == 3 ? 0 : al; }
+/* an image centred in a rect, scaled down (never up) to fit */
+static void img_fit(qd_t *q, uint32_t img, double x, double y, double w, double h)
+{
+    ak_t *i = ak(q, img);
+    double iw = i->f[2] > 0 ? i->f[2] : w, ih = i->f[3] > 0 ? i->f[3] : h;
+    double k = fmin(1.0, fmin(w / iw, h / ih));
+    iw *= k; ih *= k;
+    img_draw_rect(q, img, x + (w - iw) / 2, y + (h - ih) / 2, iw, ih, 0, 0, 0, 0);
+}
 /* -drawInteriorWithFrame:inView: of a plain cell: image, then the text */
 static void cell_drawInterior(qd_t *q)
 {
@@ -687,8 +814,7 @@ static void cell_drawInterior(qd_t *q)
     double x = wf(ARG(0)), y = wf(ARG(1)), w = wf(ARG(2)), h = wf(ARG(3));
     ak_t *a = ak(q, self);
     if (a->cell_type == 2 && a->image) {
-        uint32_t r[4] = { fw((float)x), fw((float)y), fw((float)w), fw((float)h) };
-        (void)r;
+        img_fit(q, a->image, x, y, w, h);
         return;
     }
     float col[4];
@@ -1101,7 +1227,14 @@ static void bc_drawWithFrame(qd_t *q)
         fill_rgba(q, top, top, top + (pressed ? .05 : 0), 1, x + 1, fl ? y + 1 : y + h / 2, w - 2, h / 2 - 1);
         frame_rgba(q, .55, .55, .55, x, y, w, h);
     } else if (pressed) fill_rgba(q, 0, 0, 0, .15, x, y, w, h);
-    if (a->image && !*t) return;
+    uint32_t bimg = (a->state == 1 || a->highlighted) && a->alt_image ? a->alt_image : a->image;
+    if (bimg && !*t) { img_fit(q, bimg, x, y, w, h); return; }
+    if (bimg) {
+        ak_t *ia = ak(q, bimg);
+        double iw = ia->f[2] > 0 && ia->f[2] < w / 2 ? ia->f[2] : 0;
+        if (iw > 0) { img_fit(q, bimg, x + 2, y, iw, h); x += iw + 2; w -= iw + 2; }
+        a = ak(q, self);
+    }
     text_in_rect(q, t, x + 4, y, w - 8, h, a->font, col, natural_align(a->align) == 0 && a->bordered ? 2 : natural_align(a->align));
 }
 static void bc_drawInterior(qd_t *q) { (void)q; }
@@ -3062,6 +3195,7 @@ static void tbi_dealloc(qd_t *q)
     ak_drop(SELF);
 }
 static void tbi_initWithCoder(qd_t *q) { RET(SELF); }
+static void tbi_clicked(qd_t *q);
 static const qd_objc_method_t m_NSToolbarItem[] = {
     { "-initWithItemIdentifier:", tbi_initWithIdentifier }, { "-initWithCoder:", tbi_initWithCoder },
     { "-itemIdentifier", tbi_ident }, { "-label", tbi_label }, { "-setLabel:", tbi_setLabel },
@@ -3075,6 +3209,7 @@ static const qd_objc_method_t m_NSToolbarItem[] = {
     { "-visibilityPriority", nil_ret }, { "-setVisibilityPriority:", noop }, { "-autovalidates", yes_ret },
     { "-setAutovalidates:", noop }, { "-validate", tbi_validate }, { "-allowsDuplicatesInToolbar", nil_ret },
     { "-copyWithZone:", tbi_copy }, { "-copy", tbi_copy }, { "-dealloc", tbi_dealloc }, { "-encodeWithCoder:", noop },
+    { "-qrxToolbarItemClicked:", tbi_clicked },
     { NULL }
 };
 /* toolbar: ident, mdelegate, items, visible (state), display mode (cell_type), size mode (align) */
@@ -3138,7 +3273,12 @@ static void tb_removeItem(qd_t *q)
     if (ARG(0) < arr_n(q, a->items)) send1(q, a->items, "removeObjectAtIndex:", ARG(0));
 }
 static void tb_isVisible(qd_t *q) { RET(ak(q, SELF)->visible); }
-static void tb_setVisible(qd_t *q) { ak(q, SELF)->visible = ARG(0) & 0xFF; }
+static void tb_setVisible(qd_t *q)
+{
+    uint32_t self = SELF, w = ak(q, self)->window;
+    ak(q, self)->visible = ARG(0) & 0xFF;
+    if (w && akx(w) && ak(q, w)->toolbar == self) win_apply_frame(q, w);
+}
 static void tb_displayMode(qd_t *q) { RET(ak(q, SELF)->cell_type); }
 static void tb_setDisplayMode(qd_t *q) { ak(q, SELF)->cell_type = (int)ARG(0); }
 static void tb_sizeMode(qd_t *q) { RET(ak(q, SELF)->align); }
@@ -3450,3 +3590,167 @@ static const qd_objc_method_t m_NSWorkspace[] = {
     { "NSAnimation", "NSObject", 100, m_NSAnimation }, \
     { "NSViewAnimation", "NSAnimation", 120, m_NSViewAnimation }, \
     { "NSWorkspace", "NSObject", 16, m_NSWorkspace },
+
+/* ---- the toolbar strip of a window: item views (or a button per image item) in a row; flexible spaces and
+   items with a larger maximum width share what is left ---- */
+static uint32_t tbs_button(qd_t *q, uint32_t item)
+{
+    ak_t *ia = ak(q, item);
+    if (ia->extra[3]) return ia->extra[3];
+    uint32_t r[4] = { 0, 0, fw(30), fw(26) };
+    uint32_t b = qd_objc_send(q, send0(q, C(q, "NSButton"), "alloc"), "initWithFrame:", 4, r);
+    uint32_t img = ak(q, item)->image, lbl = ak(q, item)->label;
+    if (img) send1(q, b, "setImage:", img);
+    else send1(q, b, "setTitle:", lbl ? lbl : str(q, ""));
+    send1(q, b, "setTarget:", item);
+    send1(q, b, "setAction:", qd_objc_sel(q, "qrxToolbarItemClicked:"));
+    ak(q, item)->extra[3] = b;
+    return b;
+}
+static void tbi_clicked(qd_t *q)
+{
+    uint32_t item = SELF;
+    ak_t *a = ak(q, item);
+    if (!a->action || a->disabled) return;
+    uint32_t args[3] = { a->action, a->target, item };
+    qd_objc_send(q, send0(q, C(q, "NSApplication"), "sharedApplication"), "sendAction:to:from:", 3, args);
+}
+static void win_toolbar_layout(qd_t *q, uint32_t w)
+{
+    ak_t *a = ak(q, w);
+    uint32_t tb = a->toolbar;
+    if (!tb || !toolbar_h(q, a)) {
+        if (a->tbview) { ak(q, a->tbview)->hidden = 1; }
+        return;
+    }
+    if (!a->tbview) {
+        uint32_t r[4] = { 0, 0, fw(a->wfr[2]), fw(TOOLBAR_H) };
+        uint32_t v = qd_objc_send(q, send0(q, C(q, "NSView"), "alloc"), "initWithFrame:", 4, r);
+        a = ak(q, w);
+        a->tbview = v;
+        ak(q, v)->next = w;
+    }
+    uint32_t tv = a->tbview;
+    double W = a->wfr[2], top = a->wfr[3] - frame_top(q, a);
+    ak(q, tv)->hidden = 0;
+    view_set_frame(q, tv, 0, top, W, TOOLBAR_H);
+    view_set_window(q, tv, w);
+    uint32_t items = send0(q, tb, "items");
+    uint32_t n = arr_n(q, items);
+    if (n > 64) n = 64;
+    uint32_t it[64], vw[64];
+    double width[64], grow[64], fixed = 0, flex = 0;
+    for (uint32_t i = 0; i < n; i++) {
+        it[i] = arr_at(q, items, i);
+        ak_t *ia = ak(q, it[i]);
+        const char *id = S(q, ia->ident);
+        vw[i] = 0; grow[i] = 0;
+        if (!strcmp(id, "NSToolbarFlexibleSpaceItem")) { width[i] = 0; grow[i] = 1e9; }
+        else if (!strcmp(id, "NSToolbarSpaceItem")) width[i] = 12;
+        else if (!strcmp(id, "NSToolbarSeparatorItem")) width[i] = 12;
+        else {
+            vw[i] = ia->represented ? ia->represented : tbs_button(q, it[i]);
+            ia = ak(q, it[i]);
+            double mn = ia->minsz[0] > 0 ? ia->minsz[0] : ak(q, vw[i])->f[2];
+            if (mn <= 0) mn = 30;
+            width[i] = mn;
+            if (ia->maxsz[0] > mn && ia->maxsz[0] < 1e29) grow[i] = ia->maxsz[0] - mn;
+        }
+        fixed += width[i] + 6;
+        flex += grow[i] > 1e8 ? 0 : grow[i];
+    }
+    /* what is left goes to the growing items first, then to the flexible spaces */
+    double left = W - 12 - fixed;
+    if (left > 0 && flex > 0) {
+        double give = left < flex ? left : flex;
+        for (uint32_t i = 0; i < n; i++)
+            if (grow[i] > 0 && grow[i] < 1e8) width[i] += give * grow[i] / flex;
+        left -= give;
+    }
+    int nflex = 0;
+    for (uint32_t i = 0; i < n; i++) nflex += grow[i] > 1e8;
+    if (left > 0 && nflex)
+        for (uint32_t i = 0; i < n; i++) if (grow[i] > 1e8) width[i] = left / nflex;
+    double x = 6;
+    for (uint32_t i = 0; i < n; i++) {
+        if (vw[i]) {
+            ak_t *va = ak(q, vw[i]);
+            double h = va->f[3] > 0 && va->f[3] <= TOOLBAR_H - 4 ? va->f[3] : 24;
+            if (ak(q, vw[i])->superview != tv) view_add(q, tv, vw[i], 1, 0);
+            view_set_frame(q, vw[i], x, (TOOLBAR_H - h) / 2, width[i], h);
+        }
+        if (getenv("QRX_DARWIN_TRACE_UI"))
+            fprintf(stderr, "qrx-darwin: toolbar item %s view %08x (%s) x %.0f w %.0f min %.0f max %.0f\n", S(q, ak(q, it[i])->ident), vw[i],
+                    vw[i] ? qd_objc_class_name(q, qd_r32(q, vw[i])) : "-", x, width[i], ak(q, it[i])->minsz[0], ak(q, it[i])->maxsz[0]);
+        if (getenv("QRX_DARWIN_TRACE_UI") && vw[i]) {
+            uint32_t sv = ak(q, vw[i])->subviews;
+            for (uint32_t k = 0; k < arr_n(q, sv); k++) {
+                uint32_t c = arr_at(q, sv, k);
+                ak_t *ca = ak(q, c);
+                fprintf(stderr, "qrx-darwin:   sub %s %.0f,%.0f %.0fx%.0f hidden %d\n", qd_objc_class_name(q, qd_r32(q, c)), ca->f[0], ca->f[1], ca->f[2], ca->f[3], ca->hidden);
+                uint32_t s2 = ca->subviews;
+                for (uint32_t m = 0; m < arr_n(q, s2); m++) {
+                    ak_t *da = ak(q, arr_at(q, s2, m));
+                    fprintf(stderr, "qrx-darwin:     sub %s %.0f,%.0f %.0fx%.0f hidden %d\n", qd_objc_class_name(q, qd_r32(q, arr_at(q, s2, m))), da->f[0], da->f[1], da->f[2], da->f[3], da->hidden);
+                }
+            }
+        }
+        x += width[i] + 6;
+    }
+    ak(q, tv)->needs_display = 1;
+    ak(q, w)->views_dirty = 1;
+}
+
+/* ---- NSDrawThreePartImage(frame, start, middle, end, vertical, op, fraction, flipped) and the private
+   _NSDrawThreeSectionImage with the same arguments; NSDrawNinePartImage(frame, 9 images, op, fraction, flipped) ---- */
+/* the image size, or the pixel size of its bitmap when none was set */
+static void img_dims(qd_t *q, uint32_t i, double *w, double *h)
+{
+    *w = *h = 0;
+    if (!i) return;
+    *w = ak(q, i)->f[2]; *h = ak(q, i)->f[3];
+    int pw, ph;
+    if ((*w <= 0 || *h <= 0) && qd_cg_image_dims(q, img_cg(q, i), &pw, &ph)) { *w = pw; *h = ph; }
+}
+static double img_w(qd_t *q, uint32_t i) { double w, h; img_dims(q, i, &w, &h); return w; }
+static double img_h(qd_t *q, uint32_t i) { double w, h; img_dims(q, i, &w, &h); return h; }
+static void three_part(qd_t *q, double x, double y, double w, double h, uint32_t a, uint32_t m, uint32_t b, int vertical)
+{
+    if (!vertical) {
+        double wa = img_w(q, a), wb = img_w(q, b);
+        if (wa + wb > w) { wa = w / 2; wb = w - wa; }
+        if (a) img_draw_rect(q, a, x, y, wa, h, 0, 0, 0, 0);
+        if (m && w - wa - wb > 0) img_draw_rect(q, m, x + wa, y, w - wa - wb, h, 0, 0, 0, 0);
+        if (b) img_draw_rect(q, b, x + w - wb, y, wb, h, 0, 0, 0, 0);
+    } else {
+        /* start at the top in an unflipped view: the higher y */
+        double ha = img_h(q, a), hb = img_h(q, b);
+        if (ha + hb > h) { ha = h / 2; hb = h - ha; }
+        int fl = flipped_now();
+        if (a) img_draw_rect(q, a, x, fl ? y : y + h - ha, w, ha, 0, 0, 0, 0);
+        if (m && h - ha - hb > 0) img_draw_rect(q, m, x, fl ? y + ha : y + hb, w, h - ha - hb, 0, 0, 0, 0);
+        if (b) img_draw_rect(q, b, x, fl ? y + h - hb : y, w, hb, 0, 0, 0, 0);
+    }
+}
+static void f_NSDrawThreePartImage(qd_t *q)
+{
+    three_part(q, wf(A(0)), wf(A(1)), wf(A(2)), wf(A(3)), A(4), A(5), A(6), A(7) & 0xFF);
+}
+/* the private _NSDrawThreeSectionImage takes the caps first: (frame, start, end, middle, vertical, ...) */
+static void f_NSDrawThreeSectionImage(qd_t *q)
+{
+    three_part(q, wf(A(0)), wf(A(1)), wf(A(2)), wf(A(3)), A(4), A(6), A(5), A(7) & 0xFF);
+}
+static void f_NSDrawNinePartImage(qd_t *q)
+{
+    double x = wf(A(0)), y = wf(A(1)), w = wf(A(2)), h = wf(A(3));
+    uint32_t im[9];
+    for (int i = 0; i < 9; i++) im[i] = A(4 + i);
+    double ht = img_h(q, im[0]), hb = img_h(q, im[6]);
+    if (ht + hb > h) { ht = h / 2; hb = h - ht; }
+    int fl = flipped_now();
+    double ytop = fl ? y : y + h - ht, ymid = fl ? y + ht : y + hb, ybot = fl ? y + h - hb : y;
+    three_part(q, x, ytop, w, ht, im[0], im[1], im[2], 0);
+    if (h - ht - hb > 0) three_part(q, x, ymid, w, h - ht - hb, im[3], im[4], im[5], 0);
+    three_part(q, x, ybot, w, hb, im[6], im[7], im[8], 0);
+}
