@@ -2787,6 +2787,11 @@ static void f_x80tod(qd_t *q)
     qd_fret(q, se & 0x8000 ? -d : d);
 }
 static void f_OTInetGetInterfaceInfo(qd_t *q) { RET(-3201); }   /* kOTNotFoundErr */
+/* Security: a keychain with nothing in it (errSecItemNotFound), so searches end at once */
+static void sec_notfound(qd_t *q) { RET((uint32_t)-25300); }
+static void f_SecKeychainCopySearchList(qd_t *q) { if (A(0)) qd_w32(q, A(0), qd_cf_array(q)); RET(0); }
+static void f_SecKeychainSearchCreateFromAttributes(qd_t *q) { if (A(3)) qd_w32(q, A(3), qd_cf_array(q)); RET(0); }
+static void f_SecKeychainSearchCopyNext(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET((uint32_t)-25300); }
 
 #define X(n) { "_" #n, f_##n }
 #define Z(n) { "_" #n, ret0 }
@@ -2800,6 +2805,14 @@ const qd_export_t qd_toolbox[] = {
     X(GetProcessInformation), Z(SetFrontProcess), X(ExitToShell), Z(AutoSleepControl), Z(UpdateSystemActivity),
     Z(GetScriptManagerVariable), Z(SetScriptManagerVariable), Z(SetWindowModality), Z(CFPlugInCreate), Z(GetScriptVariable), X(dtox80), X(x80tod), X(OTInetGetInterfaceInfo),
     { "_mach_port_deallocate", ret0 }, { "_bootstrap_port", NULL, 4 },
+    Z(GetApplicationTextEncoding),                  /* kTextEncodingMacRoman */
+    /* Security: an empty keychain */
+    X(SecKeychainCopySearchList), X(SecKeychainSearchCreateFromAttributes), X(SecKeychainSearchCopyNext),
+    { "_SecKeychainItemCopyContent", sec_notfound }, { "_SecKeychainFindGenericPassword", sec_notfound },
+    { "_SecKeychainFindInternetPassword", sec_notfound }, { "_SecKeychainItemCopyAttributesAndData", sec_notfound },
+    { "_SecKeychainAddGenericPassword", sec_notfound }, { "_SecKeychainAddInternetPassword", sec_notfound },
+    { "_SecKeychainItemFreeContent", ret0 }, { "_SecKeychainItemFreeAttributesAndData", ret0 },
+    { "_SecKeychainCopyDefault", sec_notfound }, { "_SecKeychainSetUserInteractionAllowed", ret0 },
     /* events */
     X(ReceiveNextEvent), X(GetEventDispatcherTarget), X(GetApplicationEventTarget), X(GetWindowEventTarget),
     X(GetControlEventTarget), X(GetMenuEventTarget), X(GetCurrentEventLoop), X(GetMainEventLoop), X(GetMainEventQueue),

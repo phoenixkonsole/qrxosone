@@ -765,6 +765,57 @@ static void f_FSReadFork(qd_t *q)
     RET(n < 0 ? ioErr : (uint32_t)n < A(4) ? -39 : noErr);
 }
 static void f_FSCloseFork(qd_t *q) { f_FSClose(q); }
+/* the fork calls around FSOpenFork: positions and sizes are SInt64 (two argument words) */
+static int fork_seek(int fd, int mode, int64_t off)
+{
+    if (mode == 1) return lseek(fd, off, SEEK_SET) < 0 ? -1 : 0;
+    if (mode == 2) return lseek(fd, off, SEEK_END) < 0 ? -1 : 0;
+    if (mode == 3) return lseek(fd, off, SEEK_CUR) < 0 ? -1 : 0;
+    return 0;
+}
+static void f_FSGetForkSize(qd_t *q)            /* (forkRefNum, SInt64 *size) */
+{
+    int fd = ref_fd((int16_t)A(0));
+    struct stat st;
+    if (fd < 0 || fstat(fd, &st)) { RET(-51); return; }
+    qd_w32(q, A(1), (uint32_t)((uint64_t)st.st_size >> 32)); qd_w32(q, A(1) + 4, (uint32_t)st.st_size);
+    RET(noErr);
+}
+static void f_FSGetForkPosition(qd_t *q)        /* (forkRefNum, SInt64 *position) */
+{
+    int fd = ref_fd((int16_t)A(0));
+    if (fd < 0) { RET(-51); return; }
+    off_t o = lseek(fd, 0, SEEK_CUR);
+    qd_w32(q, A(1), (uint32_t)((uint64_t)o >> 32)); qd_w32(q, A(1) + 4, (uint32_t)o);
+    RET(noErr);
+}
+static void f_FSSetForkPosition(qd_t *q)        /* (forkRefNum, positionMode, SInt64 offset) */
+{
+    int fd = ref_fd((int16_t)A(0));
+    if (fd < 0) { RET(-51); return; }
+    RET(fork_seek(fd, A(1) & 3, (int64_t)((uint64_t)A(2) << 32 | A(3))) ? -40 : noErr);   /* posErr */
+}
+/* FSWriteFork(forkRefNum, positionMode, SInt64 offset, requestCount, buffer, *actualCount) */
+static void f_FSWriteFork(qd_t *q)
+{
+    int fd = ref_fd((int16_t)A(0));
+    if (fd < 0) { RET(-51); return; }
+    fork_seek(fd, A(1) & 3, (int64_t)((uint64_t)A(2) << 32 | A(3)));
+    ssize_t n = write(fd, qd_ptr(q, A(5)), A(4));
+    if (A(6)) qd_w32(q, A(6), n < 0 ? 0 : (uint32_t)n);
+    RET(n < 0 ? ioErr : noErr);
+}
+static void f_FSFlushFork(qd_t *q) { int fd = ref_fd((int16_t)A(0)); RET(fd < 0 ? -51 : (fsync(fd), noErr)); }
+/* FSGetDataForkName / FSGetResourceForkName(HFSUniStr255 *): an empty name / "RESOURCE_FORK" */
+static void fork_name(qd_t *q, const char *n)
+{
+    size_t l = strlen(n);
+    qd_w16(q, A(0), (uint16_t)l);
+    for (size_t i = 0; i < l; i++) qd_w16(q, A(0) + 2 + 2 * (uint32_t)i, (uint8_t)n[i]);
+    RET(noErr);
+}
+static void f_FSGetDataForkName(qd_t *q) { fork_name(q, ""); }
+static void f_FSGetResourceForkName(qd_t *q) { fork_name(q, "RESOURCE_FORK"); }
 static void f_SetFPos(qd_t *q)
 {
     int fd = ref_fd((int16_t)A(0));
@@ -1643,7 +1694,10 @@ const qd_export_t qd_carbon_files[] = {
 #undef P
     { "_FSMakeFSSpec", f_FSMakeFSSpec }, { "_FSpMakeFSRef", f_FSpMakeFSRef }, { "_FSpOpenDF", f_FSpOpenDF },
     { "_FSOpenFork", f_FSOpenFork }, { "_FSClose", f_FSClose }, { "_FSRead", f_FSRead }, { "_FSWrite", f_FSWrite },
-    { "_FSReadFork", f_FSReadFork }, { "_FSCloseFork", f_FSCloseFork }, { "_SetFPos", f_SetFPos },
+    { "_FSReadFork", f_FSReadFork }, { "_FSCloseFork", f_FSCloseFork }, { "_FSGetForkSize", f_FSGetForkSize },
+    { "_FSGetForkPosition", f_FSGetForkPosition }, { "_FSSetForkPosition", f_FSSetForkPosition },
+    { "_FSWriteFork", f_FSWriteFork }, { "_FSFlushFork", f_FSFlushFork }, { "_FSGetDataForkName", f_FSGetDataForkName },
+    { "_FSGetResourceForkName", f_FSGetResourceForkName }, { "_SetFPos", f_SetFPos },
     { "_GetFPos", f_GetFPos }, { "_GetEOF", f_GetEOF }, { "_SetEOF", f_SetEOF }, { "_FSpCreate", f_FSpCreate },
     { "_FSpDelete", f_FSpDelete }, { "_FSpDirCreate", f_FSpDirCreate }, { "_DirCreate", f_DirCreate },
     { "_FSpGetFInfo", f_FSpGetFInfo }, { "_FindFolder", f_FindFolder }, { "_ResolveAlias", f_ResolveAlias },
