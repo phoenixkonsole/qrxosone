@@ -248,10 +248,56 @@ GLF(gl_BindTexture){
     if(!gltex[bound_tex].hg){gltex[bound_tex].wrap_s=gltex[bound_tex].wrap_t=true;gltex[bound_tex].linear=true;}
     return 0;
 }
+/* GL 1.2 packed pixel types: one 16- or 32-bit value a pixel, its components from the most
+ * significant end (the _REV types from the least), in the order the format names them. */
+static int packed_type(uint32_t type,int *bytes,int bits[4],int *rev){
+    static const struct{uint32_t t;int bytes,rev,b[4];}pk[]={
+        {0x8035,4,0,{8,8,8,8}},{0x8367,4,1,{8,8,8,8}},          /* UNSIGNED_INT_8_8_8_8(_REV) */
+        {0x8363,2,0,{5,6,5,0}},{0x8364,2,1,{5,6,5,0}},          /* UNSIGNED_SHORT_5_6_5(_REV) */
+        {0x8033,2,0,{4,4,4,4}},{0x8365,2,1,{4,4,4,4}},          /* UNSIGNED_SHORT_4_4_4_4(_REV) */
+        {0x8034,2,0,{5,5,5,1}},{0x8366,2,1,{1,5,5,5}},          /* 5_5_5_1, 1_5_5_5_REV */
+    };
+    for(unsigned i=0;i<sizeof(pk)/sizeof(pk[0]);i++)if(pk[i].t==type){
+        *bytes=pk[i].bytes;*rev=pk[i].rev;
+        if(pk[i].t==0x8366){bits[0]=5;bits[1]=5;bits[2]=5;bits[3]=1;}   /* stored A1 B5 G5 R5: components R,G,B,A from the low end */
+        else for(int k=0;k<4;k++)bits[k]=pk[i].b[k];
+        return 1;
+    }
+    return 0;
+}
+static uint8_t scale_bits(uint32_t v,int bits){return bits>=8?(uint8_t)v:bits<=0?255:(uint8_t)((v*255u+((1u<<bits)-1u)/2u)/((1u<<bits)-1u));}
 /* Any supported client format into RGBA8. Returns a malloc'd block. */
 static uint8_t *to_rgba(x86cpu *c,uint32_t src,int w,int h,uint32_t format,uint32_t type){
     unsigned comps=format==0x1908?4u:format==0x1907?3u:format==0x80E1?4u:format==0x80E0?3u:format==0x190A?2u:1u;
-    if(type!=0x1401){gl_error=GL_INVALID_ENUM;return NULL;}
+    int pbytes=0,pbits[4]={0,0,0,0},prev=0;
+    if(type!=0x1401&&!packed_type(type,&pbytes,pbits,&prev)){gl_error=GL_INVALID_ENUM;return NULL;}
+    if(pbytes){
+        size_t row=(size_t)w*(size_t)pbytes;
+        row=(row+(size_t)unpack_align-1u)&~((size_t)unpack_align-1u);
+        uint8_t *out=malloc((size_t)w*h*4u);
+        if(!out)return NULL;
+        int n=comps>=4?4:3;
+        for(int y=0;y<h;y++){
+            uint32_t p=src+(uint32_t)((size_t)y*row);
+            uint8_t *d=out+(size_t)y*w*4u;
+            for(int x=0;x<w;x++,d+=4,p+=(uint32_t)pbytes){
+                uint32_t v=pbytes==4?x86_rd32(c,p):x86_rd16(c,p);
+                uint8_t cc[4]={0,0,0,255};
+                if(prev){                                 /* first component in the low bits */
+                    int sh=0;
+                    for(int k=0;k<n;k++){cc[k]=scale_bits((v>>sh)&((1u<<pbits[k])-1u),pbits[k]);sh+=pbits[k];}
+                }else{
+                    int sh=pbytes*8;
+                    for(int k=0;k<n;k++){sh-=pbits[k];cc[k]=scale_bits((v>>sh)&((1u<<pbits[k])-1u),pbits[k]);}
+                }
+                if(n==3)cc[3]=255;
+                if(format==0x80E1||format==0x80E0){d[0]=cc[2];d[1]=cc[1];d[2]=cc[0];}
+                else{d[0]=cc[0];d[1]=cc[1];d[2]=cc[2];}
+                d[3]=cc[3];
+            }
+        }
+        return out;
+    }
     size_t row=(size_t)w*comps;
     row=(row+(size_t)unpack_align-1u)&~((size_t)unpack_align-1u);
     uint8_t *out=malloc((size_t)w*h*4u);
@@ -338,7 +384,9 @@ GLF(gl_GetString){
     switch(a[0]){
     case 0x1F00:return put_string(c,0,"QRX");
     case 0x1F01:return put_string(c,1,"ARMithlon host GPU");
-    case 0x1F02:return put_string(c,2,"1.1.0");
+    /* 1.2: BGRA and the packed pixel types are understood (Allegro 5 refuses less than 1.2);
+     * QRX_GL_VERSION overrides the string. */
+    case 0x1F02:return put_string(c,2,getenv("QRX_GL_VERSION")?getenv("QRX_GL_VERSION"):"1.2.0");
     case 0x1F03:return put_string(c,3,"");
     default:gl_error=GL_INVALID_ENUM;return 0;
     }
@@ -466,11 +514,15 @@ GLF(wgl_GetCurrent){UNUSED_ARGS;return imm?0x7C000001u:0;}
 GLF(gl_SwapBuffers){UNUSED_ARGS;ensure();qrx_hg_present();return 1;}
 GLF(gl_ChoosePixelFormat){UNUSED_ARGS;return 1;}
 GLF(gl_DescribePixelFormat){
-    /* PIXELFORMATDESCRIPTOR: double buffered RGBA, 32 color, 24 depth */
+    /* PIXELFORMATDESCRIPTOR: double buffered RGBA, 32 color (8 bits a channel, ARGB shifts),
+     * 24 depth, 8 stencil. Allegro 5 builds its pixel format from the channel bits. */
     if(a[3]){
         for(uint32_t i=0;i<a[2]&&i<40;i++)x86_wr8(c,a[3]+i,0);
         x86_wr16(c,a[3],40);x86_wr16(c,a[3]+2,1);x86_wr32(c,a[3]+4,0x25);
-        x86_wr8(c,a[3]+9,32);x86_wr8(c,a[3]+23,24);
+        x86_wr8(c,a[3]+9,32);
+        x86_wr8(c,a[3]+10,8);x86_wr8(c,a[3]+11,16);x86_wr8(c,a[3]+12,8);x86_wr8(c,a[3]+13,8);
+        x86_wr8(c,a[3]+14,8);x86_wr8(c,a[3]+15,0);x86_wr8(c,a[3]+16,8);x86_wr8(c,a[3]+17,24);
+        x86_wr8(c,a[3]+23,24);x86_wr8(c,a[3]+24,8);
     }
     return 1;
 }

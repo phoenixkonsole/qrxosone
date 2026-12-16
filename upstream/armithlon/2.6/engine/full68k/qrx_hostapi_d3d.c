@@ -231,7 +231,14 @@ static uint32_t surface_out(x86cpu *c,uint32_t out){
     return D3D_OK;
 }
 DF(GetDepthStencilSurface){return surface_out(c,a[1]);}
-DF(GetRenderTarget){return surface_out(c,is8?a[1]:a[2]);}
+/* The render target set last, so that a game that saves it with GetRenderTarget and puts it back
+   later (GameMaker: Studio around its surfaces) gets its surface again and not the screen. */
+static uint32_t cur_rt_surf;
+DF(GetRenderTarget){
+    uint32_t out=is8?a[1]:a[2];
+    if(cur_rt_surf){x86_wr32(c,cur_rt_surf+8,x86_rd32(c,cur_rt_surf+8)+1u);x86_wr32(c,out,cur_rt_surf);return D3D_OK;}
+    return surface_out(c,out);
+}
 DF(GetBackBuffer){return surface_out(c,is8?a[3]:a[4]);}
 DF(GetDeviceCapsD3D){fill_caps(c,a[3]);return D3D_OK;}
 DF(GetDeviceCapsDev){fill_caps(c,a[1]);return D3D_OK;}
@@ -264,6 +271,7 @@ DF(DebugSetMute){NOARGS;return 0;}
 DF(CreateDevice){
     /* this, adapter, type, hwnd, flags, presentparams, out */
     uint32_t pp=a[5];
+    cur_rt_surf=0;
     bb_w=x86_rd32(c,pp);bb_h=x86_rd32(c,pp+4);
     if(!bb_w)bb_w=640;
     if(!bb_h)bb_h=480;
@@ -338,6 +346,7 @@ DF(SetRenderTarget){
     }
     {static int lg=-1;if(lg<0)lg=getenv("QRX_D3D_RTLOG")!=NULL;
      if(lg)fprintf(stderr,"d3d: frame %llu SetRenderTarget %x kind %d parent %x -> %s\n",(unsigned long long)lg_frame,so,sh?objs[sh].kind:-1,sh?objs[sh].parent:0,tex?"texture":"screen");}
+    cur_rt_surf=tex?so:0;
     if(qrx_hg_render_target&&(!tex||objs[tex].hg)&&!rtt_on){
         /* the backend draws into the texture itself */
         if(qrx_hg_render_target(tex?objs[tex].hg:0)){

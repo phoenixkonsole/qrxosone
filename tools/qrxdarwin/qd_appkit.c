@@ -1549,7 +1549,12 @@ static void w_set_frame(qd_t *q, uint32_t w, double x, double y, double fw_, dou
     if (resized) notify(q, "NSWindowDidResizeNotification", w, a->delegate, "windowDidResize:");
     if (moved) notify(q, "NSWindowDidMoveNotification", w, a->delegate, "windowDidMove:");
 }
-static void w_setFrameDisplay(qd_t *q) { w_set_frame(q, SELF, wf(ARG(0)), wf(ARG(1)), wf(ARG(2)), wf(ARG(3))); }
+static void w_setFrameDisplay(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_TRACE_UI"))
+        fprintf(stderr, "qrx-darwin: window %x setFrame %.0f,%.0f %.0fx%.0f (lr %x)\n", SELF, wf(ARG(0)), wf(ARG(1)), wf(ARG(2)), wf(ARG(3)), q->p.cpu.lr);
+    w_set_frame(q, SELF, wf(ARG(0)), wf(ARG(1)), wf(ARG(2)), wf(ARG(3)));
+}
 static void w_setFrameOrigin(qd_t *q) { ak_t *a = ak(q, SELF); w_set_frame(q, SELF, wf(ARG(0)), wf(ARG(1)), a->wfr[2], a->wfr[3]); }
 static void w_setFrameTopLeft(qd_t *q) { ak_t *a = ak(q, SELF); w_set_frame(q, SELF, wf(ARG(0)), wf(ARG(1)) - a->wfr[3], a->wfr[2], a->wfr[3]); }
 static void w_cascade(qd_t *q)           /* -cascadeTopLeftFromPoint: (stret) */
@@ -2673,6 +2678,7 @@ static uint32_t next_event(qd_t *q, uint32_t mask, double until, int dequeue)
                 return e;
             }
         }
+        qd_nsurl_pump(q);                   /* connections deliver on the main run loop */
         qd_ns_run_timers(q);
         qd_tb_event_t ev;
         int r = qd_tb_poll(q, &ev);
@@ -3049,6 +3055,7 @@ static int load_nib(qd_t *q, const char *path, uint32_t owner, uint32_t tops)
 {
     char p[4096];
     snprintf(p, sizeof p, "%s", path);
+    if (getenv("QRX_DARWIN_TRACE_NIB")) fprintf(stderr, "qrx-darwin: nib: loading %s\n", path);
     size_t l = strlen(p);
     if (l > 4 && !strcmp(p + l - 4, ".nib")) {
         char k[4096];
