@@ -17,7 +17,7 @@
 #define WR16(x, v) x86_wr16(C, (x), (uint16_t)(v))
 #define UNUSED (void)w; (void)a
 
-static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", "apphelp", NULL };
+static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", "apphelp", "riched20", "riched32", "richedit", NULL };
 #define QW_NKNOWN ((uint32_t)(sizeof(known_dlls) / sizeof(known_dlls[0]) - 1))   /* the list without its NULL; a fixed 27 cut off wsock32 and ws2_32 */
 /* one of the DLLs qrx-win32 provides itself (name with or without ".dll", any case) */
 int qw_known_dll(const char *dll)
@@ -576,6 +576,25 @@ FN(m_vsnprintf) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 0, a[2], 0, a[3], 
 FN(m_vsnwprintf) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 1, a[2], 1, a[3], 1); }
 FN(m_vsprintf) { return (uint32_t)fmt_to(w, a[0], -1, 0, a[1], 0, a[2], 0); }
 FN(m_vswprintf) { return (uint32_t)fmt_to(w, a[0], -1, 1, a[1], 1, a[2], 0); }
+/* _vscprintf / _vscwprintf: the character count the format WOULD produce, nothing written.
+   ReactOS mspaint uses _vscwprintf to size a buffer before formatting. */
+FN(m_vscprintf)  { wbuf o; o.b = g_fbuf; o.n = 0; o.max = 16384; return (uint32_t)qfmt(w, &o, a[0], 0, C->r[X86_ESP] + 8); }
+FN(m_vscwprintf) { wbuf o; o.b = g_fbuf; o.n = 0; o.max = 16384; return (uint32_t)qfmt(w, &o, a[0], 1, C->r[X86_ESP] + 8); }
+/* _itow / _ltow / _ultow: integer to wide-char string in the given radix (2..36). ReactOS
+   mspaint uses _itow to format sizes. Returns the buffer pointer. */
+static uint32_t itow_impl(qwin *w, uint32_t val, uint32_t buf, int radix, int is_signed)
+{
+    char tmp[40]; int n = 0, i, neg = 0; uint32_t u = val;
+    if (radix < 2 || radix > 36 || !buf) return buf;
+    if (is_signed && radix == 10 && (int32_t)val < 0) { neg = 1; u = (uint32_t)(-(int64_t)(int32_t)val); }
+    do { int d = (int)(u % (uint32_t)radix); tmp[n++] = (char)(d < 10 ? '0' + d : 'a' + d - 10); u /= (uint32_t)radix; } while (u && n < 38);
+    if (neg) tmp[n++] = '-';
+    for (i = 0; i < n; i++) x86_wr16(C, buf + (uint32_t)i * 2, (uint16_t)(uint8_t)tmp[n - 1 - i]);
+    x86_wr16(C, buf + (uint32_t)n * 2, 0);
+    return buf;
+}
+FN(m_itow)  { return itow_impl(w, a[0], a[1], (int)a[2], 1); }
+FN(m_ultow) { return itow_impl(w, a[0], a[1], (int)a[2], 0); }
 /* the secure forms of the Visual C++ 2005 runtime (msvcr80 imports served by msvcrt): a size
    for the buffer, the same output; the _l forms ignore their locale */
 FN(m_sprintf_s) { return (uint32_t)fmt_to(w, a[0], (int)a[1], 0, a[2], 0, C->r[X86_ESP] + 16, 1); }
@@ -2085,19 +2104,22 @@ const qhle qw_kernel32[] = {
 #define AD(n, f, c) { "advapi32", n, c, f }
 static uint32_t c_InitCommonControls(qwin *w, uint32_t *a) { UNUSED; return 0; }
 static uint32_t c_InitCommonControlsEx(qwin *w, uint32_t *a) { UNUSED; return 1; }
-/* status bar: a STATIC child along the bottom of the parent (SB_* messages are not interpreted) */
+/* status bar: a comctl32 status-bar child along the bottom of the parent. Created through the real
+ * msctls_statusbar32 class so our status-bar window proc paints it (grey face + part text) and the
+ * SB_* messages (SETPARTS / SETTEXT) are interpreted, rather than a plain STATIC whose low style
+ * bits (here 0x03) would be read as SS_ICON and leave the strip unpainted (a black bar). */
 static uint32_t status_window(qwin *w, uint32_t style, uint32_t wtext, uint32_t parent, uint32_t id)
 {
     const qhle *cw = qw_find_hle("user32", "CreateWindowExW"), *gr = qw_find_hle("user32", "GetClientRect");
-    uint32_t cls = qw_alloc(w, 16), rc = qw_alloc(w, 16), b[16], h;
-    static const wchar16 st[] = { 'S', 'T', 'A', 'T', 'I', 'C', 0 };
+    uint32_t cls = qw_alloc(w, 48), rc = qw_alloc(w, 16), b[16], h;
+    static const wchar16 st[] = { 'm','s','c','t','l','s','_','s','t','a','t','u','s','b','a','r','3','2', 0 };
     int pw = 300, ph = 200;
     memset(b, 0, sizeof(b));
-    qw_wr_wstr(w, cls, st, 8);
+    qw_wr_wstr(w, cls, st, 20);
     b[0] = parent; b[1] = rc;
     if (gr && gr->fn(w, b)) { pw = (int32_t)RD32(rc + 8); ph = (int32_t)RD32(rc + 12); }
     memset(b, 0, sizeof(b));
-    b[0] = 0x00020000u;                               /* WS_EX_STATICEDGE */
+    b[0] = 0;                                         /* the status bar draws its own edges */
     b[1] = cls; b[2] = wtext; b[3] = (style | 0x40000000u | 0x10000000u) & ~0x00C00000u;   /* WS_CHILD|WS_VISIBLE */
     b[4] = 0; b[5] = (uint32_t)(ph - 20); b[6] = (uint32_t)pw; b[7] = 20; b[8] = parent; b[9] = id; b[10] = w->image_base;
     h = cw ? cw->fn(w, b) : 0;
@@ -2239,6 +2261,7 @@ const qhle qw_misc[] = {
     MS("_mbsnbcmp", m_mbsnbcmp), MS("_mbsnbicmp", m_mbsnbicmp), MS("_mbscspn", m_mbscspn), MS("_mbsspn", m_mbsspn), MS("_mbspbrk", m_mbspbrk),
     MS("_mbsrev", m_mbsrev), MS("_mbslwr", m_mbslwr), MS("_mbsupr", m_mbsupr), MS("_mbsinc", m_mbsinc), MS("_mbsdec", m_mbsdec), MS("_mbclen", m_mbclen),
     MS("_ismbcdigit", m_ismbcdigit), MS("_ismbcspace", m_ismbcspace), MS("_itoa", m_itoa), MS("atol", m_atol), MS("abs", m_abs), MS("labs", m_abs),
+    MS("_itow", m_itow), MS("_ltow", m_itow), MS("_ultow", m_ultow),
     MS("strtod", m_strtod), MS("_purecall", m_purecall), MS("_expand", m_expand), MS("??1type_info@@UAE@XZ", m_type_info_dtor),
     MS("?terminate@@YAXXZ", m_terminate), MS("__doserrno", m_doserrno), MS("__p___argc", m_p_argc), MS("__p___argv", m_p_argv),
     MS("__p__mbctype", m_p_mbctype), MS("_splitpath", m_splitpath), MS("_fullpath", m_fullpath),
@@ -2263,6 +2286,7 @@ const qhle qw_misc[] = {
     MS("rand", m_rand), MS("srand", m_srand), MS("time", m_time), MS("clock", m_clock),
     MS("sprintf", m_sprintf), MS("swprintf", m_swprintf), MS("_snprintf", m_snprintf), MS("_snwprintf", m_snwprintf),
     MS("_vsnprintf", m_vsnprintf), MS("_vsnwprintf", m_vsnwprintf), MS("vsprintf", m_vsprintf), MS("vswprintf", m_vswprintf),
+    MS("_vscprintf", m_vscprintf), MS("_vscwprintf", m_vscwprintf),
     MS("sprintf_s", m_sprintf_s), MS("swprintf_s", m_swprintf_s), MS("vsprintf_s", m_vsprintf_s), MS("vswprintf_s", m_vswprintf_s),
     MS("_vswprintf_c_l", m_vswprintf_c_l), MS("_vsnprintf_s", m_vsnprintf_s), MS("_vsnwprintf_s", m_vsnwprintf_s),
     MS("strcpy_s", m_strcpy_s), MS("wcscpy_s", m_wcscpy_s), MS("strcat_s", m_strcat_s), MS("wcscat_s", m_wcscat_s),

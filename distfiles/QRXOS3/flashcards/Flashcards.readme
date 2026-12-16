@@ -1,0 +1,46 @@
+Short:        Quickly learn languages without typing
+Author:       crylicgames@gmail.com (Crylic Games, AI-Assisted)
+Uploader:     crylicgames gmail com (Crylic Games)
+Type:         misc/edu
+Version:      1.8
+Architecture: m68k-amigaos >= 3.0.0
+
+Flashcards - Language Vocabulary Trainer for AmigaOS
+====================================================
+
+Flashcards is a lightweight, high-performance vocabulary learning program
+optimized for classic and modern AmigaOS 3.x systems using Amiga Chipset
+or RTG screens.
+
+FEATURES
+--------
+* Includes lesson database of 3000 English<->Italian words divided into
+  60 topics and 3 levels of difficulty!
+* Lesson CSV file editor! You can create and edit your own files within
+  Flashcards.
+* Lesson previews with user statistics and already memorized words.
+* Number of words per session can be limited (defaults to 20).
+* Smart Vocab Scheduler: Words you recognize are filtered out dynamically,
+  while unknown items are prioritized to maximize memory retention.
+* Two-Way Flashcards: Learn in both directions.
+* Persistent Progress Tracking: Automatic result saving allows you to 
+  repeatedly learn the vocabulary you have most trouble remembering.
+* Clean Amiga UI: Native ASL file requesters and lightweight screen redraws.
+* Includes documentation in standard AmigaGuide format.
+
+REQUIREMENTS
+------------
+* AmigaOS 3.0 or higher
+* 68000 CPU
+* 2 MB RAM
+* Custom Chipset or RTG graphics (supports multiple resolutions and fonts)
+
+INSTALLATION
+------------
+Simply extract the contents of the archive to any drawer and double-click
+the `Flashcards` icon.
+
+LICENSE & DISCLAIMER
+--------------------
+* It is licensed as Public Domain.
+* This software is provided "as-is", without any express or implied warranty.

@@ -1,0 +1,62 @@
+Short:        Atari ST/STE SNDH music player
+Author:       Estrayk
+Uploader:     estrayk33.gmail.com
+Type:         mus/play
+Version:      0.19
+Requires:     AmigaOS 3.x, 68040
+Architecture: m68k-amigaos
+
+SNDH Paula player 0.19 by Estrayk
+================================
+
+SNDH Paula player plays Atari ST and STE music in SNDH (.sndh) format on
+AmigaOS. It runs the tune's original 68000 replay code and emulates
+the YM2149F and the STE DMA audio hardware in real time.
+
+Each of the three YM2149F voices has its own Paula channel. STE PCM
+is mixed to mono and played through Paula's fourth channel when
+available.
+
+Using the player
+----------------
+
+Start SNDHPaula to open the graphical interface. Choose Load... and
+select a .sndh file. Playback starts automatically. Use Stop to halt
+playback and Play to start the loaded tune again.
+
+The window displays the title, composer and year when available, as
+well as the tune's replay frequency. The four oscilloscopes show
+YM A, YM B, YM C and STE DMA PCM. The Oscilloscopes checkbox lets
+you turn the displays off to reduce CPU load. The panel also shows
+estimated CPU usage, the PCM-DMA and oscilloscope costs, peak block
+processing time and a DMA underrun counter.
+
+AmigaShell commands
+-------------------
+
+  SNDHPaula
+  SNDHPaula --GUI
+  SNDHPaula --NOGUI "Music:Example tune.sndh"
+
+The first two commands open the graphical interface. --NOGUI plays
+the specified file in AmigaShell. Press Ctrl+C to stop playback.
+
+Music and examples
+------------------
+
+Some SNDH tunes are included in this release.
+More music is available from the SNDH Archive:
+
+  https://sndh.atari.org/
+
+Credits and third-party licenses
+--------------------------------
+
+Gadtools interface and player by Estrayk and Codex
+SNDH Paula player is based on AtariAudio by Arnaud Carré (Leonard/Oxygene)
+and uses Musashi, the 68k emulator by Karl Stenerud. Both components
+are distributed under the MIT License and retain their respective
+copyright and permission notices.
+
+  AtariAudio: https://github.com/arnaud-carre/AtariAudio
+  Musashi:    https://github.com/kstenerud/Musashi

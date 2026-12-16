@@ -1,0 +1,49 @@
+name: Boing Demo
+description: A recreation of the Amiga Boing demo in SDL 1.2
+version: 2015
+date: 20210910-09.00
+author: quizno50
+submitter: Eugene aGGreSSor Sobolev
+category: demo/intro
+replaces: demo/intro/boingdemo.lha
+requirements: AmigaOS 4.x; webp.library
+license: GPL
+minosversion: 4.0
+distribute: yes
+fileid: 11807
+hend:
+
+
+============================== F E A T U R E S ==============================
+
+A recreation of the Boing Demo in SDL 1.2
+
+============================ R E Q U I R E M E N T ==========================
+
+Boing Demo tested and worked on the following configurations:
+
+- AmigaOS 4.1 Final Edition (Kickstart 53.70, Workbench 53.18)
+
+================================= U S A G E =================================
+
+1. Copy Libs/webp.library to LIBS:
+2. Click on Boing Demo icon
+3. Enjoy!
+
+================================ S O U R C E ================================
+
+Based on github source:
+
+https://github.com/quizno50/BoingDemo/
+
+AmigaOS 4 port by
+        ______ ______              ______ ______ 
+ ______|:: .__|:: .__|_____ ______|:: ___|:: ___|______ _____ 
+|: ,   |:  |  |:  |  |:  ,_|:  ,__|:___  |:___  |:  -  |:  ,_|
+|__|___|______|______|___|   _____|______|______|______|___|
+
+                home cross-compilation factory
+
+
+
+

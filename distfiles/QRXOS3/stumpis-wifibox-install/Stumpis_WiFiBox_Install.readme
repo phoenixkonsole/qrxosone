@@ -1,0 +1,15 @@
+Short:        Stumpi's WiFiBox Installer
+Author:       aminet@dsc.ms (Marcel Jähne)
+Uploader:     aminet dsc ms (Marcel Jähne)
+Type:         comm/tcp
+Version:      1.2.5
+Architecture: m68k-amigaos => 1.3
+Distribution: Aminet
+
+This ist the installation package for Stumpi's WiFiBox Hardware.
+It contains the wifibox.device, WiFiBoxPrefs and the documentation
+in german and english.
+
+
+(c)2026 Marcel Jähne
+

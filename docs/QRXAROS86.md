@@ -305,6 +305,88 @@ QRXAROS86 loads ELF32 `EM_ARM` (40) programs as a third architecture (`QA_ARM`, 
 Tested in QRX OS One 64: Hex2 0.2 (FreePascal, MUI; calculates, the variable list's columns
 overlap) and InstallerLG (C, arosc; welcome and target directory pages).
 
+### GadTools in software (2026-12-15)
+
+QRXAROS86 had no gadgets at all: CreateContext and CreateGadgetA were missing, and Intuition's
+AddGList, RefreshGList and similar calls did nothing. GadTools is now built into
+`qrx_aros86_gui.c` and works without the host's gadtools.library:
+
+- **Creating gadgets:** CreateContext and CreateGadgetA make guest `struct Gadget`s and link
+  them. STRING and INTEGER gadgets also get a `StringInfo` with Buffer, NumChars and LongInt,
+  which the program reads itself. All other state (labels, level, selection) stays on the host.
+- **Drawing:** the gadgets are drawn into the window's surface. Supported kinds: BUTTON,
+  CHECKBOX, INTEGER, STRING, TEXT, NUMBER, CYCLE, MX, SLIDER (with GTSL_LevelFormat), SCROLLER
+  and LISTVIEW (rows, selection, scroller). Labels follow the PLACETEXT flags, GT_Underscore is
+  honoured, and disabled gadgets are ghosted.
+- **Input:** clicks and keys become IDCMP_GADGETUP and IDCMP_GADGETDOWN messages, with
+  IAddress set to the gadget, just as GadTools sends them. The active string gadget takes the
+  keys; Return or Tab ends the edit. Sliders send IDCMP_MOUSEMOVE while they are dragged.
+- **Other calls:**
+  - GT_SetGadgetAttrsA and GT_GetGadgetAttrsA, GT_GetIMsg and GT_ReplyIMsg, GT_RefreshWindow.
+  - DrawBevelBoxA.
+  - AddGList, RemoveGList, AddGadget, RemoveGadget, RefreshGList and RefreshGadgets.
+  - CreateMenusA and LayoutMenusA make menus, but they are not shown.
+
+Tested with VCMI's `vcmi-settings` (x86_64-aros), which uses about 25 gadgets: cycle gadgets,
+checkboxes, string and integer gadgets, sliders with a level display, and buttons. Everything
+draws and responds. `vcmiclient` itself ends without opening a window because the Heroes III
+game data (commercial) is not there.
+
+### Old SDK without symbol names, input.device (2026-12-15)
+
+Sandra's Game (i386-aros, Hollywood) was built with the old SDK, and its symbol names are made
+unreadable: every name is a row of `x`. That broke three things, now fixed:
+
+- **arosc.library stubs:** QRXAROS86 matched the old arosc.library's stubs to functions by
+  their names. For unreadable names it now finds the variable holding the library base as the
+  one most stubs load. It takes each function from a table of the old library's vector numbers.
+  The table is read from the named stubs of other old-SDK programs (i386 and arm-aros uploads in
+  the AROS Archives), plus a few entries that follow from their neighbours and the name's
+  length. Vectors that are not in the table stay unassigned and are logged; nothing is guessed.
+- **tc_ETask:** that SDK's arosc keeps its per-task data at `FindTask(NULL)->tc_ETask + 0x6c`.
+  Programs of the old SDK (recognised by pr_CLI at 0xB8) now get a zeroed ETask.
+- **input.device:** it opens now. Every command succeeds without doing anything, and
+  PeekQualifier returns 0.
+
+Two more fixes followed:
+
+- **pointerclass:** NewObjectA("pointerclass") used to reach the host class. Its tags carry the
+  guest's BitMap, so QRXAROS86 itself crashed (Software Failure). A guest block now stands in
+  for the object.
+- **amigaguide.library:** it opens now. OpenAmigaGuide fails, so no help window opens.
+
+Sandra's Game now gets through its start-up and the Hollywood player's initialisation:
+libraries, reading its applet from the program file, input.device and the mouse pointer. It
+stops with "Error loading plugin oggvorbis.hwp": the player loads the plugin embedded in the
+applet with dos InternalLoadSeg and its own read functions. QRXAROS86 has no LoadSeg yet.
+
+## LoadSeg, InternalLoadSeg; --budget and --sample (2026-12-15)
+
+dos.library now has LoadSeg, InternalLoadSeg, UnLoadSeg and InternalUnLoadSeg.
+
+- **LoadSeg(name)** reads the ELF from the host file.
+- **InternalLoadSeg(fh, table, funcs, stack)** reads it through the caller's own read
+  function (`funcs[0]`, called as `read(fh, buffer, length, DOSBase)`). This is how the
+  Hollywood player loads the plugins that are embedded in its applet.
+
+Both load the ELF's allocated sections as hunks after the loaded images, the same way AROS'
+ELF loader does: each section gets "ULONG size; BPTR next" in front of it, and the BPTR
+points to the next hunk's next field. The relocations are applied, and the result is the
+BPTR of the first hunk. UnLoadSeg keeps the memory.
+
+Two options help when a program runs for a long time without library calls (x86 only):
+
+- `--budget N` stops the run after N instructions and reports where.
+- `--sample N` logs the place and the frame chain (eip, esp and the return addresses along
+  ebp) every N instructions, then carries on.
+
+Sandra's Game (i386) now loads oggvorbis.hwp as 4 hunks, and the plugin error is gone. Next
+it decodes its pictures (a libjpeg colour conversion was sampled at 0x5fda1a). Inside the
+QRX OS One 64 guest, the x86 interpreter runs on the emulated 68k at about 1.5 million
+instructions per second. That is too slow: after 5 minutes there is still no game window. After 10 to 15 minutes the
+player asks for ahi.device, which QRXAROS86 does not have, and briefly opens a window
+"Sandra's Game:"; the game's content was not seen.
+
 ## Roadmap
 
 1. **Done**: loader, both CPUs, library vectors, exec/dos/utility, ReadArgs, RawDoFmt.

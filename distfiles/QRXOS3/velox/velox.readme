@@ -1,0 +1,119 @@
+Short:        Web browser written in 68k assembly
+Author:       Johan Smolinski (johan.smolinski@gmail.com)
+Uploader:     Johan Smolinski (johan smolinski gmail com)
+Type:         comm/www
+Version:      0.1.10
+Requires:     68020+, Fast RAM, a TCP/IP stack, AmiSSL 6 for https
+Architecture: m68k-amigaos >= 3.1.0
+Kurz:         Webbrowser in 68k-Assembler geschrieben
+
+Velox is a small, fast web browser for classic AmigaOS 3.x, written
+entirely in 68k assembly. It stays responsive while pages load: the
+page scrolls, and links, gadgets and menus work at once.
+
+Features
+--------
+
+- HTML with a tolerant HTML5-style parser; UTF-8, Latin-1 and
+  Windows-1252 pages
+- CSS: selectors with specificity, colours, fonts, margins, padding,
+  borders, widths, alignment, floats, media queries, flexbox, grid,
+  CSS tables, ::before and ::after
+- Tables, lists, forms (GET and POST), frames (each scrolling on its
+  own), image maps, background images
+- Images decoded by Velox itself: JPEG (also progressive), PNG, GIF,
+  WebP and SVG, in all the screen's colours; other formats through the
+  picture datatypes
+- Animated GIFs, <blink> and <marquee>, painted without flicker
+- Tabs, each loading on its own, all at once, with the sites' icons
+- An ARexx port (also for password managers) and a Rexx menu
+- ftp:// with vecto.library (from Vecto, the FTP client):
+  directories as pages, files shown or saved, logins
+- Gets past bot checks that ask for a proof of work (Anubis and the
+  like): Velox does the work itself
+- http and https (AmiSSL 6, with certificate checks), keep-alive,
+  cookies, a memory and a disk cache, Back and Forward from pages kept
+  in memory or on disk, bookmarks, downloads, find in page, view
+  source, selecting text to the clipboard
+- Keyboard navigation for everything
+
+Requirements
+------------
+
+- AmigaOS 3.1 or newer, a 68020 or better
+- Fast RAM: with Chip RAM alone (a stock A1200) few pages fit. A few
+  MB will do without https; with AmiSSL, 8 MB or more (AmiSSL alone
+  takes about 4 MB)
+- A TCP/IP stack with bsdsocket.library (Roadshow, AmiTCP, Miami...)
+- For https: AmiSSL 6, or velox-proxy.py (included) running on another
+  computer
+
+Installing
+----------
+
+Copy the Velox drawer anywhere and start Velox from its icon or from a
+Shell. Velox/Velox.guide (an AmigaGuide) tells the rest: the tool
+types, the Shell arguments, the keys, tabs, https and the proxy.
+
+Source
+------
+
+Velox is free software under the GNU General Public License version 3
+(Velox/LICENSE). The source it is built from is in Velox/Source; the
+whole repository, with the test suites and the graphics, is at
+https://github.com/johansmolinski/velox (this version: tag v0.1.10)
+
+Changes in 0.1.10
+-----------------
+
+Since 0.1.5: bot checks that ask for a proof of work (Anubis, in front
+of many forums and code forges, and sites' own such checks) are passed:
+Velox finds the hash itself, in 68k code, counting in the status line.
+Images with loading="lazy" are fetched when the page is scrolled near
+them. The Refresh header is followed as a meta refresh is. Cookies
+with an Expires date last as long as the site means (the date was
+compared in GMT with the Amiga's local clock). A site's icon stays
+16x16 in its tab, and CSS meant only for old Internet Explorer is
+ignored. Thumbnail galleries that a script lays out (the tiles
+positioned, hidden with opacity: 0 until the script fades them in) are
+shown, side by side as a grid. Images sized in percent (width: 100%,
+max-width: 100%) take their column's width, not the page's, and are
+decoded at that size. CSS lengths take calc(), and colours #rrggbbaa
+and #rgba (translucent: mixed with white). A later opacity or position
+in the cascade now undoes an earlier one. Inline-blocks with a percent
+width no longer lay out their content in that percent of themselves.
+An image opened on its own (a link to it, or its address) is shown as
+a page, as other browsers do, not offered for saving: image/... files,
+and files of the formats Velox decodes whatever type the server says.
+It is fetched once, and Amiga+S saves it. A file to download (not a
+page or an image, or sent as an attachment) is asked for first, the
+page staying, and then written as it comes, over http, https and ftp:
+files larger than the Amiga's memory can be saved. Downloads go on in
+the background (up to four), the tab free at once; the status line
+shows their progress. Project/Stop downloads (Amiga+J) stops them and
+deletes what came; quitting while one goes on asks first. JSON and XML
+are shown as text. Large progressive JPEGs (photos of several
+megapixels) take a fraction of the memory they took when shown
+smaller, and when the memory is short they are shown at a lower
+resolution rather than not at all (a photo opened on its own was a
+blank page). Faster: images (lossy WebP 20%, GIF 30%, PNG 15%, JPEG
+10-20%, SVG about twice as fast), switching between loading tabs, find
+in page and page reading. Pages are laid out 20% faster, and data
+received is taken in larger parts: downloads are much faster on a fast
+network. On screens of 64 to 256 colours, images no longer show some
+pens in wrong colours. On screens of 256 colours or fewer, images use
+all the colours on the screen that can be shared, not only a colour
+cube (which no longer fits when a backdrop picture or other programs
+have taken the pens): each pixel takes the nearest colour.
+DITHERING=img (Velox/Dithering) dithers images instead, DITHERING=all
+background images too. The right button on the page opens a context
+menu: links and pictures opened in a new tab, saved or their addresses
+copied, links bookmarked, background pictures opened, the page saved
+(as the server sends it), its address copied or found in. A Copy
+button copies the page's address; on the home page a click into the
+address field empties it. Secure sites that take only the P-384 curve
+for the key exchange (such as files.scene.org) now connect. Should
+Velox crash, it adds a report to Velox.crash in its drawer first (the
+error, where in its code and through which calls, the registers, the
+page), for a bug report, and its requester shows the gist of it (to be
+noted if no file could be written).

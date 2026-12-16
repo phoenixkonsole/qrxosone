@@ -1,0 +1,176 @@
+Short:        ANSI/BBS telnet client, ZMODEM, XMODEM
+Author:       Virtual Dimension
+Uploader:     michael sacher virtualdimension de (Michael Sacher)
+Type:         comm/tcp
+Version:      0.4
+Requires:     68020+ with FPU; AmigaOS 3.2; bsdsocket.library (TCP/IP stack)
+Architecture: m68k-amigaos >= 3.2.0
+
+VDTerminal 0.4 - ANSI/BBS telnet client for AmigaOS 3.2
+========================================================
+
+VDTerminal connects to bulletin board systems and other telnet hosts. It
+shows a text grid of 80 x 25 up to 132 x 60 characters in the IBM
+character set (CP437) with 16 colours and transfers files with ZMODEM,
+XMODEM and XMODEM-1K.
+
+
+Features
+--------
+
+  - ANSI X3.64 / VT100 / ANSI-BBS terminal, 80 x 25 to 132 x 60
+    characters, 16 colours, blinking text, the complete CP437 character set
+  - Telnet options: terminal type "ANSI", window size, echo, suppress
+    go-ahead, binary mode for file transfers; hosts that speak plain TCP
+    work as well
+  - File transfer: ZMODEM (CRC-16 and CRC-32, several files per session
+    when receiving, a download started by the host begins by itself),
+    XMODEM (checksum or CRC-16) and XMODEM-1K
+  - Address book with name, host and port; a plain text file
+  - Three displays, chosen automatically at the start:
+      RTG with GPU      ogles3.library on a 32-bit RTG screen (PiStorm),
+                        window of any size or full screen
+      Any screen        graphics.library, window of 640 x 400 pixels or
+                        a screen of 640 x 480 pixels
+      AGA full screen   a chipset screen 640 pixels wide in 16 colours
+  - Fonts: the built-in IBM VGA 8x16 font, or any fixed-width Amiga font
+    of 8 x 8 or 8 x 16 pixels (topaz and the fonts in FONTS:)
+  - Localised through locale.library: English, Deutsch, Francais,
+    Italiano. The program uses the language of Prefs/Locale.
+  - Manuals in AmigaGuide format in the same four languages
+
+
+Archive contents
+----------------
+
+  VDTerminal.info                    Workbench drawer icon
+  VDTerminal.readme                  this description
+  VDTerminal/
+    Install-VDTerminal               Installer script (+ icon)
+    VDTerminal, VDTerminal.info      the program with its Workbench icon
+    VDTerminal.guide                 the manual in English
+    VDTerminal_de.guide              the manual in German
+    VDTerminal_fr.guide              the manual in French
+    VDTerminal_it.guide              the manual in Italian
+    LICENSE                          GNU GPL, version 2 or later
+    Catalogs/                        language catalogs (deutsch, francais,
+                                     italiano)
+    Source/                          the source code of the program
+
+
+Requirements
+------------
+
+  CPU                          68020 or better with FPU (68881/68882,
+                               68040, 68060, PiStorm)
+  AmigaOS 3.2
+  TCP/IP stack                 a stack that provides bsdsocket.library,
+                               for example Roadshow
+  Display "RTG with GPU"       a 32-bit RTG Workbench screen and
+                               ogles3.library 1.0 with its shader compiler
+  Display "AGA full screen"    a chipset screen mode 640 pixels wide
+
+  The display "Any screen" runs on every Workbench screen. ogles3.library
+  is a separate package and is not part of this archive.
+
+  Tested on an Amiga 1200 with PiStorm32-lite, AmigaOS 3.2 and Roadshow.
+
+
+Installation
+------------
+
+  Double-click "Install-VDTerminal" (English, Deutsch, Francais, Italiano).
+  The Installer suggests SYS:Utilities and creates the drawer "VDTerminal"
+  there, or in another drawer of your choice. It writes the drawer with
+  its icon and the files inside it.
+
+  The icon starts SYS:System/Installer with a stack of 32768 bytes. From
+  the Shell, enter  Stack 32768  and then
+  SYS:System/Installer Install-VDTerminal
+
+  By hand: unpack the archive and copy the drawer to any place. The
+  program finds the language catalogs in the drawer's Catalogs/ directory.
+
+  The settings are saved as the files VDTerminal.font, VDTerminal.video,
+  VDTerminal.protocol and VDTerminal.downloads in ENV: and ENVARC:.
+
+
+Usage
+-----
+
+  Double-click the icon, or from the Shell:
+
+  VDTerminal [HOST] [PORT] [FULLSCREEN] [VIDEO name] [FONT name]
+           [LANGUAGE name]
+
+  VDTerminal bbs.example.org 2323
+
+    Right Amiga + O    connect to a host (host or host:port)
+    Right Amiga + B    address book
+    Right Amiga + R    reconnect to the last host
+    Right Amiga + D    disconnect
+    Right Amiga + S    send a file
+    Right Amiga + E    receive a file
+    Right Amiga + Q    quit
+    F10                window / full screen
+    Esc                cancel a running file transfer
+
+  The manual VDTerminal.guide describes the menus, the address book, the
+  file transfer, the displays and the messages of the program.
+
+
+Disclaimer
+----------
+
+  This program was developed with the help of artificial intelligence
+  (AI). The author gives no warranty of any kind, including warranty of
+  function, freedom from errors and fitness for a particular purpose. You
+  use the program at your own risk (see also sections 11 and 12 of the
+  GNU General Public License in the file LICENSE).
+
+
+License
+-------
+
+  Copyright (C) 2026 Virtual Dimension.
+
+  VDTerminal is free software; you can redistribute it and/or modify it
+  under the terms of the GNU General Public License as published by the
+  Free Software Foundation; either version 2 of the License, or (at your
+  option) any later version. The text is in the file LICENSE, the source
+  code in the drawer Source.
+
+  Building the program needs the NDK 3.2 and the SDK of ogles3.library;
+  both are separate packages. The code that calls ogles3.library
+  (src/ogles3_client.c) follows the client code of the ogles3 project,
+  which is under the MIT License (file NOTICE in the drawer Source).
+
+  The built-in font is the array vgafont16 of SeaBIOS (vgasrc/vgafonts.c).
+  According to the note in that file the font package is (c) by Joseph Gil
+  and the individual fonts are public domain.
+
+
+History
+-------
+
+  0.4 (16.11.2026)
+    - New name: VDTerminal (0.3 and older: tstelnet). The settings in
+      ENV: and ENVARC: and the address book are now called
+      VDTerminal.font, .video, .protocol, .downloads and
+      VDTerminal.hosts
+    - Project > About
+    - Settings > Columns x rows: 15 sizes from 80 x 25 to 132 x 60
+
+  0.3 (15.11.2026)
+    - Languages: German, French and Italian catalogs
+    - Manuals in AmigaGuide format, Installer script, icons
+
+  0.2 (15.11.2026)
+    - Menus, connect requester, address book
+    - File transfer with ZMODEM, XMODEM and XMODEM-1K
+    - Displays "Any screen" and "AGA full screen", automatic choice
+    - Settings saved in ENV: and ENVARC:
+
+  0.1 (14.11.2026)
+    - Terminal with 80 x 25 characters, ANSI colours, telnet options
+    - Display through ogles3.library, window and full screen

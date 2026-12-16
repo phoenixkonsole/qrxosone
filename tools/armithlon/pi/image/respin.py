@@ -228,9 +228,32 @@ def main():
                     shutil.copy2(f, s64 / 'C' / f.name)
                     print(f'  + QRX OS One 64 C:{f.name}')
         (s64 / 'Apps').mkdir(exist_ok=True); (s64 / 'Home').mkdir(exist_ok=True)
+        # programs shipped with the system (distfiles/: SYS:Apps/<platform>/...) would be hidden by
+        # the user's Apps64 mounted on System64/Apps: they move to System64/AppsShipped, and the
+        # session mounts each platform drawer back into APPS: (rootfs/qrx/session)
+        # our ports the bundle has installed in advance (SYS:Apps/<id> with .qrx-store) belong to the
+        # user's Apps64 instead, where the App Store keeps and updates them
+        for d in [d for d in (s64 / 'Apps').iterdir() if (d / '.qrx-store').is_file()]:
+            (user / 'Apps64').mkdir(parents=True, exist_ok=True)
+            shutil.rmtree(user / 'Apps64' / d.name, ignore_errors=True)
+            shutil.move(str(d), str(user / 'Apps64' / d.name))
+            print(f'  + port {d.name} -> /data/user/Apps64')
+        shipped = [d for d in (s64 / 'Apps').iterdir() if d.is_dir()]
+        if shipped:
+            (s64 / 'AppsShipped').mkdir(exist_ok=True)
+            for d in shipped:
+                shutil.move(str(d), str(s64 / 'AppsShipped' / d.name))
+                print(f'  + shipped programs: APPS:{d.name}')
 
         # ---- apps in advance, only with the catalog's checksum
         if o.apps:
+            # QRX OS One 64 ports (parts over 95 MB joined), listed in the start menu's All Apps
+            sys.path.insert(0, str(HERE.parent.parent / 'appstore'))
+            import preinstall
+            preinstall.install(o.apps, root / 'qrx/appstore/catalog.tsv', user / 'Apps64', 'm68k64',
+                               s64 / 'S/QRXApps.tsv', log=lambda m: None)
+            for e in sorted((user / 'Apps64').glob('*/.qrx-store')):
+                print(f'  + app {e.parent.name} {e.read_text().strip()} (m68k64) -> /data/user/Apps64')
             cat = {}
             for l in (root / 'qrx/appstore/catalog.tsv').read_text().splitlines():
                 if l.startswith('#') or not l.strip():
@@ -242,6 +265,8 @@ def main():
                 if h not in cat:
                     print(f'  ! {a.name}: not in the catalog, left out'); continue
                 aid, ver, arch = cat[h]
+                if arch == 'm68k64':
+                    continue
                 dst = user / 'Apps64' if arch == 'm68k64' else root / 'data/Apps'
                 dst.mkdir(parents=True, exist_ok=True)
                 tmp = W / ('app-' + aid); tmp.mkdir()
@@ -270,7 +295,7 @@ def main():
             shutil.copy2(f, kd / 'overlays')
         shutil.copy2(boot / 'start4.elf', fw); shutil.copy2(boot / 'fixup4.dat', fw)
         run('bash', HERE / 'mkimage.sh', root, kd, fw, out, boot / 'qrx64', '-',
-            boot / 'qrx-version.txt')
+            boot / 'qrx-version.txt', env=dict(os.environ, QRX_MKIMAGE_FREE_ROOT='1'))
     finally:
         shutil.rmtree(W, ignore_errors=True)
 

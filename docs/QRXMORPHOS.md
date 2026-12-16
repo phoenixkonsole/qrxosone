@@ -1177,6 +1177,7 @@ Im QRXDesktop (QRX OS One 64, 2 EC64-Kerne, 2 GB), Programm über seinen Namen g
 | Medusa 1.1.0 (medusa4morphos.netlify.app) | Splash mit Logo und Fortschritt, eingebettetes Python 3.14 startet, dann das Fenster „first settings“: die Nutzung braucht einen eigenen YouTube-API-Schlüssel, MorphOS-Ports von MPlayer und ffmpeg und das Netz (`C:QRXHostSocket`) |
 | AmiNonogram 1.0 (Aminet) | läuft: Profil anlegen, Rätselpaket wählen, Gitter; Klicks markieren Felder |
 | Bloboats 1.0.1-2 (Aminet, PowerSDL + TinyGL) | läuft: Menü, Spielername, Levelwahl, Tutorial 1 mit den Pfeiltasten spielbar |
+| AmiReplace 1.2 (Aminet `text/edit`) | läuft: Suchen/Ersetzen-Text eingeben, Dateien über die ASL-Auswahl in die Liste (Verzeichnis, Name, Größe), „Treat“ ersetzt in den Dateien (über RAM:) |
 | Iris 1.58 (iris-morphos.com) | läuft nicht: das Programm ist ein verschlüsselter MorphOS-Container wie Wayfarer und verlangt ICU-Dateien von MorphOS |
 
 Dafür neu:
@@ -1213,6 +1214,15 @@ Dafür neu:
   und -Sockets ohne Verkehr, TCP schlägt sauber fehl (Bloboats öffnet sie für sein Netzspiel).
   `SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER)` meldet 1 („No double buffer support!“ in Bloboats);
   TinyGL -390 `glTexEnvfv`.
+- **MUI-Bridge für AmiReplace**: `ImageButton.mcc` (Drittanbieter) wird ein Text.mui-Objekt;
+  muimaster `MUI_AllocAslRequest`/`MUI_AslRequest`/`MUI_FreeAslRequest` (-48/-54/-60) laufen über
+  die asl.library der Bridge; `MUIA_Textinput_Contents` (Setzen und Lesen) geht an String.mui bzw.
+  an TextEditor.mcc (`MUIM_TextEditor_ExportText`), die Stellvertreter von Textinput/Textinputscroll;
+  `MUIM_NListtree_Display` wird für Unterklassen des Programms übersetzt (Baumknoten-Spiegel,
+  Spaltenfelder hin und zurück); gibt eine Unterklasse bei `MUIM_NList_Construct` Zunes eigenen
+  Eintrag zurück, behält NList ihn (vorher wurde er als Gastzeiger umgerechnet: leere Zeilen).
+  AmiReplace braucht außerdem `NListview.mcc` und `Virtgroup.mui` aus `Classes/Zune` sowie RAM:
+  (beides im System von `build-linux.sh`/`build-qrxos64.sh` enthalten).
 - **cybergraphics**: `ScalePixelArray` (-90), mit dem MorphUAE seine Anzeige zeichnet.
 - MorphUAE.lha hat leere Verzeichniseinträge, an denen `lha` und `lhasa` aufhören (21 von 75
   Dateien); eintragsweise entpackt ist es vollständig.
@@ -1273,3 +1283,61 @@ in the OS3 version.
 
 `--log FILE` (qrx-mos.c) sends the diagnostics and `--trace` to a file. In the guest the
 console keeps only the start of a long trace.
+
+## Image2PDF (MorphOS, Hollywood/RapaGUI) (2026-12-15)
+
+- dos `LoadSeg`/`UnLoadSeg` (-150/-156, qrx_mos_dos.c): a MorphOS ELF object (Hollywood
+  plugins, `*.hwp`) is loaded and relocated with `qrx_mos_load`, like the program. Its sections
+  form a seglist (size and next BPTR in the 8 bytes before each section), and the BPTR of the
+  first section is returned. Hollywood searches the segments for its plugin header. `UnLoadSeg`
+  keeps the sections.
+- PNG icons (qrx_mos_icon.c): a `.info` with no DiskObject header is read as a MorphOS/OS4 PNG
+  icon. Its `icOn` chunk gives DefaultTool, ToolTypes, ToolWindow, StackSize, position and type.
+  Width and height come from IHDR. There is no icon image.
+- On AROS the volume "Ram Disk" only exists after RAM: has been used once. A path on
+  "Ram Disk:" first locks RAM:. Image2PDF's tool types name "Ram Disk:", and without the
+  volume it stopped with "A tooltype setting is not valid".
+- Result: complete main window, the same as the OS3 version. Converting was not tested.
+
+## QRXOS3: Open Bus (2026-12-16)
+
+On an Amiga a read from an address with nothing behind it returns garbage. It does not raise a
+bus error. The 68k core (`upstream/armithlon/2.6/engine`) now has `qec64_cpu.open_bus`:
+- With it, data reads past the RAM below 4 GB return 0.
+- Instruction fetches and writes still fault.
+- `open_bus_reads` and `open_bus_first` count these reads.
+
+QRXOS3 turns it on together with the chipset (`QRX_OS3_NOOPENBUS=1` turns it off) and logs the
+first such read. In the guest the 68k code runs through the 68100EC64's door, which carries the
+switch: `QRX_M68KD_OPENBUS` = 'OPEN', with the count and first address returned
+(`QRX_M68KD_OBREADS`, `QRX_M68KD_OBFIRST`, door block now 484 bytes). That means rebuilding
+qrx_ec64_run.
+
+EFFECT's Nix Miz Mee #14 and #15 need this. Their overlay loader leaves D2/D3 from decrunching,
+and the demo's main() takes them as argc/argv: 20 "arguments" read through text pointers.
+
+## QRXOS3: Fenster-Layer, RTG-Bildschirme, audio.device in Echtzeit (2026-12-16)
+
+- **Fenster-Layer.** `Window.WLayer` zeigt auf einen Layer mit `rp` (der RastPort des Fensters),
+  `bounds`, `Window` und einer einzelnen ClipRect ohne `lobs`. Damit gilt der Layer als nicht verdeckt.
+  Xtracker2 prüft das (`LockLayer`, `ClipRect->Next`/`lobs`), bevor es selbst in
+  `rp->BitMap->Planes[]` zeichnet. Ohne ClipRect zeichnete es nie.
+- **Planar-Bildschirme.** Der RastPort eines Fensters oder Bildschirms trägt die BitMap der angezeigten
+  Planes, nicht mehr das Token der Host-BitMap. Text und RectFill des Hosts landen für Fenster in der
+  Bildschirmecke in denselben Planes (`planar_rp`).
+- **RTG-Modi.** Ein Bildschirm auf dem Modus, den `BestCModeIDTagList` geliefert hat, wird kein
+  Planar-Bildschirm. Das Programm zeichnet dort chunky (WWIII: 24 Bit).
+- **audio.device.** `CMD_WRITE` mit `ioa_Cycles` ≥ 1 kommt in eine Warteschlange pro Kanal und wird nach
+  der Spieldauer beantwortet. Die Spieldauer ist Zyklen × Länge × Periode / 3546895 Hz. Danach übernimmt
+  der nächste Auftrag des Kanals. `CheckIO` und `WaitIO` warten darauf; WaitIO blockiert den Task, und
+  die anderen laufen weiter. `ioa_Cycles` 0 (Endlosschleife) bleibt wie bisher. Vorher waren alle
+  Aufträge sofort fertig: Der Sound-Task von WWIII (zwei Puffer je Kanal) lief dann ohne Pause, und der
+  Spiel-Task kam nie dran.
+- **Testeingaben.** `QRX_MOS_TESTKEYS="sekunden:rawkey,..."` schickt zu diesen Zeiten (ab dem ersten
+  Fenster) einen Tastendruck als IDCMP_RAWKEY an das neueste Fenster mit RAWKEY. Das ist für
+  Batch-Tests von Programmen auf eigenen Bildschirmen. `QRX_AHI_DEBUG` schreibt AHI-Aufträge jetzt ins
+  Log statt nach stderr.
+- **Chip-RAM und INTENA (Maldita Castilla).** `AvailMem` mit MEMF_CHIP meldet unter QRXOS3 höchstens
+  2 MB (`MEMF_TOTAL`: 2 MB, sonst 0x1F0000); `AllocMem(MEMF_CHIP)` bekommt weiterhin jede Größe. INTENA
+  beginnt mit 0x602C (INTEN, EXTER, VERTB, PORTS, SOFT) wie unter AmigaOS: Programme sichern INTENAR beim
+  Übernehmen des Systems und schreiben den Wert danach zurück.

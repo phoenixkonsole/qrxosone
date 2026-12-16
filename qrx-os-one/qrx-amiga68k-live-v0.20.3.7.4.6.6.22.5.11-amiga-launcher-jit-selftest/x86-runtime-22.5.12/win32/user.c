@@ -650,6 +650,11 @@ static uint32_t button_proc(qwin *w, uint32_t *a)
 static uint32_t u_LoadBitmapW(qwin *w, uint32_t *a);
 FN(h_ToolbarProc);
 FN(h_StatusProc);
+FN(h_ReBarProc);
+FN(h_TrackbarProc);
+FN(h_UpDownProc);
+FN(h_TabProc);
+FN(h_TooltipProc);
 FN(h_ListViewProc);
 FN(h_TreeViewProc);
 static uint32_t static_proc(qwin *w, uint32_t *a)
@@ -2466,7 +2471,19 @@ FN(u_GetClassInfoExW) {
 FN(u_CreateWindowExW) {
     qclass *c = find_class(w, a[1], NULL);
     static wchar16 t[QW_WTEXT];
-    if (!c) { wchar16 n[64]; char an[64]; if (a[1] >= 0x10000) { qw_rd_wstr(w, a[1], n, 64); w2a(an, n, 64); } else snprintf(an, sizeof(an), "#%u", a[1]); qw_log(w, "CreateWindowEx: unknown class %s", an); return 0; }
+    if (!c) {
+        wchar16 n[64]; char an[64];
+        if (a[1] >= 0x10000) { qw_rd_wstr(w, a[1], n, 64); w2a(an, n, 64); } else snprintf(an, sizeof(an), "#%u", a[1]);
+        /* An unknown class on a child window is a comctl32 common control we do not realise
+           (ReBarWindow32, ToolbarWindow32, msctls_trackbar32, ...). Rather than fail the call -
+           which makes apps like WordPad/Paint abandon their whole main window - give the child a
+           plain placeholder so the parent keeps building and shows, just without that control. */
+        if (a[3] & 0x40000000u) {   /* WS_CHILD */
+            static wchar16 sn[8]; a2w(sn, "Static", 8); c = find_class(w, 0, sn);
+            if (c) qw_log(w, "CreateWindowEx: unknown class %s - placeholder (child)", an);
+        }
+        if (!c) { qw_log(w, "CreateWindowEx: unknown class %s", an); return 0; }
+    }
     if (a[2] >= 0x10000u) qw_rd_wstr(w, a[2], t, QW_WTEXT); else t[0] = 0;
     return create_window(w, a[0], c, t, a[3], (int32_t)a[4], (int32_t)a[5], (int32_t)a[6], (int32_t)a[7], a[8], a[9], a[10], a[11]);
 }
@@ -3096,6 +3113,26 @@ FN(u_GetWindowPlacement) {
     WR32(a[1] + 12, 0xFFFFFFFFu); WR32(a[1] + 16, 0xFFFFFFFFu); WR32(a[1] + 20, 0xFFFFFFFFu); WR32(a[1] + 24, 0xFFFFFFFFu);
     WR32(a[1] + 28, (uint32_t)(x->x - x->nl)); WR32(a[1] + 32, (uint32_t)(x->y - x->nt));
     WR32(a[1] + 36, (uint32_t)(x->x + x->cw + x->nr)); WR32(a[1] + 40, (uint32_t)(x->y + x->ch + x->nb));
+    return 1;
+}
+/* SetWindowPlacement(hwnd, WINDOWPLACEMENT): restore rcNormalPosition and apply showCmd. ReactOS
+ * Notepad makes its main window visible only through this (it never calls ShowWindow on it), so a
+ * no-op stub left the window invisible. */
+FN(u_SetWindowPlacement) {
+    qwnd *x = W(w, a[0]);
+    uint32_t showCmd;
+    int32_t l, t, r, b;
+    if (!x || !a[1]) { w->last_error = 1400; return 0; }
+    showCmd = RD32(a[1] + 8);
+    l = (int32_t)RD32(a[1] + 28); t = (int32_t)RD32(a[1] + 32);
+    r = (int32_t)RD32(a[1] + 36); b = (int32_t)RD32(a[1] + 40);
+    if (w->verbose && !x->parent) qw_log(w, "SetWindowPlacement(%x, showCmd %u, rc %d,%d-%d,%d)", a[0], showCmd, l, t, r, b);
+    if (!(x->style & WS_CHILD) && r > l && b > t && (uint32_t)(r - l) <= 0x4000u && (uint32_t)(b - t) <= 0x4000u) {
+        uint32_t mv[6] = { a[0], (uint32_t)l, (uint32_t)t, (uint32_t)(r - l), (uint32_t)(b - t), 1u };
+        u_MoveWindow(w, mv);
+        if (!W(w, a[0])) return 1;
+    }
+    { uint32_t sa[2] = { a[0], showCmd }; u_ShowWindow(w, sa); }
     return 1;
 }
 FN(u_GetParent) { qwnd *x = W(w, a[0]); if (!x) return 0; return (x->style & WS_CHILD) ? x->parent : x->owner; }
@@ -4184,8 +4221,32 @@ FN(u_CreatePropertySheetPage) {
     return p;
 }
 FN(u_DestroyPropertySheetPage) { (void)w; (void)a; return 1; }
+/* comctl32 CreateToolbarEx: the one-call helper that WordPad and many MFC apps use instead of
+ * CreateWindowEx+TB_* - it builds a ToolbarWindow32 child, sets the button/bitmap sizes, adds
+ * the bitmap and the buttons, and returns the toolbar. We drive our own ToolbarWindow32 proc. */
+FN(u_CreateToolbarEx) {
+    uint32_t parent = a[0], ws = a[1], wid = a[2], nbmp = a[3], hbminst = a[4], wbmid = a[5];
+    uint32_t btns = a[6], nbtn = a[7], dxb = a[8], dyb = a[9], dxbm = a[10], dybm = a[11], ssize = a[12];
+    static wchar16 cn[20], et[1];
+    qclass *c; uint32_t hwnd, sm;
+    a2w(cn, "ToolbarWindow32", 20); et[0] = 0;
+    c = find_class(w, 0, cn);
+    if (!c) return 0;
+    hwnd = create_window(w, 0, c, et, ws | 0x40000000u | 0x10000000u,   /* WS_CHILD | WS_VISIBLE */
+                         0, 0, 600, (int32_t)(dyb ? dyb + 6 : 28), parent, wid, 0, 0);
+    if (!hwnd) return 0;
+    sm = qw_thunk(w, "user32", "SendMessageW");
+    if (ssize) qw_call(w, sm, 4, hwnd, 0x0400 + 30, ssize, 0);                               /* TB_BUTTONSTRUCTSIZE */
+    if (dxbm || dybm) qw_call(w, sm, 4, hwnd, 0x0400 + 32, 0, (dxbm & 0xFFFF) | (dybm << 16));/* TB_SETBITMAPSIZE */
+    if (dxb || dyb)   qw_call(w, sm, 4, hwnd, 0x0400 + 31, 0, (dxb & 0xFFFF) | (dyb << 16));  /* TB_SETBUTTONSIZE */
+    if ((int)nbmp > 0) { uint32_t ab = qw_alloc(w, 8); WR32(ab, hbminst); WR32(ab + 4, wbmid);
+                         qw_call(w, sm, 4, hwnd, 0x0400 + 19, nbmp, ab); qw_free(w, ab); }    /* TB_ADDBITMAP */
+    if ((int)nbtn > 0 && btns) qw_call(w, sm, 4, hwnd, 0x0400 + 20, nbtn, btns);              /* TB_ADDBUTTONS */
+    return hwnd;
+}
 
 const qhle qw_user32[] = {
+    { "comctl32", "CreateToolbarEx", 13, u_CreateToolbarEx },
     { "comctl32", "PropertySheetA", 1, u_PropertySheetA }, { "comctl32", "PropertySheetW", 1, u_PropertySheetW },
     { "comctl32", "CreatePropertySheetPageA", 1, u_CreatePropertySheetPage }, { "comctl32", "CreatePropertySheetPageW", 1, u_CreatePropertySheetPage },
     { "comctl32", "DestroyPropertySheetPage", 1, u_DestroyPropertySheetPage },
@@ -4202,7 +4263,7 @@ const qhle qw_user32[] = {
     U("RedrawWindow", u_RedrawWindow, 4), U("BeginDeferWindowPos", u_BeginDeferWindowPos, 1), U("DeferWindowPos", u_DeferWindowPos, 8), U("EndDeferWindowPos", u_EndDeferWindowPos, 1), U("GetClientRect", u_GetClientRect, 2), U("GetWindowRect", u_GetWindowRect, 2),
     U("MoveWindow", u_MoveWindow, 6), U("SetWindowPos", u_SetWindowPos, 7), U("AdjustWindowRect", u_AdjustWindowRect, 3),
     U("AdjustWindowRectEx", u_AdjustWindowRectEx, 4), U("ClientToScreen", u_ClientToScreen, 2), U("ScreenToClient", u_ScreenToClient, 2),
-    U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("GetWindowPlacement", u_GetWindowPlacement, 2), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
+    U("MapWindowPoints", u_MapWindowPoints, 4), U("GetSystemMetrics", u_GetSystemMetrics, 1), U("GetWindowPlacement", u_GetWindowPlacement, 2), U("SetWindowPlacement", u_SetWindowPlacement, 2), U("WINNLSEnableIME", u_WINNLSEnableIME, 2), U("GetDesktopWindow", u_GetDesktopWindow, 0),
     U("GetProcessWindowStation", u_GetProcessWindowStation, 0), U("GetThreadDesktop", u_GetThreadDesktop, 1),
     U("GetUserObjectInformationW", u_GetUserObjectInformationW, 5), U("GetUserObjectInformationA", u_GetUserObjectInformationW, 5),
     U("SetProcessWindowStation", u_SetProcessWindowStation, 1), U("CloseWindowStation", u_CloseWindowStation, 1), U("CloseDesktop", u_CloseDesktop, 1),
@@ -4258,7 +4319,7 @@ const qhle qw_user32[] = {
     U("DrawMenuBar", u_DrawMenuBar, 1), U("TrackPopupMenu", u_TrackPopupMenu, 7), U("TrackPopupMenuEx", u_TrackPopupMenu, 6),
     U("GetSystemMenu", u_GetSystemMenu, 2), U("SetWindowContextHelpId", u_one, 2), U("WinHelpW", u_one, 4),
     U("SetWindowsHookExW", u_SetWindowsHookEx, 4), U("PostThreadMessageA", u_PostThreadMessage, 4), U("PostThreadMessageW", u_PostThreadMessage, 4), U("UnhookWindowsHookEx", u_UnhookWindowsHookEx, 1), U("CallNextHookEx", u_zero, 4),
-    U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_ToolbarProc", h_ToolbarProc, 4), U("qrx_StatusProc", h_StatusProc, 4), U("qrx_ListViewProc", h_ListViewProc, 4), U("qrx_TreeViewProc", h_TreeViewProc, 4), U("qrx_EditProc", h_EditProc, 4),
+    U("qrx_ButtonProc", h_ButtonProc, 4), U("qrx_StaticProc", h_StaticProc, 4), U("qrx_ToolbarProc", h_ToolbarProc, 4), U("qrx_StatusProc", h_StatusProc, 4), U("qrx_ReBarProc", h_ReBarProc, 4), U("qrx_TrackbarProc", h_TrackbarProc, 4), U("qrx_UpDownProc", h_UpDownProc, 4), U("qrx_TabProc", h_TabProc, 4), U("qrx_TooltipProc", h_TooltipProc, 4), U("qrx_ListViewProc", h_ListViewProc, 4), U("qrx_TreeViewProc", h_TreeViewProc, 4), U("qrx_EditProc", h_EditProc, 4),
     U("qrx_DialogProc", h_DialogProc, 4), U("qrx_ListBoxProc", h_ListBoxProc, 4), U("qrx_ComboBoxProc", h_ComboBoxProc, 4), U("qrx_ScrollBarProc", h_ScrollBarProc, 4),
     U("qrx_MenuProc", h_MenuProc, 4), U("qrx_MDIClientProc", h_MDIClientProc, 4), U("qrx_DispDibProc", h_DispDibProc, 4),
     { NULL, NULL, 0, NULL }
@@ -4433,7 +4494,7 @@ FN(h_ToolbarProc) {
 /* comctl32's status bar, as far as MFC's CStatusBar needs it: parts and their widths are
  * kept, the window draws as a plain face-coloured bar. */
 FN(h_StatusProc) {
-    static struct { uint32_t h; int n; int32_t right[16]; } sb[4];
+    static struct { uint32_t h; int n; int32_t right[16]; wchar16 text[16][80]; } sb[4];
     int t = -1, i;
     qwnd *x = W(w, a[0]);
     for (i = 0; i < 4; i++) if (sb[i].h == a[0]) t = i;
@@ -4461,10 +4522,297 @@ FN(h_StatusProc) {
         WR32(a[3], (uint32_t)l); WR32(a[3] + 4, 2); WR32(a[3] + 8, (uint32_t)r); WR32(a[3] + 12, x ? (uint32_t)x->ch : 20u);
         return 1;
     }
-    case 0x0400 + 1: case 0x0400 + 11: case 0x0400 + 8: case 0x0400 + 9: case 0x0400 + 15: case 0x0400 + 16:   /* SETTEXT A/W, SETMINHEIGHT, SIMPLE, SETTIPTEXT */
+    case 0x0400 + 1: case 0x0400 + 11: {                             /* SB_SETTEXT A / W */
+        int part = (int)(a[2] & 0xFF);
+        if (part == 0xFF) part = 0;                                  /* SBT_SIMPLE field 255 -> single field 0 */
+        if (t >= 0 && part >= 0 && part < 16) {
+            if (a[3] && !(a[2] & 0x1000u)) {                         /* not SBT_OWNERDRAW */
+                if (a[1] == 0x0400 + 11) qw_rd_wstr(w, a[3], sb[t].text[part], 80);
+                else { char s[80]; qw_rd_str(w, a[3], s, 80); a2w(sb[t].text[part], s, 80); }
+            } else sb[t].text[part][0] = 0;
+            if (x) win_invalidate(w, x, 1);
+        }
+        return 1;
+    }
+    case 0x0400 + 8: case 0x0400 + 9: case 0x0400 + 15: case 0x0400 + 16:   /* SETMINHEIGHT, SIMPLE, SETTIPTEXT */
         return 1;
     case 0x0400 + 2: case 0x0400 + 3: case 0x0400 + 12: case 0x0400 + 13: return 0;   /* GETTEXT(LENGTH) A/W */
+    case 0x000F: {                                                   /* WM_PAINT: grey face with sunken part fields */
+        uint32_t ps = qw_alloc(w, 64), hdc;
+        qdc *d;
+        hdc = qw_call(w, qw_thunk(w, "user32", "BeginPaint"), 2, x ? x->h : a[0], ps, 0, 0);
+        d = DCP(w, hdc);
+        if (d && x) {
+            int i, np = (t >= 0 && sb[t].n > 0) ? sb[t].n : 1;
+            gdi_fill(d, 0, 0, x->cw, x->ch, sys_color(15));          /* COLOR_3DFACE */
+            gdi_fill(d, 0, 0, x->cw, 1, 0x808080);                   /* top separator from the client above */
+            for (i = 0; i < np && i < 16; i++) {
+                int l = 0, r = x->cw, rc[4];
+                const wchar16 *txt;
+                if (t >= 0 && sb[t].n > 0) {
+                    if (i) l = sb[t].right[i - 1] + 2;
+                    if (sb[t].right[i] >= 0) r = sb[t].right[i];
+                }
+                if (r > x->cw) r = x->cw;
+                if (r - l > 2) gdi_frame3d(d, l + 1, 2, r - 1, x->ch - 1, 1, 0);   /* sunken field box */
+                txt = (t >= 0) ? sb[t].text[i] : (const wchar16 *)0;
+                if ((!txt || !txt[0]) && i == 0 && x->text[0]) txt = x->text;      /* simple bar: window text */
+                if (txt && txt[0]) {
+                    rc[0] = l + 4; rc[1] = 0; rc[2] = r - 3; rc[3] = x->ch;
+                    d->bkmode = 1; d->textcol = 0;
+                    gdi_drawtext(d, txt, wlen16(txt), rc, 0x824u);   /* DT_SINGLELINE|DT_VCENTER|DT_LEFT|DT_NOPREFIX */
+                }
+            }
+        }
+        qw_call(w, qw_thunk(w, "user32", "EndPaint"), 2, x ? x->h : a[0], ps, 0, 0);
+        qw_free(w, ps);
+        return 0;
     }
+    }
+    return def_window_proc(w, a[0], a[1], a[2], a[3]);
+}
+
+/* comctl32 rebar (ReBarWindow32): the band container that holds WordPad's toolbar and format
+ * bar. Each band is laid out on its own full-width row and its child window positioned into it;
+ * the bar reports its total height so the frame places the document view below it. */
+#define RBX_MAX 4
+#define RBX_BAND 8
+static struct { uint32_t h; int n; uint32_t child[RBX_BAND]; int cy[RBX_BAND]; } g_rbx[RBX_MAX];
+static int rbx_find(uint32_t h, int make)
+{
+    int i;
+    for (i = 0; i < RBX_MAX; i++) if (g_rbx[i].h == h) return i;
+    if (!make) return -1;
+    for (i = 0; i < RBX_MAX; i++) if (!g_rbx[i].h) { memset(&g_rbx[i], 0, sizeof(g_rbx[i])); g_rbx[i].h = h; return i; }
+    return -1;
+}
+static int rbx_bandh(int t, int i) { return (t >= 0 && g_rbx[t].cy[i] > 0) ? g_rbx[t].cy[i] : 24; }
+static int rbx_height(int t)
+{
+    int i, y = 0;
+    if (t < 0) return 24;
+    for (i = 0; i < g_rbx[t].n; i++) y += rbx_bandh(t, i);
+    return y ? y : 24;
+}
+static void rbx_layout(qwin *w, int t, qwnd *bar)
+{
+    int i, y = 0;
+    if (t < 0 || !bar) return;
+    for (i = 0; i < g_rbx[t].n; i++) {
+        qwnd *c = W(w, g_rbx[t].child[i]);
+        int rh = rbx_bandh(t, i);
+        if (c) { c->x = 2; c->y = y; c->cw = bar->cw - 4; c->ch = rh; win_invalidate(w, c, 1); }
+        y += rh;
+    }
+}
+FN(h_ReBarProc) {
+    int t = rbx_find(a[0], a[1] == 0x0001 || a[1] == 0x0081);
+    qwnd *x = W(w, a[0]);
+    switch (a[1]) {
+    case 0x0002: if (t >= 0) g_rbx[t].h = 0; break;                     /* WM_DESTROY */
+    case 0x0005: rbx_layout(w, t, x); return 0;                         /* WM_SIZE */
+    case 0x0014: {                                                      /* WM_ERASEBKGND */
+        qdc *d = DCP(w, a[2]);
+        if (d && x) gdi_fill(d, 0, 0, x->cw, x->ch, sys_color(15));
+        return 1;
+    }
+    case 0x0401: case 0x040A: {                                         /* RB_INSERTBANDA / RB_INSERTBANDW(index, REBARBANDINFO*) */
+        uint32_t rbbi = a[3], mask, child = 0; int idx = (int32_t)a[2], cy = 0;
+        if (t < 0 || !rbbi || g_rbx[t].n >= RBX_BAND) return 0;
+        mask = RD32(rbbi + 4);
+        if (mask & 0x00000010u) child = RD32(rbbi + 32);               /* RBBIM_CHILD -> hwndChild */
+        if (mask & 0x00000020u) {                                      /* RBBIM_CHILDSIZE */
+            cy = (int)RD32(rbbi + 56);                                 /* cyChild */
+            if (cy <= 0) cy = (int)RD32(rbbi + 40);                    /* cyMinChild */
+        }
+        if (idx < 0 || idx > g_rbx[t].n) idx = g_rbx[t].n;
+        memmove(&g_rbx[t].child[idx + 1], &g_rbx[t].child[idx], (size_t)(g_rbx[t].n - idx) * sizeof(uint32_t));
+        memmove(&g_rbx[t].cy[idx + 1], &g_rbx[t].cy[idx], (size_t)(g_rbx[t].n - idx) * sizeof(int));
+        g_rbx[t].child[idx] = child; g_rbx[t].cy[idx] = cy;
+        g_rbx[t].n++;
+        rbx_layout(w, t, x);
+        return 1;
+    }
+    case 0x040C: return t >= 0 ? (uint32_t)g_rbx[t].n : 0;             /* RB_GETBANDCOUNT */
+    case 0x040D: return t >= 0 && g_rbx[t].n ? (uint32_t)g_rbx[t].n : 1;   /* RB_GETROWCOUNT */
+    case 0x041B: return (uint32_t)rbx_height(t);                       /* RB_GETBARHEIGHT */
+    }
+    if (a[1] >= 0x0400 && a[1] < 0x0500) return 1;                     /* other RB_ messages: succeed quietly */
+    return def_window_proc(w, a[0], a[1], a[2], a[3]);
+}
+
+/* comctl32 trackbar (msctls_trackbar32): a slider with a range, a position and a drawn thumb -
+ * enough for Paint's size slider and setup wizards to show and report a value. */
+#define TKX_MAX 8
+static struct { uint32_t h; int mn, mx, pos; } g_tkx[TKX_MAX];
+static int tkx_find(uint32_t h, int make)
+{
+    int i;
+    for (i = 0; i < TKX_MAX; i++) if (g_tkx[i].h == h) return i;
+    if (!make) return -1;
+    for (i = 0; i < TKX_MAX; i++) if (!g_tkx[i].h) { g_tkx[i].h = h; g_tkx[i].mn = 0; g_tkx[i].mx = 100; g_tkx[i].pos = 0; return i; }
+    return -1;
+}
+FN(h_TrackbarProc) {
+    int t = tkx_find(a[0], a[1] == 0x0001 || a[1] == 0x0081);
+    qwnd *x = W(w, a[0]);
+    switch (a[1]) {
+    case 0x0002: if (t >= 0) g_tkx[t].h = 0; break;                     /* WM_DESTROY */
+    case 0x0014: {                                                      /* WM_ERASEBKGND */
+        qdc *d = DCP(w, a[2]);
+        if (d && x) gdi_fill(d, 0, 0, x->cw, x->ch, sys_color(15));
+        return 1;
+    }
+    case WM_PAINT: {
+        uint32_t ps = qw_alloc(w, 64), hdc = qw_call(w, qw_thunk(w, "user32", "BeginPaint"), 2, a[0], ps, 0, 0);
+        qdc *d = DCP(w, hdc);
+        if (d && x && t >= 0) {
+            int midy = x->ch / 2, rng = g_tkx[t].mx - g_tkx[t].mn, p = g_tkx[t].pos - g_tkx[t].mn, tx;
+            gdi_fill(d, 0, 0, x->cw, x->ch, sys_color(15));
+            gdi_fill(d, 4, midy - 1, x->cw - 4, midy + 1, 0x808080);          /* channel */
+            tx = rng > 0 ? 4 + (x->cw - 16) * p / rng : 4;
+            if (tx < 4) tx = 4; if (tx > x->cw - 14) tx = x->cw - 14;
+            gdi_frame3d(d, tx, 2, tx + 10, x->ch - 2, 0, 0);                  /* thumb */
+            gdi_fill(d, tx + 1, 3, tx + 9, x->ch - 3, sys_color(15));
+        }
+        qw_call(w, qw_thunk(w, "user32", "EndPaint"), 2, a[0], ps, 0, 0);
+        qw_free(w, ps);
+        return 0;
+    }
+    case 0x0400 + 0: return t >= 0 ? (uint32_t)g_tkx[t].pos : 0;        /* TBM_GETPOS */
+    case 0x0400 + 1: return t >= 0 ? (uint32_t)g_tkx[t].mn : 0;         /* TBM_GETRANGEMIN */
+    case 0x0400 + 2: return t >= 0 ? (uint32_t)g_tkx[t].mx : 0;         /* TBM_GETRANGEMAX */
+    case 0x0400 + 5: if (t >= 0) { g_tkx[t].pos = (int)a[3]; win_invalidate(w, x, 1); } return 0;   /* TBM_SETPOS */
+    case 0x0400 + 6: if (t >= 0) { g_tkx[t].mn = (int)(int16_t)(a[3] & 0xFFFF); g_tkx[t].mx = (int)(int16_t)(a[3] >> 16); win_invalidate(w, x, 1); } return 0;   /* TBM_SETRANGE */
+    case 0x0400 + 7: if (t >= 0) { g_tkx[t].mn = (int)a[3]; } return 0; /* TBM_SETRANGEMIN */
+    case 0x0400 + 8: if (t >= 0) { g_tkx[t].mx = (int)a[3]; } return 0; /* TBM_SETRANGEMAX */
+    }
+    if (a[1] >= 0x0400 && a[1] < 0x0500) return 0;                     /* other TBM_ messages */
+    return def_window_proc(w, a[0], a[1], a[2], a[3]);
+}
+
+/* comctl32 up-down / spin control (msctls_updown32): a range, a position and two arrow buttons.
+ * Enough for option dialogs and setup wizards to show and report a numeric value. */
+#define UDX_MAX 8
+static struct { uint32_t h; int mn, mx, pos; } g_udx[UDX_MAX];
+static int udx_find(uint32_t h, int make)
+{
+    int i;
+    for (i = 0; i < UDX_MAX; i++) if (g_udx[i].h == h) return i;
+    if (!make) return -1;
+    for (i = 0; i < UDX_MAX; i++) if (!g_udx[i].h) { g_udx[i].h = h; g_udx[i].mn = 0; g_udx[i].mx = 100; g_udx[i].pos = 0; return i; }
+    return -1;
+}
+FN(h_UpDownProc) {
+    int t = udx_find(a[0], a[1] == 0x0001 || a[1] == 0x0081);
+    qwnd *x = W(w, a[0]);
+    switch (a[1]) {
+    case 0x0002: if (t >= 0) g_udx[t].h = 0; break;                     /* WM_DESTROY */
+    case 0x0014: { qdc *d = DCP(w, a[2]); if (d && x) gdi_fill(d, 0, 0, x->cw, x->ch, sys_color(15)); return 1; }
+    case WM_PAINT: {
+        uint32_t ps = qw_alloc(w, 64), hdc = qw_call(w, qw_thunk(w, "user32", "BeginPaint"), 2, a[0], ps, 0, 0);
+        qdc *d = DCP(w, hdc);
+        if (d && x) {
+            int mid = x->ch / 2, rc[4];
+            wchar16 up[1] = { 0x25B2 }, dn[1] = { 0x25BC };   /* up/down triangles */
+            gdi_frame3d(d, 0, 0, x->cw, mid, 0, 0);
+            gdi_frame3d(d, 0, mid, x->cw, x->ch, 0, 0);
+            rc[0] = 0; rc[1] = 0; rc[2] = x->cw; rc[3] = mid;  gdi_drawtext(d, up, 1, rc, 0x820);
+            rc[1] = mid; rc[3] = x->ch;                        gdi_drawtext(d, dn, 1, rc, 0x820);
+        }
+        qw_call(w, qw_thunk(w, "user32", "EndPaint"), 2, a[0], ps, 0, 0);
+        qw_free(w, ps);
+        return 0;
+    }
+    case 0x0465: if (t >= 0) { g_udx[t].mx = (int)(int16_t)(a[3] & 0xFFFF); g_udx[t].mn = (int)(int16_t)(a[3] >> 16); } return 0;   /* UDM_SETRANGE */
+    case 0x0466: return t >= 0 ? (uint32_t)((g_udx[t].mx & 0xFFFF) | ((uint32_t)g_udx[t].mn << 16)) : 0;                           /* UDM_GETRANGE */
+    case 0x0467: if (t >= 0) { g_udx[t].pos = (int)(int16_t)(a[3] & 0xFFFF); } return 0;                                          /* UDM_SETPOS */
+    case 0x0468: return t >= 0 ? (uint32_t)(g_udx[t].pos & 0xFFFF) : 0;                                                           /* UDM_GETPOS */
+    case 0x046F: if (t >= 0) { g_udx[t].mn = (int)a[2]; g_udx[t].mx = (int)a[3]; } return 0;                                      /* UDM_SETRANGE32 */
+    case 0x0471: if (t >= 0) { g_udx[t].pos = (int)a[3]; } return 0;                                                             /* UDM_SETPOS32 */
+    case 0x0472: if (a[3]) WR32(a[3], 0); return t >= 0 ? (uint32_t)g_udx[t].pos : 0;                                             /* UDM_GETPOS32 */
+    case 0x0469: return 0;                                                                                                        /* UDM_SETBUDDY */
+    }
+    if (a[1] >= 0x0400 && a[1] < 0x0500) return 0;                     /* other UDM_ messages */
+    return def_window_proc(w, a[0], a[1], a[2], a[3]);
+}
+
+/* comctl32 tab control (SysTabControl32): tab labels, current selection, a drawn tab strip and
+ * the rect maths (TCM_ADJUSTRECT) that dialogs use to place their page below the tabs. */
+#define TCX_MAX 4
+#define TCX_TAB 16
+#define TCX_H 22
+static struct { uint32_t h; int n, sel; wchar16 lab[TCX_TAB][40]; } g_tcx[TCX_MAX];
+static int tcx_find(uint32_t h, int make)
+{
+    int i;
+    for (i = 0; i < TCX_MAX; i++) if (g_tcx[i].h == h) return i;
+    if (!make) return -1;
+    for (i = 0; i < TCX_MAX; i++) if (!g_tcx[i].h) { memset(&g_tcx[i], 0, sizeof(g_tcx[i])); g_tcx[i].h = h; g_tcx[i].sel = 0; return i; }
+    return -1;
+}
+static int tcx_tabw(int t, int i) { int n = g_tcx[t].lab[i][0] ? wlen16(g_tcx[t].lab[i]) : 4; return n * 7 + 16; }
+FN(h_TabProc) {
+    int t = tcx_find(a[0], a[1] == 0x0001 || a[1] == 0x0081), i;
+    qwnd *x = W(w, a[0]);
+    switch (a[1]) {
+    case 0x0002: if (t >= 0) g_tcx[t].h = 0; break;                     /* WM_DESTROY */
+    case 0x0014: return 1;                                             /* WM_ERASEBKGND: WM_PAINT paints all */
+    case WM_PAINT: {
+        uint32_t ps = qw_alloc(w, 64), hdc = qw_call(w, qw_thunk(w, "user32", "BeginPaint"), 2, a[0], ps, 0, 0);
+        qdc *d = DCP(w, hdc);
+        if (d && x) {
+            int tx = 2;
+            gdi_fill(d, 0, 0, x->cw, x->ch, sys_color(15));
+            gdi_frame3d(d, 0, TCX_H - 1, x->cw, x->ch, 0, 0);          /* page border below the tabs */
+            for (i = 0; t >= 0 && i < g_tcx[t].n; i++) {
+                int tw = tcx_tabw(t, i), rc[4], sel = (i == g_tcx[t].sel);
+                gdi_frame3d(d, tx, sel ? 0 : 2, tx + tw, TCX_H + (sel ? 1 : 0), 0, 0);
+                if (sel) gdi_fill(d, tx + 1, 1, tx + tw - 1, TCX_H, sys_color(15));
+                rc[0] = tx + 4; rc[1] = sel ? 2 : 4; rc[2] = tx + tw - 2; rc[3] = TCX_H;
+                d->textcol = 0; d->bkmode = 1;
+                gdi_drawtext(d, g_tcx[t].lab[i], wlen16(g_tcx[t].lab[i]), rc, 0x20);
+                tx += tw;
+            }
+        }
+        qw_call(w, qw_thunk(w, "user32", "EndPaint"), 2, a[0], ps, 0, 0);
+        qw_free(w, ps);
+        return 0;
+    }
+    case 0x1304: return t >= 0 ? (uint32_t)g_tcx[t].n : 0;             /* TCM_GETITEMCOUNT */
+    case 0x1307: case 0x133E: {                                        /* TCM_INSERTITEMA / TCM_INSERTITEMW(index, TCITEM*) */
+        int at = (int32_t)a[2]; uint32_t mask = RD32(a[3]), ptext = RD32(a[3] + 12);
+        if (t < 0 || g_tcx[t].n >= TCX_TAB) return 0xFFFFFFFFu;
+        if (at < 0 || at > g_tcx[t].n) at = g_tcx[t].n;
+        for (i = g_tcx[t].n; i > at; i--) memcpy(g_tcx[t].lab[i], g_tcx[t].lab[i - 1], sizeof(g_tcx[t].lab[0]));
+        g_tcx[t].lab[at][0] = 0;
+        if ((mask & 1) && ptext) {                                    /* TCIF_TEXT */
+            if (a[1] == 0x133E) qw_rd_wstr(w, ptext, g_tcx[t].lab[at], 40);
+            else { char tmp[40]; qw_rd_str(w, ptext, tmp, sizeof(tmp)); a2w(g_tcx[t].lab[at], tmp, 40); }
+        }
+        g_tcx[t].n++;
+        win_invalidate(w, x, 1);
+        return (uint32_t)at;
+    }
+    case 0x1308: if (t >= 0 && (int)a[2] < g_tcx[t].n) { for (i = (int)a[2]; i < g_tcx[t].n - 1; i++) memcpy(g_tcx[t].lab[i], g_tcx[t].lab[i + 1], sizeof(g_tcx[t].lab[0])); g_tcx[t].n--; win_invalidate(w, x, 1); } return 1;   /* TCM_DELETEITEM */
+    case 0x1309: if (t >= 0) { g_tcx[t].n = 0; g_tcx[t].sel = 0; win_invalidate(w, x, 1); } return 1;   /* TCM_DELETEALLITEMS */
+    case 0x130B: return t >= 0 ? (uint32_t)g_tcx[t].sel : 0xFFFFFFFFu; /* TCM_GETCURSEL */
+    case 0x130C: { int old = t >= 0 ? g_tcx[t].sel : -1; if (t >= 0) { g_tcx[t].sel = (int)a[3]; win_invalidate(w, x, 1); } return (uint32_t)old; }   /* TCM_SETCURSEL */
+    case 0x1328:                                                       /* TCM_ADJUSTRECT(fLarger, RECT*) */
+        if (a[3]) {
+            int32_t top = (int32_t)RD32(a[3] + 4);
+            if (a[2]) WR32(a[3] + 4, (uint32_t)(top - (TCX_H + 4)));   /* display rect -> window rect (grow up) */
+            else      WR32(a[3] + 4, (uint32_t)(top + (TCX_H + 4)));   /* window rect -> display rect (below the tabs) */
+        }
+        return 0;
+    }
+    if (a[1] >= 0x1300 && a[1] < 0x1400) return 0;                     /* other TCM_ messages */
+    return def_window_proc(w, a[0], a[1], a[2], a[3]);
+}
+
+/* comctl32 tooltip (tooltips_class32): an invisible helper window; its messages just succeed. */
+FN(h_TooltipProc) {
+    if (a[1] >= 0x0400 && a[1] < 0x0500) return 1;                     /* TTM_* */
     return def_window_proc(w, a[0], a[1], a[2], a[3]);
 }
 
@@ -4859,6 +5207,14 @@ void user_init(qwin *w)
         { "DisplayDibWindow", "qrx_DispDibProc", B_NONE, 0 },             /* DISPDIB.DLL's full-screen window */
         { "ToolbarWindow32", "qrx_ToolbarProc", B_NONE, 0 },              /* comctl32 toolbar (MFC's CToolBar) */
         { "msctls_statusbar32", "qrx_StatusProc", B_NONE, 0 },            /* comctl32 status bar (MFC's CStatusBar) */
+        { "ReBarWindow32", "qrx_ReBarProc", B_NONE, 0 },                  /* comctl32 rebar band container (WordPad's toolbars) */
+        { "msctls_trackbar32", "qrx_TrackbarProc", B_NONE, 0 },           /* comctl32 trackbar / slider (Paint, wizards) */
+        { "msctls_updown32", "qrx_UpDownProc", B_NONE, 0 },               /* comctl32 up-down / spin control */
+        { "SysTabControl32", "qrx_TabProc", B_NONE, 0 },                  /* comctl32 tab control (options dialogs, dxdiag) */
+        { "tooltips_class32", "qrx_TooltipProc", B_NONE, 0 },             /* comctl32 tooltip (invisible helper) */
+        { "ComboBoxEx32", "qrx_ComboBoxProc", B_COMBOBOX, 0 },            /* comctl32 extended combo: shown as a plain combo */
+        { "SysAnimate32", "qrx_StaticProc", B_STATIC, 0 },                /* comctl32 animation control: an empty static */
+        { "SysLink", "qrx_StaticProc", B_STATIC, 0 },                     /* comctl32 hyperlink control: static text */
         { "SysListView32", "qrx_ListViewProc", B_NONE, 0 },               /* comctl32 list view, report style */
         { "SysTreeView32", "qrx_TreeViewProc", B_NONE, 0 },               /* comctl32 tree view (folder pickers of setups) */
     };

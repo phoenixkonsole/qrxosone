@@ -91,6 +91,8 @@ static int timer_cmd(qa_ctx *q, uint64_t io)
 }
 
 /* OpenDevice(name, unit, ioreq, flags): 0 on success */
+static uint64_t inputbase;
+static int is_input(qa_ctx *q, uint64_t io) { return io && inputbase && qa_rdptr(q, io + L->IORequest_io_Device) == inputbase; }
 uint64_t qa_d_opendevice(qa_ctx *q)
 {
     char name[64];
@@ -103,6 +105,13 @@ uint64_t qa_d_opendevice(qa_ctx *q)
         qa_wr8(q, io + L->IORequest_io_Error, 0);
         return 0;
     }
+    if (!strcmp(name, "input.device") && io) {
+        if (!inputbase) inputbase = qa_open_library(q, "input.device", 0);
+        qa_wrptr(q, io + L->IORequest_io_Device, inputbase);
+        qa_wrptr(q, io + L->IORequest_io_Unit, 0);
+        qa_wr8(q, io + L->IORequest_io_Error, 0);
+        return 0;
+    }
     qa_log(q, "OpenDevice(\"%s\", %u): not available in QRXAROS86", name, (unsigned)A(1));
     if (io) qa_wr8(q, io + L->IORequest_io_Error, (uint8_t)-1);
     return (uint64_t)(q->is64 ? (uint64_t)-1 : 0xFFu);
@@ -112,6 +121,7 @@ static int is_timer(qa_ctx *q, uint64_t io) { return io && timerbase && qa_rdptr
 uint64_t qa_d_doio(qa_ctx *q)
 {
     uint64_t io = A(0);
+    if (is_input(q, io)) { qa_wr8(q, io + L->IORequest_io_Error, 0); return 0; }
     if (!is_timer(q, io)) return (uint64_t)-1 & 0xFF;
     if (!timer_cmd(q, io)) {
         int i = pend_find(io);
@@ -129,6 +139,7 @@ uint64_t qa_d_sendio(qa_ctx *q)
 {
     uint64_t io = A(0);
     qa_wr8(q, io + L->IORequest_io_Message + L->Message_mn_Node + L->Node_ln_Type, 5);    /* NT_MESSAGE: in use */
+    if (is_input(q, io)) qa_wr8(q, io + L->IORequest_io_Error, 0);
     if (!is_timer(q, io) || timer_cmd(q, io)) reply(q, io);
     return 0;
 }
@@ -197,3 +208,21 @@ static const qa_func timer_funcs[] = {
     { -60, "ReadEClock", t_readeclock }, { -66, "GetSysTime", t_getsystime },
 };
 const qa_libdef qa_timer_dev = { "timer.device", 50, timer_funcs, sizeof(timer_funcs) / sizeof(timer_funcs[0]), 0, 0, NULL, 0 };
+/* input.device: opens, and every command succeeds without doing anything (an input handler a program
+ * adds is not called: its windows get their input as IDCMP messages); PeekQualifier -42 gives 0 */
+static uint64_t i_peekqualifier(qa_ctx *q) { (void)q; return 0; }
+static const qa_func input_funcs[] = { { -42, "PeekQualifier", i_peekqualifier } };
+const qa_libdef qa_input_dev = { "input.device", 50, input_funcs, 1, 0, 0, NULL, 0 };
+/* amigaguide.library: opens (Hollywood's player insists on it), but no help window opens:
+ * OpenAmigaGuide fails, the rest does nothing */
+static uint64_t ag_zero(qa_ctx *q) { (void)q; return 0; }
+static const qa_func ag_funcs[] = {
+    { -36, "LockAmigaGuideBase", ag_zero }, { -42, "UnlockAmigaGuideBase", ag_zero },
+    { -54, "OpenAmigaGuideA", ag_zero }, { -60, "OpenAmigaGuideAsyncA", ag_zero }, { -66, "CloseAmigaGuide", ag_zero },
+    { -72, "AmigaGuideSignal", ag_zero }, { -78, "GetAmigaGuideMsg", ag_zero }, { -84, "ReplyAmigaGuideMsg", ag_zero },
+    { -90, "SetAmigaGuideContextA", ag_zero }, { -96, "SendAmigaGuideContextA", ag_zero },
+    { -102, "SendAmigaGuideCmdA", ag_zero }, { -108, "SetAmigaGuideAttrsA", ag_zero },
+    { -114, "GetAmigaGuideAttr", ag_zero }, { -126, "LoadXRef", ag_zero }, { -132, "ExpungeXRef", ag_zero },
+    { -138, "AddAGHostA", ag_zero }, { -144, "RemoveAGHostA", ag_zero }, { -210, "GetAmigaGuideString", ag_zero },
+};
+const qa_libdef qa_amigaguide_lib = { "amigaguide.library", 50, ag_funcs, sizeof(ag_funcs) / sizeof(ag_funcs[0]), 0, 0, NULL, 0 };

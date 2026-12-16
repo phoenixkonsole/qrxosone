@@ -1,0 +1,76 @@
+name: LibreSprite-OS4
+description: Free version of pixel editor Asesprite for OS4
+version: 0.1
+date: 20261122-10.34
+author: kikems / AmigaWave
+submitter: kikems
+email: kikems/mac com
+url: https://ko-fi.com/post/LibreSprite-for-AmigaOS-4-version-0-1
+donateurl: https://ko-fi.com/kikems
+category: graphics/edit
+requirements: SDL2 and Clib4
+license: GPL
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14312
+hend:
+
+
+LibreSprite is a free and open-source animated sprite editor and pixel art
+tool: layers and frames, onion skinning, real-time animation preview,
+pixel-precise tools, tiled drawing, palettes, filters and JavaScript
+scripting. It reads and writes its own .ase format and PNG, GIF (also
+animated), JPEG, BMP, PCX, TGA, ICO, FLI/FLC and QOI, and in this port also
+the Amiga IFF ILBM (indexed, EHB, HAM6, HAM8 and 24-bit) and IFF ANIM
+formats. This is an unofficial port of LibreSprite 1.3-dev to AmigaOS 4
+(PPC), based on LibreSprite by the LibreSprite contributors
+(https://github.com/LibreSprite/LibreSprite) and on the MorphOS port by
+HtDreams. It is not made, endorsed or supported by the LibreSprite team.
+
+Requirements
+- AmigaOS 4.1 on a PowerPC G3 or newer (tested on an AmigaOne X5000)
+- clib4.library 2.5 or newer
+- A graphics card with a 16 or 32-bit Workbench screen and compositing
+  (tested with RadeonRX); neither Mesa nor Warp3D is needed
+- 64 MB of free RAM (more for big sprites)
+
+Installation
+Unpack the archive anywhere writable and double-click the LibreSprite icon.
+The preferences are kept in a "prefs" drawer next to the program.
+
+Notes
+- Shortcuts use the Amiga key and the menus show them as Amiga+key; the left
+  Alt key works as a shortcut modifier, the right Alt key types the special
+  characters of the keymap.
+- View > Toggle Fullscreen (Amiga+Shift+F) opens LibreSprite on a screen of
+  its own; View > Minimize / Iconify (Amiga+Shift+M) iconifies it. The zoom
+  gadget makes the window fill the screen below the Workbench title bar.
+- IFF: saving as .iff, .ham, .ham8, .ehb or .anim asks for the mode
+  (indexed, EHB, HAM6, HAM8 or 24-bit), ByteRun1 compression and
+  Floyd-Steinberg dithering. ANIM files use op 5 deltas, like DPaint; op 5,
+  7 and 8 ANIMs can be loaded.
+- Drawing, filters and zoom are calculated by the CPU: very big canvases
+  redraw slower than small pixel art sprites.
+- LibreSprite opens again with the window size, position and full screen
+  state it had when you quit.
+- File names with accented letters (n with tilde, umlauts...) are read and
+  written in the character set of the system locale (ISO-8859-1/15).
+- Full English and Spanish instructions are in ReadMe and LEEME; all
+  licenses are in the Licenses drawer.
+
+Changes in 0.1
+- First release, based on LibreSprite 1.3-dev (November 2026).
+- Amiga IFF ILBM (indexed, EHB, HAM6, HAM8, 24-bit) and IFF ANIM load and
+  save.
+
+Built with the adtools GCC cross compiler and clib4. Thanks to Andrea
+Palmate (afxgroup) and the clib4 developers for clib4 (based on clib2 by
+Olaf Barthel), to Capehill and the AmigaPorts team for SDL2 on AmigaOS 4,
+and to Javier Rivas (Jabirulo) for testing and help.
+
+Source code: https://github.com/HtDreams/LibreSprite/tree/amigaos4
+
+If you like this port, you can buy me a coffee: https://ko-fi.com/kikems
+
+

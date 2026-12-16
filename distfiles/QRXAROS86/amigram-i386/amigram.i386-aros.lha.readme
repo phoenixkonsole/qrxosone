@@ -1,0 +1,14 @@
+Readme from The AROS Archives (amigram.i386-aros.lha)
+Source: https://arosarchives.os4depot.net/download.php?file=network/chat/amigram.i386-aros.lha
+
+Description:   First native Telegram client for Amiga
+Version:       0.9
+Date:          13 Dec 26
+Author:        Michele Dipace
+Homepage:      https://github.com/kaffeine1/telegram-amiga
+Requirements:  AROS i386 ABIv0 (AROS One, Icaros) with its TCP/IP stack
+Category:      network/chat
+License:       GPL
+Distribute:    yes
+
+

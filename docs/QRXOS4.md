@@ -235,7 +235,7 @@ the host and in QRX OS One 64 (2 cores):
 | LibreSprite | SDL, large C++ program | Runs in QRX OS One 64 with the PowerPC JIT behind the board door: its home screen after 10 minutes, the window as large as the screen (`docs/qrxos4-desktop-libresprite.png`) |
 | 7-Zip 26.06 with UI | newlib, ReAction | Runs on the desktop and lists an archive (`docs/qrxos4-desktop-7zip.png`): its GUI starts itself as the worker through dos SystemTagList, which QRXOS4 now runs (an AmigaOS 4 program through QRXOS4, SYS_Output as the worker's output file, `qrx_os4_system.c`); newlib's wide characters (wmemcpy, wcstombs, mbstowcs...), isatty, sysconf; unknown volumes like T: are the system's own in QRX OS One |
 | AmiArcadia 37.0 | ReAction, emulator | The Aminet archive (misc/emu/AmiArcadia-OS4.lha, with its data) runs on the desktop: main window and "Tip of the Day" (`docs/qrxos4-desktop-amiarcadia.png`); intuition GetDefaultPubScreen, exec GetHead/GetTail/GetSucc/GetPred and DeletePort, newlib strlwr/strupr added |
-| The Battle for Wesnoth | SDL 3, C++ | In QRX OS One 64 (with `--nosound`; its SDL audio thread otherwise mixes without pause) it finds its data and gets to its window: SDL asks for a borderless 1024x768 window on its own screen (WA_CustomScreen); that was first refused, then fixed (graphics `GetBitMapAttr` V54 attributes answered 0, see the table of amiga-news fixes): it shows its title screen (`docs/qrxos4-desktop-wesnoth.png`, retested 2026-12-15). Its scaled redraw left the whole screen shrunk into each box until graphics `CompositeTagList` learnt vertex array mode (SDL's renderer draws every texture as two triangles; DestX/Y/Width/Height only clip). Wesnoth 1.19.28 never opens a window smaller than 1280x720 (its `prefs::resolution()` raises any smaller setting, `--resolution` included, to that minimum), which does not fit on the 1024x768 desk: the window was cut off at 1016 pixels and the main menu on the right was missing. QRXOS4 now opens a window that is larger than its screen scaled down in its proportions (here 1016x571); the program keeps seeing the size it asked for (GetWindowAttrs), its BltBitMapTagList blits into the window are scaled down bilinearly and the mouse positions of its IDCMP messages and of its struct Window are scaled up (`qrx_os4_gfx.c`, `scaled_open`); the whole main menu is shown (`docs/qrxos4-desktop-wesnoth.png`). A click on its buttons, at the right position (QRX_MOS_GUIDEBUG: window 879,451 becomes 1106,564 for the program), does not do anything yet: by the title screen Wesnoth no longer takes the messages at its window's port (3316 waiting at the first click), an open point of its own. It needed AmiSSL 5, iconv, random state, fstat, pixman-1/clib4 in LIBS: and "PROGDIR:/name" read as PROGDIR:name |
+| The Battle for Wesnoth | SDL 3, C++ | In QRX OS One 64 (with `--nosound`; its SDL audio thread otherwise mixes without pause) it finds its data and gets to its window: SDL asks for a borderless 1024x768 window on its own screen (WA_CustomScreen); that was first refused, then fixed (graphics `GetBitMapAttr` V54 attributes answered 0, see the table of amiga-news fixes): it shows its title screen (`docs/qrxos4-desktop-wesnoth.png`, retested 2026-12-15). Its scaled redraw left the whole screen shrunk into each box until graphics `CompositeTagList` learnt vertex array mode (SDL's renderer draws every texture as two triangles; DestX/Y/Width/Height only clip). Wesnoth 1.19.28 never opens a window smaller than 1280x720 (its `prefs::resolution()` raises any smaller setting, `--resolution` included, to that minimum), which does not fit on the 1024x768 desk: the window was cut off at 1016 pixels and the main menu on the right was missing. QRXOS4 now opens a window that is larger than its screen scaled down in its proportions (here 1016x571); the program keeps seeing the size it asked for (GetWindowAttrs), its BltBitMapTagList blits into the window are scaled down bilinearly and the mouse positions of its IDCMP messages and of its struct Window are scaled up (`qrx_os4_gfx.c`, `scaled_open`); the whole main menu is shown (`docs/qrxos4-desktop-wesnoth.png`). A click on its buttons, at the right position (QRX_MOS_GUIDEBUG: window 879,451 becomes 1106,564 for the program), did not do anything: thousands of IDCMP_INTUITICKS waited at its port in front of the click (3316 at the first click), because the host's Intuition keeps its rule (no new tick while one waits) only for its own port, which QRXMorphOS answers at once. `qrx_mos_gui.c` now keeps Intuition's rules for the guest's port: no new INTUITICKS while one waits there, at most five MOUSEMOVEs (WA_MouseQueue); 4 to 8 messages wait at a click now. On the host (headless, `QRX_OS4_KEYS` with the new pointer move `ms:v:x:y`) Wesnoth then hovers its Quit button, takes the click (`--log-debug=gui/event`: left button down, up, click on [quit]) and ends with exit(0). Wesnoth itself drops the input that SDL queues together with a window-enter event (`events::pump`, "ignore user input events that occurred after the window was activated"): the first pointer move into the window and a click in the same poll are lost, so a test must move the pointer first. In QRX OS One 64 the Quit button was not hovered and not clicked (2026-12-15): SDL opens its windows with `WA_UserPort` set to one port it shares (videodata->userPort) and reads only that port, but `WA_UserPort` is WA_Dummy + 58 (0x8000009D) on AmigaOS 4, while the bridge only knew the MorphOS number WA_Dummy + 162 (0x80000105): the window got a port of its own, its IDCMP messages piled up there and SDL's GetMsg on the shared port always returned NULL (the first pointer move only reached SDL through the struct Window's MouseX/Y). `qrx_os4_gfx.c` (`os4_userport_open`) now turns the OS4 tag into the MorphOS one for the time of the OpenWindow call. In QRX OS One 64 Wesnoth then hovers its Quit button (tooltip shown), takes the click (left button down, up, click on [quit]) and ends with exit(0) (2026-12-16). It needed AmiSSL 5, iconv, random state, fstat, pixman-1/clib4 in LIBS: and "PROGDIR:/name" read as PROGDIR:name |
 | Video Vortex 2.0 | Hollywood, MUI Royale, hURL | Runs on the desktop with its MUI Royale window (`docs/qrxos4-desktop-videovortex.png`): Hollywood's linked plugins load through elf.library from memory; it then reports no internet connection, because this environment resolves no host names (no DNS, DNS over HTTPS refused) |
 | Installer LG | MUI | Runs on the desktop: its Zune window with the radio buttons and Proceed/Abort (`docs/qrxos4-desktop-installerlg.png`) |
 | Accord 1.1.3 | MUI, Discord client, libcurl/OpenSSL built in | Runs on the desktop to its login window (`docs/qrxos4-desktop-accord.png`); logging in needs Discord's servers by name (no DNS here) |
@@ -516,3 +516,39 @@ QRXMorphOS used for it is built from the current sources; the one in the bundle 
 starts Amelinium_MOS without a window, the current one gets it to its start screen
 ("Initializing network...", where it then stays). The x86 runtimes and QRXMach have no program
 running on the 64-bit desk yet, so they are not in the picture.
+
+## Shipped with the system (2026-12-15)
+
+The AmigaOS 4 programs tested here that run are part of QRX OS One 64 (`distfiles/QRXOS4`,
+`docs/compat/DISTFILES.md`): 43 original OS4Depot archives with their readme (licence field and
+distribute field), V-MPlayer unpacked (lha and lhasa skip its program files). Not shipped: The
+Battle for Wesnoth (634 MB) and Quasar (184 MB), too large for the repository, Accord (distribute:
+no), and the programs that did not run. The build puts them into APPS:AmigaOS 4, and the start
+menu's "All Apps" tab starts them with QRXOS4; AmiCommander started that way in QRX OS One 64:
+
+![Start menu, All Apps, AmigaOS 4](compat/screenshots/startmenu-all-apps-amigaos4-qrxdesktop.png)
+![AmiCommander started from the start menu](compat/screenshots/amicommander-1.2-os4-startmenu-qrxdesktop.png)
+
+## amiga-news list 13.11.–10.12., OS4 part (2026-12-16)
+
+State per app in `docs/compat/apps.tsv`. Newer versions: Quasar 0.9.3 Beta runs (start page,
+`compat/screenshots/quasar-0.9.3-os4-host-qrxos4.png`; a stale `T:quasar.load` from an earlier run
+makes its launcher stop with "start-busy"). The Abbey of Crime OS4 0.6 runs to its title screen
+(the package of 2 December lacked `AbadiaExtensum.dat`). AmiSSL 6.2 (installed in the test system):
+Vault loads its catalogue over HTTPS with it, and OS4 wget fetches aminet.net over HTTPS. LumiGram
+0.5 opens its main window in QRX OS One 64, but its contents stay incomplete (IMUIMaster slots
+30/34/35). Odyssey is 4.1.0. Not testable here: Neon Blast (itch.io), Kyvos (ko-fi), YAM nightly
+(GitHub release page 403); libegl_wrap is a set of link libraries.
+
+Fixed in the loader (`qrx_os4.c`) for the OS4Depot uploads:
+
+- A program stripped after `ld -q` (cabextract 1.12) keeps its relocations, but their symbol
+  table is gone (`sh_link` 0). Such an image is now placed at the same offset within 64 KiB as its
+  link address, and only the absolute words and high halves move by the distance. cabextract
+  extracts a CAB file.
+- A load segment with only bss (FileSiz 0) may name an offset past the end of the file (Hollywood
+  plugins such as `pcx.hwp`). It is no longer refused.
+
+Still open: Hollywood programs that load their plugins with LoadSeg (Image2PDF, SilkRAW) reject
+them after loading. MegaZoid needs minigl.library, XmasLights the Workbench compositing, and
+KickstartStudio camd.library.

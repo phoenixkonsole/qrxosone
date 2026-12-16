@@ -102,6 +102,9 @@ struct qa_ctx {
     uint32_t nlibs;
     uint64_t stub_next;
     uint64_t sysbase, process, cli;
+    uint64_t sample;      /* --sample N (x86): the place every N instructions */
+    int seg_mode, nseg;   /* load_at for LoadSeg: a hunk header before each section; the sections' addresses */
+    uint64_t seg_at[32], seg_size[32];
     uint32_t cli_alias;   /* i386 programs of an older SDK read pr_CLI here (0: none) */
     uint64_t argstr;
     /* dos */
@@ -165,6 +168,7 @@ uint64_t qa_alloc_size(qa_ctx *q, uint64_t addr);
 uint64_t qa_arg(qa_ctx *q, int i);
 /* call guest code: fn(args...) with the C ABI of the architecture; returns eax/rax */
 uint64_t qa_call_guest(qa_ctx *q, uint64_t fn, int nargs, const uint64_t *args, int *ok);
+uint64_t qa_loadseg_mem(qa_ctx *q, const uint8_t *e, size_t size);   /* an ELF as a segment list (BPTR), 0 if not */
 
 /* lists in guest memory */
 void     qa_newlist(qa_ctx *q, uint64_t list);
@@ -239,6 +243,8 @@ uint64_t qa_d_opendevice(qa_ctx *q); uint64_t qa_d_closedevice(qa_ctx *q); uint6
 uint64_t qa_d_sendio(qa_ctx *q); uint64_t qa_d_checkio(qa_ctx *q); uint64_t qa_d_waitio(qa_ctx *q);
 uint64_t qa_d_abortio(qa_ctx *q); uint64_t qa_d_createiorequest(qa_ctx *q); uint64_t qa_d_deleteiorequest(qa_ctx *q);
 extern const qa_libdef qa_timer_dev;
+extern const qa_libdef qa_input_dev;
+extern const qa_libdef qa_amigaguide_lib;
 /* qrx_aros86_net.c: bsdsocket.library (phase 4) */
 extern const qa_libdef qa_bsdsocket_lib;
 extern const qa_libdef qa_iffparse_lib;          /* qrx_aros86_iff.c */

@@ -1,0 +1,134 @@
+Short:        Tucan Studio - an IDE for AmigaOS
+Author:       Anders Kjeldsen <kjeldsenanders@gmail.com>
+Uploader:     Anders Kjeldsen <kjeldsenanders gmail com>
+Type:         dev/misc
+Version:      0.12.1
+Requires:     RTG (CGX/P96), 68060 + 128MB RAM, AmiSSL 5.27
+Architecture: m68k-amigaos
+Distribution: Aminet
+URL:          https://tucan.amlang.net
+
+Tucan Studio is an expandable and customizable source code editor
+for AmigaOS, inspired by VS Code. It runs on an RTG screen and
+provides a file tree, tabbed syntax-highlighted editor, a menu
+strip and an extensible right-hand tool sidebar.
+
+Built-in tools include a Markdown preview, an Aminet browser,
+a git sidebar and an extensions manager, plus an optional
+AI agent (OpenAI and Anthropic built in, Google available as
+an extension). Online tools (AI Agent, Aminet, git) talk directly
+over TCP/TLS and need AmiSSL 5.27 installed.
+
+Requires a CyberGraphX- or Picasso96-driven RTG screen
+(cybergraphics.library v40). Built for modern Amiga hardware,
+not original specs: 68060/100MHz with 128MB RAM as a minimum,
+PiStorm/Emu68 with 1GB recommended. See tucanstudio.txt in
+the archive for setup and the current feature set.
+
+STATUS
+This is an experimental application in an alpha stage. Expect
+rough edges, missing features and the occasional crash; keep
+backups of anything you edit with it. Use at your own risk.
+
+INSTALLATION
+Unpack the archive and double-click the Install icon in the
+tucanstudio drawer. The Installer copies the program to a
+location of your choice and sets up the tucan: assign at boot.
+Then start TucanStudio from its drawer. Online tools also need
+AmiSSL 5.27 or later installed.
+
+NEW IN 0.12.1
+- No crash any more when Tucan Studio quits with a window open
+- A wake-up signal could reach a thread that had just ended
+
+NEW IN 0.12.0
+- AI completion in the editor, when you ask for it: Edit > Complete
+  with AI (Amiga+K) asks a model for the rest of the line and shows it
+  in grey at the cursor. Tab takes it, Esc drops it. Off until you
+  choose a model in Settings > AI completion, which also lists the
+  files it is never used in (.env, keys and the like)
+- The AI agent follows AGENTS.md in the project folder: write down how
+  the project is built and tested, and the agent reads it with every
+  message
+- Sub-agents: the AI agent can hand a self-contained task to a fresh
+  agent and gets only its report back, so a long search does not fill
+  the conversation
+- Both can be switched off in Settings > AI Agent
+- The agent no longer reads a file it has just changed as it was
+  before the change, when the file is open in the editor
+
+NEW IN 0.11.2
+This release fixes problems with the language servers (code
+completion, parameter hints and errors for AmLang and C):
+- Completion and parameter hints open as you type; before, they did
+  not react to typing on AmigaOS. Ctrl+Space and Amiga+Space
+  open completion too
+- Language servers start from any path, also one with spaces, and one
+  installed from the Extension Manager works without a restart
+- Requests to a language server no longer pile up: it gets one at a
+  time, and the footer shows what it is doing and for how long
+- Completion after an edit is many times faster, and C completion
+  works in half-written lines. This needs the AmLang and C Language
+  Server 0.3.0: update them in the Extension Manager
+
+Also new:
+- Extensions > Rebuild language model: for files changed outside
+  Tucan Studio
+- The text in the completion list is centred
+
+NEW IN 0.11.0
+- Errors and warnings from the language server are underlined in
+  the editor; with the cursor on such a line, a box shows the message
+- Signature help: typing '(' or ',' in a call shows the parameters,
+  with the current one marked
+- Settings > Language servers: settings per server, such as include
+  and SDK paths for C, for all workspaces or for one workspace
+  (.studio/language-servers.json). They are kept when an extension
+  is uninstalled and installed again
+- Each extension with menu items gets a menu of its own in the menu
+  bar; past a set number the rest go under "More extensions", and
+  Extensions > Arrange menus sets their order
+- Tab: indents to the next tab stop with spaces, or with a tab in
+  files indented with tabs; with several lines selected, Tab and
+  Shift+Tab indent and outdent them. Settings > Editor sets the tab
+  width and whether Tab inserts spaces
+
+NEW IN 0.10.0
+- Code completion from a language server, for AmLang and C:
+  Ctrl+Space, or automatically after '.', '->' or the third
+  letter of a word. C completion uses the NDK headers when the
+  workspace has an NDK folder
+- Settings > Language servers switches each server on or off
+- AI chat: a reasoning effort per session for models that offer
+  one, and a model list that refreshes from tucan.amlang.net
+- The AI agent's run_command reports a failing command as failed,
+  with its error output
+- Drop-down lists stay on screen; Tab moves into and out of
+  multi-line text fields and no longer submits a form field
+
+NEW IN 0.9.46
+- Line numbers in the editor's left gutter
+- Optional soft wrap for long lines (Settings > Editor); the line
+  number stays on the first row of a wrapped line
+- Git: switch branches, create a branch and merge from the sidebar,
+  with an abort for a merge that stops on conflicts; open files are
+  re-read after a checkout or merge, and the footer shows the branch
+- Diffs mark removals in red and additions in green, and the commit
+  box sits directly under the staged files
+- Extensions can add their own tabs to the tool sidebar
+- Terminal: output from tools such as make and gcc now reaches the
+  panel in full, including their error messages
+- The workspace remembers which files were open
+
+NEW IN 0.9
+- Settings > Paths: your own search directories for the tools
+  the studio runs, also passed on to programs it starts
+- Chat: conversations stored in chunks, older parts loaded on
+  demand; the AI agent can download files to your Download path
+- Scrollable file tab bar, and a scrollable Welcome tab
+- Shift+Tab moves focus backwards in forms and dialogs
+- The Ctrl+B / Shift text-selection setting applies to every
+  text input, not only the editor
+- Extension manager
+- Support for Google AI and Anthropic AI
+- Workspace templates with custom menus etc. 

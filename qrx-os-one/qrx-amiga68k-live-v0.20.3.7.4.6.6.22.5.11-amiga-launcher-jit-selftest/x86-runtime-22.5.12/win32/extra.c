@@ -427,6 +427,21 @@ FN(x_strncat) {
 FN(x_isalnum) { UNUSED; return isalnum((int)(a[0] & 0xFF)) ? 1 : 0; }
 FN(x_isxdigit) { UNUSED; return isxdigit((int)(a[0] & 0xFF)) ? 1 : 0; }
 static uint32_t put_s(qwin *w, uint32_t d, const char *s) { uint32_t i; for (i = 0; ; i++) { x86_wr8(C, d + i, (uint8_t)s[i]); if (!s[i]) break; } return d; }
+static void put_ws(qwin *w, uint32_t d, const char *s) { uint32_t i; for (i = 0; ; i++) { x86_wr16(C, d + i * 2u, (uint16_t)(uint8_t)s[i]); if (!s[i]) break; } }
+/* GetCPInfoEx(codepage, flags, CPINFOEX*): CPINFO (MaxCharSize@0, DefaultChar[2]@4,
+   LeadByte[12]@6) plus UnicodeDefaultChar WCHAR@18, CodePage@20, CodePageName@24. */
+static uint32_t cpinfoex_fill(qwin *w, uint32_t cp, uint32_t p, int wide, const char *name) {
+    uint32_t i;
+    for (i = 0; i < 24; i += 4) x86_wr32(C, p + i, 0);
+    x86_wr32(C, p, 1);                       /* MaxCharSize */
+    x86_wr8(C, p + 4, '?');                   /* DefaultChar */
+    x86_wr16(C, p + 18, '?');                 /* UnicodeDefaultChar */
+    x86_wr32(C, p + 20, cp ? cp : 1252);      /* CodePage */
+    if (wide) put_ws(w, p + 24, name); else put_s(w, p + 24, name);
+    return 1;
+}
+FN(x_GetCPInfoExW) { return cpinfoex_fill(w, a[0], a[2], 1, "1252 (ANSI - Latin I)"); }
+FN(x_GetCPInfoExA) { return cpinfoex_fill(w, a[0], a[2], 0, "1252 (ANSI - Latin I)"); }
 static void utoa_r(unsigned long v, int radix, char *b)
 {
     char t[40];
@@ -510,8 +525,34 @@ static uint32_t enum_display_devices(qwin *w, uint32_t *a, int wide)
 }
 FN(x_EnumDisplayDevicesA) { return enum_display_devices(w, a, 0); }
 FN(x_EnumDisplayDevicesW) { return enum_display_devices(w, a, 1); }
+/* SystemTimeToTzSpecificLocalTime(tz, utc, local): no DST model, so local == utc.
+   Copy the 16-byte SYSTEMTIME through. */
+FN(x_SystemTimeToTzSpecificLocalTime) {
+    uint32_t i;
+    if (a[1] && a[2]) for (i = 0; i < 16; i += 2) x86_wr16(C, a[2] + i, x86_rd16(C, a[1] + i));
+    return 1;
+}
 FN(x_CreateCursor) { UNUSED; return gdi_new(w, GO_CURSOR); }
 FN(x_CreateIconFromResourceEx) { UNUSED; return gdi_new(w, GO_ICON); }
+/* CopyImage(hImage, uType, cx, cy, flags): duplicate a bitmap (keeps the pixels,
+   so an app that reloads its toolbar/key bitmaps this way still has images), or
+   hand back a fresh icon/cursor. osk loads its key glyphs through this. */
+FN(x_CopyImage) {
+    uint32_t nh;
+    qobj *src, *dst;
+    if (a[1] == 0) {                                 /* IMAGE_BITMAP */
+        if (a[4] & 0x4u) return a[0];                /* LR_COPYRETURNORG: the original */
+        src = O(w, a[0], GO_BITMAP);
+        nh = gdi_new(w, GO_BITMAP);
+        dst = O(w, nh, GO_BITMAP);
+        if (src && dst && src->bmp.pix && src->bmp.w > 0 && src->bmp.h > 0) {
+            surf_resize(&dst->bmp, src->bmp.w, src->bmp.h);
+            if (dst->bmp.pix) memcpy(dst->bmp.pix, src->bmp.pix, (size_t)src->bmp.w * (size_t)src->bmp.h * 4u);
+        }
+        return nh;
+    }
+    return gdi_new(w, a[1] == 2 ? GO_CURSOR : GO_ICON);
+}
 FN(x_GetClassInfoA) {                    /* (hinst, name, WNDCLASSA*) via GetClassInfoExW */
     const qhle *ex = qw_find_hle("user32", "GetClassInfoExA");
     uint32_t b[16], tmp = qw_alloc(w, 48), r, i;
@@ -535,6 +576,7 @@ FN(x_GetClassInfoW) {                    /* (hinst, name, WNDCLASSW*) via GetCla
 }
 FN(x_GetKeyboardLayoutNameA) { UNUSED; put_s(w, a[0], "00000409"); return 1; }
 FN(x_LoadKeyboardLayoutA) { UNUSED; return 0x04090409u; }
+FN(x_ActivateKeyboardLayout) { UNUSED; return a[0] ? a[0] : 0x04070407u; }   /* returns the previous HKL */
 /* (n, handles, waitall, ms, mask): an object, or n for input, as WaitForMultipleObjects plus the
    window system. Events and threads count too: the IExpress extractor of the Microsoft Soccer
    trial waits so on its extraction thread, and this said WAIT_TIMEOUT for ever. */
@@ -786,6 +828,29 @@ FN(x_RegNotFound) { UNUSED; return REG_NOT_FOUND; }
 FN(x_RegCreateKeyA) { if (a[2]) x86_wr32(C, a[2], 0x7E000001u); return 0; }
 FN(x_MidiFail) { UNUSED; return 2u; /* MMSYSERR_BADDEVICEID */ }
 FN(x_DeviceIoControl) { UNUSED; return 0; }
+/* comdlg32 GetFileTitle: the file-name part of a path (after the last \ / :). ReactOS Notepad
+   calls GetFileTitleW to build its window caption. Returns 0 on success, the needed size
+   (characters incl. NUL) if the buffer is too small, or a negative value on a bad path. */
+static uint32_t get_file_title(qwin *w, uint32_t path, uint32_t out, int cb, int wide)
+{
+    uint32_t p, last; int len, i, cs = wide ? 2 : 1;
+    if (!path) return 0xFFFFFFFFu;                                  /* invalid parameter */
+    last = path;
+    for (p = path;; p += cs) {
+        uint32_t ch = wide ? x86_rd16(C, p) : x86_rd8(C, p);
+        if (!ch) break;
+        if (ch == '\\' || ch == '/' || ch == ':') last = p + cs;
+    }
+    for (len = 0, p = last; (wide ? x86_rd16(C, p) : x86_rd8(C, p)); p += cs) len++;
+    if (!out || cb <= len) return (uint32_t)(len + 1);             /* size needed incl. NUL */
+    for (i = 0; i <= len; i++) {
+        uint32_t ch = wide ? x86_rd16(C, last + (uint32_t)i * 2) : x86_rd8(C, last + (uint32_t)i);
+        if (wide) x86_wr16(C, out + (uint32_t)i * 2, (uint16_t)ch); else x86_wr8(C, out + (uint32_t)i, (uint8_t)ch);
+    }
+    return 0;
+}
+FN(x_GetFileTitleW) { return get_file_title(w, a[0], a[1], (int)(a[2] & 0xFFFF), 1); }
+FN(x_GetFileTitleA) { return get_file_title(w, a[0], a[1], (int)(a[2] & 0xFFFF), 0); }
 #define K(n, f, c) { "kernel32", n, c, f }
 #define U(n, f, c) { "user32", n, c, f }
 #define G(n, f, c) { "gdi32", n, c, f }
@@ -803,13 +868,27 @@ const qhle qw_extra[] = {
     K("DebugBreak", x_ok0, 0), K("lstrcatA", x_lstrcatA, 2), K("FileTimeToSystemTime", x_FileTimeToSystemTime, 2),
     K("CreateThread", x_CreateThread, 6), K("ExitThread", x_ExitThread, 1),
     ADV("GetUserNameA", x_GetUserNameA, 2), ADV("RegDeleteKeyA", x_ok0, 2), ADV("RegEnumKeyExA", x_RegNotFound, 8),
-    U("WinHelpA", x_ok1, 4), U("SetWindowPlacement", x_ok1, 2),
+    U("WinHelpA", x_ok1, 4),   /* SetWindowPlacement: real impl in user.c (restores rect + showCmd) */
     { "comdlg32", "GetOpenFileNameA", 1, x_ok0 }, { "comdlg32", "GetSaveFileNameA", 1, x_ok0 }, { "comdlg32", "CommDlgExtendedError", 0, x_ok0 },
+    { "comdlg32", "GetFileTitleW", 3, x_GetFileTitleW }, { "comdlg32", "GetFileTitleA", 3, x_GetFileTitleA },
+    { "comdlg32", "PrintDlgW", 1, x_ok0 }, { "comdlg32", "PrintDlgA", 1, x_ok0 },  /* no printer: the dialog is cancelled (FALSE) */
     K("GetEnvironmentStrings", x_GetEnvironmentStrings, 0), K("GetEnvironmentStringsA", x_GetEnvironmentStrings, 0), K("SetStdHandle", x_ok1, 2), K("GetConsoleMode", x_ok0, 2),
     K("SetConsoleMode", x_ok1, 2), K("WriteConsoleA", x_WriteConsoleA, 5), K("ReadConsoleInputA", x_ok0, 4),
     K("DosDateTimeToFileTime", x_DosDateTimeToFileTime, 3), K("FileTimeToDosDateTime", x_FileTimeToDosDateTime, 3),
     K("FileTimeToLocalFileTime", x_FileTimeCopy, 2), K("LocalFileTimeToFileTime", x_FileTimeCopy, 2),
-    K("DeviceIoControl", x_DeviceIoControl, 8), 
+    K("SystemTimeToTzSpecificLocalTime", x_SystemTimeToTzSpecificLocalTime, 3),
+    /* setupapi.dll: no device database. Device/driver enumeration reports "none"
+       so dxdiag (and other PnP walkers) skip it instead of trapping. */
+    { "setupapi", "SetupDiGetClassDevsW", 4, x_fail_m1 }, { "setupapi", "SetupDiGetClassDevsA", 4, x_fail_m1 },
+    { "setupapi", "SetupDiEnumDeviceInfo", 3, x_ok0 }, { "setupapi", "SetupDiEnumDeviceInterfaces", 5, x_ok0 },
+    { "setupapi", "SetupDiGetDeviceRegistryPropertyW", 7, x_ok0 }, { "setupapi", "SetupDiGetDeviceRegistryPropertyA", 7, x_ok0 },
+    { "setupapi", "SetupDiGetDeviceInstanceIdW", 4, x_ok0 }, { "setupapi", "SetupDiGetDeviceInstanceIdA", 4, x_ok0 },
+    { "setupapi", "SetupDiBuildDriverInfoList", 3, x_ok0 }, { "setupapi", "SetupDiEnumDriverInfoW", 4, x_ok0 }, { "setupapi", "SetupDiEnumDriverInfoA", 4, x_ok0 },
+    { "setupapi", "SetupDiGetDeviceInstallParamsW", 2, x_ok1 }, { "setupapi", "SetupDiSetDeviceInstallParamsW", 2, x_ok1 },
+    { "setupapi", "SetupDiSetSelectedDriverW", 2, x_ok0 }, { "setupapi", "SetupDiCallClassInstaller", 3, x_ok0 },
+    { "setupapi", "SetupDiDestroyDeviceInfoList", 1, x_ok1 }, { "setupapi", "SetupDiDestroyDriverInfoList", 3, x_ok1 },
+    { "setupapi", "SetupOpenFileQueue", 0, x_fail_m1 }, { "setupapi", "SetupCloseFileQueue", 1, x_ok1 }, { "setupapi", "SetupScanFileQueueW", 7, x_ok1 },
+    K("DeviceIoControl", x_DeviceIoControl, 8),
     ADV("RegOpenKeyA", x_RegNotFound, 3), ADV("RegCreateKeyA", x_RegCreateKeyA, 3),
     ADV("RegQueryValueExA", x_RegNotFound, 6), ADV("RegSetValueExA", x_ok0, 6),
     W_("joyGetNumDevs", x_ok0, 0), W_("joyGetDevCapsA", x_MidiFail, 3), W_("joyGetPosEx", x_MidiFail, 2),
@@ -819,7 +898,7 @@ const qhle qw_extra[] = {
 
     K("ExpandEnvironmentStringsA", x_ExpandEnvironmentStringsA, 3), K("ExpandEnvironmentStringsW", x_ExpandEnvironmentStringsW, 3), K("GetEnvironmentVariableA", x_GetEnvironmentVariableA, 3), K("GetEnvironmentVariableW", x_GetEnvironmentVariableW, 3),
     K("SetEnvironmentVariableA", x_SetEnvironmentVariableA, 2), K("SetEnvironmentVariableW", x_SetEnvironmentVariableW, 2), K("GetConsoleWindow", x_ok0, 0), K("FormatMessageA", x_FormatMessageA, 7), K("FormatMessageW", x_FormatMessageW, 7), K("GetLocaleInfoA", x_GetLocaleInfoA, 4),
-    K("GetCPInfo", x_GetCPInfo, 2), K("ConvertDefaultLocale", x_ConvertDefaultLocale, 1), K("EnumResourceLanguagesA", x_EnumResourceLanguagesA, 5), K("EnumResourceLanguagesW", x_EnumResourceLanguagesW, 5), G("GetTextCharsetInfo", x_GetTextCharsetInfo, 3),
+    K("GetCPInfo", x_GetCPInfo, 2), K("GetCPInfoExW", x_GetCPInfoExW, 3), K("GetCPInfoExA", x_GetCPInfoExA, 3), K("ConvertDefaultLocale", x_ConvertDefaultLocale, 1), K("EnumResourceLanguagesA", x_EnumResourceLanguagesA, 5), K("EnumResourceLanguagesW", x_EnumResourceLanguagesW, 5), G("GetTextCharsetInfo", x_GetTextCharsetInfo, 3),
     G("GetFontData", x_gdi_error, 5), G("GetOutlineTextMetricsW", x_ok0, 3), G("GetOutlineTextMetricsA", x_ok0, 3), U("EnableScrollBar", x_ok1, 3), U("GetScrollBarInfo", x_ok0, 3),
     { "imm32", "ImmGetCompositionStringW", 4, x_ok0 }, { "imm32", "ImmIsIME", 1, x_ok0 }, { "imm32", "ImmLockIMC", 1, x_ok0 }, { "imm32", "ImmUnlockIMC", 1, x_ok0 },
     { "imm32", "ImmSetCompositionFontW", 2, x_ok0 }, { "imm32", "ImmSetCompositionWindow", 2, x_ok0 }, K("IsDBCSLeadByte", x_ok0, 1), K("GetFileInformationByHandle", x_GetFileInformationByHandle, 2),
@@ -833,6 +912,7 @@ const qhle qw_extra[] = {
     M("setlocale", x_setlocale), M("_fdopen", x_ok0), M("_open_osfhandle", x_fail_m1), M("freopen", x_ok0), M("setbuf", x_ok0),
     M("_isatty", x_ok0), M("_fstat", x_fail_m1), M("_mktemp", x_mktemp), M("system", x_fail_m1), M("raise", x_ok0),
     U("ChangeDisplaySettingsA", x_ok0, 2), U("ChangeDisplaySettingsW", x_ok0, 2), U("ChangeDisplaySettingsExW", x_ok0, 5), U("ChangeDisplaySettingsExA", x_ok0, 5), U("EnumDisplaySettingsExA", x_EnumDisplaySettingsA, 4), U("EnumDisplaySettingsA", x_EnumDisplaySettingsA, 3), U("EnumDisplayDevicesA", x_EnumDisplayDevicesA, 4), U("EnumDisplayDevicesW", x_EnumDisplayDevicesW, 4), U("EnumDisplaySettingsW", x_EnumDisplaySettingsW, 3), U("EnumDisplaySettingsExW", x_EnumDisplaySettingsW, 4), U("ClipCursor", x_ok1, 1),
+    U("CopyImage", x_CopyImage, 5), U("ActivateKeyboardLayout", x_ActivateKeyboardLayout, 2),
     U("GetClassInfoW", x_GetClassInfoW, 3), U("CreateCursor", x_CreateCursor, 7), U("CreateIcon", x_CreateCursor, 7), U("CreateIconIndirect", x_CreateIconFromResourceEx, 1), U("CreateIconFromResourceEx", x_CreateIconFromResourceEx, 7), U("GetClassInfoA", x_GetClassInfoA, 3),
     U("GetCursor", x_GetCursor, 0), U("GetKeyboardLayoutNameA", x_GetKeyboardLayoutNameA, 1), U("LoadKeyboardLayoutA", x_LoadKeyboardLayoutA, 2),
     U("MsgWaitForMultipleObjects", x_MsgWaitForMultipleObjects, 5), U("ScrollWindowEx", x_ok0, 8),
