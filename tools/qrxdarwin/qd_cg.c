@@ -796,6 +796,8 @@ static void f_CGContextGetCTM(qd_t *q)    /* (ret *, ctx) */
     ctx_t *c = C(q, A(1));
     xf_write(q, A(0), c ? c->gs.ctm : ident);
 }
+/* user space to device space: device space is y-up in pixels too, so it is the CTM (hidden result pointer) */
+static void f_CGContextGetUserSpaceToDeviceSpaceTransform(qd_t *q) { f_CGContextGetCTM(q); }
 static void f_CGContextSetLineWidth(qd_t *q) { ctx_t *c = C(q, A(0)); if (c) c->gs.line_width = F(0); }
 static void f_CGContextSetLineCap(qd_t *q) { ctx_t *c = C(q, A(0)); if (c) c->gs.cap = (int)A(1); }
 static void f_CGContextSetLineJoin(qd_t *q) { ctx_t *c = C(q, A(0)); if (c) c->gs.join = (int)A(1); }
@@ -1586,8 +1588,21 @@ static void f_CGContextGetTextPosition(qd_t *q)   /* (ret *, ctx) */
     ctx_t *c = C(q, A(1));
     if (A(0)) { wrf(q, A(0), c ? (float)c->gs.tx : 0); wrf(q, A(0) + 4, c ? (float)c->gs.ty : 0); }
 }
-static void f_CGContextSetTextMatrix(qd_t *q) { ctx_t *c = C(q, A(0)); if (c) c->gs.text_matrix = xf_words(q, 1); }
-static void f_CGContextGetTextMatrix(qd_t *q) { ctx_t *c = C(q, A(1)); xf_write(q, A(0), c ? c->gs.text_matrix : ident); }
+/* the text position is the translation of the text matrix: setting one sets the other */
+static void f_CGContextSetTextMatrix(qd_t *q)
+{
+    ctx_t *c = C(q, A(0));
+    if (!c) return;
+    c->gs.text_matrix = xf_words(q, 1);
+    c->gs.tx = c->gs.text_matrix.tx; c->gs.ty = c->gs.text_matrix.ty;
+}
+static void f_CGContextGetTextMatrix(qd_t *q)
+{
+    ctx_t *c = C(q, A(1));
+    xf_t m = c ? c->gs.text_matrix : ident;
+    if (c) { m.tx = c->gs.tx; m.ty = c->gs.ty; }
+    xf_write(q, A(0), m);
+}
 static void f_CGContextSetTextDrawingMode(qd_t *q) { ctx_t *c = C(q, A(0)); if (c) c->gs.text_mode = (int)A(1); }
 static void f_CGContextSetFont(qd_t *q) { ctx_t *c = C(q, A(0)); if (c) c->gs.font = A(1); }
 
@@ -2508,7 +2523,7 @@ void qd_cg_draw_image(qd_t *q, uint32_t ctx, uint32_t img, double x, double y, d
 }
 
 const qd_export_t qd_cg[] = {
-    X(CGContextGetType), X(CGContextSetShouldAntialiasFonts), X(CGContextSetShouldSubpixelPositionFonts),
+    X(CGContextGetType), X(CGContextGetUserSpaceToDeviceSpaceTransform), X(CGContextSetShouldAntialiasFonts), X(CGContextSetShouldSubpixelPositionFonts),
     X(CGContextSetShouldSubpixelQuantizeFonts), X(CGContextSetAllowsFontSmoothing), X(CGContextSetAllowsFontSubpixelPositioning),
     X(CGContextSetAllowsFontSubpixelQuantization),
     { "_CGRectGetMinX", f_CGRectGetMinX }, { "_CGRectGetMinY", f_CGRectGetMinY }, { "_CGRectGetMaxX", f_CGRectGetMaxX },
