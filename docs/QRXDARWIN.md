@@ -328,8 +328,10 @@ Neu in `tools/qrxdarwin/`:
   Benachrichtigungen, NSFileManager, NSError, NSException, NSThread, Sperren, NSTimer/NSRunLoop,
   NSInvocation, KVC, `NSLog` und die gängigen C-Funktionen.
 - `qd_cxx.c`: nativer Ausschnitt der libstdc++ (COW-`std::string`, Rot-Schwarz-Bäume, Listen, Ausnahmeklassen
-  mit vtables und typeinfo, `__cxa_*`) und `malloc_zone_*`. Ein `throw` meldet den Typ und beendet das Programm
-  (kein Abwickeln).
+  mit vtables und typeinfo, `__cxa_*`) und `malloc_zone_*`. C++-Ausnahmen werden über die `__eh_frame`-Tabellen
+  der Programme abgewickelt (DWARF-CFI, LSDA, native gxx-Personality mit Typvergleich über Basisklassen);
+  Aufräumblöcke und `_Unwind_Resume`, `catch (...)`, Rethrow und `__cxa_end_catch` mit Destruktor gehen.
+  Ohne passenden Handler wird der Typ gemeldet und das Programm beendet. `QRX_DARWIN_TRACE_EH=1` zeigt die Sprünge.
 - `qd_nscoder.c`: NSCoder/NSKeyedUnarchiver für Schlüsselarchive (`$objects`, UIDs, Klassenzuordnung,
   `unarchiver:didDecodeObject:`), Grundlage der Nibs.
 - `qd_appkit.c`: AppKit-Kern. Der Zustand der AppKit-Objekte liegt in einer Host-Tabelle nach Objektadresse, weil
@@ -361,6 +363,16 @@ Neu in `tools/qrxdarwin/`:
 - QRXPPC: AltiVec-Grundmenge im Interpreter (`lvx`/`stvx`, Element-Laden/Speichern, `lvsl`/`lvsr`, `vperm`,
   `vsel`, `vsldoi`, logische Operationen, `vsplt*`, VRSAVE, VSCR). Die ppc_7400-Ausgaben von WebCore und
   JavaScriptCore verwenden sie ohne Prüfung.
+- `qd_nsurl.c`: URL-Ladesystem von Foundation. NSURLRequest/NSMutableURLRequest, NSURLResponse/NSHTTPURLResponse,
+  NSURLConnection (http und https über libcurl des Hosts, `CURL=0` baut ohne; `file:` und `data:` direkt; die
+  Delegat-Aufrufe kommen in der Run-Loop in Apples Reihenfolge), NSURLCache (speichert nichts), NSURLProtocol,
+  Zugangsdaten, Cookies (curls Cookie-Speicher in `~/Library/Cookies`), NSAppleEventManager, NSTimeZone,
+  NSScriptSuiteRegistry. `QRX_DARWIN_TRACE_NET=1` zeigt die Ladevorgänge.
+- `qd_imageio.c`: ImageIO-Bildquellen (`CGImageSource*`, auch inkrementell für WebKit) über die Decoder von
+  `qd_toolbox.c` (PNG, JPEG, GIF, BMP, TGA, TIFF).
+- CoreFoundation: `CFRunLoopObserver*` (vor Timern, vor und nach dem Warten), `CFWriteStream` in den Speicher,
+  `CFPropertyListCreateFromStream`. libSystem: Multiprocessing Services (Semaphoren, kritische Bereiche),
+  `pthread_rwlock_*`, Mach-Ports und `bootstrap_look_up` (Dienste gibt es nicht: PubSub fängt das ab).
 - `QRX_DARWIN_IMAGES=1` zeigt die Adressbereiche der geladenen Images.
 
 Safari 5.0.6 lädt damit seine Hauptmenü-Nib, verbindet die Aktionen, führt `awakeFromNib` aus und kommt durch die

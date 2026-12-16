@@ -1396,7 +1396,97 @@ static void f_NSGetExecutablePath(qd_t *q)
     memcpy(P(0), q->exe_path, n + 1);
     RET(0);
 }
+static void f_zero_ret(qd_t *q) { RET(0); }
 static void f_mach_task_self(qd_t *q) { RET(0x103); }
+
+/* ---- Multiprocessing Services (CarbonCore): semaphores and critical regions over the green threads.
+ * A semaphore is {value, max} in PowerPC memory; waits yield until it can be taken or the time is up. ---- */
+static double mp_deadline(int32_t d)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    double now = ts.tv_sec + ts.tv_nsec / 1e9;
+    if (d == 0x7FFFFFFF) return 1e300;                      /* kDurationForever */
+    return now + (d >= 0 ? d / 1000.0 : -d / 1e6);          /* ms, or -µs */
+}
+static double mp_now(void) { struct timespec ts; clock_gettime(CLOCK_MONOTONIC, &ts); return ts.tv_sec + ts.tv_nsec / 1e9; }
+static void f_MPCreateSemaphore(qd_t *q)        /* (max, initial, MPSemaphoreID *) */
+{
+    uint32_t s = qd_malloc(q, 8);
+    qd_w32(q, s, A(1));
+    qd_w32(q, s + 4, A(0));
+    if (A(2)) qd_w32(q, A(2), s);
+    RET(0);
+}
+static void f_MPDeleteSemaphore(qd_t *q) { if (A(0)) qd_free(q, A(0)); RET(0); }
+static void f_MPSignalSemaphore(qd_t *q)
+{
+    uint32_t s = A(0), v = qd_r32(q, s);
+    if (v >= qd_r32(q, s + 4)) { RET((uint32_t)-29276); return; }   /* kMPInsufficientResourcesErr */
+    qd_w32(q, s, v + 1);
+    RET(0);
+}
+static void f_MPWaitOnSemaphore(qd_t *q)        /* (id, Duration) */
+{
+    uint32_t s = A(0);
+    double until = mp_deadline((int32_t)A(1));
+    while (!qd_r32(q, s)) {
+        if (mp_now() >= until) { RET((uint32_t)-29273); return; }  /* kMPTimeoutErr */
+        qd_yield(q, 0.001);
+    }
+    qd_w32(q, s, qd_r32(q, s) - 1);
+    RET(0);
+}
+/* critical regions: {owner thread, depth} */
+static void f_MPCreateCriticalRegion(qd_t *q) { uint32_t c = qd_malloc(q, 8); qd_w32(q, c, 0); qd_w32(q, c + 4, 0); if (A(0)) qd_w32(q, A(0), c); RET(0); }
+static void f_MPDeleteCriticalRegion(qd_t *q) { if (A(0)) qd_free(q, A(0)); RET(0); }
+static void f_MPEnterCriticalRegion(qd_t *q)
+{
+    uint32_t c = A(0), me = qd_thread_self(q) + 1;
+    double until = mp_deadline((int32_t)A(1));
+    while (qd_r32(q, c + 4) && qd_r32(q, c) != me) {
+        if (mp_now() >= until) { RET((uint32_t)-29273); return; }
+        qd_yield(q, 0.001);
+    }
+    qd_w32(q, c, me);
+    qd_w32(q, c + 4, qd_r32(q, c + 4) + 1);
+    RET(0);
+}
+static void f_MPExitCriticalRegion(qd_t *q)
+{
+    uint32_t c = A(0), d = qd_r32(q, c + 4);
+    if (d) qd_w32(q, c + 4, d - 1);
+    if (d <= 1) qd_w32(q, c, 0);
+    RET(0);
+}
+static void f_MPYield(qd_t *q) { qd_yield(q, 0); }
+static void f_MPProcessors(qd_t *q) { RET(1); }
+static void f_MPCurrentTaskID(qd_t *q) { RET(qd_thread_self(q) + 1); }
+static void f_MPLibraryIsLoaded(qd_t *q) { RET(1); }
+
+
+static void f_ptrace(qd_t *q) { RET(0); }               /* PT_DENY_ATTACH and friends: nothing to deny */
+static uint32_t next_port = 0x2003;
+static void f_mach_port_allocate(qd_t *q) { if (A(2)) qd_w32(q, A(2), next_port += 4); RET(0); }
+
+
+static void f_roundf(qd_t *q) { qd_fret(q, roundf((float)qd_farg(q, 0))); }
+static void f_lroundf(qd_t *q) { RET((uint32_t)lroundf((float)qd_farg(q, 0))); }
+static void f_issetugid(qd_t *q) { RET(0); }
+/* Mach IPC: no other tasks or services to talk to; lookups fail as with a service that is not running */
+static void f_bootstrap_look_up(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET(1102); }   /* BOOTSTRAP_UNKNOWN_SERVICE */
+static void f_mig_get_reply_port(qd_t *q) { RET(0x10B); }
+static void f_mach_msg(qd_t *q) { RET(0x10000003); }                                    /* MACH_SEND_INVALID_DEST */
+static void f_mach_error_string(qd_t *q)
+{
+    static uint32_t s[4];
+    uint32_t e = A(0);
+    int k = e == 1102 ? 0 : e == 0x10000003 ? 1 : e == 0 ? 2 : 3;
+    static const char *const t[] = { "(ipc/bootstrap) unknown service", "(ipc/send) invalid destination port", "(os/kern) successful", "(os/kern) failure" };
+    if (!s[k]) s[k] = qd_strdup(q, t[k]);
+    RET(s[k]);
+}
+
 
 /* mach host queries: one PowerPC G4 with 512 MB */
 static void f_mach_host_self(qd_t *q) { RET(0x107); }
@@ -1692,6 +1782,8 @@ const qd_export_t qd_libsystem[] = {
     { "_modf", f_modf }, { "_lround", f_lround },
     { "_qsort", f_qsort }, { "_bsearch", f_bsearch },
     /* threads */
+    { "_pthread_rwlock_init", f_zero }, { "_pthread_rwlock_init$UNIX2003", f_zero }, { "_pthread_rwlock_destroy", f_zero }, { "_pthread_rwlock_destroy$UNIX2003", f_zero }, { "_pthread_rwlock_rdlock", f_zero }, { "_pthread_rwlock_rdlock$UNIX2003", f_zero }, { "_pthread_rwlock_wrlock", f_zero }, { "_pthread_rwlock_wrlock$UNIX2003", f_zero }, { "_pthread_rwlock_unlock", f_zero }, { "_pthread_rwlock_unlock$UNIX2003", f_zero }, { "_pthread_rwlock_tryrdlock", f_zero }, { "_pthread_rwlock_tryrdlock$UNIX2003", f_zero }, { "_pthread_rwlock_trywrlock", f_zero }, { "_pthread_rwlock_trywrlock$UNIX2003", f_zero },
+    { "_pthread_rwlockattr_init", f_zero }, { "_pthread_rwlockattr_destroy", f_zero },
     { "_pthread_mutex_init", f_zero }, { "_pthread_mutex_lock", f_zero }, { "_pthread_mutex_unlock", f_zero },
     { "_pthread_mutex_trylock", f_zero }, { "_pthread_mutex_destroy", f_zero }, { "_pthread_mutexattr_init", f_zero },
     { "_pthread_mutexattr_settype", f_zero }, { "_pthread_mutexattr_destroy", f_zero },
@@ -1734,6 +1826,16 @@ const qd_export_t qd_libsystem[] = {
     { "__dyld_register_func_for_add_image", f_dyld_register }, { "__dyld_register_func_for_remove_image", f_dyld_register },
     { "__dyld_make_delayed_module_initializer_calls", f_zero }, { "__dyld_mod_term_funcs", f_zero },
     { "__NSGetExecutablePath", f_NSGetExecutablePath },
+    { "_MPCreateSemaphore", f_MPCreateSemaphore }, { "_MPDeleteSemaphore", f_MPDeleteSemaphore },
+    { "_MPSignalSemaphore", f_MPSignalSemaphore }, { "_MPWaitOnSemaphore", f_MPWaitOnSemaphore },
+    { "_MPCreateCriticalRegion", f_MPCreateCriticalRegion }, { "_MPDeleteCriticalRegion", f_MPDeleteCriticalRegion },
+    { "_MPEnterCriticalRegion", f_MPEnterCriticalRegion }, { "_MPExitCriticalRegion", f_MPExitCriticalRegion },
+    { "_MPYield", f_MPYield }, { "_MPProcessors", f_MPProcessors }, { "_MPProcessorsScheduled", f_MPProcessors },
+    { "_MPCurrentTaskID", f_MPCurrentTaskID }, { "__MPIsFullyInitialized", f_MPLibraryIsLoaded },
+    { "_ptrace", f_ptrace }, { "_mach_port_allocate", f_mach_port_allocate }, { "_mach_port_insert_right", f_zero_ret },
+    { "_mach_port_destroy", f_zero_ret }, { "_mach_port_mod_refs", f_zero_ret }, { "_mach_port_request_notification", f_zero_ret },
+    { "_roundf", f_roundf }, { "_lroundf", f_lroundf }, { "_issetugid", f_issetugid }, { "_bootstrap_look_up", f_bootstrap_look_up },
+    { "_mig_get_reply_port", f_mig_get_reply_port }, { "_mach_msg", f_mach_msg }, { "_mach_error_string", f_mach_error_string },
     { "_mach_host_self", f_mach_host_self }, { "_host_info", f_host_info }, { "___floatundisf", f___floatundisf },
     { "___fixunssfdi", f___fixunssfdi }, { "___fixsfdi", f___fixsfdi }, { "_log2f", f_log2f },
     { "_exp2f", f_exp2f }, { "_getpwuid", f_getpwuid }, { "_getpwnam", f_getpwnam }, { "_asl_new", f_asl_new }, { "_asl_open", f_asl_open },
@@ -1755,7 +1857,7 @@ const qd_export_t qd_libsystem[] = {
 };
 
 /* ---- lookup across the tables ---- */
-static const qd_export_t *const tables[] = { qd_objc, qd_foundation, qd_nsservices, qd_appkit, qd_cxx, qd_icu, qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
+static const qd_export_t *const tables[] = { qd_objc, qd_foundation, qd_nsservices, qd_appkit, qd_cxx, qd_icu, qd_imageio, qd_cg, qd_text, qd_net, qd_libsystem, qd_carbon_files, qd_opengl, qd_corefoundation, qd_menu, qd_toolbox, qd_iokit, qd_sound, qd_classic, qd_dyld };
 static const qd_export_t **lk;
 static uint32_t nlk;
 
