@@ -1,0 +1,93 @@
+Short:        MUI text replace tool. French but easy.
+Author:       rusback@wanadoo.fr (Rusback)
+Uploader:     mathias p wanadoo fr (Corto)
+Type:         text/edit
+Version:      1.2
+Requires:     MCC_NList; MCC_NListtree; MCC_TextEditor; MCC_BetterString; MCC_Textinput; MCC_ImageButton
+Architecture: m68k-amigaos; ppc-morphos; ppc-amigaos
+
+
+This new version offers different versions (AmigaOS, OS4
+and MorphOS) with less bugs :)
+
+
+[ FRENCH / FRANÇAIS ]
+
+27/12/2002 : correction d'un bug dans la gestion des listes
+             de fichiers.
+
+
+Cet outil est destiné à remplacer une chaîne de caractères
+dans un ou plusieurs fichiers textes.
+
+Cela peut vous être utile en programmation, développement de
+pages Web, gestion de listes, ...
+
+L'utilisation est, ma foi, fort simple. Le programme se compose
+d'une fenêtre principale avec à gauche le texte à rechercher
+et en dessous le texte de remplacement. Sur la droite, la liste
+des fichiers à traiter. Vous avez la possibilité de sauvegarder
+la liste des fichiers sélectionnés en vue de manipulations
+futures (arrêtez de vous toucher le sexe quand je vous parle,
+ça m'énerve).
+
+Une fois le ou les fichiers sélectionné(s), cliquez simplement
+sur le bouton « traiter » et voili, les enfants chantent, les
+femmes pleurent de joie, la vie est un océan de bonheur !
+
+Vous avez la possibilité de sauver la liste des fichiers
+sélectionnés, l'extension est .arf (Arf Arf).
+
+Pour la petite histoire, je cherchais depuis 98 un programme
+de ce type pour la gestion de mes pages web. C'est Hotamp qui
+m'a indiqué un programmeur, Rusback, parmi ses copains polios
+de Périgueux. Je dois dire qu'il répond parfaitement à ce que
+j'attendais. On peut certe commencer à envisager une fonction
+de joker, mais c'est une autre histoire...
+
+Ce programme est Freeware, les contribs (créations persos,
+chocolat NOIR, vraies femmes vivantes...) sont toutefois les
+bienvenues. Les suggestions aussi !
+
+l'Auteur : Rusback <rusback@wanadoo.fr>
+le Chantre : l'Ours <ours@noname.fr>
+
+
+[ ENGLISH, FOR LAUGH ]
+
+12-27-2002 : bug correction about files list managing.
+
+
+This fuckin' tool is to replace a string in one or more text
+files.
+
+It could be cool for you, man, if you make something with
+your fuckin' Migouze (Prog, web design, list managment...)
+
+The use is, ma foi (in french in the text), much easy. You get
+a GUI chere you can find in your left the string to sarch and
+behind, the text to replace. On your fuckin' right, the files
+to actionize. You can save selected files list for future
+manipulations (don't touch your sex when I talk to you, it
+troubles me).
+
+Strings are in french but it's really easy to use.
+
+When you've selected your files, clic simply on the "Traiter"
+button and here, child are singing, wifes are crying of joy,
+the life is a sea of love !
+
+There is a feature to save selected files. The extension to
+use is .arf (Arf Arf)
+
+About the little story, I was lookin' for a such fuckin' tool
+since 98 to manage my web pages. A friend, Hotamp, told me
+about a programmer, Rusback, in his polios tribu at Perigueux
+(france). I've to say this tool does what I was waiting for.
+We can think a wilcard feature, but it's another story...
+
+This tool is freeware, but contribs (perso creations, BLACK
+chocolate, true alive women....) are welcome. Suggests too !
+
+the Author: Rusback <rusback@wanadoo.fr>
+the Chantre: l'Ours <ours@noname.fr>

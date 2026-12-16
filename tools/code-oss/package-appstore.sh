@@ -11,7 +11,7 @@
 #   logo.png, Start.info  Code - OSS's own icon (resources/linux/code.png of the source, MIT; not
 #                         the Visual Studio Code logo, a Microsoft trademark), 128 and 64 pixels,
 #                         Start.info as an AROS PNG icon like the other App Store packages
-#   README.txt, LICENSE-Code-OSS.txt, ThirdPartyNotices.txt
+#   README.txt, NOTICE, LICENSE-Code-OSS.txt, ThirdPartyNotices.txt
 # usage: package-appstore.sh OUT [rev]       (needs ThunderCat installed on the target, APPS:thundercat)
 set -euo pipefail
 . "$(dirname "$0")/env.sh"
@@ -38,7 +38,7 @@ mkdir -p "$D/web/qrx" "$D/qrx-host" "$D/profile/chrome"
 cp "$CODE_HERE/qrx/web/workbench.html" "$CODE_HERE/qrx/web/workbench.js" "$D/web/qrx/"
 cp "$CODE_HERE"/extension/qrx-host/{package.json,package.nls.json,extension.js} "$D/qrx-host/"
 cp "$CODE_HERE/qrx/qrxcode.json" "$D/"
-cp "$CODE_HERE/appstore/Start" "$CODE_HERE/appstore/Browser" "$D/"
+cp "$CODE_HERE/appstore/Start" "$CODE_HERE/appstore/Browser" "$CODE_HERE/appstore/NOTICE" "$D/"
 cp "$CODE_HERE/appstore/profile/user.js" "$D/profile/"
 cp "$CODE_HERE/appstore/profile/chrome/userChrome.css" "$D/profile/chrome/"
 cp "$CODE_HERE/README-package.txt" "$D/README.txt"

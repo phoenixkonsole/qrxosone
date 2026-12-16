@@ -18,11 +18,18 @@ if [ -z "${FT_LIBS:-}" ] && [ "${FT:-1}" != 0 ] && pkg-config --exists freetype2
   FT_CFLAGS="-DQD_HAVE_FT $(pkg-config --cflags freetype2)"
   FT_LIBS=$(pkg-config --libs freetype2)
 fi
+# Unicode, text encodings and text boundaries for WebKit through the host's ICU; ICU=0 builds the small fallback
+if [ -z "${ICU_LIBS:-}" ] && [ "${ICU:-1}" != 0 ] && pkg-config --exists icu-uc icu-i18n 2>/dev/null; then
+  ICU_CFLAGS="-DQD_HAVE_ICU $(pkg-config --cflags icu-uc icu-i18n)"
+  ICU_LIBS=$(pkg-config --libs icu-uc icu-i18n)
+fi
+ICU_CFLAGS=${ICU_CFLAGS:-}
+ICU_LIBS=${ICU_LIBS:-}
 FT_CFLAGS=${FT_CFLAGS:-}
 FT_LIBS=${FT_LIBS:-}
 AV_CFLAGS=${AV_CFLAGS:-}
 AV_LIBS=${AV_LIBS:-}
-${CC:-cc} -O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-format-truncation -I"$HERE" -I"$PPC" $SDL2_CFLAGS $AV_CFLAGS $FT_CFLAGS \
+${CC:-cc} -O2 -g -std=gnu11 -Wall -Wno-unused-function -Wno-format-truncation -I"$HERE" -I"$PPC" $SDL2_CFLAGS $AV_CFLAGS $FT_CFLAGS $ICU_CFLAGS \
   "$HERE"/qd_main.c "$HERE"/qd_libsystem.c "$HERE"/qd_carbon.c "$HERE"/qd_cf.c "$HERE"/qd_toolbox.c "$HERE"/qd_menu.c \
-  "$HERE"/qd_gl.c "$HERE"/qd_iokit.c "$HERE"/qd_sound.c "$HERE"/qd_pef.c "$HERE"/qd_classic.c "$HERE"/qd_cg.c "$HERE"/qd_text.c "$HERE"/qd_net.c "$HERE"/qd_objc.c "$HERE"/qd_foundation.c "$HERE"/qd_nsservices.c "$HERE"/qd_appkit.c "$HERE"/qd_cxx.c "$PPC/qrx_pef.c" "$PPC/qrx_ppc.c" "$PPC/qrx_ppc_fpu.c" "$PPC/qrx_ppc_a64.c" $SDL2_LIBS $AV_LIBS $FT_LIBS -lm -o "$OUT"
+  "$HERE"/qd_gl.c "$HERE"/qd_iokit.c "$HERE"/qd_sound.c "$HERE"/qd_pef.c "$HERE"/qd_classic.c "$HERE"/qd_cg.c "$HERE"/qd_text.c "$HERE"/qd_net.c "$HERE"/qd_objc.c "$HERE"/qd_foundation.c "$HERE"/qd_nsservices.c "$HERE"/qd_appkit.c "$HERE"/qd_cxx.c "$HERE"/qd_nscoder.c "$HERE"/qd_icu.c "$PPC/qrx_pef.c" "$PPC/qrx_ppc.c" "$PPC/qrx_ppc_fpu.c" "$PPC/qrx_ppc_a64.c" $SDL2_LIBS $AV_LIBS $FT_LIBS $ICU_LIBS -lm -o "$OUT"
 echo "ok: $OUT"

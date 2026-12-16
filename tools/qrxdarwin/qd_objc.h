@@ -37,9 +37,11 @@ const char *qd_objc_class_name(qd_t *q, uint32_t o);
 void qd_objc_throw(qd_t *q, uint32_t exc);
 uint32_t qd_objc_method_types(qd_t *q, uint32_t cls, uint32_t sel);
 uint32_t qd_objc_imp(qd_t *q, uint32_t cls, uint32_t sel);
+uint32_t qd_objc_ivar_offset(qd_t *q, uint32_t cls, const char *name, char *type);   /* 0: none */
 
 /* Foundation services (qd_nsservices.c) */
 void qd_nsservices_init(qd_t *q);
+void qd_appkit_init(qd_t *q);
 uint32_t qd_ns_main_bundle(qd_t *q);
 uint32_t qd_ns_date(qd_t *q, double t);
 double qd_ns_date_value(qd_t *q, uint32_t o);
@@ -49,6 +51,8 @@ void qd_ns_post(qd_t *q, const char *name, uint32_t object, uint32_t info);
 void qd_ns_raise(qd_t *q, const char *name, const char *reason);
 double qd_ns_run_timers(qd_t *q);
 void qd_ns_run_once(qd_t *q, double max_wait);
+const char *qd_ns_home(void);                 /* the Mac home folder (host path) */
+double qd_cf_run_timers(qd_t *q, double max);  /* CFRunLoopTimers: fire what is due */
 const char *qd_url_text(qd_t *q, uint32_t url, char *b, size_t n);
 uint32_t qd_url_from_text(qd_t *q, const char *s);
 void qd_url_resolve(const char *base, const char *rel, char *out, size_t n);
@@ -94,6 +98,14 @@ uint32_t qd_ns_string(qd_t *q, const char *s);        /* a new autoreleased stri
 uint32_t qd_plist_parse(qd_t *q, const uint8_t *b, size_t n);   /* XML or binary property list -> objects */
 char *qd_plist_xml(qd_t *q, uint32_t o);              /* objects -> XML property list (malloc'ed) */
 char *qd_format_objc(qd_t *q, const char *fmt, int first_word, uint32_t va);   /* printf with %@ (malloc'ed) */
+
+/* keyed unarchiving (qd_nscoder.c) */
+uint32_t qd_coder_current(qd_t *q, uint32_t coder);
+uint32_t qd_coder_decode(qd_t *q, uint32_t coder, uint32_t v);
+void qd_coder_seed(qd_t *q, uint32_t coder, const char *key, uint32_t obj);
+
+/* AppKit (qd_appkit.c) */
+extern const qd_export_t qd_appkit[];
 
 extern const qd_export_t qd_objc[];
 extern const qd_export_t qd_foundation[];

@@ -137,6 +137,7 @@ typedef struct {
     int force;             /* the next pump empties the ports whatever the signals say */
     uint32_t req_w, req_h, req_d;   /* the size and depth the program asked for its last screen (SAGA) */
     uint32_t best_id, best_w, best_h, best_d;   /* the last BestCModeIDTagList: what was asked, what came */
+    uint8_t best_cgx;      /* best_id came from cybergraphics' BestCModeIDTagList: an RTG (chunky) mode */
     int queried;           /* the program asked cybergraphics for a mode's or bitmap's real format */
     /* QRXOS3's planar screens (see planar_open): the guest's own bitplanes of a screen, shown
      * on the host screen whenever the program changed them */
@@ -145,6 +146,7 @@ typedef struct {
         uint16_t bpr, rows, w, h;
         uint8_t depth;
         uint8_t *snap;              /* the planes as last shown */
+        struct RastPort *rp;        /* the host drawing into the shown planes (planar_rp) */
     } planar[4];
 } gui_t;
 
@@ -376,11 +378,19 @@ static uint32_t token(qrx_mos_t *m, int kind, void *host, uint32_t size)
     return t;
 }
 
+static uint32_t planar_bm_of_host(qrx_mos_t *m, struct BitMap *bm);
+
 static void sync_rp(qrx_mos_t *m, uint32_t grp, struct RastPort *rp)
 {
+    uint32_t pbm;
     if (!grp || !rp)
         return;
-    WR32(grp + 4, token(m, K_BM, rp->BitMap, 40));
+    /* on a planar screen the RastPort's BitMap is the planes shown: programs that write
+     * rp->BitMap->Planes[] themselves (Xtracker 2) draw where the picture comes from */
+    if ((pbm = planar_bm_of_host(m, rp->BitMap)) != 0)
+        WR32(grp + 4, pbm);
+    else
+        WR32(grp + 4, token(m, K_BM, rp->BitMap, 40));
     WR8(grp + 25, GetAPen(rp));
     WR8(grp + 26, GetBPen(rp));
     WR8(grp + 28, GetDrMd(rp));
@@ -585,6 +595,35 @@ static void rp_from_guest(qrx_mos_t *m, uint32_t grp, struct RastPort *rp)
 
 static struct Layer *host_layer(qrx_mos_t *m, uint32_t gl);
 
+static struct planar *planar_of_bm(qrx_mos_t *m, uint32_t gbm);
+
+/* The RastPort the host draws with for a window's or screen's RastPort (grp) on a planar screen:
+ * one on the planes shown (so Text, RectFill and the program's own plane writes end up in the
+ * same picture), its pens and font taken from the host's (hrp) when made. NULL: not planar, or
+ * a window not at the screen's corner (a RastPort without a layer has no offset). */
+static struct RastPort *planar_rp(qrx_mos_t *m, uint32_t grp, struct RastPort *hrp)
+{
+    uint32_t gbm = RD32(grp + 4);
+    struct planar *p = planar_of_bm(m, gbm);
+    struct BitMap *bm;
+    if (!p || !hrp || (hrp->Layer && (hrp->Layer->bounds.MinX || hrp->Layer->bounds.MinY)))
+        return NULL;
+    bm = host_bm(m, gbm);
+    if (!bm)
+        return NULL;
+    if (!p->rp) {
+        p->rp = (struct RastPort *)calloc(1, sizeof(*p->rp));
+        if (!p->rp)
+            return NULL;
+        InitRastPort(p->rp);
+        if (hrp->Font)
+            SetFont(p->rp, hrp->Font);
+        SetABPenDrMd(p->rp, GetAPen(hrp), GetBPen(hrp), GetDrMd(hrp));
+    }
+    p->rp->BitMap = bm;
+    return p->rp;
+}
+
 /* nobm: a RastPort without a bitmap will do (InitRastPort() and SetFont() only: the text
  * functions measure with it, as AmigaOS 3 programs do) */
 static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
@@ -598,10 +637,14 @@ static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
         return NULL;
     for (i = 0; i < g->top; i++) {
         o = &g->obj[i];
-        if (o->kind == K_WIN && o->a == grp)
-            return ((struct Window *)o->host)->RPort;
-        if (o->kind == K_SCR && o->a == grp)
-            return &((struct Screen *)o->host)->RastPort;
+        if (o->kind == K_WIN && o->a == grp) {
+            rp = planar_rp(m, grp, ((struct Window *)o->host)->RPort);
+            return rp ? rp : ((struct Window *)o->host)->RPort;
+        }
+        if (o->kind == K_SCR && o->a == grp) {
+            rp = planar_rp(m, grp, &((struct Screen *)o->host)->RastPort);
+            return rp ? rp : &((struct Screen *)o->host)->RastPort;
+        }
         if (o->kind == K_RP && o->guest == grp) {
             rp = (struct RastPort *)o->host;
             if (o->flags & OF_OWN) {
@@ -775,6 +818,44 @@ int qrx_mos_gui_pump(qrx_mos_t *m)
      * is cleared before the ports are emptied, so nothing that arrives in
      * between is missed); the windows' state is copied every 64th call */
     sync = (++g->pumps & 63u) == 0;
+    if (sync) {
+        /* QRX_MOS_TESTKEYS="seconds:rawkey,...": a key pressed and let go at those times since
+         * the first window opened, as IDCMP_RAWKEY to the newest window that takes RAWKEY (tests
+         * of programs on their own screens, where no one types) */
+        static const char *tk;
+        static int tk_read;
+        static uint64_t tk_t0;
+        if (!tk_read) {
+            tk_read = 1;
+            tk = getenv("QRX_MOS_TESTKEYS");
+        }
+        while (tk && *tk) {
+            char *e;
+            double at = strtod(tk, &e);
+            gobj_t *w = NULL;
+            uint32_t k;
+            for (k = 0; k < g->top; k++)
+                if (g->obj[k].kind == K_WIN && g->obj[k].host &&
+                    (((struct Window *)g->obj[k].host)->IDCMPFlags & IDCMP_RAWKEY))
+                    w = &g->obj[k];
+            if (!w || *e != ':')
+                break;
+            if (!tk_t0)
+                tk_t0 = qrx_mos_now_ms();
+            if ((uint64_t)(at * 1000.0) > qrx_mos_now_ms() - tk_t0)
+                break;
+            {
+                struct IntuiMessage im;
+                memset(&im, 0, sizeof(im));
+                im.Class = IDCMP_RAWKEY;
+                im.Code = (UWORD)(strtoul(e + 1, &e, 0) & 0x7F);
+                deliver(m, w, &im);
+                im.Code |= 0x80;
+                deliver(m, w, &im);
+            }
+            tk = *e == ',' ? e + 1 : e;
+        }
+    }
     if (gui_debug < 0)
         gui_debug = getenv("QRX_MOS_GUIDEBUG") != NULL;
     if ((g->pumps & 0xFFu) == 0 && gui_debug) {
@@ -1188,7 +1269,7 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
             qrx_mos_log(m, "   %08lx = %08lx", (unsigned long)ht[k].ti_Tag, (unsigned long)ht[k].ti_Data);
         return 0;
     }
-    gw = qrx_mos_alloc(m, 136 + 100 + 64, MEMF_CLEAR);
+    gw = qrx_mos_alloc(m, 136 + 100 + 64 + 40, MEMF_CLEAR);
     if (!gw) {
         CloseWindow(w);
         return 0;
@@ -1206,6 +1287,20 @@ static uint32_t open_window(qrx_mos_t *m, uint32_t nw, uint32_t tags)
     WR32(gw + 124, gw + 236);          /* WLayer: a token */
     WR32(gw + 128, font_mirror(m, w->IFont));
     WR32(grp + 0, gw + 236);
+    /* the layer's fields programs read (Xtracker 2 draws through WLayer->rp->BitMap) */
+    WR32(gw + 236 + 12, grp);                                  /* Layer.rp */
+    WR16(gw + 236 + 16, (uint16_t)w->LeftEdge);                /* Layer.bounds */
+    WR16(gw + 236 + 18, (uint16_t)w->TopEdge);
+    WR16(gw + 236 + 20, (uint16_t)(w->LeftEdge + w->Width - 1));
+    WR16(gw + 236 + 22, (uint16_t)(w->TopEdge + w->Height - 1));
+    WR32(gw + 236 + 40, gw);                                   /* Layer.Window */
+    /* one ClipRect, nothing in front (Next and lobs 0): the layer is not obscured, so programs
+     * that check before drawing into the BitMap themselves (Xtracker 2) draw */
+    WR32(gw + 236 + 8, gw + 300);                              /* Layer.ClipRect */
+    WR16(gw + 300 + 16, (uint16_t)w->LeftEdge);                /* ClipRect.bounds */
+    WR16(gw + 300 + 18, (uint16_t)w->TopEdge);
+    WR16(gw + 300 + 20, (uint16_t)(w->LeftEdge + w->Width - 1));
+    WR16(gw + 300 + 22, (uint16_t)(w->TopEdge + w->Height - 1));
     sync_rp(m, grp, w->RPort);
     o = add_obj(m, K_WIN, gw, w);
     if (!o) {
@@ -3656,10 +3751,25 @@ static void planar_open(qrx_mos_t *m, uint32_t gscr, struct Screen *s, unsigned 
         qrx_mos_log(m, "planar screen %ux%u, %u planes at 0x%08x", p->w, p->h, depth, RD32(p->gbm + 8));
 }
 
+/* the guest BitMap shown on the planar screen whose host BitMap bm is, 0 if none */
+static uint32_t planar_bm_of_host(qrx_mos_t *m, struct BitMap *bm)
+{
+    gui_t *g = gui(m);
+    unsigned i;
+    for (i = 0; g && bm && i < 4; i++)
+        if (g->planar[i].scr) {
+            gobj_t *o = find_guest(m, K_SCR, g->planar[i].scr);
+            if (o && o->host && ((struct Screen *)o->host)->RastPort.BitMap == bm)
+                return g->planar[i].shown;
+        }
+    return 0;
+}
+
 static void planar_close(qrx_mos_t *m, uint32_t gscr)
 {
     struct planar *p = planar_of(m, gscr);
     if (p) {
+        free(p->rp);
         free(p->snap);
         memset(p, 0, sizeof(*p));
     }
@@ -4239,6 +4349,7 @@ static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
     struct ColorSpec *cs = NULL;
     unsigned n = 0;
     uint32_t list = tags, guard = 0, errstore = 0, g;
+    int chunky = 0;
     ULONG err = 0;
     struct Screen *s;
     gobj_t *o;
@@ -4355,6 +4466,15 @@ static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
                         gg->req_d = gg->best_d;
                 }
     }
+    {   /* a screen on the RTG mode cybergraphics chose: the program draws chunky pixels into
+         * it (LockBitMapTagList, WritePixelArray), so no bitplanes of its own (WWIII) */
+        gui_t *gg = gui(m);
+        uint32_t k;
+        chunky = 0;
+        for (k = 0; gg && gg->best_cgx && k < n; k++)
+            if (ht[k].ti_Tag == SA_DisplayID && (uint32_t)ht[k].ti_Data == gg->best_id)
+                chunky = 1;
+    }
     s = OpenScreenTagList(NULL, ht);
     if (!s && (err == OSERR_UNKNOWNMODE || err == OSERR_NOMONITOR || err == OSERR_NOCHIPS)) {
         /* a classic mode ID (PAL/NTSC HIRES|LACE...) the native display does not have: the
@@ -4405,7 +4525,9 @@ static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
     }
     if (m->trace)
         qrx_mos_log(m, "screen %dx%d open: guest 0x%08x", s->Width, s->Height, g);
-    planar_open(m, g, s, gui(m)->req_d);
+    if (!chunky)
+        planar_open(m, g, s, gui(m)->req_d);
+    sync_rp(m, g + 84, &s->RastPort);       /* on a planar screen: its planes */
     bm16_set(s->RastPort.BitMap, (gui(m)->req_d == 15 || gui(m)->req_d == 16) &&
              GetBitMapAttr(s->RastPort.BitMap, BMA_DEPTH) > 16 && !qrx_mos_env_on("QRX_OS3_NO16"));
     if (bm16_is(s->RastPort.BitMap)) {
@@ -5433,8 +5555,10 @@ static uint32_t c_bestcmodeidtaglist(qrx_mos_t *m)
         }
         if (m->trace)
             qrx_mos_log(m, "BestCModeIDTagList -> %08lx", (unsigned long)id);
-        if (gui(m))
+        if (gui(m)) {
             gui(m)->best_id = (uint32_t)id;
+            gui(m)->best_cgx = 1;
+        }
         return (uint32_t)id;
     }
 }
@@ -6192,6 +6316,7 @@ static uint32_t g_bestmodeida(qrx_mos_t *m)
         gui_t *gg = gui(m);
         uint32_t k;
         gg->best_id = (uint32_t)id;
+        gg->best_cgx = 0;
         gg->best_w = gg->best_h = gg->best_d = 0;
         for (k = 0; k < n; k++) {
             if (ht[k].ti_Tag == 0x80000004u || ht[k].ti_Tag == 0x80000006u) gg->best_w = (uint32_t)ht[k].ti_Data;

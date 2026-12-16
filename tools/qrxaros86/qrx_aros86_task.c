@@ -303,6 +303,22 @@ uint64_t qa_task_run(qa_ctx *q, uint64_t entry, int nargs, const uint64_t *args,
     for (;;) {
         f = cpu_run(q);
         if (q->exited) break;
+        if (q->sample && !q->arm && !q->arm32 && !q->is64 && q->c32.fault == X86_FAULT_BUDGET) {
+            /* --sample N: every N instructions the place and the frame chain, then on */
+            x86cpu *c = &q->c32;
+            uint32_t bp = c->r[X86_EBP];
+            int k;
+            char line[256];
+            int o = snprintf(line, sizeof(line), "sample: eip %x esp %x calls", c->eip, c->r[X86_ESP]);
+            for (k = 0; k < 8 && bp && o < (int)sizeof(line) - 12; k++) {
+                o += snprintf(line + o, sizeof(line) - (size_t)o, " %x", qa_rd32(q, bp + 4));
+                bp = qa_rd32(q, bp);
+            }
+            qa_log(q, "%s", line);
+            c->fault = 0;
+            c->budget = x86_icount(c) + q->sample;
+            continue;
+        }
         if (!s->req) {
             if (s->cur == 0) break;                                  /* the program returned, or faulted */
             {   /* another task faulted: it ends, the others go on */

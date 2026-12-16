@@ -310,7 +310,7 @@ Growl und GStreamer) und springt für `objc_msgSend` direkt an die feste Adresse
 
 Nächste Schritte: Messung auf echter Pi-4-Hardware, Leistung im Spiel, Opera-Funktionen.
 
-### M6: Objective-C-Laufzeit und Foundation (in Arbeit)
+### M6: Objective-C-Laufzeit, Foundation und AppKit (in Arbeit)
 
 Neu in `tools/qrxdarwin/`:
 - `qd_objc.c`/`qd_objc.h`: eigene Objective-C-1-Laufzeit. Klassen, Kategorien, Protokolle, Selektoren und
@@ -327,12 +327,47 @@ Neu in `tools/qrxdarwin/`:
 - `qd_nsservices.c`: NSDate, NSProcessInfo, NSBundle, NSUserDefaults (`~/Library/Preferences`),
   Benachrichtigungen, NSFileManager, NSError, NSException, NSThread, Sperren, NSTimer/NSRunLoop,
   NSInvocation, KVC, `NSLog` und die gängigen C-Funktionen.
-- `qd_appkit.c`: Platz für AppKit (noch leer).
+- `qd_cxx.c`: nativer Ausschnitt der libstdc++ (COW-`std::string`, Rot-Schwarz-Bäume, Listen, Ausnahmeklassen
+  mit vtables und typeinfo, `__cxa_*`) und `malloc_zone_*`. Ein `throw` meldet den Typ und beendet das Programm
+  (kein Abwickeln).
+- `qd_nscoder.c`: NSCoder/NSKeyedUnarchiver für Schlüsselarchive (`$objects`, UIDs, Klassenzuordnung,
+  `unarchiver:didDecodeObject:`), Grundlage der Nibs.
+- `qd_appkit.c`: AppKit-Kern. Der Zustand der AppKit-Objekte liegt in einer Host-Tabelle nach Objektadresse, weil
+  die Unterklassen der Programme Apples Instanzgrößen voraussetzen. Enthalten: NSApplication (Ereignisschleife über
+  die Toolbox-Eingabe, `sendAction:to:from:` über die Responder-Kette, Fenster, Delegat und Dokument-Controller),
+  NSWindow (Toolbox-Fenster auf QRXDesktop, Cocoa-Koordinaten mit Ursprung unten links), NSView (Rahmen, Bounds,
+  gespiegelte Ansichten, Autoresizing, Zeichnen per Quartz in die Fensterpixel), NSEvent, NSMenu/NSMenuItem (als
+  native Menüs in der gemeinsamen Menüleiste, Tastenkürzel, Validierung), NSGraphicsContext, NSColor, NSFont,
+  NSScreen, NSCursor, NSWindowController, NSDocument/NSDocumentController (Typen aus `CFBundleDocumentTypes`) und
+  das Laden von `keyedobjects.nib` (NSIBObjectData, NSCustomObject, NSCustomView, NSClassSwapper,
+  NSWindowTemplate, Outlet- und Action-Verbindungen, `awakeFromNib`). `NSApplicationMain` liest
+  `NSPrincipalClass` und `NSMainNibFile`.
+- `qd_main.c`: Datensymbole, die nach Konstanten aussehen (`kFoo`, `NSFooNotification`, `NSFooKey` …), bekommen
+  beim Binden einen CFString mit ihrem Namen, wenn es sie noch nicht gibt.
+- Das Heimatverzeichnis bekommt beim ersten Zugriff die üblichen Ordner (`Library/Preferences`,
+  `Library/Caches`, `Documents` …), weil Programme ihre Unterordner ohne Zwischenordner anlegen.
 
-Safari 5.0.6 läuft damit bis in `main` und weit in die Foundation-Initialisierung. Es fehlen noch die
-libstdc++-Funktionen (`std::string`, Rot-Schwarz-Bäume), `malloc_zone_*`, AppKit samt NSKeyedUnarchiver für die
-`keyedobjects.nib`-Dateien, Netzwerk (NSURLConnection/CFNetwork), WebKit-Abhängigkeiten wie ICU und
-QuartzCore. Opera 10b1 (Carbon) läuft unverändert weiter.
+- `qd_icu.c`: ICU-Brücke (`libicucore`) zur ICU des Hosts (`pkg-config icu-uc icu-i18n`, mit `ICU=0` abschaltbar,
+  dann einfache libc-Ersatzfunktionen). Abgedeckt: Zeicheneigenschaften und Groß-/Kleinschreibung (`u_*`),
+  Normalisierung, IDNA, Textgrenzen (`ubrk_*`), Zeichensatzwandler (`ucnv_*` mit den Standard-Callbacks),
+  Kollation, Suche, reguläre Ausdrücke, Zeichenmengen und Zeichensatzerkennung. Gast-UTF-16 ist Big-Endian und wird
+  an der Grenze umgewandelt; ICU-Objekte sind Handles in einer Host-Tabelle.
+- libSystem: `OSAtomic*` (Vergleichen-und-Tauschen, Addieren, Bitoperationen, 64 Bit, Spinlocks), `statfs`,
+  `pread`/`pwrite`, `confstr`, `host_info`, `getpwuid`, ASL (Ausgabe mit `QRX_DARWIN_ASL=1`), `kill(pid, 0)` fragt
+  den Host (veraltete Sperrdateien).
+- CoreFoundation: `CFRunLoopTimer*` (laufen in derselben Schleife wie NSTimer), `CFReadStream` auf Dateien,
+  `CFStringCreateWithFormatAndArguments`, `CFURLCreateAbsoluteURLWithBytes`, `CFCopySearchPathForDirectoriesInDomains`;
+  `CFRunLoopRunInMode` arbeitet Timer und Ereignisse ab.
+- QRXPPC: AltiVec-Grundmenge im Interpreter (`lvx`/`stvx`, Element-Laden/Speichern, `lvsl`/`lvsr`, `vperm`,
+  `vsel`, `vsldoi`, logische Operationen, `vsplt*`, VRSAVE, VSCR). Die ppc_7400-Ausgaben von WebCore und
+  JavaScriptCore verwenden sie ohne Prüfung.
+- `QRX_DARWIN_IMAGES=1` zeigt die Adressbereiche der geladenen Images.
+
+Safari 5.0.6 lädt damit seine Hauptmenü-Nib, verbindet die Aktionen, führt `awakeFromNib` aus und kommt durch die
+WebKit-Initialisierung bis zu PubSub (RSS), das über Mach-Ports seinen Agenten sucht und bei Fehlern eine
+C++-Ausnahme wirft. Es fehlen noch das Abwickeln von C++-Ausnahmen, CFNetwork/NSURLConnection, weitere CG-Funktionen,
+QuartzCore und Steuerelemente (NSButton, NSTextField, NSTabView …).
+Opera 10b1 (Carbon) läuft unverändert weiter.
 
 ## Fahrplan
 

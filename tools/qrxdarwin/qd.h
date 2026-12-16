@@ -113,6 +113,7 @@ void qd_exit(qd_t *q, int code);
 /* the tables of the native libraries (qd_libsystem.c, ...) */
 extern const qd_export_t qd_libsystem[];
 extern const qd_export_t qd_cxx[];          /* C++ runtime and malloc zones (qd_cxx.c) */
+extern const qd_export_t qd_icu[];          /* ICU for WebKit, bridged to the host (qd_icu.c) */
 extern const qd_export_t qd_dyld[];       /* dyld's image and NSSymbol API (qd_main.c) */
 extern const qd_export_t qd_carbon_files[];
 extern qd_export_t qd_opengl[];
@@ -157,6 +158,18 @@ int qd_cg_is_context(qd_t *q, uint32_t h);
 void qd_cg_release(qd_t *q, uint32_t h);
 int qd_cg_draw_coverage(qd_t *q, uint32_t ctx, const uint8_t *mask, int mw, int mh, int ox, int oy, const float rgba[4]);
 int qd_cg_user_to_device(qd_t *q, uint32_t ctx, double x, double y, double *dx, double *dy, double m[4]);
+void qd_cg_gsave(qd_t *q, uint32_t h);
+void qd_cg_grestore(qd_t *q, uint32_t h);
+void qd_cg_concat(qd_t *q, uint32_t h, double a, double b, double c, double d, double tx, double ty);
+void qd_cg_clip_rect(qd_t *q, uint32_t h, double x, double y, double w, double hh);
+void qd_cg_set_fill(qd_t *q, uint32_t h, double r, double g, double b, double a);
+void qd_cg_set_stroke(qd_t *q, uint32_t h, double r, double g, double b, double a);
+void qd_cg_fill_rect(qd_t *q, uint32_t h, double x, double y, double w, double hh);
+void qd_cg_stroke_rect(qd_t *q, uint32_t h, double x, double y, double w, double hh, double lw);
+void qd_cg_get_ctm(qd_t *q, uint32_t h, double m[6]);
+void qd_cg_set_ctm(qd_t *q, uint32_t h, const double m[6]);
+double qd_text_draw(qd_t *q, uint32_t ctxh, double x, double y, const char *s, const char *family, double size, int bold,
+                    const float rgba[4], double *asc, double *desc);
 void qd_port_dirty(qd_t *q, uint32_t port);
 uint32_t qd_get_resource(qd_t *q, uint32_t type, int16_t id);
 uint32_t qd_new_window(qd_t *q, int t, int l, int b, int r);
@@ -167,6 +180,27 @@ void qd_stream_play(int id, int on);
 void qd_stream_rewind(int id);
 void qd_stream_volume(int id, int vol);
 void qd_stream_close(int id);
+
+/* windows and raw input for AppKit (qd_toolbox.c) */
+typedef struct { int kind, x, y, clicks, code, ch; uint32_t mods, window; } qd_tb_event_t;
+uint32_t qd_tb_window_new(qd_t *q, int t, int l, int b, int r, int wclass);
+int qd_tb_title_height(qd_t *q, uint32_t w);
+void qd_tb_window_show(qd_t *q, uint32_t w, int on);
+void qd_tb_window_set_bounds(qd_t *q, uint32_t w, int t, int l, int b, int r);
+void qd_tb_window_dispose(qd_t *q, uint32_t w);
+void qd_tb_window_select(qd_t *q, uint32_t w);
+uint32_t qd_tb_front_window(void);
+int qd_tb_poll(qd_t *q, qd_tb_event_t *ev);
+void qd_window_bounds(qd_t *q, uint32_t w, int *t, int *l, int *b, int *r);
+/* menus built natively (qd_menu.c): AppKit's NSMenus become these */
+uint32_t qd_menu_new(qd_t *q, const char *title);
+void qd_menu_clear(qd_t *q, uint32_t menu);
+void qd_menu_set_title_c(qd_t *q, uint32_t menu, const char *title);
+void qd_menu_add(qd_t *q, uint32_t menu, const char *text, int key, int mods, uint32_t cmd, uint32_t submenu, int enabled, int mark);
+void qd_menu_set_enabled(qd_t *q, uint32_t menu, int index, int enabled);
+void qd_menu_set_bar(qd_t *q, const uint32_t *menus, int n);
+extern void (*qd_appkit_menu_hook)(qd_t *q, uint32_t cmd, uint32_t menu, int index);
+extern void (*qd_appkit_menu_open_hook)(qd_t *q, uint32_t menu);
 
 /* CoreFoundation objects for the other libraries (qd_cf.c) */
 uint32_t qd_cf_string(qd_t *q, const char *s);
