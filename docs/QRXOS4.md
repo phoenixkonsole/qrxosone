@@ -549,6 +549,25 @@ Fixed in the loader (`qrx_os4.c`) for the OS4Depot uploads:
 - A load segment with only bss (FileSiz 0) may name an offset past the end of the file (Hollywood
   plugins such as `pcx.hwp`). It is no longer refused.
 
+Freeciv 3.2.7 (SDL3 client, OS4Depot `game/strategy/freeciv.zip`) shows its main menu in QRX OS
+One 64 (`compat/screenshots/freeciv-3.2.7-os4-qrxdesktop.png`, about 20 minutes after the start)
+when started as `SetEnv SDL_RENDER_DRIVER software` and `freeciv-sdl3 -P none`. It needs
+`libc.so` and `libgcc.so` in its `SObjs/` (copied from another OS4 program). What was fixed for it:
+
+- minigl.library opens as a library whose calls answer 0 (libauto otherwise aborts at start).
+- newlib `ldexp`, `ldexpf`, `scalbn`, `scalbnf` and `strcoll` were missing.
+- newlib `ungetc` gives the byte back by seeking. AROS' `ungetc` followed by `fread` set the
+  stream error, so bzip2 could not read the compressed data files ("No usable default tileset").
+- dos `ScanVars` calls its hook for each environment variable. SDL3 fills its hint table that way,
+  so `SDL_RENDER_DRIVER` now reaches it.
+
+Its own SDL3 compositing renderer cannot show anything. Freeciv draws into an RGBA8888 texture,
+and that renderer only takes ARGB8888, so SDL converts by locking an ARGB8888 texture. This
+build's `OS4_LockTexture` refuses that format with "Unsupported pixel format" (its check is the
+reverse of the SDL source; the SDL3 of Wesnoth and Mupen64Plus has it the right way round), so
+the window stays black. The software renderer draws through the window framebuffer. The sound
+plugin hangs the program, hence `-P none`. A new game (it starts `freeciv-server`) was not tried.
+
 Still open: Hollywood programs that load their plugins with LoadSeg (Image2PDF, SilkRAW) reject
 them after loading. MegaZoid needs minigl.library, XmasLights the Workbench compositing, and
 KickstartStudio camd.library.

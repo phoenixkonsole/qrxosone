@@ -27,6 +27,7 @@
 #define QRX_OS4_DEF_BOOPSI (-3)        /* h_Entry of the system BOOPSI classes */
 #define QRX_OS4_DEF_MUI (-4)
 #define QRX_OS4_DEF_MESA (-11)             /* mesa.library on the GL door (qrx_os4_mesa.c) */
+#define QRX_OS4_DEF_MINIGL (-12)           /* minigl.library: opens, every call answers 0 */
 #define QRX_OS4_DEF_PTHREADS (-9)            /* pthreads.library "main" (qrx_os4_pthreads.c) */
 #define QRX_OS4_DEF_PTSCHED (-10)            /* its "ptsched" */
 #define QRX_OS4_DEF_AHI (-8)               /* ahi.device's IAHI (no XML in the SDK) */
@@ -1051,6 +1052,17 @@ static uint32_t lib_by_name(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32
         }
         return mesa;
     }
+    if (!strcmp(want, "minigl.library")) {
+        /* MiniGL (OpenGL 1.x on Warp3D) is not there; programs that link it with libauto (SDL's
+         * OpenGL renderer: Freeciv) abort when it does not open, though they draw without it.
+         * It opens and every call answers 0, so mglCreateContext fails and SDL draws otherwise */
+        static uint32_t mgl;
+        if (!mgl) {
+            mgl = fake_library(m, "minigl.library", 2);
+            qrx_mos_log(m, "minigl.library: not there, a library whose calls answer 0");
+        }
+        return mgl;
+    }
     if (!strcmp(want, "pthreads.library")) {
         static uint32_t pt;
         if (!pt)
@@ -1168,6 +1180,8 @@ static uint32_t get_interface(qrx_mos_t *m, qrx_os4_t *o, uint32_t base, const c
     }
     if (!strcmp(lname, "ahi.device"))
         return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_AHI, base, 40, "ahi.main");
+    if (!strcmp(lname, "minigl.library"))
+        return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_MINIGL, base, 600, "minigl.main");
     if (!strcmp(lname, "muimaster.library"))
         return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_MUI, base, 64, "muimaster.main");
     if (!strcmp(lname, "mesa.library") && qrx_os4_mesa_nslots()) {
@@ -2410,6 +2424,15 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         return qrx_os4_newlib_after_main(m, o);
     if (f->def == QRX_OS4_DEF_MATH)
         return math_call(m, slot);
+    if (f->def == QRX_OS4_DEF_MINIGL) {
+        static uint8_t said[600];
+        uint32_t r = 0;
+        if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
+            return r;
+        if (slot < sizeof(said) && !said[slot]++)
+            qrx_mos_log(m, "minigl.main slot %u called (lr 0x%08x): answers 0", slot, m->ppc.cpu.lr);
+        return 0;
+    }
     if (f->def == QRX_OS4_DEF_DYNSTART) {
         /* the libraries' init functions, then the program's _start(args, len, SysBase) with
          * the return to the exit service: a stub "lr = exit; ctr = entry; bctr" */
