@@ -1180,25 +1180,27 @@ static void show_glyphs(qd_t *q, uint32_t ctx, const uint16_t *glyphs, const dou
     if (!qd_cg_text_state(q, ctx, &font, &size, tm, &tx, &ty, &sp)) return;
     if (getenv("QRX_DARWIN_TRACE_UI")) {
         double dx0, dy0;
-        qd_cg_user_to_device(q, ctx, tm[0] * tx + tm[2] * ty + tm[4], tm[1] * tx + tm[3] * ty + tm[5], &dx0, &dy0, NULL);
+        qd_cg_user_to_device(q, ctx, tx, ty, &dx0, &dy0, NULL);
         fprintf(stderr, "qrx-darwin: glyphs %d at dev %.0f,%.0f size %.1f\n", n, dx0, dy0, size);
     }
 #ifdef QD_HAVE_FT
     int face = cgfont_face(q, font);
     double dx, dy, m[4];
     qd_cg_user_to_device(q, ctx, 0, 0, &dx, &dy, m);
-    double scale = sqrt(fabs(m[0] * m[3] - m[1] * m[2])) * sqrt(fabs(tm[0] * tm[3] - tm[1] * tm[2]));
+    double cscale = sqrt(fabs(m[0] * m[3] - m[1] * m[2]));
+    if (cscale <= 0) cscale = 1;
+    double scale = cscale * sqrt(fabs(tm[0] * tm[3] - tm[1] * tm[2]));
     if (scale <= 0) scale = 1;
     double px = size * scale;
     FT_Face f = face_at(face, px > 0 ? px : 12);
     for (int i = 0; i < n; i++) {
-        /* the pen in user space: text matrix applied to the text position */
-        double ux = tm[0] * tx + tm[2] * ty + tm[4], uy = tm[1] * tx + tm[3] * ty + tm[5];
+        /* the pen in user space: the text position is the text matrix's translation */
+        double ux = tx, uy = ty;
         double gx, gy;
         qd_cg_user_to_device(q, ctx, ux, uy, &gx, &gy, NULL);
         double step = 0;
         if (f && !FT_Load_Glyph(f, glyphs[i], FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT)) {
-            step = f->glyph->advance.x / 64.0 / scale;
+            step = f->glyph->advance.x / 64.0 / cscale;      /* user space */
             if (!FT_Render_Glyph(f->glyph, FT_RENDER_MODE_NORMAL)) {
                 FT_Bitmap *b = &f->glyph->bitmap;
                 if (b->pixel_mode == FT_PIXEL_MODE_GRAY && b->width && b->rows) {
