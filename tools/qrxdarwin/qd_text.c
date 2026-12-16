@@ -254,6 +254,54 @@ int qd_text_host_draw(uint32_t *buf, int W, int H, int x, int base, const char *
     return (int)(strlen(s) * px * 0.55);
 }
 
+/* text for AppKit: UTF-8 drawn with a family at a user-space baseline point of a Quartz context in the
+ * given colour (rgba all 0: the context's fill colour); returns the advance in points. With ctxh 0 it only
+ * measures. asc/desc (optional) get the font's ascent and descent. */
+int qd_cg_user_to_device(qd_t *q, uint32_t ctxh, double x, double y, double *dx, double *dy, double m[4]);
+int qd_cg_draw_coverage(qd_t *q, uint32_t ctxh, const uint8_t *mask, int mw, int mh, int ox, int oy, const float rgba[4]);
+double qd_text_draw(qd_t *q, uint32_t ctxh, double x, double y, const char *s, const char *family, double size, int bold,
+                    const float rgba[4], double *asc, double *desc)
+{
+    scan();
+#ifdef QD_HAVE_FT
+    int fam = find_family(family && *family ? family : "Lucida Grande");
+    if (fam < 0) fam = find_family("Lucida Grande");
+    double scale = 1, dx = 0, dy = 0, m[4] = { 1, 0, 0, 1 };
+    if (ctxh && qd_cg_user_to_device(q, ctxh, x, y, &dx, &dy, m)) scale = sqrt(fabs(m[0] * m[3] - m[1] * m[2]));
+    if (scale <= 0) scale = 1;
+    FT_Face f = face_at(family_face(fam, bold ? 1 : 0), size * scale);
+    if (f) {
+        if (asc) *asc = f->size->metrics.ascender / 64.0 / scale;
+        if (desc) *desc = -f->size->metrics.descender / 64.0 / scale;
+        double pen = 0;
+        const unsigned char *p = (const unsigned char *)s;
+        while (*p) {
+            uint32_t c = *p++;
+            if (c >= 0xC0) {
+                int n = c >= 0xF0 ? 3 : c >= 0xE0 ? 2 : 1;
+                c &= 0x3F >> n;
+                while (n-- && (*p & 0xC0) == 0x80) c = c << 6 | (*p++ & 0x3F);
+            }
+            if (FT_Load_Char(f, c, ctxh ? FT_LOAD_RENDER : FT_LOAD_DEFAULT)) continue;
+            FT_GlyphSlot g = f->glyph;
+            if (ctxh && g->bitmap.width && g->bitmap.rows) {
+                int mw = (int)g->bitmap.width, mh = (int)g->bitmap.rows;
+                uint8_t *mask = malloc((size_t)mw * mh);
+                for (int yy = 0; yy < mh; yy++) memcpy(mask + (size_t)yy * mw, g->bitmap.buffer + yy * g->bitmap.pitch, (size_t)mw);
+                qd_cg_draw_coverage(q, ctxh, mask, mw, mh, (int)lround(dx + pen) + g->bitmap_left, (int)lround(dy) - g->bitmap_top, rgba);
+                free(mask);
+            }
+            pen += g->advance.x / 64.0;
+        }
+        return pen / scale;
+    }
+#endif
+    (void)q; (void)ctxh; (void)x; (void)y; (void)family; (void)bold; (void)rgba;
+    if (asc) *asc = size * 0.8;
+    if (desc) *desc = size * 0.2;
+    return strlen(s) * size * 0.55;
+}
+
 /* ---- ATS and FM ---- */
 /* ATSFontIteratorCreate(context, filter *, refCon, options, ATSFontIterator *): iterators are counters */
 static uint32_t iter_pos[64];

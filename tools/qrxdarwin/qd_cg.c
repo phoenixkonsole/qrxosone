@@ -2386,3 +2386,87 @@ const qd_export_t qd_cg[] = {
     X(CGContextSetTextMatrix), X(CGContextGetTextMatrix), X(CGContextSetTextDrawingMode), X(CGContextSetFont),
     { NULL, NULL, 0, NULL }
 };
+
+/* ---- for AppKit (qd_appkit.c): the graphics state and simple drawing without PowerPC calls ---- */
+void qd_cg_gsave(qd_t *q, uint32_t h)
+{
+    ctx_t *c = C(q, h);
+    if (!c) return;
+    if (c->nstack == c->cstack) { c->cstack = c->cstack ? c->cstack * 2 : 8; c->stack = realloc(c->stack, sizeof(gstate_t) * c->cstack); }
+    gs_copy(&c->stack[c->nstack++], &c->gs, c->w, c->h);
+}
+void qd_cg_grestore(qd_t *q, uint32_t h)
+{
+    ctx_t *c = C(q, h);
+    if (!c || !c->nstack) return;
+    free(c->gs.clip);
+    c->gs = c->stack[--c->nstack];
+}
+void qd_cg_concat(qd_t *q, uint32_t h, double a, double b, double cc, double d, double tx, double ty)
+{
+    ctx_t *c = C(q, h);
+    xf_t m = { a, b, cc, d, tx, ty };
+    if (c) c->gs.ctm = xf_mul(m, c->gs.ctm);
+}
+void qd_cg_clip_rect(qd_t *q, uint32_t h, double x, double y, double w, double hh)
+{
+    ctx_t *c = C(q, h);
+    if (!c) return;
+    path_t p = { 0 };
+    path_rect(&p, &c->gs.ctm, x, y, w, hh);
+    clip_to_path(c, &p, 0);
+    path_free(&p);
+}
+void qd_cg_set_fill(qd_t *q, uint32_t h, double r, double g, double b, double a)
+{
+    ctx_t *c = C(q, h);
+    if (!c) return;
+    c->gs.fill.r = r; c->gs.fill.g = g; c->gs.fill.b = b; c->gs.fill.a = a;
+    c->gs.fill_pattern = 0;
+}
+void qd_cg_set_stroke(qd_t *q, uint32_t h, double r, double g, double b, double a)
+{
+    ctx_t *c = C(q, h);
+    if (!c) return;
+    c->gs.stroke.r = r; c->gs.stroke.g = g; c->gs.stroke.b = b; c->gs.stroke.a = a;
+    c->gs.stroke_pattern = 0;
+}
+void qd_cg_fill_rect(qd_t *q, uint32_t h, double x, double y, double w, double hh)
+{
+    ctx_t *c = C(q, h);
+    if (!c) return;
+    path_t p = { 0 };
+    path_rect(&p, &c->gs.ctm, x, y, w, hh);
+    src_t s;
+    source_for(q, c, 0, &s);
+    fill_with(c, &p, 0, &s);
+    path_free(&p);
+    c->dirty = 1;
+}
+void qd_cg_stroke_rect(qd_t *q, uint32_t h, double x, double y, double w, double hh, double lw)
+{
+    ctx_t *c = C(q, h);
+    if (!c) return;
+    path_t keep = c->path;
+    memset(&c->path, 0, sizeof c->path);
+    path_rect(&c->path, &c->gs.ctm, x, y, w, hh);
+    double old = c->gs.line_width;
+    c->gs.line_width = lw;
+    do_stroke(q, c);
+    c->gs.line_width = old;
+    path_free(&c->path);
+    c->path = keep;
+    c->dirty = 1;
+}
+/* the current transformation (user -> device pixels, device y up from the bottom) */
+void qd_cg_get_ctm(qd_t *q, uint32_t h, double m[6])
+{
+    ctx_t *c = C(q, h);
+    xf_t t = c ? c->gs.ctm : ident;
+    m[0] = t.a; m[1] = t.b; m[2] = t.c; m[3] = t.d; m[4] = t.tx; m[5] = t.ty;
+}
+void qd_cg_set_ctm(qd_t *q, uint32_t h, const double m[6])
+{
+    ctx_t *c = C(q, h);
+    if (c) { xf_t t = { m[0], m[1], m[2], m[3], m[4], m[5] }; c->gs.ctm = t; }
+}
