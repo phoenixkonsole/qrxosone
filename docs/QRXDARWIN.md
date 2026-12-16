@@ -421,7 +421,8 @@ Neu in `tools/qrxdarwin/`:
 - NSURLConnection: `startImmediately:` steht beim privaten Initialisierer im sechsten Argumentwort
   (`maxContentLength` ist `long long`); die Verbindungsliste übersteht Rückrufe, die die Verbindung freigeben.
 - Text in CGContext: die Textposition ist die Verschiebung der Textmatrix (wie bei Apple); WebCore setzt die
-  Schriftgröße 1 und die Größe in die Textmatrix. `CGContextGetUserSpaceToDeviceSpaceTransform`, CommonCrypto `CC_MD5*`.
+  Schriftgröße 1 und die Größe in die Textmatrix. Scherung und Drehung aus Textmatrix und CTM gibt FreeType
+  weiter (WebCores künstliche Kursivschrift). `CGContextGetUserSpaceToDeviceSpaceTransform`, CommonCrypto `CC_MD5*`.
 - Bei einem Fehler im Host-Code nennt qrx-darwin die native Funktion und gibt die Host-Aufrufkette aus
   (`addr2line -e qrx-darwin`).
 - Threads richtig getrennt (Voraussetzung für JavaScript): `pthread_getspecific`/`setspecific` gelten je Thread
@@ -439,7 +440,7 @@ sein Browserfenster auf QRXDesktop: Symbolleiste mit Vor/Zurück, Adressfeld und
 Lesezeichenleiste und WebView. Die Startseite wird über NSURLConnection angefragt; ohne Netz zeigt WebCore Safaris
 Fehlerseite. Lokale HTML-Seiten (`file://`) werden mit CSS, Tabellen, Farben und serifenlosen, Serifen- und
 dicktengleichen Schriften dargestellt; JavaScript läuft (`document.write`, `innerHTML`, DOM-Zugriffe). Es fehlen
-noch: Kursivschrift erscheint aufrecht, QuartzCore, NSBezierPath, NSTextView und NSTableView. Das Fenster wird noch zu oft neu gezeichnet.
+noch: QuartzCore, NSBezierPath, NSTextView und NSTableView. Das Fenster wird noch zu oft neu gezeichnet.
 Opera 10b1 (Carbon) läuft unverändert weiter.
 
 ## Fahrplan

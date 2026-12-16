@@ -1193,6 +1193,16 @@ static void show_glyphs(qd_t *q, uint32_t ctx, const uint16_t *glyphs, const dou
     if (scale <= 0) scale = 1;
     double px = size * scale;
     FT_Face f = face_at(face, px > 0 ? px : 12);
+    /* what the text matrix and the CTM leave besides scale: the shear WebCore sets for synthetic
+     * italics (and rotation), applied by FreeType; device y up here */
+    double M00 = (m[0] * tm[0] + m[2] * tm[1]) / scale, M10 = (m[0] * tm[2] + m[2] * tm[3]) / scale;
+    double M01 = (m[1] * tm[0] + m[3] * tm[1]) / scale, M11 = (m[1] * tm[2] + m[3] * tm[3]) / scale;
+    int xform = f && (fabs(M10) > 0.01 || fabs(M01) > 0.01 || fabs(M00 - 1) > 0.01 || fabs(M11 - 1) > 0.01) &&
+                M00 * M11 - M01 * M10 > 0;      /* not mirrored */
+    if (xform) {
+        FT_Matrix fm = { (FT_Fixed)lround(M00 * 65536), (FT_Fixed)lround(M10 * 65536), (FT_Fixed)lround(M01 * 65536), (FT_Fixed)lround(M11 * 65536) };
+        FT_Set_Transform(f, &fm, NULL);
+    }
     for (int i = 0; i < n; i++) {
         /* the pen in user space: the text position is the text matrix's translation */
         double ux = tx, uy = ty;
@@ -1216,6 +1226,7 @@ static void show_glyphs(qd_t *q, uint32_t ctx, const uint16_t *glyphs, const dou
         if (adv) { tx += adv[2 * i]; ty += adv[2 * i + 1]; }
         else tx += step + sp;
     }
+    if (xform) FT_Set_Transform(f, NULL, NULL);
 #else
     (void)glyphs;
     if (!adv) tx += n * size * 0.5;
