@@ -383,7 +383,9 @@ Two options help when a program runs for a long time without library calls (x86 
 Sandra's Game (i386) now loads oggvorbis.hwp as 4 hunks, and the plugin error is gone. Next
 it decodes its pictures (a libjpeg colour conversion was sampled at 0x5fda1a). Inside the
 QRX OS One 64 guest, the x86 interpreter runs on the emulated 68k at about 1.5 million
-instructions per second. That is too slow: after 5 minutes there is still no game window.
+instructions per second. That is too slow: after 5 minutes there is still no game window. After 10 to 15 minutes the
+player asks for ahi.device, which QRXAROS86 does not have, and briefly opens a window
+"Sandra's Game:"; the game's content was not seen.
 
 ## Roadmap
 
