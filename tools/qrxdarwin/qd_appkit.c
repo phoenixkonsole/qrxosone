@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+#include <sys/stat.h>
 
 #define A(i) qd_arg(q, i)
 #define RET(v) qd_ret(q, (uint32_t)(v))
@@ -107,6 +108,12 @@ typedef struct ak {
     /* misc */
     uint32_t extra[4];
     double dextra[4];
+    /* controls (qd_controls.inc) */
+    uint32_t placeholder, formatter, tracking;
+    int ctl_size, line_break, continuous, allows_mixed, bg_style, refuses_first, secure, search, sel_index, pulls_down;
+    int bezel_style, image_pos, transparent, indeterminate, displayed_stopped, animating, spinning, box_type, border_type;
+    int title_pos, vertical, has_v, has_h, autohides, posts_bounds, tracking_mode;
+    double dmin, dmax;
 } ak_t;
 
 #define AK_BUCKETS 16384
@@ -117,11 +124,15 @@ static ak_t *akx(uint32_t o)
         if (a->self == o) return a;
     return NULL;
 }
-static ak_t *ak(qd_t *q, uint32_t o)
+/* noipa: the record outlives the call; GCC must not infer a malloc attribute from the calloc below and then
+   drop stores through the result as dead (it did: -[NSScrollView setContentView:] lost its clip view) */
+__attribute__((noipa)) static ak_t *ak(qd_t *q, uint32_t o)
 {
+    static ak_t scratch;
     (void)q;
     ak_t *a = akx(o);
-    if (a || !o) return a ? a : (ak_t *)calloc(1, sizeof(ak_t));   /* nil: a scratch record nobody keeps */
+    if (a) return a;
+    if (!o) { memset(&scratch, 0, sizeof scratch); return &scratch; }   /* nil: a scratch record nobody keeps */
     a = calloc(1, sizeof *a);
     a->self = o;
     a->tag = -1;
@@ -1570,7 +1581,9 @@ static void w_makeMainWindow(qd_t *q)
 static void w_becomeKey(qd_t *q)
 {
     ak_t *a = ak(q, SELF);
-    if (a->first) send0(q, a->first, "becomeKeyWindow") ;
+    /* a view first responder hears about it; the window itself is its own first responder at first */
+    if (a->first && a->first != SELF && !qd_objc_is_kind(q, a->first, C(q, "NSWindow")) && responds(q, a->first, "becomeKeyWindow"))
+        send0(q, a->first, "becomeKeyWindow");
     notify(q, "NSWindowDidBecomeKeyNotification", SELF, a->delegate, "windowDidBecomeKey:");
 }
 static void w_resignKey(qd_t *q) { ak_t *a = ak(q, SELF); notify(q, "NSWindowDidResignKeyNotification", SELF, a->delegate, "windowDidResignKey:"); }
@@ -3065,6 +3078,12 @@ static void wcn_init(qd_t *q) { RET(send1(q, SELF, "initWithWindow:", 0)); }
 static uint32_t wcn_load(qd_t *q, uint32_t self)
 {
     ak_t *a = ak(q, self);
+    if (!a->window && !a->nib_loaded && !a->nib_name) {    /* subclasses name their nib by overriding -windowNibName */
+        uint32_t n = send0(q, self, "windowNibName");
+        if (!n) n = send0(q, self, "windowNibPath");
+        a = ak(q, self);
+        if (n) a->nib_name = retain(q, n);
+    }
     if (!a->window && !a->nib_loaded && a->nib_name) {
         a->nib_loaded = 1;
         if (responds(q, self, "windowWillLoad")) send0(q, self, "windowWillLoad");
@@ -3098,7 +3117,7 @@ static void wcn_loadWindow(qd_t *q)
     ak_t *a = ak(q, SELF);
     uint32_t owner = a->owner ? a->owner : SELF;
     uint32_t bundle = send1(q, C(q, "NSBundle"), "bundleForClass:", qd_r32(q, owner));
-    uint32_t p = nib_path(q, bundle, a->nib_name);
+    uint32_t p = S(q, a->nib_name)[0] == '/' ? a->nib_name : nib_path(q, bundle, a->nib_name);
     if (p) load_nib(q, S(q, p), owner, 0);
     else fprintf(stderr, "qrx-darwin: window nib %s not found\n", S(q, a->nib_name));
 }
@@ -3504,6 +3523,7 @@ const qd_export_t qd_appkit[] = {
 
 /* ---- the classes ---- */
 static const qd_objc_method_t m_none[] = { { NULL } };
+#include "qd_controls.inc"
 const qd_objc_ncls_t qd_appkit_classes[] = {
     { "NSResponder", "NSObject", 8, m_NSResponder },
     { "NSView", "NSResponder", 80, m_NSView },
@@ -3531,6 +3551,7 @@ const qd_objc_ncls_t qd_appkit_classes[] = {
     { "NSWindowController", "NSResponder", 64, m_NSWindowController },
     { "NSDocument", "NSObject", 64, m_NSDocument },
     { "NSDocumentController", "NSObject", 32, m_NSDocumentController },
+    QD_CONTROL_CLASSES
     { NULL }
 };
 
@@ -3539,6 +3560,8 @@ void qd_appkit_init(qd_t *q)
 {
     qd_objc_add_methods(q, C(q, "NSBundle"), m_NSBundle_appkit);
     qd_objc_add_methods(q, C(q, "NSString"), m_NSString_drawing);
+    qd_objc_add_methods(q, C(q, "NSView"), m_NSView_tracking);
+    qd_objc_add_methods(q, C(q, "NSApplication"), m_NSApplication_more);
     (void)m_none;
     (void)sel_of;
 }

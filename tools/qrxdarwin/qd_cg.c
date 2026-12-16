@@ -2345,7 +2345,109 @@ void qd_cg_release(qd_t *q, uint32_t h) { ctx_release(q, h); }
 #define X(n) { "_" #n, f_##n }
 #define N(n) { "_" #n, noop_ }
 static void noop_(qd_t *q) { (void)q; }
+/* ---- CGGeometry: rects by value in four GPR words (after the hidden result pointer, if any) ---- */
+typedef struct { float x, y, w, h; } grect_t;
+static grect_t rect_at(qd_t *q, int i) { grect_t r = { wf(A(i)), wf(A(i + 1)), wf(A(i + 2)), wf(A(i + 3)) }; return r; }
+static grect_t rect_std(grect_t r)
+{
+    if (r.w < 0) { r.x += r.w; r.w = -r.w; }
+    if (r.h < 0) { r.y += r.h; r.h = -r.h; }
+    return r;
+}
+static int rect_null(grect_t r) { return isinf(r.x) || isinf(r.y); }
+static void rect_out(qd_t *q, grect_t r)
+{
+    uint32_t o = A(0);
+    wrf(q, o, r.x); wrf(q, o + 4, r.y); wrf(q, o + 8, r.w); wrf(q, o + 12, r.h);
+}
+static void f_CGRectGetMinX(qd_t *q) { grect_t r = rect_std(rect_at(q, 0)); qd_fret(q, r.x); }
+static void f_CGRectGetMinY(qd_t *q) { grect_t r = rect_std(rect_at(q, 0)); qd_fret(q, r.y); }
+static void f_CGRectGetMaxX(qd_t *q) { grect_t r = rect_std(rect_at(q, 0)); qd_fret(q, r.x + r.w); }
+static void f_CGRectGetMaxY(qd_t *q) { grect_t r = rect_std(rect_at(q, 0)); qd_fret(q, r.y + r.h); }
+static void f_CGRectGetMidX(qd_t *q) { grect_t r = rect_std(rect_at(q, 0)); qd_fret(q, r.x + r.w / 2); }
+static void f_CGRectGetMidY(qd_t *q) { grect_t r = rect_std(rect_at(q, 0)); qd_fret(q, r.y + r.h / 2); }
+static void f_CGRectGetWidth(qd_t *q) { qd_fret(q, fabsf(rect_at(q, 0).w)); }
+static void f_CGRectGetHeight(qd_t *q) { qd_fret(q, fabsf(rect_at(q, 0).h)); }
+static void f_CGRectIsEmpty(qd_t *q) { grect_t r = rect_at(q, 0); RET(rect_null(r) || r.w == 0 || r.h == 0); }
+static void f_CGRectIsNull(qd_t *q) { RET(rect_null(rect_at(q, 0))); }
+static void f_CGRectIsInfinite(qd_t *q) { grect_t r = rect_at(q, 0); RET(r.w > 1e30f && r.h > 1e30f); }
+static void f_CGRectEqualToRect(qd_t *q)
+{
+    grect_t a = rect_std(rect_at(q, 0)), b = rect_std(rect_at(q, 4));
+    RET(a.x == b.x && a.y == b.y && a.w == b.w && a.h == b.h);
+}
+static void f_CGRectContainsPoint(qd_t *q)
+{
+    grect_t r = rect_std(rect_at(q, 0));
+    float x = wf(A(4)), y = wf(A(5));
+    RET(!rect_null(r) && x >= r.x && x < r.x + r.w && y >= r.y && y < r.y + r.h);
+}
+static void f_CGRectContainsRect(qd_t *q)
+{
+    grect_t a = rect_std(rect_at(q, 0)), b = rect_std(rect_at(q, 4));
+    RET(!rect_null(a) && b.x >= a.x && b.y >= a.y && b.x + b.w <= a.x + a.w && b.y + b.h <= a.y + a.h);
+}
+static grect_t rect_isect(grect_t a, grect_t b)
+{
+    grect_t r = { INFINITY, INFINITY, 0, 0 };
+    if (rect_null(a) || rect_null(b)) return r;
+    float x0 = fmaxf(a.x, b.x), y0 = fmaxf(a.y, b.y), x1 = fminf(a.x + a.w, b.x + b.w), y1 = fminf(a.y + a.h, b.y + b.h);
+    if (x1 <= x0 || y1 <= y0) return r;
+    r.x = x0; r.y = y0; r.w = x1 - x0; r.h = y1 - y0;
+    return r;
+}
+static void f_CGRectIntersectsRect(qd_t *q) { RET(!rect_null(rect_isect(rect_std(rect_at(q, 0)), rect_std(rect_at(q, 4))))); }
+static void f_CGRectIntersection(qd_t *q) { rect_out(q, rect_isect(rect_std(rect_at(q, 1)), rect_std(rect_at(q, 5)))); }
+static void f_CGRectUnion(qd_t *q)
+{
+    grect_t a = rect_std(rect_at(q, 1)), b = rect_std(rect_at(q, 5));
+    if (rect_null(a)) { rect_out(q, b); return; }
+    if (rect_null(b)) { rect_out(q, a); return; }
+    float x0 = fminf(a.x, b.x), y0 = fminf(a.y, b.y), x1 = fmaxf(a.x + a.w, b.x + b.w), y1 = fmaxf(a.y + a.h, b.y + b.h);
+    grect_t r = { x0, y0, x1 - x0, y1 - y0 };
+    rect_out(q, r);
+}
+static void f_CGRectInset(qd_t *q)
+{
+    grect_t r = rect_std(rect_at(q, 1));
+    float dx = (float)qd_farg(q, 0), dy = (float)qd_farg(q, 1);
+    r.x += dx; r.y += dy; r.w -= 2 * dx; r.h -= 2 * dy;
+    if (r.w < 0 || r.h < 0) { grect_t n = { INFINITY, INFINITY, 0, 0 }; r = n; }
+    rect_out(q, r);
+}
+static void f_CGRectOffset(qd_t *q)
+{
+    grect_t r = rect_at(q, 1);
+    r.x += (float)qd_farg(q, 0); r.y += (float)qd_farg(q, 1);
+    rect_out(q, r);
+}
+static void f_CGRectIntegral(qd_t *q)
+{
+    grect_t r = rect_std(rect_at(q, 1));
+    if (!rect_null(r)) {
+        float x1 = ceilf(r.x + r.w), y1 = ceilf(r.y + r.h);
+        r.x = floorf(r.x); r.y = floorf(r.y); r.w = x1 - r.x; r.h = y1 - r.y;
+    }
+    rect_out(q, r);
+}
+static void f_CGRectStandardize(qd_t *q) { rect_out(q, rect_std(rect_at(q, 1))); }
+static void f_CGPointEqualToPoint(qd_t *q) { RET(wf(A(0)) == wf(A(2)) && wf(A(1)) == wf(A(3))); }
+static void f_CGSizeEqualToSize(qd_t *q) { RET(wf(A(0)) == wf(A(2)) && wf(A(1)) == wf(A(3))); }
+static void null_rect_init(qd_t *q, uint32_t a)
+{
+    wrf(q, a, INFINITY); wrf(q, a + 4, INFINITY); wrf(q, a + 8, 0); wrf(q, a + 12, 0);
+}
+
 const qd_export_t qd_cg[] = {
+    { "_CGRectGetMinX", f_CGRectGetMinX }, { "_CGRectGetMinY", f_CGRectGetMinY }, { "_CGRectGetMaxX", f_CGRectGetMaxX },
+    { "_CGRectGetMaxY", f_CGRectGetMaxY }, { "_CGRectGetMidX", f_CGRectGetMidX }, { "_CGRectGetMidY", f_CGRectGetMidY },
+    { "_CGRectGetWidth", f_CGRectGetWidth }, { "_CGRectGetHeight", f_CGRectGetHeight }, { "_CGRectIsEmpty", f_CGRectIsEmpty },
+    { "_CGRectIsNull", f_CGRectIsNull }, { "_CGRectIsInfinite", f_CGRectIsInfinite }, { "_CGRectEqualToRect", f_CGRectEqualToRect },
+    { "_CGRectContainsPoint", f_CGRectContainsPoint }, { "_CGRectContainsRect", f_CGRectContainsRect },
+    { "_CGRectIntersectsRect", f_CGRectIntersectsRect }, { "_CGRectIntersection", f_CGRectIntersection },
+    { "_CGRectUnion", f_CGRectUnion }, { "_CGRectInset", f_CGRectInset }, { "_CGRectOffset", f_CGRectOffset },
+    { "_CGRectIntegral", f_CGRectIntegral }, { "_CGRectStandardize", f_CGRectStandardize },
+    { "_CGPointEqualToPoint", f_CGPointEqualToPoint }, { "_CGSizeEqualToSize", f_CGSizeEqualToSize },
     X(HIThemeDrawButton), X(HIThemeGetButtonContentBounds), X(HIThemeGetButtonBackgroundBounds), X(HIThemeDrawHeader),
     X(HIThemeDrawPlacard), X(HIThemeDrawBackground), X(HIThemeDrawFrame), X(HIThemeDrawFocusRect), X(HIThemeDrawGenericWell),
     X(HIThemeDrawGroupBox), X(HIThemeDrawTabPane), X(HIThemeDrawTab), X(HIThemeDrawSeparator), X(HIThemeDrawPopupArrow),
@@ -2391,7 +2493,7 @@ const qd_export_t qd_cg[] = {
     X(CGAffineTransformMake), X(CGAffineTransformConcat), X(CGAffineTransformInvert), X(CGAffineTransformScale),
     X(CGAffineTransformTranslate), X(CGAffineTransformRotate), X(CGAffineTransformIsIdentity),
     X(CGPointApplyAffineTransform), X(CGSizeApplyAffineTransform),
-    { "_CGAffineTransformIdentity", NULL, 24, identity_init }, { "_CGRectZero", NULL, 16, zero_init },
+    { "_CGAffineTransformIdentity", NULL, 24, identity_init }, { "_CGRectZero", NULL, 16, zero_init }, { "_CGRectNull", NULL, 16, null_rect_init },
     { "_CGPointZero", NULL, 8, zero_init }, { "_CGSizeZero", NULL, 8, zero_init },
     X(CGDataProviderCreateWithData), X(CGDataProviderCreateDirectAccess), X(CGDataProviderCreateWithCFData),
     X(CGDataProviderRelease), X(CGDataProviderRetain),

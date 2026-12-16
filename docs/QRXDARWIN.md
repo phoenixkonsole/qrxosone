@@ -375,10 +375,25 @@ Neu in `tools/qrxdarwin/`:
   `pthread_rwlock_*`, Mach-Ports und `bootstrap_look_up` (Dienste gibt es nicht: PubSub fängt das ab).
 - `QRX_DARWIN_IMAGES=1` zeigt die Adressbereiche der geladenen Images.
 
-Safari 5.0.6 lädt damit seine Hauptmenü-Nib, verbindet die Aktionen, führt `awakeFromNib` aus und kommt durch die
-WebKit-Initialisierung bis zu PubSub (RSS), das über Mach-Ports seinen Agenten sucht und bei Fehlern eine
-C++-Ausnahme wirft. Es fehlen noch das Abwickeln von C++-Ausnahmen, CFNetwork/NSURLConnection, weitere CG-Funktionen,
-QuartzCore und Steuerelemente (NSButton, NSTextField, NSTabView …).
+- `qd_controls.inc` (in `qd_appkit.c` eingebunden): Steuerelemente für Nibs und Code. NSControl/NSCell mit
+  Aktionen, NSButton(Cell) (Druck-, Häkchen-, Radio-Knöpfe), NSTextField(Cell) mit Eingabe, NSSearchField,
+  NSPopUpButton, NSSlider, NSSegmentedControl, NSMatrix, NSBox, NSProgressIndicator, NSTabView, NSSplitView,
+  NSScrollView/NSClipView/NSScroller, NSToolbar/NSToolbarItem, NSImage/NSBitmapImageRep (Größen aus PNG-, GIF-,
+  JPEG-, TIFF-, BMP- und ICNS-Köpfen; Pixel werden noch nicht gezeichnet), NSTrackingArea, NSShadow,
+  NSViewController, NSAnimation (springt zum Ende), NSWorkspace. Ausklappmenüs öffnen sich noch nicht auf dem
+  Bildschirm.
+- CoreFoundation: `CFSet*`, `CFStringFind(WithOptions)`, `CFStringCreateWithSubstring`, Zeichensatz-Umrechnungen
+  zwischen CF, NSString und IANA-Namen, `CFURLGetBytes`, `CFURLGetByteRangeForComponent`. CoreGraphics: die
+  `CGRect*`-Geometriefunktionen und `CGRectNull`. LaunchServices: Uniform Type Identifiers (`UTType*`,
+  `kUTType*`, `kUTTagClass*`) aus einer festen Tabelle der üblichen Typen. Foundation: NSScriptCommand.
+- Wichtig für alle Seitentabellen: `ak()` ist `noipa`. GCC hatte aus dem `calloc` darin ein malloc-Attribut
+  abgeleitet und Schreibzugriffe über das Ergebnis als tot entfernt (`setContentView:` verlor die Clip-Ansicht).
+
+Safari 5.0.6 kommt damit durch die WebKit-Initialisierung (PubSub mit C++-Ausnahmen), lädt `Browser.nib` und zeigt
+sein Browserfenster mit Lesezeichenleiste und WebView auf QRXDesktop. Es fehlen noch: die Symbolleiste mit dem
+Adressfeld, Weiterleitung über `forwardInvocation:` (WebKits `_WebSafeForwarder`, ohne sie bleibt das Laden von
+Seiten bei der Richtlinien-Entscheidung stehen), CFNetwork (`CFHTTPMessage*`), Schriftfunktionen von CGFont und
+CoreText, QuartzCore, NSTextView und NSTableView.
 Opera 10b1 (Carbon) läuft unverändert weiter.
 
 ## Fahrplan

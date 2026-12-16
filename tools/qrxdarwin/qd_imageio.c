@@ -218,6 +218,119 @@ static void f_CGImageSourceCopyTypeIdentifiers(qd_t *q)
     RET(a);
 }
 
+/* ---- Uniform Type Identifiers (LaunchServices): a fixed table of the common types ---- */
+static const struct { const char *uti, *ext, *mime, *parent; } uti_tab[] = {
+    { "public.html", "html", "text/html", "public.text" },
+    { "public.xhtml", "xhtml", "application/xhtml+xml", "public.xml" },
+    { "public.xml", "xml", "application/xml", "public.text" },
+    { "public.plain-text", "txt", "text/plain", "public.text" },
+    { "public.rtf", "rtf", "text/rtf", "public.text" },
+    { "com.netscape.javascript-source", "js", "text/javascript", "public.text" },
+    { "public.css", "css", "text/css", "public.text" },
+    { "public.png", "png", "image/png", "public.image" },
+    { "public.jpeg", "jpeg", "image/jpeg", "public.image" },
+    { "public.jpeg", "jpg", "image/jpeg", "public.image" },
+    { "com.compuserve.gif", "gif", "image/gif", "public.image" },
+    { "public.tiff", "tiff", "image/tiff", "public.image" },
+    { "com.microsoft.bmp", "bmp", "image/bmp", "public.image" },
+    { "com.microsoft.ico", "ico", "image/x-icon", "public.image" },
+    { "com.apple.icns", "icns", "image/x-icns", "public.image" },
+    { "com.adobe.pdf", "pdf", "application/pdf", "public.data" },
+    { "public.zip-archive", "zip", "application/zip", "public.data" },
+    { "public.mp3", "mp3", "audio/mpeg", "public.audio" },
+    { "public.mpeg-4-audio", "m4a", "audio/mp4", "public.audio" },
+    { "public.mpeg-4", "mp4", "video/mp4", "public.movie" },
+    { "com.apple.quicktime-movie", "mov", "video/quicktime", "public.movie" },
+    { "com.apple.web-archive", "webarchive", "application/x-webarchive", "public.data" },
+    { "com.apple.disk-image-udif", "dmg", "application/x-apple-diskimage", "public.data" },
+};
+#define UTI_N (sizeof uti_tab / sizeof uti_tab[0])
+static const char *const ut_ext = "public.filename-extension", *const ut_mime = "public.mime-type";
+static uint32_t ut_tag_ext, ut_tag_mime, ut_tag_ostype, ut_t_html, ut_t_text, ut_t_plain, ut_t_image, ut_t_png,
+    ut_t_jpeg, ut_t_gif, ut_t_tiff, ut_t_data, ut_t_url, ut_t_fileurl, ut_t_folder, ut_t_app, ut_t_pdf, ut_t_audio,
+    ut_t_movie, ut_t_item, ut_t_content;
+KEY(ut_tag_ext, kUTTagClassFilenameExtension, "public.filename-extension")
+KEY(ut_tag_mime, kUTTagClassMIMEType, "public.mime-type")
+KEY(ut_tag_ostype, kUTTagClassOSType, "com.apple.ostype")
+KEY(ut_t_html, kUTTypeHTML, "public.html")
+KEY(ut_t_text, kUTTypeText, "public.text")
+KEY(ut_t_plain, kUTTypePlainText, "public.plain-text")
+KEY(ut_t_image, kUTTypeImage, "public.image")
+KEY(ut_t_png, kUTTypePNG, "public.png")
+KEY(ut_t_jpeg, kUTTypeJPEG, "public.jpeg")
+KEY(ut_t_gif, kUTTypeGIF, "com.compuserve.gif")
+KEY(ut_t_tiff, kUTTypeTIFF, "public.tiff")
+KEY(ut_t_data, kUTTypeData, "public.data")
+KEY(ut_t_url, kUTTypeURL, "public.url")
+KEY(ut_t_fileurl, kUTTypeFileURL, "public.file-url")
+KEY(ut_t_folder, kUTTypeFolder, "public.folder")
+KEY(ut_t_app, kUTTypeApplication, "com.apple.application")
+KEY(ut_t_pdf, kUTTypePDF, "com.adobe.pdf")
+KEY(ut_t_audio, kUTTypeAudio, "public.audio")
+KEY(ut_t_movie, kUTTypeMovie, "public.movie")
+KEY(ut_t_item, kUTTypeItem, "public.item")
+KEY(ut_t_content, kUTTypeContent, "public.content")
+
+/* UTTypeCopyPreferredTagWithClass(uti, tagClass) */
+static void f_UTTypeCopyPreferredTagWithClass(qd_t *q)
+{
+    const char *u = qd_cf_cstr(q, A(0)), *c = qd_cf_cstr(q, A(1));
+    if (!u || !c) { RET(0); return; }
+    for (unsigned i = 0; i < UTI_N; i++)
+        if (!strcasecmp(uti_tab[i].uti, u)) {
+            if (!strcmp(c, ut_ext)) { RET(qd_cf_string(q, uti_tab[i].ext)); return; }
+            if (!strcmp(c, ut_mime)) { RET(qd_cf_string(q, uti_tab[i].mime)); return; }
+        }
+    RET(0);
+}
+/* UTTypeCreatePreferredIdentifierForTag(tagClass, tag, conformingTo): unknown tags get a dyn. identifier */
+static void f_UTTypeCreatePreferredIdentifierForTag(qd_t *q)
+{
+    const char *c = qd_cf_cstr(q, A(0)), *t = qd_cf_cstr(q, A(1));
+    if (!c || !t) { RET(0); return; }
+    int ext = !strcmp(c, ut_ext), mime = !strcmp(c, ut_mime);
+    for (unsigned i = 0; i < UTI_N; i++)
+        if ((ext && !strcasecmp(uti_tab[i].ext, t)) || (mime && !strcasecmp(uti_tab[i].mime, t))) {
+            RET(qd_cf_string(q, uti_tab[i].uti));
+            return;
+        }
+    char buf[300];
+    snprintf(buf, sizeof buf, "dyn.qrx-%s-%s", ext ? "ext" : mime ? "mime" : "tag", t);
+    RET(qd_cf_string(q, buf));
+}
+static void f_UTTypeCreateAllIdentifiersForTag(qd_t *q)
+{
+    f_UTTypeCreatePreferredIdentifierForTag(q);
+    uint32_t s = q->p.cpu.gpr[3], a = qd_cf_array(q);
+    if (s) qd_cf_array_append(q, a, s);
+    RET(a);
+}
+static const char *uti_parent(const char *u)
+{
+    for (unsigned i = 0; i < UTI_N; i++)
+        if (!strcasecmp(uti_tab[i].uti, u)) return uti_tab[i].parent;
+    if (!strcmp(u, "public.text") || !strcmp(u, "public.image") || !strcmp(u, "public.audio") ||
+        !strcmp(u, "public.movie")) return "public.content";
+    if (!strcmp(u, "public.content") || !strcmp(u, "public.data")) return "public.item";
+    return NULL;
+}
+static void f_UTTypeConformsTo(qd_t *q)
+{
+    const char *a = qd_cf_cstr(q, A(0)), *b = qd_cf_cstr(q, A(1));
+    if (!a || !b) { RET(0); return; }
+    if (!strcmp(b, "public.data") && strncmp(a, "public.folder", 13)) { RET(1); return; }
+    for (int d = 0; a && d < 8; d++, a = uti_parent(a))
+        if (!strcasecmp(a, b)) { RET(1); return; }
+    RET(0);
+}
+static void f_UTTypeEqual(qd_t *q)
+{
+    const char *a = qd_cf_cstr(q, A(0)), *b = qd_cf_cstr(q, A(1));
+    RET(a && b && !strcasecmp(a, b));
+}
+static void f_UTTypeCopyDescription(qd_t *q) { RET(0); }
+static void f_UTTypeCopyDeclaration(qd_t *q) { RET(0); }
+
 #define X(n) { "_" #n, f_##n }
 #define KX(var, sym) { "_" #sym, NULL, 4, init_##var }
 const qd_export_t qd_imageio[] = {
@@ -226,6 +339,14 @@ const qd_export_t qd_imageio[] = {
     X(CGImageSourceGetType), X(CGImageSourceGetTypeID), X(CGImageSourceCopyPropertiesAtIndex), X(CGImageSourceCopyProperties),
     X(CGImageSourceCreateImageAtIndex), { "_CGImageSourceCreateThumbnailAtIndex", f_CGImageSourceCreateImageAtIndex },
     X(CGImageSourceCopyTypeIdentifiers),
+    X(UTTypeCopyPreferredTagWithClass), X(UTTypeCreatePreferredIdentifierForTag), X(UTTypeCreateAllIdentifiersForTag),
+    X(UTTypeConformsTo), X(UTTypeEqual), X(UTTypeCopyDescription), X(UTTypeCopyDeclaration),
+    KX(ut_tag_ext, kUTTagClassFilenameExtension), KX(ut_tag_mime, kUTTagClassMIMEType), KX(ut_tag_ostype, kUTTagClassOSType),
+    KX(ut_t_html, kUTTypeHTML), KX(ut_t_text, kUTTypeText), KX(ut_t_plain, kUTTypePlainText), KX(ut_t_image, kUTTypeImage),
+    KX(ut_t_png, kUTTypePNG), KX(ut_t_jpeg, kUTTypeJPEG), KX(ut_t_gif, kUTTypeGIF), KX(ut_t_tiff, kUTTypeTIFF),
+    KX(ut_t_data, kUTTypeData), KX(ut_t_url, kUTTypeURL), KX(ut_t_fileurl, kUTTypeFileURL), KX(ut_t_folder, kUTTypeFolder),
+    KX(ut_t_app, kUTTypeApplication), KX(ut_t_pdf, kUTTypePDF), KX(ut_t_audio, kUTTypeAudio), KX(ut_t_movie, kUTTypeMovie),
+    KX(ut_t_item, kUTTypeItem), KX(ut_t_content, kUTTypeContent),
     KX(key_w, kCGImagePropertyPixelWidth), KX(key_h, kCGImagePropertyPixelHeight), KX(key_depth, kCGImagePropertyDepth),
     KX(key_orient, kCGImagePropertyOrientation), KX(key_model, kCGImagePropertyColorModel), KX(key_alpha, kCGImagePropertyHasAlpha),
     KX(key_dpi_w, kCGImagePropertyDPIWidth), KX(key_dpi_h, kCGImagePropertyDPIHeight), KX(key_gif, kCGImagePropertyGIFDictionary),
