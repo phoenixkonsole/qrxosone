@@ -65,8 +65,9 @@ static inline void qrx_amiga_blit(uint8_t *r, uint64_t sz, uint32_t w, uint32_t 
     uint32_t con0 = qac_reg(r, 0x40), con1 = qac_reg(r, 0x42);
     uint32_t afwm = qac_reg(r, 0x44), alwm = qac_reg(r, 0x46);
     uint32_t cpt = qac_ptr(r, 0x48), bpt = qac_ptr(r, 0x4C), apt = qac_ptr(r, 0x50), dpt = qac_ptr(r, 0x54);
-    int32_t cmod = (int16_t)qac_reg(r, 0x60), bmod = (int16_t)qac_reg(r, 0x62);
-    int32_t amod = (int16_t)qac_reg(r, 0x64), dmod = (int16_t)qac_reg(r, 0x66);
+    /* the modulos are words: the chip has no bit 0 (Maldita Castilla's cookie cuts set -1) */
+    int32_t cmod = (int16_t)(qac_reg(r, 0x60) & ~1u), bmod = (int16_t)(qac_reg(r, 0x62) & ~1u);
+    int32_t amod = (int16_t)(qac_reg(r, 0x64) & ~1u), dmod = (int16_t)(qac_reg(r, 0x66) & ~1u);
     uint32_t cdat = qac_reg(r, 0x70), bdat = qac_reg(r, 0x72), adat = qac_reg(r, 0x74);
     unsigned ash = con0 >> 12, bsh = con1 >> 12, mt = con0 & 0xFFu;
     uint32_t zero = 1, d = 0, x, y;
@@ -199,10 +200,35 @@ static inline void qrx_amiga_beam(uint64_t t, uint8_t b[4])
     b[3] = (uint8_t)h;
 }
 
+/* CIA-A's port A ($BFE001): a bit its DDRA ($BFE201) makes an input reads the pin, an output
+ * the program's last write. The pins (the fire buttons /FIR1 /FIR0 low when pressed) are at
+ * $DFD408, which QRXOS3 sets from the keyboard and mouse, the last write at $DFD409. Maldita
+ * Castilla reads a CD32 pad by driving /FIR1 as an output and then reads the fire button as an
+ * input again. */
+#define QRX_AMIGA_CIAA_PINS  0x00DFD408u
+#define QRX_AMIGA_CIAA_LATCH 0x00DFD409u
+static inline void qrx_amiga_ciaa_port(uint8_t *r, uint64_t sz)
+{
+    uint8_t ddr, pins, latch;
+    if (sz < QRX_AMIGA_PALETTE + 0x410u)
+        return;
+    ddr = r[0xBFE201u];
+    pins = r[QRX_AMIGA_CIAA_PINS];
+    latch = r[QRX_AMIGA_CIAA_LATCH];
+    r[0xBFE001u] = (uint8_t)((latch & ddr) | (pins & ~ddr));
+}
+
 /* after the core wrote n bytes at a (32-bit mode, amiga_chips) */
 static inline void qrx_amiga_chips_written(uint8_t *r, uint64_t sz, uint64_t a, unsigned n)
 {
     uint64_t e = a + n, w;
+    if (a <= 0xBFE201u && e > 0xBFE001u && sz >= QRX_AMIGA_PALETTE + 0x410u) {
+        if (a <= 0xBFE001u && e > 0xBFE001u)
+            r[QRX_AMIGA_CIAA_LATCH] = r[0xBFE001u];
+        if ((a <= 0xBFE001u && e > 0xBFE001u) || (a <= 0xBFE201u && e > 0xBFE201u))
+            qrx_amiga_ciaa_port(r, sz);
+        return;
+    }
     if (e <= QRX_AMIGA_CUSTOM + 0x058u || a >= QRX_AMIGA_CUSTOM + 0x1C0u || sz < QRX_AMIGA_CUSTOM + 0x200u)
         return;
     for (w = (a & ~1u); w < e; w += 2) {

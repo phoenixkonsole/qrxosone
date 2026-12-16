@@ -686,7 +686,12 @@ int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
         *r = 0;
         return 1;
     }
-    if (!strcmp(m->libs[libi].def->name, "intuition.library")) {
+    /* (the definition of intuition.library remembered: this runs for every library call, and a
+     * strcmp there cost a quarter of the time of programs that draw point by point, FireFront) */
+    static const void *idef;
+    if (!idef && !strcmp(m->libs[libi].def->name, "intuition.library"))
+        idef = m->libs[libi].def;
+    if (m->libs[libi].def == idef) {
         for (i = 0; i < sizeof(v_intuition) / sizeof(v_intuition[0]); i++)
             if (v_intuition[i].lvo == lvo) {
                 if (!ours(m, lvo))
