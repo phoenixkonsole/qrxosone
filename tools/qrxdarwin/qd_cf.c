@@ -2936,8 +2936,7 @@ static int rl_stop;
 static void f_CFRunLoopRun(qd_t *q)
 {
     while (!rl_stop && !q->exited) {
-        if (qd_thread_self(q) == 0x8F3FF000u) qd_ns_run_once(q, 0.05);
-        else qd_yield(q, 0.01);
+        qd_ns_run_once(q, 0.05);           /* on another thread: only what was performed on it */
     }
     rl_stop = 0;
 }

@@ -2673,6 +2673,7 @@ static uint32_t next_event(qd_t *q, uint32_t mask, double until, int dequeue)
                 return e;
             }
         }
+        qd_nsurl_pump(q);                   /* connections deliver on the main run loop */
         qd_ns_run_timers(q);
         qd_tb_event_t ev;
         int r = qd_tb_poll(q, &ev);

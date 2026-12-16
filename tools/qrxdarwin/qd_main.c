@@ -771,8 +771,10 @@ static void run(qd_t *q, int until_depth)
                     const char *rm = getenv("QRX_DARWIN_REGS_MEM");   /* reg:offset:words[,..]: memory a register points at */
                     for (int k = 0; rm && *rm; k++) {
                         unsigned rg, off, nw;
-                        if (sscanf(rm, "%u:%u:%u", &rg, &off, &nw) != 3 || rg > 31) break;
+                        int deref = *rm == '*';                 /* *reg:..: through the word the register points at */
+                        if (sscanf(rm + deref, "%u:%u:%u", &rg, &off, &nw) != 3 || rg > 31) break;
                         uint32_t base = q->p.cpu.gpr[rg];
+                        if (deref && base) base = qd_r32(q, base);
                         fprintf(stderr, " mem r%u+%u:", rg, off);
                         for (unsigned w = 0; w < nw && base; w++) fprintf(stderr, " %08x", qd_r32(q, base + off + 4 * w));
                         fprintf(stderr, "\n");
@@ -951,6 +953,7 @@ typedef struct {
     int stopped;                        /* Thread Manager: kStoppedThreadState */
     uint32_t sw_in, sw_in_arg, sw_out, sw_out_arg;   /* Thread Manager switchers: (ThreadID, param) */
     int coop;                           /* a cooperative Thread Manager thread (and the main thread with them) */
+    uint32_t stack_top, stack_size;     /* the PowerPC stack (0: the main thread's) */
 } thread_t;
 static thread_t threads[MAX_THREADS] = { [0] = { .used = 1, .id = 0x8F3FF000u } };
 static int cur_thread, nthreads_live = 1;
@@ -1086,6 +1089,7 @@ uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg)
     th->fn = fn;
     th->arg = arg;
     th->id = 0x8F3FF000u + 0x10 * (uint32_t)n;
+    qd_tsd_reset(th->id);
     size_t hs = 1u << 20;
     th->host_stack = malloc(hs);
     getcontext(&th->ctx);
@@ -1098,6 +1102,8 @@ uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg)
     memset(&th->cpu, 0, sizeof th->cpu);
     th->cpu = q->p.cpu;                  /* FPSCR, MSR etc. as in the creator */
     memset(th->cpu.gpr, 0, sizeof th->cpu.gpr);
+    th->stack_top = stack + (1u << 20);
+    th->stack_size = 1u << 20;
     th->cpu.gpr[1] = stack + (1u << 20) - 64;
     qd_w32(q, th->cpu.gpr[1], 0);
     th->cpu.gpr[3] = arg;
@@ -1114,6 +1120,15 @@ uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg)
 }
 
 uint32_t qd_thread_self(qd_t *q) { (void)q; return threads[cur_thread].id; }
+/* a thread's PowerPC stack (id 0: the current thread): top and size */
+void qd_thread_stack(uint32_t id, uint32_t *top, uint32_t *size)
+{
+    thread_t *th = &threads[cur_thread];
+    for (int n = 0; id && n < MAX_THREADS; n++)
+        if (threads[n].used && threads[n].id == id) { th = &threads[n]; break; }
+    *top = th->stack_top ? th->stack_top : QD_STACK_TOP;
+    *size = th->stack_top ? th->stack_size : QD_STACK_SIZE;
+}
 
 /* wait for a thread; returns its result */
 int qd_thread_join(qd_t *q, uint32_t id, uint32_t *result)
@@ -1169,6 +1184,22 @@ void qd_thread_set_coop(uint32_t id)
     thread_t *th = thread_by_id(id);
     if (th) th->coop = 1;
     if (!threads[cur_thread].coop) { threads[cur_thread].coop = 1; coop_owner = cur_thread; }
+}
+/* Mach thread calls (JavaScriptCore's collector scans the other threads' stacks): a thread's
+ * registers, and holding it off the scheduler meanwhile */
+int qd_thread_regs(qd_t *q, uint32_t id, qrx_ppc_state_t *out)
+{
+    thread_t *th = thread_by_id(id);
+    if (!th) return -1;
+    *out = th == &threads[cur_thread] ? q->p.cpu : th->cpu;
+    return 0;
+}
+int qd_thread_suspend(uint32_t id, int on)
+{
+    thread_t *th = thread_by_id(id);
+    if (!th) return -1;
+    if (th != &threads[cur_thread]) th->stopped = on;    /* never itself: nothing would resume it */
+    return 0;
 }
 int qd_thread_is_stopped(uint32_t id) { thread_t *th = thread_by_id(id); return th ? th->stopped : -1; }
 void qd_thread_kill(qd_t *q, uint32_t id)

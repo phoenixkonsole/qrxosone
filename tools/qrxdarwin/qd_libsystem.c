@@ -1237,11 +1237,19 @@ static void f_bsearch(qd_t *q)
 
 /* ---- pthread (single-threaded for now: locks always succeed) ---- */
 static void f_zero(qd_t *q) { RET(0); }
-static uint32_t pthread_keys[256];
+/* thread-specific data: one row per thread slot (thread ids are 0x8F3FF000 + 0x10 * slot) */
+static uint32_t pthread_keys[32][256];
 static int nkeys;
+static uint32_t *tsd_row(qd_t *q) { return pthread_keys[((qd_thread_self(q) - 0x8F3FF000u) >> 4) & 31]; }
+void qd_tsd_reset(uint32_t id) { memset(pthread_keys[((id - 0x8F3FF000u) >> 4) & 31], 0, sizeof pthread_keys[0]); }
 static void f_pthread_key_create(qd_t *q) { qd_w32(q, A(0), (uint32_t)nkeys); nkeys = (nkeys + 1) & 255; RET(0); }
-static void f_pthread_getspecific(qd_t *q) { RET(pthread_keys[A(0) & 255]); }
-static void f_pthread_setspecific(qd_t *q) { pthread_keys[A(0) & 255] = A(1); RET(0); }
+static void f_pthread_getspecific(qd_t *q) { RET(tsd_row(q)[A(0) & 255]); }
+static void f_pthread_setspecific(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_TRACE_STACK"))
+        fprintf(stderr, "qrx-darwin: setspecific(%u, %x) self %x lr %x\n", A(0), A(1), qd_thread_self(q), q->p.cpu.lr);
+    tsd_row(q)[A(0) & 255] = A(1); RET(0);
+}
 /* ---- OSAtomic: the PowerPC threads are host threads, so these are real atomics on the big-endian words ---- */
 static uint32_t *aw(qd_t *q, uint32_t a) { return (uint32_t *)(void *)qd_ptr(q, a); }
 static int cas_be(qd_t *q, uint32_t a, uint32_t old, uint32_t nw)
@@ -1320,17 +1328,21 @@ static void f_kill(qd_t *q)
     if (sig == 0 && (int32_t)pid > 0 && kill((pid_t)pid, 0) == 0) { qd_ret(q, 0); return; }
     qd_set_errno(q, 3); qd_ret(q, (uint32_t)-1);
 }
-static void f_pthread_main_np(qd_t *q) { qd_ret(q, 1); }
-/* a thread's stack: the main thread's is fixed, the others' are taken from the stack pointer */
+static void f_pthread_main_np(qd_t *q) { qd_ret(q, qd_thread_self(q) == 0x8F3FF000u); }
+/* a thread's stack, as the thread was created with (JavaScriptCore's parser and collector measure against it) */
 static void f_pthread_get_stackaddr_np(qd_t *q)
 {
-    uint32_t sp = q->p.cpu.gpr[1];
-    qd_ret(q, sp > QD_STACK_TOP - QD_STACK_SIZE && sp <= QD_STACK_TOP ? QD_STACK_TOP : (sp | 0xFFFFFu) + 1);
+    uint32_t top, size;
+    qd_thread_stack(A(0), &top, &size);
+    if (getenv("QRX_DARWIN_TRACE_STACK"))
+        fprintf(stderr, "qrx-darwin: stackaddr(%x) = %x sp %x self %x lr %x\n", A(0), top, q->p.cpu.gpr[1], qd_thread_self(q), q->p.cpu.lr);
+    qd_ret(q, top);
 }
 static void f_pthread_get_stacksize_np(qd_t *q)
 {
-    uint32_t sp = q->p.cpu.gpr[1];
-    qd_ret(q, sp > QD_STACK_TOP - QD_STACK_SIZE && sp <= QD_STACK_TOP ? QD_STACK_SIZE : 512u << 10);
+    uint32_t top, size;
+    qd_thread_stack(A(0), &top, &size);
+    qd_ret(q, size);
 }
 /* confstr: the per-user temporary and cache folders */
 static void f_confstr(qd_t *q)
@@ -1349,6 +1361,8 @@ static void f_pthread_self(qd_t *q) { RET(qd_thread_self(q)); }
 static void f_pthread_create(qd_t *q)
 {
     uint32_t id = getenv("QRX_DARWIN_NO_THREADS") ? 0x8F3FF800u : qd_thread_create(q, A(2), A(3));
+    if (getenv("QRX_DARWIN_TRACE_STACK"))
+        fprintf(stderr, "qrx-darwin: pthread_create(%x, %x) = %x lr %x\n", A(2), A(3), id, q->p.cpu.lr);
     if (!id) { RET(35); return; }      /* EAGAIN */
     if (A(0)) qd_w32(q, A(0), id);
     RET(0);
@@ -1675,7 +1689,24 @@ static void f_getrlimit(qd_t *q)    /* struct rlimit { rlim_t cur, max } with 64
     RET(0);
 }
 static void f_system(qd_t *q) { fprintf(stderr, "qrx-darwin: system(\"%s\") not run\n", A(0) ? qd_str(q, A(0)) : ""); RET(A(0) ? 127 << 8 : 0); }
-static void f_mach_thread_self(qd_t *q) { RET(0x1103); }
+/* a thread's Mach port is its pthread id: the two convert into each other unchanged */
+static void f_mach_thread_self(qd_t *q) { RET(qd_thread_self(q)); }
+static void f_pthread_mach_thread_np(qd_t *q) { RET(A(0)); }
+static void f_thread_suspend(qd_t *q) { RET(qd_thread_suspend(A(0), 1) ? 4 : 0); }     /* KERN_INVALID_ARGUMENT */
+static void f_thread_resume(qd_t *q) { RET(qd_thread_suspend(A(0), 0) ? 4 : 0); }
+/* thread_get_state(thread, flavor, state, count *): PPC_THREAD_STATE (1) = srr0, srr1, r0..r31, cr, xer, lr, ctr, mq, vrsave */
+static void f_thread_get_state(qd_t *q)
+{
+    qrx_ppc_state_t c;
+    uint32_t st = A(2), n = A(3) ? qd_r32(q, A(3)) : 0;
+    if (A(1) != 1 || n < 40 || qd_thread_regs(q, A(0), &c)) { RET(4); return; }
+    uint32_t w[40] = { c.pc, c.msr };
+    for (int i = 0; i < 32; i++) w[2 + i] = c.gpr[i];
+    w[34] = c.cr; w[35] = c.xer; w[36] = c.lr; w[37] = c.ctr; w[38] = 0; w[39] = c.vrsave;
+    for (int i = 0; i < 40; i++) qd_w32(q, st + 4 * i, w[i]);
+    qd_w32(q, A(3), 40);
+    RET(0);
+}
 /* no network yet: socket() reports the network as down, lookups find nothing, and calls on a socket
  * that cannot exist fail; programs fall back to playing alone */
 static void f_recvfrom(qd_t *q) { qd_set_errno(q, 35); RET(-1); }     /* EWOULDBLOCK */
@@ -2050,7 +2081,7 @@ const qd_export_t qd_libsystem[] = {
     { "_getprotobyname", f_null }, { "_gethostbyname", f_null }, { "_gethostbyaddr", f_null },
     { "_getservbyname", f_null }, { "_gethostname", f_gethostname }, { "_gethostid", f_gethostid },
     { "_inet_addr", f_inet_addr }, { "_getrlimit", f_getrlimit },
-    { "_setrlimit", f_ok0 }, { "_system", f_system }, { "_mach_thread_self", f_mach_thread_self },
+    { "_setrlimit", f_ok0 }, { "_system", f_system }, { "_mach_thread_self", f_mach_thread_self }, { "_pthread_mach_thread_np", f_pthread_mach_thread_np }, { "_thread_suspend", f_thread_suspend }, { "_thread_resume", f_thread_resume }, { "_thread_get_state", f_thread_get_state },
     { "_thread_policy_set", f_ok0 },
     { NULL, NULL, 0, NULL }
 };

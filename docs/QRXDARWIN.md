@@ -287,7 +287,9 @@ Rechtecken), `QRX_DARWIN_2D_SKIP=n` (das n-te Fenster von vorn nicht zeichnen), 
 CGImage einmal als PAM-Datei, z. B. für Skin-Grafiken), `QRX_DARWIN_EXIT_STACK` (Rücksprungadressen bei `ExitToShell`),
 mit `QRX_DARWIN_JIT=0`: `QRX_DARWIN_BTRACE=n` (Ring der letzten Sprünge, Ausgabe bei Ende oder SIGUSR1),
 `QRX_DARWIN_BTRACE_AT=pc`, `QRX_DARWIN_REGS_AT=pc` (Register, Stapel und 12 Rücksprungadressen der Rahmenkette beim
-Erreichen von pc), `QRX_DARWIN_REGS_MEM=reg:offset:wörter[,..]` (dazu Speicher ab einem Register),
+Erreichen von pc), `QRX_DARWIN_REGS_MEM=reg:offset:wörter[,..]` (dazu Speicher ab einem Register, mit `*reg:..`
+über das Wort, auf das das Register zeigt), `QRX_DARWIN_TRACE_STACK` (Thread-Erzeugung, `pthread_setspecific`,
+Stapelgrenzen),
 `QRX_DARWIN_STACK_ON=Name` (Rücksprungkette bei jedem Aufruf dieser HLE-Funktion, Name ohne Unterstrich).
 
 Stand 2026-12-15:
@@ -422,13 +424,22 @@ Neu in `tools/qrxdarwin/`:
   Schriftgröße 1 und die Größe in die Textmatrix. `CGContextGetUserSpaceToDeviceSpaceTransform`, CommonCrypto `CC_MD5*`.
 - Bei einem Fehler im Host-Code nennt qrx-darwin die native Funktion und gibt die Host-Aufrufkette aus
   (`addr2line -e qrx-darwin`).
+- Threads richtig getrennt (Voraussetzung für JavaScript): `pthread_getspecific`/`setspecific` gelten je Thread
+  (vorher teilten sich alle Threads die Werte, z. B. JavaScriptCores `WTFThreadData`); `pthread_main_np` ist nur im
+  Haupt-Thread 1; `pthread_get_stackaddr_np`/`stacksize_np` liefern den echten Stapel des Threads;
+  `pthread_mach_thread_np`, `mach_thread_self` (je Thread), `thread_suspend`/`thread_resume`/`thread_get_state`
+  (PPC_THREAD_STATE) für den konservativen Garbage Collector, der die Stapel der anderen Threads absucht.
+- Lauf-Schleife: `performSelectorOnMainThread:` aus einem anderen Thread wird in die Haupt-Schleife gestellt (mit
+  `waitUntilDone:` wartet der Aufrufer); Timer, Sockets und NSURLConnection-Rückrufe laufen nur im Haupt-Thread,
+  die AppKit-Ereignisschleife bedient NSURLConnection jetzt selbst. Vorher lud WebKit Seiten in einem
+  Hintergrund-Thread, und JavaScriptCores Parser brach wegen falscher Stapelgrenzen mit „Parse error“ ab.
 
 Safari 5.0.6 kommt damit durch die WebKit-Initialisierung (PubSub mit C++-Ausnahmen), lädt `Browser.nib` und zeigt
 sein Browserfenster auf QRXDesktop: Symbolleiste mit Vor/Zurück, Adressfeld und Google-Suchfeld,
 Lesezeichenleiste und WebView. Die Startseite wird über NSURLConnection angefragt; ohne Netz zeigt WebCore Safaris
 Fehlerseite. Lokale HTML-Seiten (`file://`) werden mit CSS, Tabellen, Farben und serifenlosen, Serifen- und
-dicktengleichen Schriften dargestellt. Es fehlen noch: JavaScript wird nicht ausgeführt, Kursivschrift erscheint
-aufrecht, QuartzCore, NSBezierPath, NSTextView und NSTableView. Das Fenster wird noch zu oft neu gezeichnet.
+dicktengleichen Schriften dargestellt; JavaScript läuft (`document.write`, `innerHTML`, DOM-Zugriffe). Es fehlen
+noch: Kursivschrift erscheint aufrecht, QuartzCore, NSBezierPath, NSTextView und NSTableView. Das Fenster wird noch zu oft neu gezeichnet.
 Opera 10b1 (Carbon) läuft unverändert weiter.
 
 ## Fahrplan
