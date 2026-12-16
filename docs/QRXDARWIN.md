@@ -482,9 +482,13 @@ Stand 2026-12-16 (nur lokal getestet, keine Apple-Dateien im Repo):
   `UCCompareTextDefault`, `CGColorGetComponents`/`NumberOfComponents`/`ColorSpace`, `CGImageCreateWithImageInRect`,
   `CGDataProviderCreateDirect`, `CGImageSourceCreateWithDataProvider`, Bonjour (`DNSService*` ohne gefundene
   Dienste), DiskArbitration/FSEvents-Sitzungen ohne Ereignisse.
-iTunes zeigt danach „Checking iTunes Library…“ und das Hauptfenster mit Seitenleiste (Mediathek, Store, Geteilt,
-Genius, Wiedergabelisten). Offen ist ein Fehlerdialog „An unknown error occurred (-50)“ beim Anlegen der Mediathek
-sowie NSTableView.
+- **CoreText-Speicher:** Zeilen und Absatzstile werden beim letzten `CFRelease` freigegeben. iTunes erzeugt
+  zehntausende; vorher lief die Kennungstabelle voll, und die Seitenleiste verlor nach einigen Bildern ihre Texte.
+iTunes zeigt danach „Checking iTunes Library…“ und das Hauptfenster: Wiedergabeknöpfe, Lautstärke, LCD-Anzeige,
+Ansichtsknöpfe, Suchfeld, Seitenleiste mit Symbolen und Texten (Mediathek, Store, Geteilt, Genius,
+Wiedergabelisten) und die untere Leiste. Ohne Netz meldet iTunes danach korrekt „could not connect to the iTunes
+Store“. Offen sind ein Fehlerdialog „An unknown error occurred (-50)“ beim Anlegen der Mediathek (die Ursache liegt
+in iTunes' asynchroner Fehlerwarteschlange) und NSTableView für die Titelliste.
 
 ## Fahrplan
 

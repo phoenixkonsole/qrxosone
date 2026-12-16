@@ -269,7 +269,8 @@ double qd_text_draw(qd_t *q, uint32_t ctxh, double x, double y, const char *s, c
     double scale = 1, dx = 0, dy = 0, m[4] = { 1, 0, 0, 1 };
     if (ctxh && qd_cg_user_to_device(q, ctxh, x, y, &dx, &dy, m)) scale = sqrt(fabs(m[0] * m[3] - m[1] * m[2]));
     if (ctxh && getenv("QRX_DARWIN_TRACE_UI"))
-        fprintf(stderr, "qrx-darwin: text \"%.40s\" %s %.1f at dev %.0f,%.0f scale %.2f\n", s, family ? family : "-", size, dx, dy, scale);
+        fprintf(stderr, "qrx-darwin: text \"%.40s\" %s %.1f at dev %.0f,%.0f scale %.2f rgba %.2f %.2f %.2f %.2f\n", s, family ? family : "-",
+                size, dx, dy, scale, rgba ? rgba[0] : -1, rgba ? rgba[1] : -1, rgba ? rgba[2] : -1, rgba ? rgba[3] : -1);
     if (scale <= 0) scale = 1;
     FT_Face f = face_at(family_face(fam, bold ? 1 : 0), size * scale);
     if (f) {

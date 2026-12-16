@@ -1302,16 +1302,17 @@ TYPEID(CFURLGetTypeID, TID_URL)
 TYPEID(CFUUIDGetTypeID, TID_UUID)
 /* Quartz objects (qd_cg.c) count their references; our CF objects live for the process */
 int qd_cg_refcount(qd_t *q, uint32_t h, int delta);
+int qd_ct_refcount(qd_t *q, uint32_t h, int delta);
 static void f_CFRetain(qd_t *q)
 {
     if (!type_of(q, A(0)) && qd_objc_is_object(q, A(0))) qd_objc_retain(q, A(0));
-    else qd_cg_refcount(q, A(0), 1);
+    else if (qd_ct_refcount(q, A(0), 1) < 0) qd_cg_refcount(q, A(0), 1);
     RET(A(0));
 }
 static void f_CFRelease(qd_t *q)
 {
     if (!type_of(q, A(0)) && qd_objc_is_object(q, A(0))) qd_objc_release(q, A(0));
-    else qd_cg_refcount(q, A(0), -1);
+    else if (qd_ct_refcount(q, A(0), -1) < 0) qd_cg_refcount(q, A(0), -1);
 }
 static void f_CFEqual(qd_t *q) { RET(cf_equal(q, A(0), A(1))); }
 static void f_CFHash(qd_t *q)

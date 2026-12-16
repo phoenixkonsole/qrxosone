@@ -4,7 +4,8 @@
  * (one font and colour per line: those of its first run), drawn at the context's text position, measured and
  * truncated; CTFramesetter/CTFrame lay an attributed string out in the bounding box of a path, wrapped at words.
  * NSFont and NSColor are accepted where CTFont and CGColor are expected (toll-free bridged on the Mac).
- * The objects are guest words (the handle) with the data on the host; they are not freed. */
+ * The objects are guest words (the handle) with the data on the host. Lines and paragraph styles are freed
+ * by their last CFRelease (iTunes makes tens of thousands); fonts, framesetters and frames are kept. */
 #include "qd.h"
 #include "qd_objc.h"
 
@@ -24,7 +25,7 @@ uint32_t qd_cf_attributes(qd_t *q, uint32_t s);
 
 enum { K_FONT = 1, K_PARA, K_LINE, K_SETTER, K_FRAME };
 typedef struct {
-    int kind;
+    int kind, rc;
     /* font */
     char family[64], psname[96]; double size; int bold, italic;
     /* line */
@@ -45,16 +46,36 @@ static ct_t *ct_get(uint32_t h, int kind)
     }
     return NULL;
 }
+#define TOMB 1u                               /* a freed slot (handles are 8-byte aligned) */
 static uint32_t ct_new(qd_t *q, int kind, ct_t **out)
 {
     uint32_t h = qd_malloc(q, 16);
     qd_w32(q, h, 0x43544F42u);                /* 'CTOB' */
     ct_t *o = calloc(1, sizeof *o);
     o->kind = kind;
+    o->rc = 1;
     for (uint32_t i = (h >> 3) & ((1 << HBITS) - 1), n = 0; n < (1u << HBITS); i = (i + 1) & ((1 << HBITS) - 1), n++)
-        if (!htab[i].h || htab[i].h == h) { htab[i].h = h; htab[i].o = o; break; }
+        if (!htab[i].h || htab[i].h == TOMB || htab[i].h == h) { htab[i].h = h; htab[i].o = o; break; }
     *out = o;
     return h;
+}
+/* CFRetain/CFRelease of our objects (qd_cf.c); -1: not a CoreText object */
+int qd_ct_refcount(qd_t *q, uint32_t h, int delta)
+{
+    if (!h || (h & 7) || h >= QD_SPACE - 16 || qd_r32(q, h) != 0x43544F42u) return -1;
+    for (uint32_t i = (h >> 3) & ((1 << HBITS) - 1), n = 0; n < (1u << HBITS); i = (i + 1) & ((1 << HBITS) - 1), n++) {
+        if (!htab[i].h) return -1;
+        if (htab[i].h != h || !htab[i].o) continue;
+        ct_t *o = htab[i].o;
+        o->rc += delta;
+        if (o->rc > 0 || (o->kind != K_LINE && o->kind != K_PARA)) { if (o->rc < 1) o->rc = 1; return o->rc; }
+        free(o->text); free(o->ox); free(o->oy); free(o);
+        htab[i].h = TOMB; htab[i].o = NULL;
+        qd_w32(q, h, 0);
+        qd_free(q, h);
+        return 0;
+    }
+    return -1;
 }
 
 /* ---- fonts ---- */
@@ -304,7 +325,7 @@ static void f_CTLineCreateTruncatedLine(qd_t *q)
     n->font = l->font; n->has_color = l->has_color; memcpy(n->rgba, l->rgba, sizeof n->rgba);
     if (w <= 0 || line_width(q, n) <= w) { RET(h); return; }
     /* drop UTF-8 characters at the end, the start or the middle and add an ellipsis until it fits */
-    int type = (int)A(1);
+    int type = (int)A(3);                  /* the double width takes A(1) and A(2) */
     char *t = l->text;
     size_t len = strlen(t), keep = len;
     char *buf = malloc(len + 8);
