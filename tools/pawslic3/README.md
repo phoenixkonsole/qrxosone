@@ -52,7 +52,7 @@ Voraussetzungen (alles aus diesem Repository):
 ```sh
 tools/pawslic3/fetch.sh                      # Archive nach upstream/pawslic3 (schon im Repository)
 tools/pawslic3/build.sh                      # alles nach /opt/qrx-os-one/pawslic3-root/APPS/pawslic3
-tools/pawslic3/package-appstore.sh OUT 1     # OUT/pawslic3-2.9.7-qrx64-1.tar.xz, Größe, SHA-256
+tools/pawslic3/package-appstore.sh OUT 2     # OUT/pawslic3-2.9.7-qrx64-2.tar.xz, Größe, SHA-256
 ```
 
 `build.sh -f PAKET` baut ein Paket neu. Name und App-ID stehen in `env.sh` (`PS_APP_NAME`, `PS_APP_ID`).
@@ -105,7 +105,18 @@ statisch mit libjpeg-turbo, wxQt liest JPEGs dann mit wxWidgets' Handler); GLEW 
 aktuellen Qt-GL-Kontext (`GLProcAddressAROS.cpp`), damit es die OpenGL-2.1-Sicht der Tür bekommt; gelinkt wird
 wie `soffice.bin` mit zusammengeführten Abschnitten (8 statt 42.505 Segmente).
 
-## Stand und Tests (30.11.2026, x86-64-Engine `qrx_ec64_run`, 2 Kerne, 2048 MB)
+## Stand und Tests (Rev 1: 30.11.2026, 2 Kerne, 2048 MB; Rev 2: 16.12.2026, 2 Kerne, 4096 MB)
+
+**Revision 2 (16.12.2026)**, gebaut mit `prebuilt-toolchains` 5684e57: LLVM mit den m68k64-Korrekturen 10ccb6b
+(Divisionen bleiben hinter ihrer Prüfung) und c806671 (Tail-Calls mit kleinen Structs), AROS 64 mit SMP-Fix,
+`libpthread.a` mit einmal initialisierten statischen Mutexen, RAM über 2 GB. Kompletter Neubau aller Pakete in
+rund einer Stunde (4 Kerne). Getestet mit der Engine dieses Stands (schnellerer x86-64-JIT):
+- `test/run-qrxos64.sh` im vorgebauten Gesamtsystem `qrxos64` (System64 mit QRXDesktop und eigener
+  Startup-Sequence, 2 Kerne, **4 GB**, „High memory“ erkannt): Hauptfenster nach 30 s, Hase auf dem Bett nach 60 s.
+- `test/slice.sh` (3DBenchy, 2 Kerne): **11 min 54 s** Gast-Zeit statt 17 min 23 s, G-Code gleich wie mit Rev 1
+  (1 h 29 min 33 s Druckzeit, 4.142,61 mm Filament, 122.791 Zeilen).
+- Für collect-aros dieser Toolchain: `/opt/qrx-build/work/tc/bin` als Link auf `ec64-llvm-22.1.2/bin`.
+
 
 | Test | Ergebnis |
 | --- | --- |
@@ -157,7 +168,7 @@ Offen: Die Meldung „Bundled workflows file is missing“ (`resources/workflows
 SLA-Harzdrucker). Datei, JSON-Parser, Versionsprüfung und Ressourcenpfad funktionieren im Gast einzeln
 (Testprogramme), der Grund im Programm ist noch nicht gefunden.
 
-Grenzen der Testumgebung: Mit 3072 MB Gast-RAM startet das System nicht (Engine), 2048 MB reichen. Das Programm
+Grenzen der Testumgebung: Bis Rev 1 startete das System mit mehr als 2048 MB Gast-RAM nicht; das AROS 64 von Rev 2 nutzt RAM über 2 GB (cb8ca7a). Das Programm
 ist 345 MB groß (`.text` 158 MB, `-O3` mit CGAL, Boost, Qt, wxWidgets) und lädt über den Host-Ordner in
 wenigen Minuten. Kleiner würde es mit `-Os` für die Oberfläche (Qt, wxWidgets, GUI) bei `-O3` für den Slicer.
 

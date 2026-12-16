@@ -287,9 +287,9 @@ unter der Düse) ist in `QRXAppStore.c` (`icon_pawslic3.h`).
 
 | | |
 |---|---|
-| Datei | `pawslic3-2.9.7-qrx64-1.tar.xz`, 79.900.392 Bytes, installiert 468.803.505 Bytes |
-| SHA-256 | `1bec0c28e76e5beaed2de97fffb06c5845467eb3887214eec6027db4d40da0d3` |
-| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawslic3-2.9.7-1/pawslic3-2.9.7-qrx64-1.tar.xz` |
+| Datei | `pawslic3-2.9.7-qrx64-2.tar.xz`, 79.965.976 Bytes, installiert 468.793.025 Bytes |
+| SHA-256 | `d8583684ecd2bcc8511d11a8d47529e9a5641ea5ae43d3e81d13e6b7b8c2ae50` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawslic3-2.9.7-2/pawslic3-2.9.7-qrx64-2.tar.xz` |
 | Inhalt | `pawslic3/`: `bin/PawSlic3`, `resources/` (Profile, Shader, Icons, Übersetzungen; Logo und Startbild von PawSlic3), `lib/fonts` (DejaVu), `share/ca-certificates`, Startskript `Start` (optional Modelle: `Execute APPS:pawslic3/Start Modell.stl`), `logo.png`, `NOTICE`, `LICENSES/` |
 
 `Start` setzt 16 MB Stack, legt Einstellungen und Profile nach `SYS:Home/.config/PawSlic3` (bleiben bei Update
@@ -302,5 +302,5 @@ die Frage vorab. Mit 2 Kernen braucht PawSlic3 den SMP-Kernelfix von AROS 64 (87
 Abschnitt „SMP: per-core data in one instruction“): Mit dem AROS aus `prebuilt-toolchains` (4fab819) hing der Gast im
 Assistenten („ObtainSemaphore called in supervisor mode“) oder die Engine stürzte ab.
 
-**Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawslic3-2.9.7-1` anlegen und genau diese Datei anhängen.
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawslic3-2.9.7-2` anlegen und genau diese Datei anhängen.
 Kein Produkt von Prusa Research; „PrusaSlicer“ und „Prusa“ sind Marken von Prusa Research a.s.

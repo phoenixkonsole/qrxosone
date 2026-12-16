@@ -834,11 +834,21 @@ static void f_CFURLCreateDataAndPropertiesFromResource(qd_t *q)
     if (A(5)) qd_w32(q, A(5), 0);
     RET(1);
 }
-/* XML property lists are not parsed yet: callers get no list and handle it as a damaged file */
+/* CFPropertyListCreateFromXMLData(allocator, data, options, errorString *): XML and binary lists, and the
+ * "strings" format that iTunes reads its Localizable.strings with */
+static uint32_t strings_parse(qd_t *q, const uint8_t *b, size_t n);
 static void f_CFPropertyListCreateFromXMLData(qd_t *q)
 {
-    if (A(3)) qd_w32(q, A(3), qd_cf_string(q, "property lists are not supported"));
-    RET(0);
+    uint32_t d = A(1), r = 0;
+    if (d && type_of(q, d) == TID_DATA && qd_r32(q, d + 8)) {
+        size_t n = qd_r32(q, d + 8);
+        uint8_t *b = malloc(n);
+        memcpy(b, qd_ptr(q, qd_r32(q, d + 12)), n);
+        r = strings_parse(q, b, n);
+        free(b);
+    }
+    if (A(3)) qd_w32(q, A(3), r ? 0 : qd_cf_string(q, "the property list could not be read"));
+    RET(r);
 }
 static void f_CFDataGetLength(qd_t *q) { RET(type_of(q, A(0)) == TID_DATA ? qd_r32(q, A(0) + 8) : 0); }
 static void f_CFDataGetBytePtr(qd_t *q) { RET(type_of(q, A(0)) == TID_DATA ? qd_r32(q, A(0) + 12) : 0); }

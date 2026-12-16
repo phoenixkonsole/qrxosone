@@ -6,7 +6,10 @@
 #define QRX_RANDOM_DEVICE_HPP
 #ifdef __cplusplus
 #include <random>
-#if defined(_LIBCPP_VERSION) && !_LIBCPP_HAS_RANDOM_DEVICE
+// tools/freecad/qrx/include-c++/random (PawCAD, on the include path before libc++) defines the same class
+// and QRX_RANDOM_DEVICE: then this header adds nothing
+#if defined(_LIBCPP_VERSION) && !_LIBCPP_HAS_RANDOM_DEVICE && !defined(QRX_RANDOM_DEVICE)
+#define QRX_RANDOM_DEVICE 1
 #include <stdlib.h>
 #include <string>
 extern "C" void arc4random_buf(void *buf, size_t n);
