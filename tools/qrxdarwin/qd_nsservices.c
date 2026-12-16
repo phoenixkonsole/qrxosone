@@ -1339,10 +1339,14 @@ void qd_ns_run_once(qd_t *q, double max_wait)
 {
     qd_host_pump(q);
     qd_net_pump(q);
+    qd_nsurl_pump(q);
+    qd_cf_run_observers(q, 2);              /* kCFRunLoopBeforeTimers */
     double next = qd_ns_run_timers(q);
     if (next > max_wait) next = max_wait;
     if (next > 0.02) next = 0.02;
+    qd_cf_run_observers(q, 0x20);           /* kCFRunLoopBeforeWaiting */
     qd_yield(q, next > 0 ? next : 0);
+    qd_cf_run_observers(q, 0x40);           /* kCFRunLoopAfterWaiting */
 }
 static void rl_runUntil(qd_t *q)
 {

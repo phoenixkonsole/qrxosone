@@ -869,6 +869,33 @@ uint32_t qd_code_ptr(qd_t *q, uint32_t fn, uint32_t *toc)
     return fn;
 }
 
+
+/* the __eh_frame section of the image that holds pc (for C++ exception unwinding, qd_cxx.c) */
+int qd_eh_frame_for(qd_t *q, uint32_t pc, uint32_t *start, uint32_t *size)
+{
+    (void)q;
+    for (int k = 0; k < nimages; k++) {
+        image_t *im = &images[k];
+        if (pc < im->lo || pc >= im->hi) continue;
+        uint32_t off = 28;
+        for (uint32_t i = 0; i < im->ncmds; i++) {
+            uint32_t cmd = mrd32(im, off), cs = mrd32(im, off + 4);
+            if (cmd == LC_SEGMENT) {
+                uint32_t ns = mrd32(im, off + 48), so = off + 56;
+                for (uint32_t j = 0; j < ns; j++, so += 68)
+                    if (!strncmp((const char *)im->m + so, "__eh_frame", 16)) {
+                        *start = mrd32(im, so + 32) + im->slide;
+                        *size = mrd32(im, so + 36);
+                        return 1;
+                    }
+            }
+            off += cs;
+        }
+        return 0;
+    }
+    return 0;
+}
+
 uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args)
 {
     qrx_ppc_state_t saved = q->p.cpu;

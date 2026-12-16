@@ -1333,6 +1333,48 @@ double qd_cf_run_timers(qd_t *q, double max)
     return next < 0 ? 0 : next;
 }
 
+
+/* ---- run loop observers: CFRunLoopObserverCreate(alloc, activities, repeats, order, callout, context) ----
+ * they hear kCFRunLoopBeforeTimers (2), kCFRunLoopBeforeWaiting (0x20) and kCFRunLoopAfterWaiting (0x40)
+ * from each pass of the run loop (qd_ns_run_once) */
+enum { TID_OBSERVER = 43 };
+typedef struct { uint32_t obj, activities, callout, info; int repeats, added, valid; } cfobs_t;
+static cfobs_t *cfobs;
+static int ncfobs, capcfobs;
+static cfobs_t *obs_of(uint32_t o) { for (int i = 0; i < ncfobs; i++) if (cfobs[i].obj == o) return &cfobs[i]; return NULL; }
+static void f_CFRunLoopObserverCreate(qd_t *q)
+{
+    if (ncfobs == capcfobs) { capcfobs = capcfobs ? 2 * capcfobs : 16; cfobs = realloc(cfobs, capcfobs * sizeof *cfobs); }
+    cfobs_t *o = &cfobs[ncfobs++];
+    memset(o, 0, sizeof *o);
+    o->obj = new_obj(q, TID_OBSERVER, 12);
+    o->activities = A(1);
+    o->repeats = A(2) & 0xFF;
+    o->callout = A(4);
+    o->info = A(5) ? qd_r32(q, A(5) + 4) : 0;
+    o->valid = 1;
+    RET(o->obj);
+}
+static void f_CFRunLoopAddObserver(qd_t *q) { cfobs_t *o = obs_of(A(1)); if (o) o->added = 1; }
+static void f_CFRunLoopRemoveObserver(qd_t *q) { cfobs_t *o = obs_of(A(1)); if (o) o->added = 0; }
+static void f_CFRunLoopObserverInvalidate(qd_t *q) { cfobs_t *o = obs_of(A(0)); if (o) o->valid = 0; }
+static void f_CFRunLoopObserverIsValid(qd_t *q) { cfobs_t *o = obs_of(A(0)); RET(o && o->valid); }
+static void f_CFRunLoopObserverGetActivities(qd_t *q) { cfobs_t *o = obs_of(A(0)); RET(o ? o->activities : 0); }
+static void f_CFRunLoopObserverGetTypeID(qd_t *q) { RET(TID_OBSERVER); }
+void qd_cf_run_observers(qd_t *q, uint32_t activity)
+{
+    static int busy;
+    if (busy || !ncfobs) return;
+    busy = 1;
+    for (int i = 0; i < ncfobs; i++) {
+        if (!cfobs[i].valid || !cfobs[i].added || !(cfobs[i].activities & activity) || !cfobs[i].callout) continue;
+        uint32_t a[3] = { cfobs[i].obj, activity, cfobs[i].info }, fn = cfobs[i].callout;
+        if (!cfobs[i].repeats) cfobs[i].valid = 0;
+        qd_call(q, fn, 3, a);
+    }
+    busy = 0;
+}
+
 /* ---- read streams on files: CFReadStreamCreateWithFile(alloc, url) ---- */
 static void f_CFReadStreamCreateWithFile(qd_t *q)
 {
@@ -1482,6 +1524,59 @@ static void f_CFCopySearchPathForDirectoriesInDomains(qd_t *q)
 }
 static void f_CFURLProtocolRegisterImplementation(qd_t *q) { RET(1); }
 
+
+/* ---- write streams into memory: CFWriteStreamCreateWithAllocatedBuffers(alloc, bufferAllocator) ---- */
+enum { TID_WSTREAM = 39 };
+static void f_CFWriteStreamCreateWithAllocatedBuffers(qd_t *q)
+{
+    uint32_t o = new_obj(q, TID_WSTREAM, 20);
+    qd_w32(q, o + 8, qd_cf_data(q, "", 0));
+    RET(o);
+}
+static void f_CFWriteStreamOpen(qd_t *q) { if (type_of(q, A(0)) == TID_WSTREAM) qd_w32(q, A(0) + 12, 2); RET(type_of(q, A(0)) == TID_WSTREAM); }
+static void f_CFWriteStreamWrite(qd_t *q)
+{
+    uint32_t o = A(0), n = A(2);
+    if (type_of(q, o) != TID_WSTREAM) { RET((uint32_t)-1); return; }
+    uint32_t d = qd_r32(q, o + 8), len = qd_cf_data_len(q, d), p = qd_malloc(q, len + n + 1);
+    if (len) memcpy(qd_ptr(q, p), qd_ptr(q, qd_cf_data_ptr(q, d)), len);
+    memcpy(qd_ptr(q, p + len), qd_ptr(q, A(1)), n);
+    qd_cf_data_set(q, d, p, len + n);
+    RET(n);
+}
+static void f_CFWriteStreamClose(qd_t *q) { if (type_of(q, A(0)) == TID_WSTREAM) qd_w32(q, A(0) + 12, 6); }
+static void f_CFWriteStreamGetStatus(qd_t *q) { RET(type_of(q, A(0)) == TID_WSTREAM ? qd_r32(q, A(0) + 12) : 7); }
+static void f_CFWriteStreamCanAcceptBytes(qd_t *q) { RET(type_of(q, A(0)) == TID_WSTREAM); }
+/* the only property: kCFStreamPropertyDataWritten */
+static void f_CFWriteStreamCopyProperty(qd_t *q)
+{
+    if (type_of(q, A(0)) != TID_WSTREAM) { RET(0); return; }
+    uint32_t d = qd_r32(q, A(0) + 8);
+    RET(qd_cf_data(q, qd_ptr(q, qd_cf_data_ptr(q, d)), qd_cf_data_len(q, d)));
+}
+static void f_CFWriteStreamSetProperty(qd_t *q) { RET(0); }
+static void f_CFWriteStreamGetTypeID(qd_t *q) { RET(TID_WSTREAM); }
+/* CFPropertyListCreateFromStream(alloc, stream, length, options, format*, errorString*): reads it all */
+static void f_CFPropertyListCreateFromStream(qd_t *q)
+{
+    uint32_t o = A(1), want = A(2);
+    if (type_of(q, o) != TID_RSTREAM || (int32_t)qd_r32(q, o + 12) < 0) { if (A(5)) qd_w32(q, A(5), qd_cf_string(q, "stream not open")); RET(0); return; }
+    size_t n = 0, cap = 65536;
+    uint8_t *b = malloc(cap);
+    ssize_t k;
+    while ((!want || n < want) && (k = read((int)qd_r32(q, o + 12), b + n, cap - n)) > 0) {
+        n += (size_t)k;
+        if (n == cap) b = realloc(b, cap *= 2);
+    }
+    uint32_t r = n ? qd_plist_parse(q, b, n) : 0;
+    free(b);
+    if (A(4)) qd_w32(q, A(4), 100);          /* kCFPropertyListXMLFormat_v1_0 */
+    if (!r && A(5)) qd_w32(q, A(5), qd_cf_string(q, "cannot parse the property list"));
+    RET(r);
+}
+/* CFURLCreatePropertyFromResource(alloc, url, property, errorCode*): file properties are not offered */
+static void f_CFURLCreatePropertyFromResource(qd_t *q) { if (A(3)) qd_w32(q, A(3), (uint32_t)-15); RET(0); }   /* kCFURLPropertyKeyUnavailableError */
+
 /* no garbage collector: objects stay retained */
 static void f_CFMakeCollectable(qd_t *q) { RET(A(0)); }
 /* custom allocators: the default one does */
@@ -1531,7 +1626,9 @@ const qd_export_t qd_corefoundation[] = {
     X(CFRetain), X(CFRelease), X(CFEqual), X(CFHash), X(CFShow), X(CFCopyDescription), X(CFAbsoluteTimeGetCurrent),
     X(CFPreferencesCopyAppValue), X(CFPreferencesSetAppValue), X(CFPreferencesAppSynchronize),
     X(CFPreferencesGetAppBooleanValue), X(CFPreferencesGetAppIntegerValue),
-    X(CFRunLoopGetCurrent), X(CFRunLoopRunInMode), X(CFRunLoopAddSource), X(CFRunLoopRemoveSource),
+    X(CFRunLoopGetCurrent), { "_CFRunLoopGetMain", f_CFRunLoopGetCurrent }, X(CFRunLoopRunInMode), X(CFRunLoopAddSource), X(CFRunLoopRemoveSource),
+    X(CFRunLoopObserverCreate), X(CFRunLoopAddObserver), X(CFRunLoopRemoveObserver), X(CFRunLoopObserverInvalidate),
+    X(CFRunLoopObserverIsValid), X(CFRunLoopObserverGetActivities), X(CFRunLoopObserverGetTypeID),
     X(CFRunLoopTimerCreate), X(CFRunLoopAddTimer), X(CFRunLoopRemoveTimer), X(CFRunLoopTimerInvalidate), X(CFRunLoopTimerIsValid),
     X(CFRunLoopTimerSetNextFireDate), X(CFRunLoopTimerGetNextFireDate), X(CFRunLoopTimerGetInterval), X(CFRunLoopTimerGetTypeID),
     X(CFReadStreamCreateWithFile), X(CFReadStreamOpen), X(CFReadStreamRead), X(CFReadStreamClose), X(CFReadStreamGetStatus),
@@ -1539,7 +1636,9 @@ const qd_export_t qd_corefoundation[] = {
     X(CFReadStreamSetClient), X(CFReadStreamScheduleWithRunLoop), X(CFReadStreamUnscheduleFromRunLoop), X(CFReadStreamGetTypeID),
     X(CFStringCreateWithFormatAndArguments), X(CFStringTrimWhitespace), X(CFStringConvertEncodingToIANACharSetName),
     X(CFURLCreateAbsoluteURLWithBytes), X(CFURLCreateWithBytes), X(CFURLCreateWithString), X(CFCopySearchPathForDirectoriesInDomains),
-    X(CFURLProtocolRegisterImplementation),
+    X(CFURLProtocolRegisterImplementation), X(CFWriteStreamCreateWithAllocatedBuffers), X(CFWriteStreamOpen), X(CFWriteStreamWrite),
+    X(CFWriteStreamClose), X(CFWriteStreamGetStatus), X(CFWriteStreamCanAcceptBytes), X(CFWriteStreamCopyProperty),
+    X(CFWriteStreamSetProperty), X(CFWriteStreamGetTypeID), X(CFPropertyListCreateFromStream), X(CFURLCreatePropertyFromResource),
     X(CFRunLoopContainsSource), X(CFURLCreateDataAndPropertiesFromResource), X(CFPropertyListCreateFromXMLData),
     { NULL, NULL },
 };

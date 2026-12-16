@@ -2487,6 +2487,8 @@ static uint8_t *decode_image(const uint8_t *data, size_t len, int *w, int *h)
     int c;
     return stbi_load_from_memory(data, (int)len, w, h, &c, 4);
 }
+/* for ImageIO and NSImage: PNG, JPEG, GIF, BMP, TGA, TIFF -> straight RGBA (malloc'ed) */
+uint8_t *qd_decode_image(const uint8_t *data, size_t len, int *w, int *h) { return decode_image(data, len, w, h); }
 static void open_importer(qd_t *q, const char *path, uint32_t out)
 {
     size_t len;
