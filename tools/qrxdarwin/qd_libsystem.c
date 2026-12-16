@@ -1557,6 +1557,30 @@ static void f_vm_allocate(qd_t *q)        /* (task, &addr, size, anywhere) */
     RET(a ? 0 : 3);                    /* KERN_NO_SPACE */
 }
 static void f_vm_deallocate(qd_t *q) { qd_vm_free(q, A(1), A(2)); RET(0); }
+/* vm_map(task, &addr, size, mask, flags, object, offset (64 bits), copy, cur, max, inheritance): anonymous memory
+   only (object 0), aligned to mask + 1 (JavaScriptCore's collector blocks) */
+static void f_vm_map(qd_t *q)
+{
+    uint32_t size = (A(2) + 4095) & ~4095u, mask = A(3) | 4095, flags = A(4), a = 0;
+    if (A(5)) { RET(4); return; }                         /* KERN_INVALID_ARGUMENT: no memory objects */
+    if (!(flags & 1)) a = (qd_r32(q, A(1)) & ~mask) == qd_r32(q, A(1)) ? qd_vm_alloc_at(q, qd_r32(q, A(1)), size, 0) : 0;
+    else {
+        uint32_t raw = qd_vm_alloc(q, size + mask + 1);
+        if (raw) {
+            a = (raw + mask) & ~mask;
+            if (a > raw) qd_vm_free(q, raw, a - raw);
+            uint32_t end = raw + size + mask + 1;
+            if (end > a + size) qd_vm_free(q, a + size, end - (a + size));
+        }
+    }
+    if (!a) { RET(3); return; }                           /* KERN_NO_SPACE */
+    memset(qd_ptr(q, a), 0, size);
+    qd_w32(q, A(1), a);
+    RET(0);
+}
+static void f_backtrace(qd_t *q) { RET(0); }
+static void f_nextafter(qd_t *q) { qd_fret(q, nextafter(qd_farg(q, 0), qd_farg(q, 1))); }
+static void f_nextafterf(qd_t *q) { qd_fret(q, nextafterf((float)qd_farg(q, 0), (float)qd_farg(q, 1))); }               /* no frames to report */
 static void f_mmap(qd_t *q)        /* (addr, len, prot, flags, fd, off64) */
 {
     uint32_t len = A(1), flags = A(3);
@@ -1699,7 +1723,97 @@ void qd_libsystem_init(qd_t *q)
     (void)q;
 }
 
+/* ---- CommonCrypto SHA-256: CC_SHA256_CTX (104 bytes) holds the hash words, the byte count and one block ---- */
+static const uint32_t sha_k[64] = {
+    0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4, 0xab1c5ed5, 0xd807aa98, 0x12835b01,
+    0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe, 0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc,
+    0x2de92c6f, 0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7, 0xc6e00bf3, 0xd5a79147,
+    0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc, 0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85,
+    0xa2bfe8a1, 0xa81a664b, 0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116, 0x1e376c08,
+    0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208,
+    0x90befffa, 0xa4506ceb, 0xbef9a3f7, 0xc67178f2 };
+#define ROR(x, n) (((x) >> (n)) | ((x) << (32 - (n))))
+static void sha_block(uint32_t h[8], const uint8_t *p)
+{
+    uint32_t w[64], a, b, c, d, e, f, g, k;
+    for (int i = 0; i < 16; i++) w[i] = (uint32_t)p[4 * i] << 24 | (uint32_t)p[4 * i + 1] << 16 | (uint32_t)p[4 * i + 2] << 8 | p[4 * i + 3];
+    for (int i = 16; i < 64; i++) {
+        uint32_t s0 = ROR(w[i - 15], 7) ^ ROR(w[i - 15], 18) ^ (w[i - 15] >> 3), s1 = ROR(w[i - 2], 17) ^ ROR(w[i - 2], 19) ^ (w[i - 2] >> 10);
+        w[i] = w[i - 16] + s0 + w[i - 7] + s1;
+    }
+    a = h[0]; b = h[1]; c = h[2]; d = h[3]; e = h[4]; f = h[5]; g = h[6]; k = h[7];
+    for (int i = 0; i < 64; i++) {
+        uint32_t t1 = k + (ROR(e, 6) ^ ROR(e, 11) ^ ROR(e, 25)) + ((e & f) ^ (~e & g)) + sha_k[i] + w[i];
+        uint32_t t2 = (ROR(a, 2) ^ ROR(a, 13) ^ ROR(a, 22)) + ((a & b) ^ (a & c) ^ (b & c));
+        k = g; g = f; f = e; e = d + t1; d = c; c = b; b = a; a = t1 + t2;
+    }
+    h[0] += a; h[1] += b; h[2] += c; h[3] += d; h[4] += e; h[5] += f; h[6] += g; h[7] += k;
+}
+#undef ROR
+typedef struct { uint32_t h[8]; uint64_t n; uint8_t buf[64]; } sha_t;
+static void sha_load(qd_t *q, uint32_t a, sha_t *s) { for (int i = 0; i < 8; i++) s->h[i] = qd_r32(q, a + 4 * i); s->n = (uint64_t)qd_r32(q, a + 32) << 32 | qd_r32(q, a + 36); memcpy(s->buf, qd_ptr(q, a + 40), 64); }
+static void sha_store(qd_t *q, uint32_t a, const sha_t *s) { for (int i = 0; i < 8; i++) qd_w32(q, a + 4 * i, s->h[i]); qd_w32(q, a + 32, (uint32_t)(s->n >> 32)); qd_w32(q, a + 36, (uint32_t)s->n); memcpy(qd_ptr(q, a + 40), s->buf, 64); }
+static void sha_update(sha_t *s, const uint8_t *d, uint64_t n)
+{
+    while (n) {
+        uint32_t used = (uint32_t)(s->n & 63), take = 64 - used;
+        if (take > n) take = (uint32_t)n;
+        memcpy(s->buf + used, d, take);
+        s->n += take; d += take; n -= take;
+        if (!(s->n & 63)) sha_block(s->h, s->buf);
+    }
+}
+static void sha_final(sha_t *s, uint8_t out[32])
+{
+    uint64_t bits = s->n * 8;
+    uint8_t pad[72] = { 0x80 }, len[8];
+    uint32_t used = (uint32_t)(s->n & 63), np = used < 56 ? 56 - used : 120 - used;
+    for (int i = 0; i < 8; i++) len[i] = (uint8_t)(bits >> (56 - 8 * i));
+    sha_update(s, pad, np);
+    sha_update(s, len, 8);
+    for (int i = 0; i < 32; i++) out[i] = (uint8_t)(s->h[i / 4] >> (24 - 8 * (i % 4)));
+}
+static void f_CC_SHA256_Init(qd_t *q)
+{
+    static const uint32_t iv[8] = { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 };
+    sha_t s = { { 0 }, 0, { 0 } };
+    memcpy(s.h, iv, sizeof iv);
+    if (A(0)) sha_store(q, A(0), &s);
+    RET(1);
+}
+static void f_CC_SHA256_Update(qd_t *q)
+{
+    sha_t s;
+    if (!A(0)) { RET(0); return; }
+    sha_load(q, A(0), &s);
+    if (A(2)) sha_update(&s, qd_ptr(q, A(1)), A(2));
+    sha_store(q, A(0), &s);
+    RET(1);
+}
+static void f_CC_SHA256_Final(qd_t *q)   /* (unsigned char *md, CC_SHA256_CTX *) */
+{
+    sha_t s;
+    uint8_t out[32];
+    if (!A(1)) { RET(0); return; }
+    sha_load(q, A(1), &s);
+    sha_final(&s, out);
+    if (A(0)) memcpy(qd_ptr(q, A(0)), out, 32);
+    RET(1);
+}
+static void f_CC_SHA256(qd_t *q)         /* (data, len, md) -> md */
+{
+    sha_t s = { { 0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19 }, 0, { 0 } };
+    uint8_t out[32];
+    if (A(1)) sha_update(&s, qd_ptr(q, A(0)), A(1));
+    sha_final(&s, out);
+    if (A(2)) memcpy(qd_ptr(q, A(2)), out, 32);
+    RET(A(2));
+}
+
 const qd_export_t qd_libsystem[] = {
+    { "_vm_map", f_vm_map }, { "_backtrace", f_backtrace }, { "_nextafter", f_nextafter }, { "_nextafterf", f_nextafterf },
+    { "_CC_SHA256_Init", f_CC_SHA256_Init }, { "_CC_SHA256_Update", f_CC_SHA256_Update },
+    { "_CC_SHA256_Final", f_CC_SHA256_Final }, { "_CC_SHA256", f_CC_SHA256 },
     /* data */
     { "_errno", NULL, 4, init_errno },
     { "___sF", NULL, 3 * FILE_SIZE, init_sF },

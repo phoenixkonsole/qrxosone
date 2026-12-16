@@ -741,6 +741,18 @@ static void f_initWithCoder(qd_t *q)
     uint32_t f = font_new(q, name ? S(q, name) : "LucidaGrande", size);
     RET(retain(q, f));
 }
+/* -matrix: const CGFloat[6], the font size as a scale */
+static void f_matrix(qd_t *q)
+{
+    static struct { uint32_t font, m; } cache[128];
+    static int n;
+    for (int i = 0; i < n; i++) if (cache[i].font == SELF) { RET(cache[i].m); return; }
+    float sz = (float)font_size(q, SELF);
+    uint32_t m = qd_data_alloc(q, 24, 4);
+    qd_w32(q, m, fw(sz)); qd_w32(q, m + 4, 0); qd_w32(q, m + 8, 0); qd_w32(q, m + 12, fw(sz)); qd_w32(q, m + 16, 0); qd_w32(q, m + 20, 0);
+    if (n < 128) { cache[n].font = SELF; cache[n++].m = m; }
+    RET(m);
+}
 static void f_isFixedPitch(qd_t *q) { const char *n = S(q, qd_r32(q, SELF + 4)); RET(strstr(n, "Monaco") || strstr(n, "Courier")); }
 static void f_familyName(qd_t *q) { RET(str(q, font_family(q, SELF))); }
 static void f_numberOfGlyphs(qd_t *q) { RET(256); }
@@ -763,7 +775,7 @@ static const qd_objc_method_t m_NSFont[] = {
     { "-screenFontWithRenderingMode:", self_ret }, { "-numberOfGlyphs", f_numberOfGlyphs },
     { "-initWithCoder:", f_initWithCoder }, { "-encodeWithCoder:", noop }, { "-copyWithZone:", self_ret }, { "-copy", self_ret },
     { "-fontDescriptor", nil_ret }, { "-coveredCharacterSet", nil_ret }, { "-mostCompatibleStringEncoding", f_mostCompatible },
-    { "-renderingMode", nil_ret }, { "-matrix", nil_ret }, { "-isVertical", nil_ret }, { "-verticalFont", self_ret },
+    { "-renderingMode", nil_ret }, { "-matrix", f_matrix }, { "-textTransform", f_matrix }, { "-isVertical", nil_ret }, { "-verticalFont", self_ret },
     { "-glyphWithName:", nil_ret }, { "-_atsFontID", nil_ret },
     { NULL }
 };
@@ -788,18 +800,63 @@ static void fm_convertTrait(qd_t *q)
 }
 static void fm_traits(qd_t *q) { RET(font_bold(q, ARG(0)) ? 2 : 0); }
 static void fm_weight(qd_t *q) { RET(font_bold(q, ARG(0)) ? 9 : 5); }
+/* the Mac font families programs look for, with their PostScript names (regular, bold, italic, bold italic);
+   qd_text.c draws each with a sans, serif or monospaced host face */
+static const struct { const char *family, *ps[4]; } mac_fonts[] = {
+    { "Lucida Grande", { "LucidaGrande", "LucidaGrande-Bold", NULL, NULL } },
+    { "Helvetica", { "Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique" } },
+    { "Helvetica Neue", { "HelveticaNeue", "HelveticaNeue-Bold", "HelveticaNeue-Italic", "HelveticaNeue-BoldItalic" } },
+    { "Arial", { "ArialMT", "Arial-BoldMT", "Arial-ItalicMT", "Arial-BoldItalicMT" } },
+    { "Verdana", { "Verdana", "Verdana-Bold", "Verdana-Italic", "Verdana-BoldItalic" } },
+    { "Geneva", { "Geneva", NULL, NULL, NULL } },
+    { "Times", { "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic" } },
+    { "Times New Roman", { "TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT", "TimesNewRomanPS-ItalicMT", "TimesNewRomanPS-BoldItalicMT" } },
+    { "Georgia", { "Georgia", "Georgia-Bold", "Georgia-Italic", "Georgia-BoldItalic" } },
+    { "Courier", { "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique" } },
+    { "Courier New", { "CourierNewPSMT", "CourierNewPS-BoldMT", "CourierNewPS-ItalicMT", "CourierNewPS-BoldItalicMT" } },
+    { "Monaco", { "Monaco", NULL, NULL, NULL } },
+};
 static void fm_families(qd_t *q)
 {
     uint32_t a = ar(q, arr_new(q));
-    for (const char **f = (const char *[]){ "Lucida Grande", "Helvetica", "Times", "Courier", "Monaco", NULL }; *f; f++)
-        send1(q, a, "addObject:", str(q, *f));
+    for (size_t i = 0; i < sizeof mac_fonts / sizeof mac_fonts[0]; i++) send1(q, a, "addObject:", str(q, mac_fonts[i].family));
     RET(a);
+}
+static void fm_fonts(qd_t *q)
+{
+    uint32_t a = ar(q, arr_new(q));
+    for (size_t i = 0; i < sizeof mac_fonts / sizeof mac_fonts[0]; i++)
+        for (int k = 0; k < 4; k++) if (mac_fonts[i].ps[k]) send1(q, a, "addObject:", str(q, mac_fonts[i].ps[k]));
+    RET(a);
+}
+/* -availableMembersOfFontFamily: -> ( (PostScript name, style name, weight, traits), ... ) */
+static void fm_members(qd_t *q)
+{
+    const char *fam = ARG(0) ? S(q, ARG(0)) : "";
+    static const char *const style[4] = { "Regular", "Bold", "Italic", "Bold Italic" };
+    for (size_t i = 0; i < sizeof mac_fonts / sizeof mac_fonts[0]; i++) {
+        if (strcasecmp(fam, mac_fonts[i].family)) continue;
+        uint32_t a = ar(q, arr_new(q));
+        for (int k = 0; k < 4; k++) {
+            if (!mac_fonts[i].ps[k]) continue;
+            uint32_t m = arr_new(q);
+            send1(q, m, "addObject:", str(q, mac_fonts[i].ps[k]));
+            send1(q, m, "addObject:", str(q, style[k]));
+            send1(q, m, "addObject:", qd_cf_number(q, (k & 1) ? 9 : 5));
+            send1(q, m, "addObject:", qd_cf_number(q, ((k & 1) ? 2 : 0) | ((k & 2) ? 1 : 0)));   /* NSBoldFontMask, NSItalicFontMask */
+            send1(q, a, "addObject:", m);
+            release(q, m);
+        }
+        RET(a);
+        return;
+    }
+    RET(0);
 }
 static const qd_objc_method_t m_NSFontManager[] = {
     { "+sharedFontManager", fm_shared }, { "-fontWithFamily:traits:weight:size:", fm_fontWithFamily },
     { "-convertFont:toSize:", fm_convertSize }, { "-convertFont:toHaveTrait:", fm_convertTrait },
     { "-convertFont:toNotHaveTrait:", fm_convertSize }, { "-traitsOfFont:", fm_traits }, { "-weightOfFont:", fm_weight },
-    { "-availableFontFamilies", fm_families }, { "-availableFonts", fm_families }, { "-availableMembersOfFontFamily:", nil_ret },
+    { "-availableFontFamilies", fm_families }, { "-availableFonts", fm_fonts }, { "-availableMembersOfFontFamily:", fm_members },
     { "-setDelegate:", noop }, { "-delegate", nil_ret }, { "-setAction:", noop }, { "-setTarget:", noop },
     { "-setSelectedFont:isMultiple:", noop }, { "-selectedFont", nil_ret }, { "-convertFont:", self_ret },
     { "-fontMenu:", nil_ret }, { "-setFontMenu:", noop }, { "-localizedNameForFamily:face:", self_ret },

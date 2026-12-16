@@ -1864,6 +1864,9 @@ static void f_AuthorizationCopyInfo(qd_t *q) { if (A(2)) qd_w32(q, A(2), 0); RET
 static void f_LSCopyDefaultRoleHandlerForContentType(qd_t *q) { RET(0); }
 static void f_LSCopyDefaultHandlerForURLScheme(qd_t *q) { RET(0); }
 static void f_LSSetDefaultRoleHandlerForContentType(qd_t *q) { RET(noErr); }
+/* LSCopyItemAttribute(FSRef *, roles, attribute, CFTypeRef *value): no item attributes (kLSAttributeNotFoundErr) */
+static void f_LSCopyItemAttribute(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0); RET((uint32_t)-10813); }
+static void f_LSCopyItemAttributes(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0); RET((uint32_t)-10813); }
 static void f_LSSetDefaultHandlerForURLScheme(qd_t *q) { RET(noErr); }
 static void f_LSOpenApplication(qd_t *q) { if (A(1)) qd_w32(q, A(1), 0); RET((uint32_t)-10814); }
 static void f_EnableSecureEventInput(qd_t *q) { RET(noErr); }
@@ -2840,7 +2843,7 @@ const qd_export_t qd_toolbox[] = {
     N(DisposeControlUserPaneDrawUPP), { "_NewControlActionUPP", f_NewUPP },
     X(CreateNewMenu), X(GetMenuID), X(CopyMenuItemTextAsCFString), X(GetMenuItemAttributes),
     X(GetIndMenuItemWithCommandID), X(HMGetHelpMenu), X(GetProcessBundleLocation), X(AuthorizationCreate),
-    X(LSCopyDefaultRoleHandlerForContentType), X(LSCopyDefaultHandlerForURLScheme), X(LSSetDefaultRoleHandlerForContentType),
+    X(LSCopyItemAttribute), X(LSCopyItemAttributes), X(LSCopyDefaultRoleHandlerForContentType), X(LSCopyDefaultHandlerForURLScheme), X(LSSetDefaultRoleHandlerForContentType),
     X(LSSetDefaultHandlerForURLScheme), X(LSOpenApplication), X(EnableSecureEventInput), X(DisableSecureEventInput),
     X(IsSecureEventInputEnabled), X(PasteboardCreate), X(PasteboardSynchronize), X(PasteboardClear), X(PasteboardGetItemCount),
     X(PasteboardGetItemIdentifier), X(PasteboardPutItemFlavor), X(PasteboardCopyItemFlavors), X(PasteboardCopyItemFlavorData),

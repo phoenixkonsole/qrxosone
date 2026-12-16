@@ -1053,7 +1053,7 @@ static void err_description(qd_t *q)
 static const qd_objc_method_t m_NSError[] = {
     { "+errorWithDomain:code:userInfo:", errc_error }, { "-initWithDomain:code:userInfo:", erri_init },
     { "-domain", err_domain }, { "-code", err_code }, { "-userInfo", err_userInfo },
-    { "-localizedDescription", err_localized }, { "-localizedFailureReason", err_localized },
+    { "-localizedDescription", err_localized }, { "-_web_localizedDescription", err_localized }, { "-localizedFailureReason", err_localized },
     { "-localizedRecoverySuggestion", err_localized }, { "-localizedRecoveryOptions", nil_ret },
     { "-recoveryAttempter", nil_ret }, { "-description", err_description }, { NULL }
 };

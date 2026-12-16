@@ -737,6 +737,15 @@ static void f_QDEndCGContext(qd_t *q)
 static void f_CreateCGContextForPort(qd_t *q) { f_QDBeginCGContext(q); }
 static void f_CGContextRelease(qd_t *q) { ctx_release(q, A(0)); }
 static void f_CGContextRetain(qd_t *q) { retain_count(q, A(0), 1); RET(A(0)); }
+/* font rendering switches: our glyphs are always antialiased and whole-pixel positioned */
+static void f_CGContextSetShouldAntialiasFonts(qd_t *q) { (void)q; }
+static void f_CGContextSetShouldSubpixelPositionFonts(qd_t *q) { (void)q; }
+static void f_CGContextSetShouldSubpixelQuantizeFonts(qd_t *q) { (void)q; }
+static void f_CGContextSetAllowsFontSmoothing(qd_t *q) { (void)q; }
+static void f_CGContextSetAllowsFontSubpixelPositioning(qd_t *q) { (void)q; }
+static void f_CGContextSetAllowsFontSubpixelQuantization(qd_t *q) { (void)q; }
+/* kCGContextTypeWindow (3) for window ports, kCGContextTypeBitmap (4) otherwise */
+static void f_CGContextGetType(qd_t *q) { ctx_t *c = C(q, A(0)); RET(c ? (c->port ? 3 : 4) : 0); }
 static void f_CGContextFlush(qd_t *q) { ctx_t *c = C(q, A(0)); if (c && c->port && c->dirty) { qd_port_dirty(q, c->port); c->dirty = 0; } }
 static void f_CGContextSynchronize(qd_t *q) { f_CGContextFlush(q); }
 static void f_QDFlushPortBuffer(qd_t *q) { qd_port_dirty(q, A(0)); }
@@ -2499,6 +2508,9 @@ void qd_cg_draw_image(qd_t *q, uint32_t ctx, uint32_t img, double x, double y, d
 }
 
 const qd_export_t qd_cg[] = {
+    X(CGContextGetType), X(CGContextSetShouldAntialiasFonts), X(CGContextSetShouldSubpixelPositionFonts),
+    X(CGContextSetShouldSubpixelQuantizeFonts), X(CGContextSetAllowsFontSmoothing), X(CGContextSetAllowsFontSubpixelPositioning),
+    X(CGContextSetAllowsFontSubpixelQuantization),
     { "_CGRectGetMinX", f_CGRectGetMinX }, { "_CGRectGetMinY", f_CGRectGetMinY }, { "_CGRectGetMaxX", f_CGRectGetMaxX },
     { "_CGRectGetMaxY", f_CGRectGetMaxY }, { "_CGRectGetMidX", f_CGRectGetMidX }, { "_CGRectGetMidY", f_CGRectGetMidY },
     { "_CGRectGetWidth", f_CGRectGetWidth }, { "_CGRectGetHeight", f_CGRectGetHeight }, { "_CGRectIsEmpty", f_CGRectIsEmpty },

@@ -6,6 +6,7 @@
 #include "qrx_ppc_a64.h"
 
 #include <errno.h>
+#include <execinfo.h>
 #include <fcntl.h>
 #include <libgen.h>
 #include <limits.h>
@@ -724,7 +725,15 @@ static void segv(int sig, siginfo_t *si, void *uc)
                 Q.p.cpu.pc >= QD_STUBS && Q.p.cpu.pc < QD_STUBS_END && Q.p.cpu.gpr[0] < (uint32_t)nstubs
                     ? stubs[Q.p.cpu.gpr[0]].name : "", Q.p.cpu.lr);
     else
-        fprintf(stderr, "qrx-darwin: host fault at %p (signal %d), PowerPC pc %08x\n", si->si_addr, sig, Q.p.cpu.pc);
+        fprintf(stderr, "qrx-darwin: host fault at %p (signal %d), PowerPC pc %08x%s%s, lr %08x\n", si->si_addr, sig, Q.p.cpu.pc,
+                Q.p.cpu.pc >= QD_STUBS && Q.p.cpu.pc < QD_STUBS_END ? " in " : "",
+                Q.p.cpu.pc >= QD_STUBS && Q.p.cpu.pc < QD_STUBS_END && Q.p.cpu.gpr[0] < (uint32_t)nstubs ? stubs[Q.p.cpu.gpr[0]].name : "",
+                Q.p.cpu.lr);
+    if (!(a >= (uintptr_t)Q.mem && a < (uintptr_t)Q.mem + ((size_t)1 << 32))) {
+        void *bt[24];                          /* host frames, for addr2line */
+        int n = backtrace(bt, 24);
+        backtrace_symbols_fd(bt, n, 2);
+    }
     _exit(139);
 }
 

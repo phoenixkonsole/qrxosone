@@ -408,11 +408,24 @@ Neu in `tools/qrxdarwin/`:
   CFNotificationCenter (alle Zentren lokal), CFHTTPMessage und CFHTTPAuthentication (nur Basic). Cookies, CFHost
   und Proxys sind Platzhalter.
 
+- Schriften für WebCore: `CTFontCopyGraphicsFont`, `CGFontGetGlyphsForUnichars`, `CGFontGetGlyphAdvancesForStyle`
+  (Schrift, Matrix, Stil, Glyphen, Anzahl, Vorschübe), Leading, x-Höhe, Versalhöhe, Tabellen (`CGFontCopyTableForTag`),
+  `CTFontGetBoundingRectsForGlyphs`, `-[NSFont matrix]`. NSFontManager kennt die üblichen Mac-Familien (Lucida Grande,
+  Helvetica, Times, Courier, Monaco, Georgia, Verdana …) mit PostScript-Namen und Schnitten; gezeichnet werden sie
+  mit einer serifenlosen, Serifen- oder dicktengleichen Host-Schrift (DejaVu, Liberation oder Free).
+- libSystem: `vm_map` (anonymer, ausgerichteter Speicher für JavaScriptCore), `nextafter`, `backtrace` (leer),
+  CommonCrypto `CC_SHA256*`. CoreFoundation: `kCFRunLoopDefaultMode`/`kCFRunLoopCommonModes` haben jetzt Werte
+  (ohne sie plant WebCore keine Verbindung ein und startet sie nie). NSMapTable (Instanzen sind CF-Wörterbücher).
+- NSURLConnection: `startImmediately:` steht beim privaten Initialisierer im sechsten Argumentwort
+  (`maxContentLength` ist `long long`); die Verbindungsliste übersteht Rückrufe, die die Verbindung freigeben.
+- Bei einem Fehler im Host-Code nennt qrx-darwin die native Funktion und gibt die Host-Aufrufkette aus
+  (`addr2line -e qrx-darwin`).
+
 Safari 5.0.6 kommt damit durch die WebKit-Initialisierung (PubSub mit C++-Ausnahmen), lädt `Browser.nib` und zeigt
 sein Browserfenster auf QRXDesktop: Symbolleiste mit Vor/Zurück, Adressfeld und Google-Suchfeld,
-Lesezeichenleiste und WebView. Es fehlen noch: Schriftfunktionen von CGFont und CoreText (Seitentext),
-`CGContextGetType`, die privaten CFURLRequest/CFURLConnection-Funktionen (Laden von Seiten), QuartzCore,
-NSBezierPath, NSTextView und NSTableView. Das Fenster wird noch zu oft neu gezeichnet.
+Lesezeichenleiste und WebView. Die Startseite wird über NSURLConnection angefragt; ohne Netz zeigt WebCore Safaris
+Fehlerseite (Layout und Hintergründe werden gezeichnet, Seitentext noch nicht). Es fehlen noch: Glyphen im
+WebView, QuartzCore, NSBezierPath, NSTextView und NSTableView. Das Fenster wird noch zu oft neu gezeichnet.
 Opera 10b1 (Carbon) läuft unverändert weiter.
 
 ## Fahrplan

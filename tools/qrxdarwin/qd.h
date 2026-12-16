@@ -217,6 +217,7 @@ uint32_t qd_cf_bool(qd_t *q, int v);
 uint32_t qd_cf_array(qd_t *q);
 void qd_cf_array_append(qd_t *q, uint32_t a, uint32_t v);
 uint32_t qd_cf_dict(qd_t *q);
+uint32_t qd_cf_data(qd_t *q, const void *bytes, uint32_t n);
 void qd_cf_dict_set(qd_t *q, uint32_t d, uint32_t key, uint32_t v);
 uint32_t qd_cf_dict_get(qd_t *q, uint32_t d, const char *key);
 const char *qd_cf_url_path(qd_t *q, uint32_t url);

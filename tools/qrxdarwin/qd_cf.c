@@ -1718,7 +1718,9 @@ static void f_CFURLCreateAbsoluteURLWithBytes(qd_t *q)
         free(s);
         s = b;
     }
-    RET(url_for(q, s, 0));
+    uint32_t u = url_for(q, s, 0);
+    if (getenv("QRX_DARWIN_DEBUG_REQ")) fprintf(stderr, "qrx-darwin: CFURLCreateAbsoluteURLWithBytes '%s' -> %08x\n", s, u);
+    RET(u);
     free(s);
 }
 static void f_CFURLCreateWithBytes(qd_t *q)
@@ -3343,6 +3345,8 @@ CSTR(k_bundle_info_version, "CFBundleInfoDictionaryVersion")
 CSTR(k_bundle_localizations, "CFBundleLocalizations")
 CSTR(k_bundle_dev_region, "CFBundleDevelopmentRegion")
 CSTR(k_err_posix, "NSPOSIXErrorDomain")
+CSTR(k_rl_default, "kCFRunLoopDefaultMode")
+CSTR(k_rl_common, "kCFRunLoopCommonModes")
 CSTR(k_err_osstatus, "NSOSStatusErrorDomain")
 CSTR(k_err_mach, "NSMachErrorDomain")
 CSTR(k_err_cocoa, "NSCocoaErrorDomain")
@@ -3401,7 +3405,7 @@ const qd_export_t qd_corefoundation[] = {
     { "_kCFAllocatorNull", NULL, 4 }, { "_kCFBooleanTrue", NULL, 4, true_init }, { "_kCFBooleanFalse", NULL, 4, false_init }, { "_kCFNull", NULL, 4, null_init },
     { "_kCFTypeArrayCallBacks", NULL, 32 }, { "_kCFTypeDictionaryKeyCallBacks", NULL, 32 },
     { "_kCFTypeDictionaryValueCallBacks", NULL, 32 }, { "_kCFCopyStringDictionaryKeyCallBacks", NULL, 32 },
-    { "_kCFRunLoopDefaultMode", NULL, 4 }, { "_kCFRunLoopCommonModes", NULL, 4 },
+    { "_kCFRunLoopDefaultMode", NULL, 4, k_rl_default }, { "_kCFRunLoopCommonModes", NULL, 4, k_rl_common },
     { "_kCFPreferencesCurrentApplication", NULL, 4 }, { "_kCFPreferencesCurrentUser", NULL, 4 },
     { "_kCFPreferencesAnyHost", NULL, 4 }, { "_kCFPreferencesCurrentHost", NULL, 4 },
     X(CFStringCreateWithCString), X(CFStringCreateWithPascalString), X(CFStringCreateWithBytes),
