@@ -1337,3 +1337,7 @@ and the demo's main() takes them as argc/argv: 20 "arguments" read through text 
   Fenster) einen Tastendruck als IDCMP_RAWKEY an das neueste Fenster mit RAWKEY. Das ist für
   Batch-Tests von Programmen auf eigenen Bildschirmen. `QRX_AHI_DEBUG` schreibt AHI-Aufträge jetzt ins
   Log statt nach stderr.
+- **Chip-RAM und INTENA (Maldita Castilla).** `AvailMem` mit MEMF_CHIP meldet unter QRXOS3 höchstens
+  2 MB (`MEMF_TOTAL`: 2 MB, sonst 0x1F0000); `AllocMem(MEMF_CHIP)` bekommt weiterhin jede Größe. INTENA
+  beginnt mit 0x602C (INTEN, EXTER, VERTB, PORTS, SOFT) wie unter AmigaOS: Programme sichern INTENAR beim
+  Übernehmen des Systems und schreiben den Wert danach zurück.
