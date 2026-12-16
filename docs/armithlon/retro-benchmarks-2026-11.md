@@ -1225,7 +1225,7 @@ Zeit brauchen `QRX_HL_REALTIME=1`, sonst läuft ihre Uhr mit dem virtuellen Takt
 | Factorio 0.2.10 (Demo, Allegro 5 mit OpenGL) | Inno Setup 5.5 (Unicode) | alle Seiten bis „Fertig“ | lädt (im Interpreter etwa 15 Minuten, vor allem PNG-Dekodierung über WIC), Hauptmenü, Spielmenü und „Start new campaign“ mit Kampagnenbild; Bedienung mit der Maus. Das Laden der Karte ist noch nicht geprüft |
 | Troll Song, Verse One (Adventure Game Studio) | Zip, `Troll Song Setup.exe` (startet das Spiel mit `--setup`) | Einstellungen gespeichert, „Save and Run“ | läuft: Logos, Intro mit Zwischensequenz, Titel (Filter „4x nearest“, 1280×800) |
 | Space Trash (Adventure Game Studio) | Zip, `winsetup.exe` | „Save and Run“ | spielbar: Menü, Figurenwahl, erster Raum mit Verbleiste; die Figur läuft |
-| You Still Won't Make It (Demo, GameMaker Studio, Direct3D 9) | Selbstentpacker (IExpress) | entpackt sich nach `%TEMP%` und startet das Spiel | Titel, Weltauswahl und Levelauswahl laufen (12–15 Bilder/s); im Level fehlen Wände, Plattformen und Spielfigur, nur Hintergrund und Dekoration sind zu sehen; offen |
+| You Still Won't Make It (Demo, GameMaker Studio, Direct3D 9) | Selbstentpacker (IExpress) | entpackt sich nach `%TEMP%` und startet das Spiel | Titel, Weltauswahl, Levelauswahl und das erste Level mit Wänden, Plattformen, Stacheln, Lichtschacht und Partikeln (12–15 Bilder/s). Die Spielfigur ist auf den Testbildern noch nicht eindeutig zu sehen |
 
 Eine weitere Demo, Undertale (Demo vom Mai 2013, GameMaker 8.1), startet bis zu ihrem
 Fenster: Lade-Text in einem RichEdit-1.0-Feld und WebBrowser-Steuerelement gehen jetzt. Danach
@@ -1238,6 +1238,7 @@ bleibt die Laufzeit im Leerlauf, weil ihr Lade-Thread nie fortgesetzt wird. Das 
 ![Troll Song](screenshots/trollsong-qrxwin32.png)
 ![Space Trash](screenshots/spacetrash-qrxwin32.png)
 ![You Still Won't Make It](screenshots/yswmi-qrxwin32.png)
+![You Still Won't Make It, erstes Level](screenshots/yswmi-level-qrxwin32.png)
 
 Fehler, die diese Demos aufgedeckt haben:
 
@@ -1273,6 +1274,10 @@ Fehler, die diese Demos aufgedeckt haben:
 - `ShellExecute` entfernt Anführungszeichen aus dem Arbeitsverzeichnis und übergeht ein
   Verzeichnis, das es nicht gibt. AGS' `winsetup.exe` schneidet seine eigene Kommandozeile mit
   Anführungszeichen ab und übergibt `"C:\SPIEL` als Verzeichnis.
+- Direct3D 9: `GetRenderTarget` gibt das zuletzt gesetzte Render-Target zurück und nicht immer
+  den Bildschirm. GameMaker: Studio merkt sich so das Ziel, zeichnet in eine eigene Fläche und
+  setzt danach das alte Ziel zurück. Vorher landeten Wände und Plattformen auf dem Bildschirm und
+  wurden am Ende vom Bild der Fläche überdeckt.
 - Ein nicht behandelter Delphi-Fehler (`0EEDFADE`) schreibt jetzt seinen Meldungstext ins Log.
   `QRX_MSG_LOG=1` zeigt zu jeder gesendeten Nachricht auch das Ergebnis.
 
