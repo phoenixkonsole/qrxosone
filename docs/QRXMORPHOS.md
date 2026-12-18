@@ -1387,3 +1387,21 @@ and the demo's main() takes them as argc/argv: 20 "arguments" read through text 
   (UWORD bzw. WORD laut Prototyp). Chess AI RTG lädt die Breite mit `move.w` in D4; das obere Wort war
   zufällig belegt, die Breite kam als 0x1D0038 an und die Funktion verwarf alle 64 Brettfelder. Die
   Brettfläche blieb grün, nur die Felder mit Figuren wurden gezeichnet.
+
+## QRXMorphOS: ReggaeTracker (2026-12-18)
+
+- **xpkmaster.library** (in `qrx_mos_xad.c`): die Vektoren der fd, ohne Packer. XpkPack, XpkUnpack,
+  XpkOpen, XpkExamine und XpkQuery geben XPKERR_MISSINGLIB zurück (wie xpkmaster, wenn der Packer in
+  LIBS:Compressors fehlt), XpkFault und XpkPrintFault liefern die Texte, XpkAllocObject und
+  XpkFreeObject geben gelöschten Speicher aus bzw. frei. ReggaeTracker öffnet die Bibliothek beim
+  Start (libnix) und endete vorher sofort.
+- **Eigene Unterklassen von multimedia.class.** `MakeClass(NULL, "multimedia.class", NULL, size, 0)`
+  liefert eine Gast-IClass mit cl_Super = der Reggae-Klasse von QRXMorphOS. NewObjectA schickt OM_NEW
+  durch den Dispatcher des Programms; dessen DoSuperMethod legt das Objekt an (Instanzdaten ab
+  Offset 32). MMM_AddPort, MMM_SetPort und OM_SET landen in den eigenen Feldern; beim Verbinden fragt
+  audio.output Format, Kanäle und Rate mit MMM_GetPort ab. Den Ton holt es mit MMM_Pull in Blöcken von
+  8 KB über den Dispatcher des Programms. Verschachtelte Pulls werden übersprungen.
+- **`qrx_mos_call_ppc` sichert `fault_addr`.** Der Scheduler ruft seine Pumpen (Reggae, AHI, Timer)
+  auf, wenn ein Lauf an einer Dienstadresse endet und bevor der Dienst ausgeführt wird. Ein Aufruf ins
+  Programm aus einer Pumpe ließ seine Rücksprungadresse (0xFFF00084) in `fault_addr` stehen. Danach
+  galt der anstehende Dienst (EmulCallDirect68k) als Speicherfehler.

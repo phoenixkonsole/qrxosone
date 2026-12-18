@@ -183,6 +183,7 @@ static uint32_t call_api(qwin *w, const char *dll, const char *name, uint32_t *a
 }
 FN(c_ok0) { UNUSED; return 0; }
 FN(c_ok1) { UNUSED; return 1; }
+FN(c_DisableThreadLibraryCalls) { qmod *m = pe_find_module(w, a[0]); if (m) m->no_thread_calls = 1; return 1; }
 /* GetAdaptersInfo, GetAdaptersAddresses: ERROR_NO_DATA, no network adapters to list */
 FN(c_no_data) { UNUSED; return 232; }
 /* OleCreate: no embeddable objects (GameHouse's wrapper asks for a web browser): REGDB_E_CLASSNOTREG */
@@ -403,9 +404,11 @@ int qw_sync_poll(qwin *w, uint32_t h, uint32_t tid, int consume)
     qw_sync_cur_tid = keep;
     return r;
 }
-static uint32_t wait_many_inner(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms);
+static uint32_t wait_many_inner(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms, int alertable);
+static int apc_pending(qwin *w);
+static int run_apcs(qwin *w);
 /* QRX_WAIT_LOG=1: every wait as it starts; =2: the waits that took time, with the time */
-static uint32_t wait_many(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms)
+static uint32_t wait_many_al(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms, int alertable)
 {
     static int wlog = -1;
     uint64_t t0;
@@ -416,13 +419,15 @@ static uint32_t wait_many(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t m
         qw_log(w, "wait tid %u n %u h0 %08x type %d count %d owner %u ms %u", me_id(), n, hs[0],
                s ? s->type : -1, s ? (int)s->count : 0, s ? s->owner : 0, ms);
     }
-    if (wlog != 2) return wait_many_inner(w, n, hs, all, ms);
+    if (wlog != 2) return wait_many_inner(w, n, hs, all, ms, alertable);
     t0 = w->be->now(w);
-    r = wait_many_inner(w, n, hs, all, ms);
+    r = wait_many_inner(w, n, hs, all, ms, alertable);
     if (w->be->now(w) - t0 >= 5) qw_log(w, "waited tid %u h0 %08x ms %u: %u ms -> %x", me_id(), hs[0], ms, (unsigned)(w->be->now(w) - t0), r);
     return r;
 }
-static uint32_t wait_many_inner(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms)
+static uint32_t wait_many(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms) { return wait_many_al(w, n, hs, all, ms, 0); }
+/* alertable: the APCs queued for the thread end the wait (WAIT_IO_COMPLETION) */
+static uint32_t wait_many_inner(qwin *w, uint32_t n, uint32_t *hs, int all, uint32_t ms, int alertable)
 {
     uint64_t end = ms == 0xFFFFFFFFu ? 0 : w->be->now(w) + ms;
     uint32_t i;
@@ -434,6 +439,7 @@ static uint32_t wait_many_inner(qwin *w, uint32_t n, uint32_t *hs, int all, uint
             for (i = 0; i < n; i++) if (sig_try(w, hs[i], 1)) return i;
         }
         if (w->exiting) return 0;
+        if (alertable && apc_pending(w)) { run_apcs(w); return 0xC0; }   /* WAIT_IO_COMPLETION */
         if (ms == 0xFFFFFFFFu) qw_thread_block(w, 2);
         else {
             uint64_t now = w->be->now(w);
@@ -892,6 +898,13 @@ FN(c_QueueUserAPC) {                     /* (fn, thread handle, data) */
     g_apc[g_napc].thread = h; g_apc[g_napc].fn = a[0]; g_apc[g_napc].arg = a[2]; g_napc++;
     return 1;
 }
+static int apc_pending(qwin *w)
+{
+    uint32_t me = qw_thread_current_handle(w);
+    unsigned i;
+    for (i = 0; i < g_napc; i++) if (g_apc[i].thread == me) return 1;
+    return 0;
+}
 static int run_apcs(qwin *w)
 {
     uint32_t me = qw_thread_current_handle(w);
@@ -908,13 +921,33 @@ static int run_apcs(qwin *w)
     }
     return ran;
 }
-FN(c_SleepEx) { if (a[1] && run_apcs(w)) return 0xC0; qw_thread_sleep(w, a[0]); return a[1] && run_apcs(w) ? 0xC0 : 0; }
-FN(c_WaitForSingleObjectEx) { if (a[2] && run_apcs(w)) return 0xC0; { uint32_t h = a[0]; return wait_many(w, 1, &h, 0, a[1]); } }
+/* An alertable wait runs the APCs queued for the thread, also those queued while it waits (BASS
+   queues one to its update thread, which sleeps in WaitForSingleObjectEx, and polls until it ran). */
+FN(c_SleepEx) {
+    uint64_t end;
+    if (!a[1]) { qw_thread_sleep(w, a[0]); return 0; }
+    if (run_apcs(w)) return 0xC0;
+    end = a[0] == 0xFFFFFFFFu ? 0 : w->be->now(w) + a[0];
+    for (;;) {
+        uint64_t now = w->be->now(w);
+        if (end && now >= end) return 0;
+        qw_thread_sleep(w, end && end - now < 2 ? (uint32_t)(end - now) : 2u);
+        if (run_apcs(w)) return 0xC0;
+        if (w->exiting) return 0;
+    }
+}
+FN(c_WaitForSingleObjectEx) {
+    uint32_t h = a[0], r;
+    if (a[2] && run_apcs(w)) return 0xC0;
+    r = wait_many_al(w, 1, &h, 0, a[1], a[2] != 0);
+    return r;
+}
 FN(c_WaitForMultipleObjectsEx) {
-    uint32_t h[64], n = a[0] < 64 ? a[0] : 64, i;
+    uint32_t h[64], n = a[0] < 64 ? a[0] : 64, i, r;
     if (a[4] && run_apcs(w)) return 0xC0;
     for (i = 0; i < n; i++) h[i] = RD32(a[1] + i * 4);
-    return wait_many(w, n, h, a[2] != 0, a[3]);
+    r = wait_many_al(w, n, h, a[2] != 0, a[3], a[4] != 0);
+    return r;
 }
 FN(c_GetCurrentThreadId) { UNUSED; return qw_thread_current_id(); }
 /* CRITICAL_SECTION: +8 RecursionCount, +0xC OwningThread */
@@ -987,8 +1020,8 @@ FN(c_InitOnceExecuteOnce) {
 FN(c_InitializeCriticalSectionEx) { return c_InitializeCriticalSection(w, a); }
 /* the clock in UTC is the local clock (no time zones) */
 FN(c_SystemTimeToTzSpecificLocalTime) { uint32_t i; for (i = 0; i < 16; i += 4) WR32(a[2] + i, RD32(a[1] + i)); return 1; }
-FN(c_TlsGetValue) { return a[0] < 64 ? RD32(qw_thread_current_teb() + 0x1000 + a[0] * 4) : 0; }
-FN(c_TlsSetValue) { if (a[0] < 64) WR32(qw_thread_current_teb() + 0x1000 + a[0] * 4, a[1]); return 1; }
+FN(c_TlsGetValue) { return a[0] < 64 ? RD32(qw_thread_current_teb() + 0xE10 + a[0] * 4) : 0; }
+FN(c_TlsSetValue) { if (a[0] < 64) WR32(qw_thread_current_teb() + 0xE10 + a[0] * 4, a[1]); return 1; }
 FN(c_DuplicateHandle) { qsync *s = sync_of(a[1]); if (s && !(a[6] & 1)) s->refs++;   /* DUPLICATE_CLOSE_SOURCE: the same count */ if (a[3]) WR32(a[3], a[1] == 0xFFFFFFFEu ? qw_thread_current_handle(w) : a[1]); return 1; }
 
 /* ================================================================ registry */
@@ -5241,7 +5274,7 @@ const qhle qw_compat[] = {
 
     /* threads and synchronisation */
     K("CreateThread", qw_api_CreateThread, 6), K("ExitThread", qw_api_ExitThread, 1), K("ResumeThread", qw_api_ResumeThread, 1),
-    K("SuspendThread", qw_api_SuspendThread, 1), K("TerminateThread", qw_api_TerminateThread, 2), K("GetExitCodeThread", qw_api_GetExitCodeThread, 2),
+    K("SuspendThread", qw_api_SuspendThread, 1), K("GetThreadContext", qw_api_GetThreadContext, 2), K("OpenThread", qw_api_OpenThread, 3), K("SetThreadContext", qw_api_SetThreadContext, 2), K("TerminateThread", qw_api_TerminateThread, 2), K("GetExitCodeThread", qw_api_GetExitCodeThread, 2),
     K("SetThreadAffinityMask", c_SetThreadAffinityMask, 2),
     K("SetThreadPriority", c_SetThreadPriority, 2), K("GetThreadPriority", c_GetThreadPriority, 1), K("GetPriorityClass", c_GetPriorityClass, 1), K("SetPriorityClass", c_SetPriorityClass, 2), K("GlobalUnlock", c_GlobalUnlock, 1),
     K("CreateEventA", c_CreateEventA, 4), K("CreateMutexA", c_CreateMutexA, 3), K("CreateSemaphoreA", c_CreateSemaphoreA, 4),
@@ -5444,7 +5477,7 @@ const qhle qw_compat[] = {
     { "version", "GetFileVersionInfoSizeA", 2, c_GetFileVersionInfoSizeA }, { "version", "GetFileVersionInfoA", 4, c_GetFileVersionInfoA }, { "version", "VerQueryValueA", 4, c_VerQueryValueA }, { "version", "VerQueryValueW", 4, c_VerQueryValueW },
     { "msacm32", "acmMetrics", 3, c_acmMetrics }, { "msacm32", "acmGetVersion", 0, c_acmGetVersion }, { "msacm32", "acmStreamOpen", 8, c_acmStreamOpen }, { "msacm32", "acmStreamClose", 2, c_acmStreamClose }, { "msacm32", "acmStreamReset", 2, c_acmStreamReset }, { "msacm32", "acmDriverEnum", 3, c_acmDriverEnum }, { "msacm32", "acmDriverDetailsA", 3, c_acmDriverDetailsA }, { "msacm32", "acmDriverOpen", 3, c_acmDriverOpen }, { "msacm32", "acmDriverClose", 2, c_acmDriverClose }, { "msacm32", "acmStreamSize", 4, c_acmStreamSize },
     { "msacm32", "acmStreamPrepareHeader", 3, c_acmStreamPrepareHeader }, { "msacm32", "acmStreamUnprepareHeader", 3, c_acmStreamUnprepareHeader }, { "msacm32", "acmStreamConvert", 3, c_acmStreamConvert },
-    { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_ok1 },
+    { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_DisableThreadLibraryCalls },
     { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA }, { "user32", "RegisterClipboardFormatW", 1, c_RegisterClipboardFormatA },
     { "user32", "InsertMenuW", 5, c_ok1 },
     { "lz32", "LZOpenFileA", 3, c_LZOpenFileA }, { "lz32", "LZRead", 3, c_LZRead }, { "lz32", "LZSeek", 3, c_LZSeek },

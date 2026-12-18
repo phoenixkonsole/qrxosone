@@ -4206,6 +4206,8 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
         if (qrx_mos_reggae_new(m, cls, QRX_A(2), &rg))
             return rg;
     }
+    if (QRX_A(0) && qrx_mos_reggae_is_class(QRX_A(0)))
+        return qrx_mos_reggae_newcustom(m, QRX_A(0), QRX_A(2));
     if (!libs(m))
         return 0;
     if (QRX_A(0)) {
