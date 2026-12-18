@@ -115,6 +115,18 @@ Getestet im Gast (`tools/gimp/test/run-gui.sh`, QRX OS One 64 von einem Host-Ord
   für die einmalige Abfrage der Plug-ins (jedes lädt das 66-MB-Programm `gimp-plugins`). Danach steht alles in
   `SYS:Home/.config/GIMP/3.2/pluginrc`; GIMP fragt erst nach einem Update wieder ab.
 
+Im fertigen System (`tools/gimp/test/run-qrxos64.sh`): QRX OS One 64 aus `prebuilt-toolchains` 5684e57
+(QRXDesktop, AROS 64 mit RAM über 2 GB, 4 GB Gast-RAM, 2 Kerne), die Engine mit dem neuen JIT, GIMP aus dem
+App-Store-Archiv vorinstalliert in `SYS:Apps/gimp` und von der Startup-Sequence mit einer Bilddatei gestartet.
+Erster Start: alle 102 Plug-ins abgefragt nach rund 12 Minuten Gastzeit; nach 15 Minuten ist
+`gimp-logo.png` über das PNG-Plug-in geöffnet:
+
+![GIMP mit geöffnetem Bild auf dem QRX-Desktop](gimp-qrxos64-desktop.png)
+
+Dabei fiel auf: GIMP und seine Plug-ins sind getrennte Programme, und die Tabelle der Shared-Memory-Objekte in
+`libqrxaroscompat` war pro Programm (`shm_open` im Plug-in: „No such file“). Sie liegt jetzt einmal im System
+(öffentliche Semaphore `qrx-shm-v1`), der Speicher kommt aus `AllocVec`.
+
 Bekannte Einschränkungen:
 - `file-rawtherapee`, `file-darktable`, `file-another-rawtherapee` und `mail` melden sich nicht an (sie brauchen
   externe Programme, die es auf QRX OS One 64 nicht gibt).
