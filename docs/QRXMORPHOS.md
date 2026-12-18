@@ -1171,7 +1171,8 @@ Im QRXDesktop (QRX OS One 64, 2 EC64-Kerne, 2 GB), Programm über seinen Namen g
 | Programm | Ergebnis |
 |---|---|
 | LumiGram 0.5 (Aminet `comm/net/LumiGram_MOS.lha`) | Hauptfenster („Select a chat“); ohne Konto und Netz keine Anmeldung; `codesets.library` fehlt (Programm läuft weiter) |
-| Amelinium/Emalinium 2.0.0 (Aminet `comm/www/Amelinium.lha`, neuer als die gemeldete 1.7.6) | Sprachwahl, dann Browser mit seiner `amelinium://about`-Seite; Emalinium mit Postfach-Fenster |
+| Amelinium/Emalinium 2.0.4 (Aminet `comm/www/Amelinium.lha`, neuer als die gemeldete 2.0.1; am 18.12. getestet) | Sprachwahl, dann Browser mit seiner `amelinium://about`-Seite (BUILD MOS 2026-12-17); das Fenster öffnet bildschirmfüllend über der Taskleiste und baut nach einer Größenänderung sauber neu auf; Emalinium mit Postfach-Fenster |
+| iGame 3.0.0 (GitHub-Release `iGame-v3.0.0-20261217.lha`, `iGame.MOS`; am 18.12. getestet) | Hauptfenster mit Filter, Spieleliste und Genre-Liste; WHDLoad-Titel starten nicht (68k-Chipsatz), `Urltext.mcc` fehlt |
 | RodLegacy 0.7.1 (GitHub-Release `rodlegacy-0.7.1-morphos.lha`) | SDL2-Setup-Bildschirm; das Spiel braucht die Street-Rod-Disketten (`sr1amiga.zip` usw., streetrodonline.com) |
 | MorphUAE 2.0 (Aminet `misc/emu/MorphUAE.lha`, neuer als die gemeldete 1.3) | Fenster „MorphUAE [AGA]“ mit seinem Logo in der Emulatoranzeige; mit dem beiliegenden AROS-Kickstart ist nach 7 Minuten kein Amiga-Bild zu sehen (die 68k-Emulation läuft in der PPC-Emulation, sehr langsam) |
 | Medusa 1.1.0 (medusa4morphos.netlify.app) | Splash mit Logo und Fortschritt, eingebettetes Python 3.14 startet, dann das Fenster „first settings“: die Nutzung braucht einen eigenen YouTube-API-Schlüssel, MorphOS-Ports von MPlayer und ffmpeg und das Netz (`C:QRXHostSocket`) |
@@ -1214,6 +1215,10 @@ Dafür neu:
   und -Sockets ohne Verkehr, TCP schlägt sauber fehl (Bloboats öffnet sie für sein Netzspiel).
   `SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER)` meldet 1 („No double buffer support!“ in Bloboats);
   TinyGL -390 `glTexEnvfv`.
+- **MCC-Abfrage per OpenLibrary** (iGame): `OpenLibrary("mui/TextEditor.mcc", 15)` und andere
+  `.mcc`/`.mcp`-Namen öffnen eine gemeinsame Platzhalter-Basis (`QRXZune.mcc`, Version 30), wenn
+  Zune die Klasse hat (`MUI_GetClass`) oder die Bridge einen Ersatz kennt; die Objekte entstehen
+  danach wie immer über `MUI_NewObjectA`.
 - **MUI-Bridge für AmiReplace**: `ImageButton.mcc` (Drittanbieter) wird ein Text.mui-Objekt;
   muimaster `MUI_AllocAslRequest`/`MUI_AslRequest`/`MUI_FreeAslRequest` (-48/-54/-60) laufen über
   die asl.library der Bridge; `MUIA_Textinput_Contents` (Setzen und Lesen) geht an String.mui bzw.

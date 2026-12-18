@@ -604,6 +604,8 @@ void *qrx_mos_gui_host_rp(qrx_mos_t *m, uint32_t grp);   /* struct RastPort * */
 
 /* MUI and BOOPSI (qrx_mos_mui.c). */
 extern const qrx_mos_libdef_t qrx_mos_muimaster_lib;
+extern const qrx_mos_libdef_t qrx_mos_zunemcc_lib;
+uint32_t qrx_mos_mui_mcc_open(qrx_mos_t *m, const char *path, uint32_t version);
 uint32_t qrx_mos_mui_process_entry(qrx_mos_t *m);   /* a Process.mui task's start */
 
 /* Native MorphOS PPC libraries from files (qrx_mos_native.c). */
