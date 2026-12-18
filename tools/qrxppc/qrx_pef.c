@@ -863,7 +863,7 @@ qrx_pef_status_t qrx_pef_relocate(qrx_pef_t *pef, qrx_ppc_t *ppc,
                            name ? name : "");
         if (address == 0u)
             return QRX_PEF_ERR_UNRESOLVED;
-        resolved[i] = address;
+        resolved[i] = address == QRX_PEF_RESOLVED_ZERO ? 0u : address;
     }
     for (i = 0; i < pef->reloc_section_count; i++) {
         const qrx_pef_reloc_header_t *rh = &pef->reloc_headers[i];

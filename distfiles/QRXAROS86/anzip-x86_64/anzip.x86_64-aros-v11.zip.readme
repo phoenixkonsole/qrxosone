@@ -1,0 +1,14 @@
+Readme from The AROS Archives (anzip.x86_64-aros-v11.zip)
+Source: https://arosarchives.os4depot.net/download.php?file=utility/archive/anzip.x86_64-aros-v11.zip
+
+Description:   unzip zip archives
+Version:       0.1
+Date:          23 Nov 26
+Author:        serk118
+Homepage:      https://serk118.blogspot.com/
+Requirements:  aros-x86_64
+Category:      utility/archive
+License:       Other
+Distribute:    yes
+
+Anzip 0.1 - mui front-end unarchive zip files.

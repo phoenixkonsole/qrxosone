@@ -1,0 +1,17 @@
+diff --git a/defs/Components.yaml b/defs/Components.yaml
+index 364b0aa..175b8ff 100644
+--- a/defs/Components.yaml
++++ b/defs/Components.yaml
+@@ -25,3 +25,12 @@
+ - typedef:
+     name: ComponentInstance
+     type: ComponentInstanceRecord*
++
++# ####
++# QRX OS One: the Component Manager's trap.  Executor registers no components; the raw handler
++# (qrx_ppclibs.cpp) answers every query with "none" so that programs that only look for one go on.
++- only-for: Executor
++  function:
++    name: ComponentDispatch
++    executor_raw: true
++    trap: 0xA82A

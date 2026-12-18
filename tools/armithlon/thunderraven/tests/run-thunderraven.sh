@@ -117,6 +117,9 @@ Services.obs.addObserver(function observe(subject) {
 }, "mail-startup-done");
 EOC
 mkdir -p $T/profile
+# QRXTEST_PROFILE: start from this profile directory (e.g. a first run's, kept with QRXTEST_KEEP_PROFILE):
+# a second start, with its startup cache
+[ -n "${QRXTEST_PROFILE:-}" ] && cp -R "$QRXTEST_PROFILE"/. $T/profile/
 cat > $T/profile/user.js <<'EOP'
 user_pref("browser.dom.window.dump.enabled", true);
 user_pref("devtools.console.stdout.chrome", true);
@@ -133,4 +136,9 @@ export QRX_SYS_HOSTFS=1 QRX_MEM_MB=${QRX_MEM_MB:-2048}
 export QRX_PRE='Assign FONTS: SYS:ThunderRaven/Fonts\nStack 2000000\nSet TMPDIR /T\nSet HOME /T\nSet MOZ_FORCE_DISABLE_E10S 1\n'"${QRX_EXTRA_PRE:-}"
 export QRX_CMD="SYS:ThunderRaven/ThunderRaven"
 export QRX_ARGS="--headless --profile /T/profile"
+# QRXTEST_KEEP_PROFILE=<dir>: the profile as ThunderRaven left it, copied there at the end
+[ -n "${QRXTEST_KEEP_PROFILE:-}" ] && export QRX_KEEP_SYS=$T/keep
 bash "$HERE/../../rust/tests/run-guest.sh" /dev/null "$SECS"
+if [ -n "${QRXTEST_KEEP_PROFILE:-}" ] && [ -d $T/keep/T/profile ]; then
+  rm -rf "$QRXTEST_KEEP_PROFILE"; cp -R $T/keep/T/profile "$QRXTEST_KEEP_PROFILE"
+fi

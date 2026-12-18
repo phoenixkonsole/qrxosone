@@ -1,0 +1,55 @@
+#!/bin/sh
+# EC64 separates low memory for legacy services from the high RAM region.
+# Leave Linux a quarter of usable memory, with a 512 MiB minimum reserve.
+ram_limits() {
+    ram_total=$(awk '/^MemTotal:/ {print int($2/1024)}' /proc/meminfo)
+    ram_reserved=$((ram_total / 4))
+    [ "$ram_reserved" -ge 512 ] || ram_reserved=512
+    ram_max=$(( (ram_total - ram_reserved) / 128 * 128 ))
+    [ "$ram_max" -ge 256 ] || ram_max=256
+    ram_auto=$((ram_total / 2 / 128 * 128))
+    [ "$ram_auto" -ge 256 ] || ram_auto=256
+    [ "$ram_auto" -le "$ram_max" ] || ram_auto=$ram_max
+}
+ram_value() {
+    case "$1" in ''|*[!0-9]*|0*|??????*) echo "$ram_auto" ;;
+        *) if [ "$1" -gt "$ram_max" ]; then echo "$ram_max"
+           elif [ "$1" -lt 256 ]; then echo 256
+           else echo "$1"; fi ;;
+    esac
+}
+ram_file=/data/qrx-ram64
+ram_setup() {
+    ram_limits
+    command -v t >/dev/null || . /usr/sbin/qrx-lang
+    printf '\033[2J\033[H\n  ARMithlon  |  QRX OS One 64\n\n'
+    printf "  $(t 'Linux sees %s MiB. QRX can use up to %s MiB.' 'Linux erkennt %s MiB. Fuer QRX stehen bis zu %s MiB zur Wahl.')\n" "$ram_total" "$ram_max"
+    printf "  1  $(t 'Automatic' 'Automatisch') (%s MiB)\n" "$ram_auto"
+    [ "$ram_max" -lt 1024 ] || printf '  2  1024 MiB\n'
+    [ "$ram_max" -lt 2048 ] || printf '  3  2048 MiB\n'
+    [ "$ram_max" -lt 3072 ] || printf '  4  3072 MiB\n'
+    [ "$ram_max" -lt 4096 ] || printf '  5  4096 MiB\n'
+    [ "$ram_max" -lt 6144 ] || printf '  6  6144 MiB\n'
+    [ "$ram_max" -lt 8192 ] || printf '  7  8192 MiB\n'
+    printf '  M  Maximum (%s MiB)\n\n  %s\n' "$ram_max" \
+        "$(t 'Enter or wait 12 s: keep the current choice (Automatic at first).' \
+              'Enter oder 12 s warten: bisherige Wahl behalten (zuerst Automatisch).')"
+    choice=
+    read -r -s -n 1 -t 12 choice || :
+    case "$choice" in
+        1) value=auto ;; 2) value=1024 ;; 3) value=2048 ;; 4) value=3072 ;;
+        5) value=4096 ;; 6) value=6144 ;; 7) value=8192 ;;
+        m|M) value=$ram_max ;;
+        *) [ ! -s "$ram_file" ] || return 0; value=auto ;;
+    esac
+    if [ "$value" != auto ] && [ "$value" -gt "$ram_max" ]; then
+        [ ! -s "$ram_file" ] || return 0
+        value=auto
+    fi
+    if printf '%s\n' "$value" > "$ram_file.tmp" && mv "$ram_file.tmp" "$ram_file"; then
+        printf "  QRX RAM: %s MiB $(t 'saved' 'gespeichert').\n" "$(ram_value "$value")"
+    else
+        printf '  %s\n' "$(t 'The RAM choice could not be saved.' 'RAM-Auswahl konnte nicht gespeichert werden.')"
+    fi
+    sleep 1
+}

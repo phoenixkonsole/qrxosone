@@ -23,7 +23,7 @@ READELF = os.environ.get('READELF', 'readelf' if NATIVE else 'aarch64-linux-gnu-
 
 # programs taken from the packages
 PROGRAMS = [
-    'usr/bin/busybox',
+    'usr/bin/busybox', 'usr/bin/bluealsa', 'usr/sbin/blkid',
     'usr/sbin/wpa_supplicant', 'usr/sbin/wpa_cli', 'usr/bin/wpa_passphrase', 'usr/sbin/iw',
     'usr/bin/dbus-daemon', 'usr/libexec/bluetooth/bluetoothd', 'usr/bin/bluetoothctl', 'usr/bin/btmgmt',
     'usr/sbin/resize2fs', 'usr/sbin/e2fsck',          # first start: the root fills the card
@@ -33,9 +33,9 @@ PROGRAMS = [
 ]
 # loaded with dlopen: glvnd's EGL loads Mesa's EGL (libEGL_mesa), which loads the gallium driver.
 # The engine itself links EGL, glvnd's libOpenGL (no GLX, so no X11) and ALSA directly; no SDL.
-RUNTIME_LIBS = ['libEGL_mesa.so.0', 'dri/libdril_dri.so', 'gbm/dri_gbm.so']
+RUNTIME_LIBS = ['alsa-lib/libasound_module_pcm_bluealsa.so', 'alsa-lib/libasound_module_ctl_bluealsa.so', 'libEGL_mesa.so.0', 'dri/libdril_dri.so', 'gbm/dri_gbm.so']
 DRI_NAMES = ['v3d_dri.so', 'vc4_dri.so', 'kms_swrast_dri.so', 'swrast_dri.so']   # links to libdril
-DATA = ['usr/share/glvnd/egl_vendor.d/50_mesa.json', 'usr/share/drirc.d', 'usr/share/alsa',
+DATA = ['etc/alsa/conf.d/20-bluealsa.conf', 'usr/share/dbus-1/system.d/bluealsa.conf', 'usr/share/glvnd/egl_vendor.d/50_mesa.json', 'usr/share/drirc.d', 'usr/share/alsa',
         'usr/share/dbus-1/system.conf', 'usr/share/dbus-1/system.d/bluetooth.conf',
         'usr/share/dbus-1/system.d/wpa_supplicant.conf', 'etc/bluetooth/main.conf']
 
@@ -137,10 +137,19 @@ def main():
     # ARES AV's signature downloads (netctl ares-...): the host script from tools/aresav
     (OUT / 'qrx/ares').mkdir(parents=True, exist_ok=True)
     shutil.copy2(HERE.parents[2] / 'aresav/host/ares-signatures', OUT / 'qrx/ares/signatures')
-    for f in ('etc/init.d/rcS', 'etc/init.d/rcK', 'qrx/session', 'usr/share/udhcpc/default.script', 'qrx/netctl', 'qrx/appstore/store', 'qrx/aura/models', 'qrx/ares/signatures', 'usr/sbin/qrx-grow',
-              'usr/sbin/qrx-bootmenu', 'usr/sbin/qrx-dev', 'usr/sbin/qrx-mode', 'usr/sbin/qrx-start'):
+    for f in ('etc/init.d/rcS', 'etc/init.d/rcK', 'qrx/session', 'usr/share/udhcpc/default.script', 'qrx/netctl', 'qrx/appstore/store', 'qrx/aura/models', 'qrx/ares/signatures', 'usr/sbin/qrx-grow', 'usr/sbin/qrx-splash',
+              'usr/sbin/qrx-bootmenu', 'usr/sbin/qrx-dev', 'usr/sbin/qrx-mode', 'usr/sbin/qrx-start', 'usr/sbin/qrx-log',
+              'usr/sbin/qrx-audio', 'usr/sbin/qrx-usb', 'usr/sbin/qrx-update', 'usr/sbin/qrx-sshd', 'usr/sbin/qrx-restart', 'usr/sbin/qrx-lang'):
         p = OUT / f
         if p.exists(): p.chmod(p.stat().st_mode | stat.S_IXUSR | stat.S_IXGRP | stat.S_IXOTH)
+    # qrx-console: the text console back after the engine (static, no libraries)
+    subprocess.run(['gcc' if NATIVE else 'aarch64-linux-gnu-gcc', '-static', '-Os', '-o', str(OUT / 'usr/sbin/qrx-console'),
+                    str(HERE.parent / 'console/qrx-console.c')], check=True)
+    # qrx-remote (remote control, static) and qrx-verify (update signatures, the system's libcrypto)
+    subprocess.run(['gcc' if NATIVE else 'aarch64-linux-gnu-gcc', '-static', '-O2', '-o', str(OUT / 'usr/sbin/qrx-remote'),
+                    str(HERE.parent / 'remote/qrx-remote.c')], check=True)
+    subprocess.run(['gcc' if NATIVE else 'aarch64-linux-gnu-gcc', '-O2', '-o', str(OUT / 'usr/sbin/qrx-verify'),
+                    str(HERE.parent / 'update/qrx-verify.c'), '-lcrypto'], check=True)
     for d in ('dev', 'proc', 'sys', 'run', 'tmp', 'var/lib/bluetooth', 'data', 'root', 'mnt', 'boot'):
         (OUT / d).mkdir(parents=True, exist_ok=True)
     (OUT / 'var/run').exists() or os.symlink('/run', OUT / 'var/run')

@@ -191,6 +191,9 @@ static inline LONG ExNext(BPTR l, struct FileInfoBlock *f) { REG_D1 = (ULONG)l; 
 static inline BPTR CreateDir(STRPTR n) { REG_D1 = (ULONG)n; return (BPTR)call_os(DOSBase, -120); }
 static inline BPTR CurrentDir(BPTR l) { REG_D1 = (ULONG)l; return (BPTR)call_os(DOSBase, -126); }
 static inline LONG IoErr(void) { return (LONG)call_os(DOSBase, -132); }
+static inline LONG ExamineFH(BPTR fh, struct FileInfoBlock *f) { REG_D1 = (ULONG)fh; REG_D2 = (ULONG)f; return (LONG)call_os(DOSBase, -390); }
+static inline LONG NameFromFH(BPTR fh, char *b, LONG n) { REG_D1 = (ULONG)fh; REG_D2 = (ULONG)b; REG_D3 = (ULONG)n; return (LONG)call_os(DOSBase, -408); }
+static inline LONG LockRecord(BPTR fh, ULONG off, ULONG len, ULONG mode, ULONG timeout) { REG_D1 = (ULONG)fh; REG_D2 = off; REG_D3 = len; REG_D4 = mode; REG_D5 = timeout; return (LONG)call_os(DOSBase, -270); }
 static inline struct DateStamp *DateStamp(struct DateStamp *d) { REG_D1 = (ULONG)d; return (struct DateStamp *)call_os(DOSBase, -192); }
 static inline void Delay(LONG t) { REG_D1 = (ULONG)t; call_os(DOSBase, -198); }
 static inline LONG FPuts(BPTR f, STRPTR s) { REG_D1 = (ULONG)f; REG_D2 = (ULONG)s; return (LONG)call_os(DOSBase, -342); }

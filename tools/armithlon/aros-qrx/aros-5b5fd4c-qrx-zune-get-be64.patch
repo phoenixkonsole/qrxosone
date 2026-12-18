@@ -1,0 +1,63 @@
+--- a/workbench/libs/muimaster/macros.h	2026-12-08 21:20:29.618982384 +0000
++++ b/workbench/libs/muimaster/macros.h	2026-12-08 21:20:47.498431495 +0000
+@@ -338,13 +338,12 @@
+ #ifdef __GNUC__
+ #define get(obj, attr, storage)                                         \
+ ({                                                                      \
+-    union {                                                             \
+-       IPTR  __zune_get_storage;                                        \
+-       typeof(*storage) __zune_val_storage;                             \
+-    } __tmp;                                                              \
+-    ULONG __zune_get_ret = GetAttr((attr), (obj), &__tmp.__zune_get_storage); \
++    /* converted, not overlaid in a union: on a big-endian 64-bit CPU  */ \
++    /* a LONG there is the IPTR's upper half (QRX OS One 64)            */ \
++    IPTR __zune_get_storage = 0;                                        \
++    ULONG __zune_get_ret = GetAttr((attr), (obj), &__zune_get_storage); \
+     if (__zune_get_ret) \
+-        *(storage) = __tmp.__zune_val_storage;                          \
++        *(storage) = (typeof(*(storage)))__zune_get_storage;            \
+     __zune_get_ret;                                                     \
+ })
+ #else  /* !__GNUC__ */
+--- a/workbench/classes/zune/nlist/include/libraries/muiaros.h	2026-12-08 21:20:29.655014820 +0000
++++ b/workbench/classes/zune/nlist/include/libraries/muiaros.h	2026-12-08 21:20:47.503329337 +0000
+@@ -3959,13 +3959,11 @@
+ #ifdef __GNUC__
+ #define get(obj, attr, storage)                                         \
+ ({                                                                      \
+-    union {                                                             \
+-       IPTR  __zune_get_storage;                                        \
+-       typeof(*storage) __zune_val_storage;                             \
+-    } __tmp;                                                              \
+-    __tmp.__zune_val_storage = *storage;                                  \
+-    ULONG __zune_get_ret = GetAttr((attr), (obj), &__tmp.__zune_get_storage); \
+-    *(storage) = __tmp.__zune_val_storage;                                \
++    /* converted, not overlaid in a union: on a big-endian 64-bit CPU  */ \
++    /* a LONG there is the IPTR's upper half (QRX OS One 64)            */ \
++    IPTR __zune_get_storage = (IPTR)*(storage);                         \
++    ULONG __zune_get_ret = GetAttr((attr), (obj), &__zune_get_storage); \
++    *(storage) = (typeof(*(storage)))__zune_get_storage;                \
+     __zune_get_ret;                                                     \
+ })
+ #else  /* !__GNUC__ */
+--- a/workbench/classes/zune/texteditor/include/libraries/muiaros.h	2026-12-08 21:20:29.689721729 +0000
++++ b/workbench/classes/zune/texteditor/include/libraries/muiaros.h	2026-12-08 21:20:47.504324141 +0000
+@@ -5570,13 +5570,11 @@
+ #ifdef __GNUC__
+ #define get(obj, attr, storage)                                         \
+ ({                                                                      \
+-    union {                                                             \
+-       IPTR  __zune_get_storage;                                        \
+-       typeof(*storage) __zune_val_storage;                             \
+-    } __tmp;                                                              \
+-    __tmp.__zune_val_storage = *storage;                                  \
+-    ULONG __zune_get_ret = GetAttr((attr), (obj), &__tmp.__zune_get_storage); \
+-    *(storage) = __tmp.__zune_val_storage;                                \
++    /* converted, not overlaid in a union: on a big-endian 64-bit CPU  */ \
++    /* a LONG there is the IPTR's upper half (QRX OS One 64)            */ \
++    IPTR __zune_get_storage = (IPTR)*(storage);                         \
++    ULONG __zune_get_ret = GetAttr((attr), (obj), &__zune_get_storage); \
++    *(storage) = (typeof(*(storage)))__zune_get_storage;                \
+     __zune_get_ret;                                                     \
+ })
+ #else  /* !__GNUC__ */

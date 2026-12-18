@@ -1,0 +1,285 @@
+name: Accord
+description: Native MUI Discord client for AmigaOS 4
+version: 1.1.3
+date: 20261128-12.31
+author: BeWorld
+submitter: BeWorld
+donateurl: https://www.paypal.com/paypalme/BeWorldMOS
+category: network/chat
+requirements: AmigaOS 4.1 Final Edition, MUI 5, a TCP/IP connection
+license: Other
+minosversion: 4.1
+texttype: Plain text
+distribute: no
+fileid: 14333
+hend:
+
+
+Short:        Native MUI Discord client for AmigaOS 4
+Author:       BeWorld (assisted by an AI, Claude)
+Type:         comm/net
+Version:      1.1.3 (20.11.2026)
+Architecture: ppc-amigaos >= 4.1.0
+Requires:     AmigaOS 4.1 Final Edition, MUI 5, a TCP/IP connection;
+              optional: AHI (voice messages), Ringhio (notifications),
+              MPlayer (videos and sounds), webp.datatype (WebP pictures);
+              links open in the browser of the URL prefs (launch-handler,
+              as URLOpen), else with openurl.library
+
+
+    _                         _
+   /    ___ ___ ___  _ __ __| |
+  / _  / __/ __/ _ | '__/ _` |
+ / ___  (_| (_| (_) | | | (_| |
+/_/   __________/|_|  __,_|
+
+         A lightweight Discord client for AmigaOS 4
+
+
+==========================================================================
+ !!!  WARNING - PLEASE READ BEFORE USE  !!!
+==========================================================================
+
+ * Accord is an UNOFFICIAL, third party client. It is not made,
+   supported or approved by Discord Inc. "Discord" is a trademark of
+   Discord Inc.
+
+ * Discord's Terms of Service do NOT allow third party clients.
+   Using Accord may get your account limited, suspended or banned.
+   USE IT AT YOUR OWN RISK. The author cannot be held responsible for
+   anything that happens to your account.
+
+ * Accord behaves like a normal user: it never automates anything,
+   never sends a message by itself, paces its requests like the
+   official client and never tries to get around a captcha. When
+   Discord asks for one, Accord explains it: do the same thing again in
+   Discord on your phone or another computer (a QR code and a link lead
+   to the same place), Accord sees the change by itself. To log in,
+   use the token instead (see FIRST START).
+
+ * Your token is the key to your account: never give it to anyone.
+   Accord only sends it to Discord itself (discord.com), never to any
+   other server.
+
+==========================================================================
+
+
+DESCRIPTION
+-----------
+
+Accord is a native Discord client, written in C with MUI. This is its
+AmigaOS 4 version, made from the same sources as the MorphOS one.
+No embedded web browser, no Electron: one program that follows your MUI
+settings, or uses Discord's own light and dark colours if you prefer.
+It is about 9 MB, because the network and the text need nothing else:
+libcurl, OpenSSL and FreeType are built into it (no AmiSSL needed).
+
+
+FEATURES
+--------
+
+ - Log in with a QR code (the Discord app of your phone) or a token
+ - Servers, folders, channels, threads and forums, with unread and
+   mention badges; member list with roles and presence
+ - Messages in real time: Markdown, replies, edits, reactions, emoji as
+   pictures (Twemoji and server emoji), stickers, polls
+ - Pictures (the datatypes), link previews and files; send up to 10
+   files (drag and drop, or paste a picture)
+ - Voice messages played by Accord itself (AHI), with a player like
+   Discord's: pause, time, a bar to move in, mute
+ - Videos and other sounds played with MPlayer
+ - Search, pinned messages, translation (Google or DeepL)
+ - Private and group conversations, friends and profiles
+ - Ringhio notifications (a double click opens the channel), a badge on
+   the iconified icon
+ - Themes: MUI colours, Discord light and dark
+ - Interface in 9 languages
+ - A disk cache for pictures
+
+
+NOT SUPPORTED
+-------------
+
+These will not come to Accord:
+
+ - Voice and video calls, voice channels and stages, screen sharing,
+   Go Live
+ - Server administration and moderation
+ - Adding a friend, accepting or refusing a request, removing,
+   blocking or ignoring someone (do it in Discord itself)
+ - A new private conversation with someone who is not a friend
+ - Changing mutes and notification settings (Discord's are followed)
+ - Nitro, shop, quests, activities
+ - Answering a captcha (do it in Discord, on another device)
+
+Not in the AmigaOS 4 version (the MorphOS one has them):
+
+ - YouTube, Vimeo, Twitch and Dailymotion videos in MPlayer: their
+   pages open in the web browser (yt-dlp needs Python 3, which AmigaOS
+   4 does not have)
+ - Automatic updates: download the new versions yourself
+ - The screen bar (iconified: an icon on the Workbench)
+ - Animated GIFs (their first picture is shown; stickers are animated)
+ - Copying a picture to the clipboard
+ - Typing characters outside ISO-8859-1; in MUI's own texts (window
+   titles, buttons), emoji and other such characters show as "?"
+ - Chinese, Japanese and Korean text, unless you add a font for them
+   (Fonts/, below)
+
+
+INSTALLATION
+------------
+
+Copy the Accord drawer anywhere, then double click Accord.
+
+ Accord              the program
+ Accord.info         its icon
+ BeWorld-Support     a double click opens the page to support Accord
+                     (PayPal) in your web browser
+ Data/               your settings, your token if you ask Accord to
+                     remember it, the certificates (curl-ca-bundle.crt,
+                     updated every month from curl.se; DEVS:AmiSSL/Certs
+                     is used too), the About logo; Accord.info, the
+                     icon of Start with AmigaOS (Settings > General)
+ Catalogs/           the translations: Catalogs/<language>/Accord.catalog
+                     (found there, or copy them to LOCALE:Catalogs/)
+ Cache/              made by Accord: the pictures downloaded
+ Downloads/          made by Accord: the files and pictures you save
+                     (another folder can be chosen: Settings > Downloads)
+ Fonts/              optional: Text-Regular.ttf, Text-Bold.ttf,
+                     Text-Italic.ttf, Text-BoldItalic.ttf to use your own
+                     text font; any other TrueType font there is used for
+                     the characters the others lack (Chinese, Japanese...)
+ Licenses/           the licenses of the libraries inside Accord
+
+The text is drawn with FreeType, from the TrueType fonts of
+FONTS:_TrueType (DejaVu Sans, Bitstream Vera...). The language follows
+your Locale preferences.
+
+Videos: install MPlayer for AmigaOS 4 (OS4Depot: video/play/mplayer.lha)
+and give its place in Settings > Video (SYS:Applications/MPlayer/mplayer
+by default). Its encryption is too old for Discord's servers, so Accord
+downloads the video (or sound) itself first, into Cache/, then gives
+MPlayer the file; it is deleted when you play another one or quit.
+
+Start with AmigaOS (Settings > General): Accord adds itself to the list
+of Prefs/WBStartup, as its icon Data/Accord.info, and then opens its
+window or starts iconified, as the Settings say; turned off, it takes
+itself out of the list. If you move the Accord drawer, turn it on
+again, and remove its old line in Prefs/WBStartup.
+
+
+FIRST START
+-----------
+
+1. The login window shows a QR code. On your phone, in the Discord app:
+   Profile > Scan QR code, then confirm. That's all.
+   Sometimes Discord asks for a captcha at that moment. It can only be
+   answered by the computer logging in, and Accord cannot show it (nor
+   can the AmigaOS web browsers): the login window then says so and
+   puts the cursor in the token field. Use the token (2.), or try a new
+   QR code later ("New QR code"): Discord does not always ask.
+2. Or paste your token (read the warning above first). To get it, log in
+   on discord.com in a web browser (on another computer if needed), open
+   the developer tools (F12), Network tab, click a request to /api and
+   copy the value of its "Authorization" header.
+3. "Remember" keeps the token in Data/token, in the Accord drawer, in
+   plain text. Without it, the token is kept nowhere and you log in again
+   at the next start. "Log out and forget the token" in the Project menu
+   removes it.
+   If you copy or share your Accord drawer, leave Data/token out!
+
+Settings are kept in the Data drawer too (Data/), one small file each.
+
+
+KEYBOARD
+--------
+
+ Amiga+L   Log in              Amiga+S   Settings
+ Amiga+R   Reconnect           Amiga+M   Member list
+ Amiga+B   Open in browser     Amiga+H   Iconify
+ Amiga+F   Search messages     Amiga+Q   Quit
+ Amiga+?   About               Amiga+C   Copy
+                               Amiga+V   Paste
+ Return    send                Shift+Return  new line
+ Up        edit your last message (in the empty message field)
+ Esc       give up a reply or an edit; close the Settings
+ Alt+Up / Alt+Down            the channel (conversation) above / under
+ Shift+Alt+Up / Shift+Alt+Down the server (Home) above / under
+
+Copy takes the text selected with the mouse in the messages (drag over
+it, double click: a word) or in a field, or else the message clicked
+once (right click > Copy Text too). Typing anywhere in the window writes
+in the message field. The close gadget of the main window iconifies
+Accord: quit from the menu (or with ARexx: rx "ADDRESS ACCORD; QUIT").
+
+
+WHAT GOES WHERE (PRIVACY)
+-------------------------
+
+ - discord.com, gateway.discord.gg: your account (with your token)
+ - cdn.discordapp.com, media.discordapp.net: pictures, avatars, files
+   (without your token)
+ - cdn.jsdelivr.net: the Twemoji pictures (without your token)
+ - translate.googleapis.com (or clients5.google.com): the text of a
+   message, or the one you write, only when you ask for its translation
+   (in yours: not its mentions, emoji, links and code)
+ - curl.se: the certificates list, once a month
+Nothing else, no statistics, no tracking.
+
+
+CREDITS
+-------
+
+ Created by BeWorld, assisted by an AI (Claude).
+ libcurl (Copyright (c) Daniel Stenberg and contributors, curl license)
+ OpenSSL (Copyright (c) The OpenSSL Project Authors, Apache License 2.0)
+ jansson (Copyright (c) Petri Lehtinen, MIT license)
+ zlib (Copyright (c) Jean-loup Gailly and Mark Adler, zlib license)
+ Portions of this software are copyright (c) 2026 The FreeType Project
+ (https://freetype.org). All rights reserved. (FreeType License)
+ libpng (Copyright (c) The PNG Reference Library Authors, libpng
+ license)
+ md4c (Copyright (c) Martin Mitas, MIT license)
+ Opus, opusfile, Ogg (Copyright (c) Xiph.Org Foundation, BSD license)
+ datatypes, MUI, AHI, Ringhio
+ Their licenses, in full: the Licenses drawer
+ Emoji: Twemoji (jdecked/twemoji), CC-BY 4.0
+
+
+SUPPORT
+-------
+
+Do you like Accord? Support me:
+https://www.paypal.com/paypalme/BeWorldMOS
+
+(BeWorld-Support, in the Accord drawer, opens it too, and the Settings,
+above Esc, and the About window have a "Support Accord" button. A
+message with the link also comes over the messages every 10 minutes,
+for 15 seconds: a click on the link opens it, a click elsewhere on the
+message closes it.)
+
+
+HISTORY
+-------
+
+1.1.3 (20.11.2026), AmigaOS 4
+ - First AmigaOS 4 version, the same as Accord 1.1.3 for MorphOS
+   (its history: Accord.readme of the MorphOS version), except:
+ - Voice messages played with AHI (MorphOS: Reggae); notifications with
+   Ringhio (MorphOS: MagicBeacon)
+ - Network, encryption and text built in: libcurl, OpenSSL 3, FreeType;
+   PNG pictures with their transparency through libpng
+ - Videos and sounds: Accord downloads them, then MPlayer plays the file
+ - Links open in the browser of the URL prefs (launch-handler, as
+   URLOpen), else with openurl.library
+ - Start with AmigaOS: Accord in the list of Prefs/WBStartup, no "no
+   network" notification while the network comes up
+ - Accord's pictures in memory, not in the graphics card's: faster on
+   real graphics cards
+ - The support message every 10 minutes; BeWorld-Support, in the
+   drawer, opens the PayPal page
+ - No automatic updates, no screen bar, no YouTube through yt-dlp
+
+
+

@@ -34,6 +34,7 @@ static void test_memory(void)
     check("AllocMem MEMF_CLEAR", a && zero && ((ULONG)a & 15) == 0);
     b = AllocVec(64, 0);
     check("AllocVec", b && b != a);
+    check("AllocVec(0) and AllocMem(0) give NULL", !AllocVec(0, 0x10000) && !AllocMem(0, 0));
     a[0] = 0x12345678;
     FreeMem(a, 1000);
     FreeVec(b);
@@ -170,6 +171,30 @@ static void test_dos(void)
     check("NameFromLock", NameFromLock(l, name, sizeof(name)) &&
           strcmp(name, "T:qrxmos-test") == 0);
     check("DeleteFile", DeleteFile("file.txt") && !Lock("file.txt", SHARED_LOCK));
+    /* deleted while open (Gecko's anonymous temporary files): the handle keeps
+     * working, the file goes with the Close */
+    f = Open("temp.bin", MODE_NEWFILE);
+    n = DeleteFile("temp.bin");
+    check("DeleteFile while open", f != 0 && n != 0);
+    check("... and the handle still works", Write(f, text, 9) == 9 && Seek(f, 0, OFFSET_BEGINNING) == 9 &&
+          Read(f, buf, 9) == 9 && buf[5] == 'o');
+    Close(f);
+    {
+        BPTR t = Lock("temp.bin", SHARED_LOCK);
+        check("... gone after Close", t == 0);
+        if (t)
+            UnLock(t);
+    }
+    /* sqlite: a journal's size right after its header is written (still in
+     * the stdio buffer), its name, and record locks the way SFS has them */
+    f = Open("journal", MODE_NEWFILE);
+    check("ExamineFH size of unflushed data", f != 0 && Write(f, text, 9) == 9 &&
+          ExamineFH(f, fib) && fib->fib_Size == 9 && strcmp(fib->fib_FileName, "journal") == 0);
+    check("NameFromFH", NameFromFH(f, name, sizeof(name)) &&
+          strcmp(name, "T:qrxmos-test/journal") == 0);
+    check("LockRecord: action not known", !LockRecord(f, 0x40000000, 1, 1, 0) && IoErr() == 209);
+    Close(f);
+    DeleteFile("journal");
     CurrentDir(old);
     UnLock(l);
     check("DeleteFile dir", DeleteFile("T:qrxmos-test"));
@@ -289,6 +314,39 @@ static void test_timer(void)
     CloseDevice(io);
     DeleteIORequest(io);
     DeleteMsgPort(port);
+}
+
+/* locale.library: a Locale and its character classes (libnix builds its ctype
+ * table from IsSpace, IsDigit ... once there is a Locale) */
+static void test_locale(void)
+{
+    APTR lb = OpenLibrary("locale.library", 38), loc;
+    int ok;
+    check("OpenLibrary locale.library", lb != 0);
+    if (!lb)
+        return;
+    REG_A0 = 0;
+    loc = (APTR)call_os(lb, -156);                   /* OpenLocale(NULL) */
+    check("OpenLocale", loc != 0);
+#define LCALL(lvo, ch) (REG_A0 = (ULONG)loc, REG_D0 = (ch), call_os(lb, (lvo)))
+    ok = LCALL(-132, ' ') && LCALL(-132, '\n') && !LCALL(-132, 'a') &&
+         LCALL(-102, '7') && !LCALL(-102, 'x') && LCALL(-144, 'F') && !LCALL(-144, 'g') &&
+         LCALL(-90, 0xE4) && LCALL(-114, 0xE4) && LCALL(-138, 'Q') && LCALL(-126, ',') &&
+         LCALL(-96, 1) && !LCALL(-120, 1) && LCALL(-84, '0');
+    check("locale IsSpace/IsDigit/IsXDigit/IsAlpha/IsLower/IsUpper/IsPunct/IsCntrl/IsPrint/IsAlNum", ok);
+    check("locale ConvToUpper/ConvToLower", LCALL(-54, 'a') == 'A' && LCALL(-54, 0xE4) == 0xC4 &&
+                                           LCALL(-48, 'Z') == 'z' && LCALL(-48, '1') == '1');
+    REG_A0 = (ULONG)loc; REG_D0 = 2;                 /* DAY_2 */
+    {
+        char *d = (char *)call_os(lb, -78);
+        check("locale GetLocaleStr", d && d[0] == 'M' && d[1] == 'o' && d[2] == 'n');
+    }
+    REG_A0 = (ULONG)loc; REG_A1 = (ULONG)"hello"; REG_A2 = (ULONG)"HELLO"; REG_D0 = 5; REG_D1 = 1;
+    check("locale StrnCmp ignores case (SC_COLLATE1)", call_os(lb, -180) == 0);
+#undef LCALL
+    REG_A0 = (ULONG)loc;
+    call_os(lb, -42);
+    CloseLibrary(lb);
 }
 
 /* ahi.device: two 0.15 s requests of a 440 Hz tone (44.1 kHz, 16-bit stereo), the
@@ -423,6 +481,7 @@ int main(char *args, ULONG len)
     test_dos();
     test_timer();
     test_ahi();
+    test_locale();
     test_smc();
     test_pool_aligned();
     test_socketpair();

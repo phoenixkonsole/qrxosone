@@ -62,6 +62,59 @@ The `-quick` targets build only the module: their full targets also pull in othe
 some of which (AROSTCP) do not build for this target yet. asl.library needs its catalog strings
 first (`workbench-libs-asl-catalogs`).
 
+### MetaMake's cache and missing targets (2026-12-02)
+
+A build from scratch with `build-linux.sh` left out `L/qrxpipe-handler` and `L/qrxhostfs-handler`:
+`mmake.cache` lacked the whole `workbench/fs` subtree after the first, parallel MetaMake runs of a fresh
+tree, MetaMake answered "Nothing known about target workbench-fs-qrxpipe" with exit code 0, and it scans a
+directory again only when the directory's time stamp changes, so later runs did not find them either.
+`mk` in `build-linux.sh` now looks for that message: it drops `mmake.cache` and runs the step again with
+one job (a full scan); a target that is still unknown then stops the build. Checked on the tree of
+2026-12-02 with its old cache: the step reports the unknown target, scans again and links
+`qrxhostfs-handler`. The `prebuilt-toolchains` archive of 2026-12-02 (5684e57) has both handlers.
+
+### clipboard.device (2026-12-02)
+
+`workbench-devs-clipboard-quick` builds AROS's clipboard.device unchanged; `build-qrxos64.sh` puts it into
+`SYS:Devs`. Without it `Clip`, iffparse's `OpenClipboard()` and Zune's cut and paste had no clipboard. The
+device keeps unit N in the file `CLIPS:N` and falls back to `RAM:Clipboards/N` when CLIPS: is not assigned
+(it fails to open without RAM:); `Clip COUNT` and `Clip GET WAIT` use `CLIPS:` directly, so the
+Startup-Sequence assigns CLIPS: to `RAM:Clipboards`, or `SYS:T/Clipboards` on a kickstart without
+ram-handler. Checked on the engine: `Clip SET "hello from clipboard"`, then `Clip GET` prints it and
+`Clip COUNT` 1, with CLIPS: in RAM:, in SYS:T and (COUNT 0) not assigned.
+
+### AHI (2026-12-08)
+
+`build-linux.sh` builds AROS's AHI (`workbench-devs-AHI-subsystem-quick`: ahi.device, AddAudioModes, the
+AHI prefs, AHI-Handler for `AUDIO:`) with `qrxhost.audio`, the AHI driver for the board's sound ring
+(`QEC64_AUDIO_*`, 48 kHz stereo 16 bit), like qrxhost.audio of the 32-bit QRX OS One on the ARMithlon door
+(`upstream/armithlon/2.6/engine/guest/aros/ahi`), with the same mode ID 0x00510001
+("QRXHost:16 bit stereo++"). AHI mixes in the guest; the driver's slave process keeps about 60 ms queued
+on the board (QUEUED) and hands each mixed buffer over (ADDR, FRAMES, GO).
+
+- `aros-5b5fd4c-qrx-ahi-m68k64.patch`: AHI's `config.sub` and `configure` know `m68k64-aros`; the mode
+  files build with clang's integrated assembler (`-Wa,--defsym`, numbers only; `.ENDM` in capitals is
+  turned into `.endm` through cpp) and `llvm-objcopy`; `Drivers/QRXHost` is added; and `database.c` reads
+  the mode files' 32-bit tags as such on a big-endian 64-bit CPU (it took them as 64-bit TagItems: no
+  mode was ever added, OpenDevice failed with -1 and AddAudioModes could crash).
+- `qrxahi/`: the driver (`qrxhost-main.c`, `DriverData.h`, the mode file `QRXHOST.s`, `Makefile.in`),
+  copied to `workbench/devs/AHI/Drivers/QRXHost`; it uses AHI's driver frame (`Drivers/Common`, sfdc
+  gate stubs). `make-ahiprefs.py` writes `ahi.prefs` with the QRXHost mode for unit 0 and for the
+  low-level API (AHI_NO_UNIT); `QRXAHITest.c` is the check below (AROS/C/QRXAHITest).
+- `../build-qrxos64.sh` puts ahi.device, `Devs/AHI/qrxhost.audio`, `Devs/AudioModes/QRXHOST`,
+  `Prefs/AHI`, `L/AHI-Handler` with `Devs/DOSDrivers/AUDIO` and `Prefs/Env-Archive/Sys/ahi.prefs` into
+  System64; the Startup-Sequence copies ahi.prefs to `ENV:Sys` (unless there is one) and mounts AUDIO:.
+  AHI's PCI drivers (HDAudio, AC97, ...) stay out, the board has no PCI; QRXHOST is the only mode, so
+  it is also AHI's best mode without prefs.
+
+Checked on the engine (`--audio-wav`, two cores, also with the desktop running): QRXAHITest plays one second of a 440 Hz
+sine through `CMD_WRITE` on unit 0 (the WAV holds 48000 samples of 440.00 Hz, no gap), then through
+`AHI_AllocAudio`/`AHI_LoadSound`/`AHI_Play` a looped 660 Hz sound for `Delay(50)` (660.0 Hz, 1.04 s);
+`Copy FILE AUDIO:BITS=16/CHANNELS=1/FREQUENCY=48000` played a raw 880 Hz file. A buffer mixed while
+AHI stops the driver is still handed over: without that the last 20 ms of a `CMD_WRITE` followed by
+`CloseDevice` were lost. `Mount AUDIO: FROM DEVS:DOSDrivers/AUDIO` hung, `Mount DEVS:DOSDrivers/AUDIO`
+works. Not checked: the AHI prefs window, recording (the driver plays only).
+
 ## Boot on the reference machine
 
 `boot/qrxboot.c` is the boot loader for `qrx68100ec64_machine`: it relocates `core.elf` (kernel.resource,
@@ -341,8 +394,10 @@ version is kept (it also covers rwlocks and makes the semaphore valid last).
 `build-pthread.sh` names the pthread part of this patch in `lib/libpthread.qrx` (a hash) and rebuilds only when that
 differs, so a later pthread fix reaches SDKs that have an older one (ARES AV, `tools/aresav/build-deps.sh`).
 
-Still open in exec: `ReleaseSemaphore` raises its alerts while it holds `ExecSemaphoreLock`, so any
-`AN_SemCorrupt` stops the whole machine instead of showing a requester.
+Done (2026-12-01): `ReleaseSemaphore` raised its alerts while it held `ExecSemaphoreLock`, so any
+`AN_SemCorrupt` stopped the whole machine instead of showing a requester. It now notes the alert and raises it after
+`SEMAPHORE_UNLOCK()`/`LOCAL_PERMIT()` (`rom/exec/releasesemaphore.c`; the other users of the lock raise theirs
+outside it already). Kernel (core.elf) rebuilt and booted with two cores.
 
 ## SMP: per-core data in one instruction, IPI senders that do not wait for each other (2026-11-30)
 
@@ -373,6 +428,138 @@ before, 4 of 5 runs hung (AROS from `prebuilt-toolchains`, 4fab819); with the ti
 ran through, the third stopped at the start with the semaphore message; with all three changes 4 of 4 ran through
 (3598 to 3602 frames, 2.2 to 2.3 % frames repeated for rendering lag, against 8 to 33 % before). `boot/run-tests.sh`
 passes (9 tests, 1 to 8 cores). The AROS archive in `prebuilt-toolchains` has the fixes from f5fa148 on.
+
+## More than 2 GB of RAM (2026-12-02)
+
+The kernel put all RAM into one TLSF region. `krnCreateTLSFMemHeader()` gives a region `MEMF_31BIT` only
+when all of it lies below 2 GB, and dos.library asks for `MEMF_31BIT` memory for every process
+(`CreateNewProc()`) and the ELF loader for every segment. From 2049 MB on there was no such memory at all:
+the first `CreateNewProc()` failed, the low-memory handlers ran, and the boot stood still ("Boot Mount"
+spinning on `MemListSpinLock`, see below). `kernel_startup.c` now makes RAM above 2 GB a second region,
+"High Memory" (`MEMF_FAST | MEMF_PUBLIC | MEMF_LOCAL`, priority -10), as AROS' other 64-bit ports do; the
+first region below 2 GB keeps `MEMF_31BIT`, `MEMF_CHIP` and `MEMF_KICK`. Allocations without
+`MEMF_31BIT` use high memory once the low region is full, so code that keeps pointers in 32 bits stays
+below 2 GB unless it asks for more than that.
+
+Checked (qrxboot, two cores, the system on hostfs, `QRX_MEM_MB`): 2049, 4096 and 8192 MB boot;
+with 8192 MB `AvailMem()` reports 8189 MB (2045 MB of it `MEMF_31BIT`), `malloc()` returns 24 blocks of
+256 MB up to 0x1A0002220, every page keeps its pattern, and a file written from and read back into a
+buffer at 6.4 GB through the host file system is the same. ThunderRaven starts with 8192 MB as with 2048.
+The board needs no MMU for this: addresses are 64 bits wide and RAM is mapped flat.
+
+Running out of memory froze the machine (fixed the same day, with 2 GB as with 8 GB): when an allocation
+failed, lddemon's low-memory handler expunged libraries with no openers (`LDFlush` -> `RemLibrary`).
+genmodule gives a library without an expunge (`noexpunge`, e.g. expansion.library, dos.library) the
+stand-in `<module>_null` for its ExpungeLib and ExtFuncLib vectors, and declared it `int`. On m68k64
+only a 64-bit result goes to A0 as well as D0, and `RemLibrary()` takes the seglist (a BPTR) from A0:
+it got the vector's own address, `UnLoadSeg()` freed the module's code, and the bus fault's alert then
+waited for `MemListSpinLock`, which the task held. `tools/genmodule/writestart.c` now declares the
+stand-in `IPTR`. Every module's `*_start.c` is generated again: in an existing build tree, delete
+`bin/native-m68k64/gen/**/*_start.c` before building. Checked: a program that allocates 256 MB blocks
+until `malloc()` returns NULL gets 7 of them with 2 GB and 29 with 8 GB and ends normally.
+
+`qrxboot` with `QRXBOOT_LIVE_STACK=1` now also prints each core's D0-D7 and A0-A7 with each sample (the
+spinlock a core waits on is in A0 in `Kernel_52_KrnSpinLock`).
+
+## ADF and HDF images: QRXMount (2026-12-02)
+
+QRX OS One 64 mounts Amiga disk images as drives, from the shell and from QRXDesktop:
+
+```
+QRXMount SYS:Images/Workbench.adf          ; DF8: (or the next free DF unit), the disk's volume
+QRXMount Work:Games.hdf                    ; every partition of a Rigid Disk Block (DH0:, Work: ...)
+QRXMount Work:Plain.hdf NAME DH5 READONLY  ; a single-partition HDF, read-only
+QRXMount SYS:Images/Workbench.adf EJECT    ; the image's volumes go away, the file is closed
+QRXMount Work:Games.hdf LIST               ; its partitions and file systems, nothing mounted
+QRXMount Work:New.hdf FS SFS FORMAT Data   ; a blank image (an empty file of any size, or a new
+                                           ; ADF of 901120 bytes) with OFS, FFS, SFS or PFS3, formatted
+```
+
+| File system | Handler | Tested in the guest (4 cores, 4096 MB) |
+| --- | --- | --- |
+| OFS/FFS (DOS\0-DOS\7) | afs-handler | ADF, RDB HDF with two partitions, plain HDF (xdftool/rdbtool images); read, write (found in the image by xdftool), EJECT, mounted again; a blank ADF formatted |
+| SFS (SFS\0, SFS\2) | sfs-handler | blank 64 MB HDF formatted, files and a drawer written, EJECT, mounted again, all there |
+| PFS3 (PFS\1-3, PDS\3) | pfs3-handler | blank 64 MB HDF formatted, files and a drawer written, EJECT, mounted again (also after a reboot), all there |
+| any, above 2 and 4 GB | | sparse 6 GB RDB HDF, an FFS partition from 4.4 GB: read, written, found by xdftool |
+
+- `aros-5b5fd4c-qrx-fdsk-qrximage.patch` (fdsk.device):
+  - a unit opens the file the global variable `QRXImage/Unit<n>` names, otherwise `FDSK:Unit<n>`;
+  - the 64-bit commands (TD_READ64/WRITE64/SEEK64/FORMAT64 and the NSCMD_TD_ forms, listed in
+    NSCMD_DEVICEQUERY, which the handlers use); seeks beyond 2 GB as an ACTION_SEEK packet (its
+    arguments are 64 bits wide on AROS 64, qrxhostfs takes them; Seek() has a LONG), the file's size
+    measured the same way (fib_Size is a LONG);
+  - TD_ADDCHANGEINT/TD_REMCHANGEINT keep their own nodes: the request itself was linked into the
+    change list and replied at the same time, and TD_REMCHANGEINT through the unit's port relinked
+    it, so the next disk change followed broken pointers;
+  - reads, writes and TD_GETGEOMETRY after an eject report TDERR_DiskChanged.
+- `aros-5b5fd4c-qrx-sfs-nodisk.patch`: SFS read the disk at the end of an Inhibit even when it had
+  been taken away meanwhile, and then asked to reinsert it.
+- `aros-5b5fd4c-qrx-pfs3-64bit.patch` (pfs3aio, which did not build): clang 22 (QUAD from
+  exec/types.h, BPTR/IORequest/RAWARG casts), ExecBase from the handler's entry instead of address 4
+  (and the entry now runs EntryPoint instead of returning its address), stdc.static for the C
+  functions, `union objectinfo`'s volume/file test on IPTR fields (a ULONG over a pointer read its
+  upper half, 0, on a big-endian 64-bit CPU: every file looked like the volume), the disk change
+  interrupt as AROS_INTH1 (its SysBase argument was the interrupt mask), and FORMAT makes a classic
+  PFS\3 disk instead of the experimental large-file PFS\2 (with a requester).
+- `qrxmount/qrxmount.c` picks a free unit, sets the variable, reads the geometry (ADF 901120 /
+  1802240 bytes: 80 cylinders, 2 heads, 11/22 sectors; RDB: RDSK in blocks 0-15, the PART chain and
+  each partition's DosEnvec and name; else one partition over the whole file) and the file system,
+  writes a mountlist to T:, runs `Mount` and waits until the volume is there. EJECT sends ACTION_FLUSH,
+  inhibits, ejects (fdsk closes the file) and uninhibits: the device stays with "No disk present",
+  and its unit is not given to another image until the next boot (its variable is "-").
+- System64 gets Devs/fdsk.device, L/afs-handler, L/sfs-handler, L/pfs3-handler and C/QRXMount
+  (build-qrxos64.sh, with QRX_CC64); the Startup-Sequence assigns ENV: to RAM:Env (SYS:T/Env without
+  RAM:) and deletes the QRXImage variables of the last boot.
+- QRXDesktop (build-desktop.py): opening an .adf or .hdf mounts it (its volumes appear on the
+  desktop), Eject on the image takes them away again.
+- Open: C:Info shows a PFS3 volume's name without its first letter (the Volumes list is right).
+
+## RAM: (2026-12-02)
+
+ram-handler is in the kickstart (build-qrxos64.sh's module list): it makes the DOS device RAM: itself,
+the volume "RAM Disk" appears on first use, and the Startup-Sequence puts ENV: there as on AmigaOS.
+It never started before: clang 22 turns the loop in its StrSize() into a strlen() call, which came
+from an auto-opened stdlib.library that is not there when the handler starts, so its startup packet
+was never answered and the first use of RAM: (or a Mount of it) waited for ever.
+`aros-5b5fd4c-qrx-ram-handler.patch` builds it with -fno-builtin. Programs that write to RAM: (StoneBench's
+report under QRXOS3, installers, ENV:) now find it.
+
+`aros-5b5fd4c-qrx-zune-scrollgroup.patch`: when Zune's Scrollgroup is built as an external class
+(`Classes/Zune/Scrollgroup.mui`), genmodule makes its dispatcher from the method list in
+`scrollgroup.conf`, which lacked OM_GET. `Scrollgroup__OM_GET` was never called, so
+`MUIA_Scrollgroup_Contents`, `_HorizBar` and `_VertBar` read as 0 (RapaGUI programs such as Vault
+then called methods on NULL). Built into muimaster, the hand-written dispatcher had it all along.
+
+`aros-5b5fd4c-qrx-zune-list-format.patch` (Zune's List.mui): MUI 4/5 read `MUIA_List_Format` with
+the template `COL=C/K/N,DELTA=D/K/N,PREPARSE=P/K,WEIGHT=W/K/N,MINWIDTH=MIW/K,MAXWIDTH=MAW/K,BAR/S,
+ISOBJECT/S,H=HIDDEN/S,SORTABLE/S,ORDER/K,ELIDE=E/K`. Zune knew only the older keywords, and then
+ReadArgs failed and every column was shown with no format at all (RapaGUI's Vault showed its
+hidden ID column). Zune also read COL= and never used it. With the patch:
+- Zune reads the whole template.
+- COL selects the string (and preparse) a column shows.
+- HIDDEN columns take no room and are not drawn.
+- MINWIDTH/MAXWIDTH take "<n>px".
+- A click on the title of a SORTABLE column sets `MUIA_List_SortColumn` (V21, 0x8042cafb) and
+  sorts the list by that column. Another click on the same title reverses the order.
+  `ORDER=DESC` starts descending.
+- `MUIM_List_Compare` gets the sort column in `sort_type1`.
+- Without a compare hook of the program's, Zune compares the texts the column shows
+  (`MUIM_List_Display`, escape sequences left out).
+- A `MUIA_List_SortColumn` the program sets is also used by `MUIM_List_Sort`.
+- The title of the column the list is sorted by shows a small triangle beside the text: up for
+  ascending, down for descending. A SORTABLE title is 9 pixels wider for it. After a click the
+  title is drawn again (a sort alone redraws only the entries).
+- ISOBJECT: the display hook returns an object (an Image, a Bitmap, ...) instead of a string.
+  Zune turns it into an image with `MUIM_List_CreateImage` (once per object; the images are
+  removed when the list is disposed) and draws it with the `\33O[...]` escape.
+- ELIDE=LEFT, CENTER (CENTRE, MIDDLE) or RIGHT: a text wider than its column, or than the list,
+  is cut and "..." put in at the start, in the middle or at the end. Only for plain texts:
+  a text with escape sequences is drawn as it is.
+- The strings/preparses arrays have room for 64 columns.
+
+Test: `mos-tests/mui` shows a list with the format `H,SORTABLE BAR,E=RIGHT` and a title. The
+test clicks the title twice: first ascending, then descending. The screenshot shows the up
+triangle after the first click.
 
 ## State (2026-11-11)
 
@@ -407,3 +594,39 @@ passes (9 tests, 1 to 8 cores). The AROS archive in `prebuilt-toolchains` has th
   names, which ran over the handler's stack and left eight characters of a hex file name as the key
   of a lock (a bus fault in examine). Longer names are now ERROR_OBJECT_NOT_FOUND on lookup and
   ERROR_INVALID_COMPONENT_NAME on create; the Fast File System keeps at most 30 characters.
+
+`aros-5b5fd4c-qrx-intuition-decor-switch.patch` (Intuition and `C:Decoration`): one look for all
+windows, switched while they are open. Stock AROS binds the decorator to a screen in `OpenScreen()`,
+so `ChangeDecoration()` only reached screens opened later. Now it rebinds every screen that follows
+the global decorator and its windows at once (exit, new objects, init, system gadgets laid out
+again, frames redrawn), keeping their border sizes so no layer changes; `DECORATION_DEFAULT` goes
+back to the built-in decorator. `DecorSwitchSem` keeps `OpenWindow()`/`OpenScreen()` from binding
+a window in the middle of a switch. `C:Decoration BUILTIN` returns to bare Intuition, the running
+Decoration keeps its first decorator (the classes later themes reuse), and `WindowTitleColors`
+gives plain titles in the theme's colours (active, inactive); `GadgetsLeft = Yes` puts close,
+depth and zoom all on the left (the Mac look). The themes QRX, WIN and MAC
+(`../themes/make-themes.py`, drawn there, with the built-in decorator's border sizes) and AMI
+(bare Intuition) follow QRXDesktop's look (`qrx_decor_apply()` in `../desktop/qrx_shell.c`).
+
+`aros-5b5fd4c-qrx-foreign-programs.patch` (dos.library's `LoadSeg()`): programs of other systems
+start like native ones, by typing their name in a shell (also through `Path`, `Run` and scripts)
+or by double-clicking their icon. `LoadSeg()` looks at the first 20 bytes of the file and, for
+a program it knows, gives the segments of its runner instead:
+- a 32-bit big-endian PowerPC ELF of type ET_REL (MorphOS) → `C:QRXMorphOS`
+- a 32-bit big-endian PowerPC ELF of type ET_EXEC (AmigaOS 4) → `C:QRXOS4` (ET_DYN files are
+  AmigaOS 4 shared objects, which QRXOS4 loads itself)
+- on m68k64, a 68k HUNK executable (this CPU's AROS cannot run its code) → `C:QRXOS3`
+
+The runner is only used when it is installed; otherwise `LoadSeg()` goes on as before. The
+runner finds the program itself: the shell sets PROGDIR: to the program's drawer and the command
+name to what was typed (`GetProgramDir()`, `GetProgramName()`); the Workbench passes the
+program's drawer and name in the WBStartup message. All arguments are the program's. If the
+runner's own name is its command name (`QRXMorphOS prog`), it works as before. QRXMorphOS and
+QRXOS4 (`qrx-os4.c`) do this. A MorphOS or AmigaOS 4 library that a native program opens from
+LIBS: also loads as the runner; ramlib finds no library in it, and OpenLibrary() returns 0 (tested
+with an OS4 library). On a host directory (`--hostfs`, HOST: or QRXSYS:) every file has `rwed`, with or without the
+Unix x bit (qrx_ec64_hostfs.c maps only r and w), so a copied program runs without `chmod +x`
+(checked: a native program and a MorphOS program with mode 0644, started from HOST:). Test:
+`tools/qrxppc/test_mos_guest.sh` (MorphOS programs started by name and from the Workbench, with
+`WBOpen` from `build64.sh` and a tool icon). The Workbench starts a program without its own icon
+as a CLI program (as on AmigaOS); real programs bring their icons.

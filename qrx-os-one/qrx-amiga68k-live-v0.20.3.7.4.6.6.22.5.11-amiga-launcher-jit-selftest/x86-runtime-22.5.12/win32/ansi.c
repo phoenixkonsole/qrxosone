@@ -5,6 +5,7 @@
  * GetTextMetricsA ...) is converted to Latin-1.  Messages sent to ANSI window
  * procedures are not translated (programs see UTF-16 in WM_SETTEXT/WM_GETTEXT;
  * the target programs do not use those on their own windows). */
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include "qrxwin.h"
@@ -17,6 +18,14 @@
 typedef struct { uint32_t p[6]; int n; } tmps;
 
 /* guest UTF-16 copy of the ANSI string at s (n < 0: NUL-terminated); ids/atoms (< 0x10000) pass through */
+/* Code page 1252: 0x80..0x9F are punctuation, not C1 controls (Road Rash's quotes). */
+static uint16_t cp1252(uint8_t c)
+{
+    static const uint16_t hi[32] = {
+        0x20AC, 0x81, 0x201A, 0x0192, 0x201E, 0x2026, 0x2020, 0x2021, 0x02C6, 0x2030, 0x0160, 0x2039, 0x0152, 0x8D, 0x017D, 0x8F,
+        0x90, 0x2018, 0x2019, 0x201C, 0x201D, 0x2022, 0x2013, 0x2014, 0x02DC, 0x2122, 0x0161, 0x203A, 0x0153, 0x9D, 0x017E, 0x0178 };
+    return c >= 0x80 && c < 0xA0 ? hi[c - 0x80] : c;
+}
 static uint32_t tw(qwin *w, tmps *t, uint32_t s, int n)
 {
     uint32_t g;
@@ -25,13 +34,21 @@ static uint32_t tw(qwin *w, tmps *t, uint32_t s, int n)
     if (n < 0) { n = 0; while (x86_rd8(C, s + (uint32_t)n) && n < 65535) n++; }
     g = qw_alloc(w, (uint32_t)n * 2u + 2u);
     if (!g) return 0;
-    for (i = 0; i < n; i++) x86_wr16(C, g + (uint32_t)i * 2u, x86_rd8(C, s + (uint32_t)i));
+    for (i = 0; i < n; i++) x86_wr16(C, g + (uint32_t)i * 2u, cp1252(x86_rd8(C, s + (uint32_t)i)));
     x86_wr16(C, g + (uint32_t)n * 2u, 0);
     if (t->n < 6) t->p[t->n++] = g;
     return g;
 }
 static void tfree(qwin *w, tmps *t) { while (t->n) qw_free(w, t->p[--t->n]); }
 
+static uint8_t to1252(uint16_t ch)
+{
+    int i;
+    for (i = 0x80; i < 0xA0; i++) if (cp1252((uint8_t)i) == ch) return (uint8_t)i;
+    return '?';
+}
+/* UTF-16 character -> code page 1252 byte, for the rest of qrx-win32 */
+uint8_t qw_to1252(uint16_t ch) { return ch < 256 ? (uint8_t)ch : to1252(ch); }
 /* UTF-16 guest buffer -> ANSI guest buffer (max bytes incl. NUL); returns chars written */
 static uint32_t w2a_guest(qwin *w, uint32_t dst, uint32_t src, uint32_t max)
 {
@@ -40,7 +57,7 @@ static uint32_t w2a_guest(qwin *w, uint32_t dst, uint32_t src, uint32_t max)
     for (i = 0; i + 1 < max; i++) {
         uint16_t ch = x86_rd16(C, src + i * 2u);
         if (!ch) break;
-        x86_wr8(C, dst + i, ch < 256 ? (uint8_t)ch : '?');
+        x86_wr8(C, dst + i, ch < 256 ? (uint8_t)ch : to1252(ch));
     }
     x86_wr8(C, dst + i, 0);
     return i;
@@ -56,13 +73,14 @@ static uint32_t callw(qwin *w, const char *dll, const char *name, uint32_t *a)
 #define COPYARGS uint32_t b[16]; tmps t = { {0}, 0 }; memcpy(b, a, sizeof(b))
 
 /* ---------------------------------------------------------------- user32 */
+int qw_reg_ansi;
 FN(a_RegisterClassExA) {
     uint32_t ex = qw_alloc(w, 48), r, i;
     COPYARGS;
     for (i = 0; i < 48; i += 4) WR32(ex + i, RD32(a[0] + i));
     WR32(ex + 36, tw(w, &t, RD32(a[0] + 36), -1));
     WR32(ex + 40, tw(w, &t, RD32(a[0] + 40), -1));
-    b[0] = ex; r = CALL("user32", "RegisterClassExW");
+    b[0] = ex; qw_reg_ansi = 1; r = CALL("user32", "RegisterClassExW"); qw_reg_ansi = 0;
     tfree(w, &t); qw_free(w, ex);
     return r;
 }
@@ -74,7 +92,7 @@ FN(a_RegisterClassA) {
     WR32(ex + 36, tw(w, &t, RD32(a[0] + 32), -1));
     WR32(ex + 40, tw(w, &t, RD32(a[0] + 36), -1));
     WR32(ex + 44, 0);
-    b[0] = ex; r = CALL("user32", "RegisterClassExW");
+    b[0] = ex; qw_reg_ansi = 1; r = CALL("user32", "RegisterClassExW"); qw_reg_ansi = 0;
     tfree(w, &t); qw_free(w, ex);
     return r;
 }
@@ -96,15 +114,31 @@ static uint32_t text_msg(qwin *w, const char *fn, uint32_t *a, int nargs_before)
     uint32_t r, msg = a[nargs_before + 1], outer = g_wide_buf;
     COPYARGS;
     int list_in = msg == 0x0180 || msg == 0x0181 || msg == 0x018C || msg == 0x018F || msg == 0x01A2 ||
-                  msg == 0x0143 || msg == 0x014A || msg == 0x014C || msg == 0x014D || msg == 0x0158;
+                  msg == 0x0143 || msg == 0x014A || msg == 0x014C || msg == 0x014D || msg == 0x0158 ||
+                  msg == 0x00C2;                                     /* EM_REPLACESEL */
+    if (msg == WM_SETTEXT && getenv("QRX_TEXT_HEX")) {
+        uint32_t s = a[nargs_before + 3]; char hx[100]; int k;
+        for (k = 0; s && k < 24; k++) snprintf(hx + k * 3, 4, "%02x ", x86_rd8(C, s + (uint32_t)k));
+        hx[s ? 72 : 0] = 0;
+        qw_log(w, "%s(%x, WM_SETTEXT, %x) wide %x: %s", fn, a[nargs_before], s, g_wide_buf, hx);
+    }
     if ((msg == WM_SETTEXT || msg == WM_GETTEXT || list_in) && g_wide_buf && a[nargs_before + 3] == g_wide_buf) {
         r = callw(w, "user32", fn, b);
+    } else if ((msg == 0x0081 || msg == 0x0001) && a[nargs_before + 3]) {
+        /* WM_NCCREATE, WM_CREATE: an ANSI window procedure got CREATESTRUCTA (CreateWindowExW);
+           what it hands on (Delphi's VCL, to DefWindowProcA) is widened again for the system */
+        uint32_t lp = a[nargs_before + 3], cs = qw_alloc(w, 48), i, k;
+        for (i = 0; i < 48; i += 4) x86_wr32(C, cs + i, x86_rd32(C, lp + i));
+        for (k = 0; k < 2; k++) { uint32_t p = x86_rd32(C, lp + 36 + 4 * k); if (p >= 0x10000u) x86_wr32(C, cs + 36 + 4 * k, tw(w, &t, p, -1)); }
+        b[nargs_before + 3] = cs;
+        r = callw(w, "user32", fn, b);
+        qw_free(w, cs);
     } else if (msg == WM_SETTEXT) {
         b[nargs_before + 3] = g_wide_buf = tw(w, &t, a[nargs_before + 3], -1);
         r = callw(w, "user32", fn, b);
         g_wide_buf = outer;
     } else if (msg == 0x0180 || msg == 0x0181 || msg == 0x018C || msg == 0x018F || msg == 0x01A2 ||
-               msg == 0x0143 || msg == 0x014A || msg == 0x014C || msg == 0x014D || msg == 0x0158) {
+               msg == 0x0143 || msg == 0x014A || msg == 0x014C || msg == 0x014D || msg == 0x0158 || msg == 0x00C2) {
         /* list and combo box entries; a subclassing ANSI procedure (MFC) hands the wide copy
          * back through CallWindowProcA, where it must not be widened again */
         b[nargs_before + 3] = g_wide_buf = tw(w, &t, a[nargs_before + 3], -1);
@@ -122,6 +156,12 @@ static uint32_t text_msg(qwin *w, const char *fn, uint32_t *a, int nargs_before)
         callw(w, "user32", fn, b);
         g_wide_buf = outer;
         r = w2a_guest(w, a[nargs_before + 3], g, max);
+        if (getenv("QRX_TEXT_HEX")) {
+            uint32_t s = a[nargs_before + 3]; char hx[200]; int k;
+            for (k = 0; k < 60 && k < (int)r; k++) snprintf(hx + k * 3, 4, "%02x ", x86_rd8(C, s + (uint32_t)k));
+            hx[k * 3] = 0;
+            qw_log(w, "%s(%x, WM_GETTEXT) -> %u: %s", fn, a[nargs_before], r, hx);
+        }
         qw_free(w, g);
     } else r = callw(w, "user32", fn, b);
     tfree(w, &t);
@@ -145,7 +185,10 @@ FN(a_CallWindowProcA) {
     if (a[0] - QW_THUNK_BASE < (uint32_t)w->nthunk) return text_msg(w, "CallWindowProcW", a, 1);
     return callw(w, "user32", "CallWindowProcW", a);
 }
-FN(a_SetWindowTextA) { uint32_t r, outer = g_wide_buf; COPYARGS; b[1] = g_wide_buf = tw(w, &t, a[1], -1); r = CALL("user32", "SetWindowTextW"); g_wide_buf = outer; tfree(w, &t); return r; }
+FN(a_SetWindowTextA) { uint32_t r, outer = g_wide_buf; COPYARGS;
+    if (getenv("QRX_TEXT_HEX") && a[1]) {             /* debugging: the bytes a program sets */
+        char hx[200]; int k; for (k = 0; k < 60 && x86_rd8(C, a[1] + (uint32_t)k); k++) snprintf(hx + k * 3, 4, "%02x ", x86_rd8(C, a[1] + (uint32_t)k));
+        hx[k * 3] = 0; qw_log(w, "SetWindowTextA(%x): %s", a[0], hx); } b[1] = g_wide_buf = tw(w, &t, a[1], -1); r = CALL("user32", "SetWindowTextW"); g_wide_buf = outer; tfree(w, &t); return r; }
 FN(a_GetWindowTextA) {
     uint32_t g, r;
     COPYARGS;
@@ -235,7 +278,24 @@ FN(a_TextOutA) { uint32_t r; COPYARGS; b[3] = tw(w, &t, a[3], (int32_t)a[4]); r 
 FN(a_ExtTextOutA) { uint32_t r; COPYARGS; b[5] = tw(w, &t, a[5], (int32_t)a[6]); r = CALL("gdi32", "ExtTextOutW"); tfree(w, &t); return r; }
 FN(a_GetTextExtentExPointA) { uint32_t r; COPYARGS; b[1] = tw(w, &t, a[1], (int32_t)a[2]); r = CALL("gdi32", "GetTextExtentExPointW"); tfree(w, &t); return r; }
 FN(a_GetTextExtentPoint32A) { uint32_t r; COPYARGS; b[1] = tw(w, &t, a[1], (int32_t)a[2]); r = CALL("gdi32", "GetTextExtentPoint32W"); tfree(w, &t); return r; }
-FN(a_FindResourceA) { uint32_t r; COPYARGS; b[1] = tw(w, &t, a[1], -1); b[2] = tw(w, &t, a[2], -1); r = CALL("kernel32", "FindResourceW"); tfree(w, &t); return r; }
+FN(a_FindResourceA) {
+    uint32_t r;
+    COPYARGS;
+    b[1] = tw(w, &t, a[1], -1); b[2] = tw(w, &t, a[2], -1);
+    r = CALL("kernel32", "FindResourceW");
+    if (!r && w->verbose) {
+        char n[64] = "#", ty[64] = "#";
+        if (a[1] >= 0x10000u) qw_rd_str(w, a[1], n, sizeof(n)); else snprintf(n, sizeof(n), "#%u", a[1]);
+        if (a[2] >= 0x10000u) qw_rd_str(w, a[2], ty, sizeof(ty)); else snprintf(ty, sizeof(ty), "#%u", a[2]);
+        qw_log(w, "FindResource(%08x, \"%s\", type \"%s\"): not found", a[0], n, ty);
+    }
+    tfree(w, &t);
+    return r;
+}
+/* FindResourceEx (module, type, name, language): the language is not looked at, as one
+   resource of each name is all there is. 3DMark2001's setup asks so. */
+FN(a_FindResourceExA) { uint32_t b2[3]; b2[0] = a[0]; b2[1] = a[2]; b2[2] = a[1]; return a_FindResourceA(w, b2); }
+FN(a_FindResourceExW) { uint32_t b2[3]; b2[0] = a[0]; b2[1] = a[2]; b2[2] = a[1]; return callw(w, "kernel32", "FindResourceW", b2); }
 FN(a_GetObjectA) { return callw(w, "gdi32", "GetObjectW", a); }    /* bitmaps: identical layout */
 FN(a_CreateFontA) { return callw(w, "gdi32", "CreateFontW", a); }  /* face name is not used */
 FN(a_CreateFontIndirectA) { return callw(w, "gdi32", "CreateFontIndirectW", a); }   /* first 28 bytes identical */
@@ -259,9 +319,9 @@ const qhle qw_ansi[] = {
     U("CreateWindowExA", a_CreateWindowExA, 12), U("DefWindowProcA", a_DefWindowProcA, 4), U("SendMessageA", a_SendMessageA, 4),
     U("SendDlgItemMessageA", a_SendDlgItemMessageA, 5), U("CallWindowProcA", a_CallWindowProcA, 5),
     U("SetWindowTextA", a_SetWindowTextA, 2), U("GetWindowTextA", a_GetWindowTextA, 3), U("SetDlgItemTextA", a_SetDlgItemTextA, 3),
-    U("GetDlgItemTextA", a_GetDlgItemTextA, 4), U("LoadStringA", a_LoadStringA, 4), U("MessageBoxA", a_MessageBoxA, 4),
+    U("GetDlgItemTextA", a_GetDlgItemTextA, 4), U("LoadStringA", a_LoadStringA, 4), U("MessageBoxA", a_MessageBoxA, 4), U("MessageBoxExA", a_MessageBoxA, 5),
     U("LoadBitmapA", a_LoadBitmapA, 2), U("LoadImageA", a_LoadImageA, 6), U("LoadMenuA", a_LoadMenuA, 2),
-    { "kernel32", "FindResourceA", 3, a_FindResourceA },
+    { "kernel32", "FindResourceA", 3, a_FindResourceA }, { "kernel32", "FindResourceExA", 4, a_FindResourceExA }, { "kernel32", "FindResourceExW", 4, a_FindResourceExW },
     U("LoadAcceleratorsA", a_LoadAcceleratorsA, 2), U("DialogBoxParamA", a_DialogBoxParamA, 5), U("CreateDialogParamA", a_CreateDialogParamA, 5),
     U("FindWindowA", a_FindWindowA, 2), U("RegisterWindowMessageA", a_RegisterWindowMessageA, 1), U("GetClassNameA", a_GetClassNameA, 3),
     U("AppendMenuA", a_AppendMenuA, 4), U("ModifyMenuA", a_ModifyMenuA, 5), U("DrawTextA", a_DrawTextA, 5),

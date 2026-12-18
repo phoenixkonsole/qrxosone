@@ -43,6 +43,29 @@
 #define QRX_PPCD_SRR1      220
 #define QRX_PPCD_FPSCR     224
 #define QRX_PPCD_FPR       232   /* 32 doubles, raw bits, high word first */
-#define QRX_PPCD_SIZE      488
+#define QRX_PPCD_NINVAL    488   /* code the guest changed since the last call (CacheClearE): */
+#define QRX_PPCD_INVAL     492   /* NINVAL pairs of address and length; the host's JIT forgets them */
+#define QRX_PPCD_MAXINVAL  16u
+/* QRXMorphOS' simple library calls, answered on the host (qrx_mos_fast.h): */
+#define QRX_PPCD_HLE       624   /* QRX_MOS_FAST_MAGIC when the following words are valid */
+#define QRX_PPCD_EXECBASE  628
+#define QRX_PPCD_EMUL      632   /* the EmulHandle */
+#define QRX_PPCD_PROCESS   636
+#define QRX_PPCD_FORBID    640   /* in and out */
+#define QRX_PPCD_SEMWAIT   644   /* tasks wait on semaphores */
+#define QRX_PPCD_FASTN     648   /* out: calls answered on the host */
+/* with QRX_MOS_FAST_MAGIC2: QRXOS4's newlib.library, whose simple functions the host answers too */
+#define QRX_PPCD_NLPC      656   /* the high half of the interface's call window, 0: none */
+#define QRX_PPCD_NLSLOT    660   /* QRX_MOS_FAST_NL halfwords: the slot of each function, 0xFFFF none */
+/* and QRXOS4's mesa.library: GL calls the host puts into the GL door's stream (qgl.c) itself */
+#define QRX_PPCD_GLPC      696   /* the high half of the interface's call window, 0: none */
+#define QRX_PPCD_GLN       700   /* slots in the table */
+#define QRX_PPCD_GLTAB     704   /* guest address (64 bits) of the table: two words a slot */
+#define QRX_PPCD_GLCUR     712   /* guest address of qgl_cur, the stream's next word */
+#define QRX_PPCD_GLLIM     720   /* guest address of qgl_lim, its end */
+/* and QRXOS4's exec interface: FindTask(NULL) and the semaphores, as for QRXMorphOS */
+#define QRX_PPCD_EXPC      728   /* the high half of the interface's call window, 0: none */
+#define QRX_PPCD_EXSLOT    732   /* QRX_MOS_FAST_EX halfwords: the slot of each function, 0xFFFF none */
+#define QRX_PPCD_SIZE      744
 
 #endif /* QRX_PPC_DOOR_H */

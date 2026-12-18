@@ -155,6 +155,7 @@ static int cmd_info(void)
     for (int i = 0; i < n; i++)
         if (f[i].version) printf("  %-16s version %-6u %8u signatures  %s\n", f[i].name, f[i].version, f[i].sigs, f[i].date);
         else printf("  %-16s %lld bytes%s\n", f[i].name, f[i].bytes, f[i].ok ? "" : " (damaged)");
+    printf("RAM: the signatures need about %lu MB, %lu MB free\n", ares_db_need_mb(), ares_free_mb());
     struct ares_msg m; memset(&m, 0, sizeof m); m.cmd = ARES_CMD_PING;
     int st = ares_port_call(&m);
     printf("Running engine: %s\n", st == -100 ? "none" : st == ARES_ENG_READY ? "ready" : st == ARES_ENG_LOADING ? "loading" : "not loaded");

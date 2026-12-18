@@ -20,13 +20,18 @@ enum {
     QGL3_OP_GETSTRING = 5,    /* name, index (~0 for glGetString), dst (64), size -> length */
     QGL3_OP_SHADERSOURCE = 6, /* shader, length, the text inline */
     QGL3_OP_GETERROR = 7,     /* -> the error */
+    QGL3_OP_BUFREAD = 8,      /* buffer, offset (64), length (64), dst (64): the buffer's bytes */
 };
+/* qgl3_create_context_flags */
+#define QGL3_CREATE_ES 1u     /* OpenGL ES 3.1 (else 3.0) of the host instead of 3.3 core */
+#define QGL3_CREATE_BE 2u     /* buffer data in the guest's byte order: the host converts it */
 
 typedef struct qgl3_context {
     unsigned id;
     uint32_t *stream, *cur, *lim;
     unsigned words;
     uint32_t block[32] __attribute__((aligned(16)));
+    unsigned flags;           /* QGL3_CREATE_* */
 } qgl3_context;
 
 /* the current context of the calling thread (qgl3_set_tls, else one for the program) */
@@ -68,7 +73,11 @@ extern const struct qgl3_name qgl3_names[];
 extern const unsigned qgl3_nnames;
 
 /* ---- the program's side */
-int qgl3_available(void);
+int qgl3_available(void);      /* OpenGL 3.3 core contexts */
+int qgl3_es_available(void);   /* OpenGL ES 3 contexts (a Raspberry Pi 4 host has only these) */
+qgl3_context *qgl3_create_context_flags(qgl3_context *share, unsigned flags);
+/* bytes of a buffer into dst (in the guest's order for a QGL3_CREATE_BE context) */
+void qgl3_buffer_read(unsigned name, unsigned long long offset, unsigned long long length, void *dst);
 /* where the current context of a thread is kept; without it one for the whole program */
 void qgl3_set_tls(qgl3_context *(*get)(void), void (*set)(qgl3_context *));
 qgl3_context *qgl3_create_context(qgl3_context *share);

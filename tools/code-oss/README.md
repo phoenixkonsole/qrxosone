@@ -86,6 +86,21 @@ QRXBOOT=<engine-build>/qrxboot tools/code-oss/tests/run-guest-server.sh $CODE_WO
 `qrxboot` entsteht aus `upstream/armithlon/2.6/engine` (`cmake -DQRX_ENABLE_MUSASHI=ON`, Ziel `qrxboot`;
 unter Linux mit EGL-, GL-, Vulkan-, ALSA-, DRM- und SDL2-Headern).
 
+## Stand (15.12.2026): App Store und Distribution
+
+- **Paket `qrxcode-1.148.0-qrx64-2.tar.xz`** (App-Store-Name QRXCode, id `qrxcode`, Kategorie Develop,
+  m68k64) in `dist/appstore/` und im Katalog (`tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv`);
+  ab dem nächsten Snapshot vorinstalliert (x86-Bundle `SYS:Apps/qrxcode`, Pi `/data/user/Apps64/qrxcode`).
+  Die Release `appstore-qrxcode-1.148.0-2` legt der Nutzer an.
+- Gebaut gegen das aktuelle AROS 64 (`prebuilt-toolchains` 5684e575: RAM über 2 GB, Out-of-memory-Fix,
+  SMP-Fixes) und getestet mit `qrxboot` aus dem aktuellen Engine-Stand (schnellerer EC64-JIT):
+  `run-guest-server.sh` 3× mit 2 Kernen, 2× mit 4 Kernen und 1× mit 4 GB Gast-RAM, alle API PASS;
+  das Paket selbst im Browser-Test (Workbench, Highlighting, Terminal).
+- `env.sh` liest den Linker-Pfad, den `collect-aros` fest eingebaut hat, aus dem Programm (er ist je
+  AROS-64-Build verschieden).
+- `Start`: `Assign PIPE: EXISTS` statt `EXISTS PIPE:` (wie ThunderCats Start seit 7c7479b0; sonst ein
+  „Mount Failure“-Requester). `NOTICE` mit Herkunft und Lizenzen im Paket.
+
 ## Stand (01.12.2026)
 
 - **SMP-Gegenprobe auf dem korrigierten AROS 64** (`prebuilt-toolchains` f5fa148 mit den SMP-Fixes

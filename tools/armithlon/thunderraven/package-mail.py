@@ -11,6 +11,8 @@ import os
 import shutil
 import sys
 import zipfile
+import json
+import time
 
 src, out = sys.argv[1], sys.argv[2]
 PROGRAM = "thunderraven"
@@ -66,6 +68,8 @@ pref("mail.rights.override", true);
 pref("mail.shell.checkDefaultClient", false);
 // chat: OTR needs libotr through js-ctypes, which this build does not have
 pref("chat.otr.enable", false);
+// Thunderbird Pro (Thundermail) is not in this build: the account hub does not offer it
+pref("mail.accounthub.thundermail.enabled", false);
 """
 
 
@@ -78,11 +82,24 @@ def add_tree(z, root, skip):
             filenames = [f for f in filenames if f not in skip]
         else:
             dirnames.sort()
+        if os.path.basename(dirpath) == "builtin-addons":
+            # Thunderbird Pro (Thundermail, Send): Mozilla's service, not on QRX. On AROS its
+            # background page never finishes starting, and quitting waited for it forever.
+            dirnames[:] = [d for d in dirnames if d != "thundermail"]
         for f in sorted(filenames):
             if f.endswith((".so", ".so.deps")):
                 continue
             full = os.path.join(dirpath, f)
             arc = f if rel == "." else os.path.normpath(os.path.join(rel, f))
+            if arc == "chrome/browser/content/built_in_addons.json":
+                data = json.load(open(full))
+                data["builtins"] = [b for b in data.get("builtins", [])
+                                    if b.get("addon_id") != "tbpro-system-add-on@thunderbird.net"]
+                zi = zipfile.ZipInfo(arc, date_time=time.localtime(os.stat(full).st_mtime)[:6])
+                zi.compress_type = zipfile.ZIP_DEFLATED
+                z.writestr(zi, json.dumps(data))
+                n += 1
+                continue
             z.write(os.path.realpath(full), arc)
             n += 1
     return n

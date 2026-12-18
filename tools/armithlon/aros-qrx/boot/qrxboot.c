@@ -231,6 +231,12 @@ static void *live_thread(void *arg)
                  * (programs), big-endian as the guest stores them */
                 static int stack = -1;
                 if (stack < 0) stack = getenv("QRXBOOT_LIVE_STACK") != NULL;
+                if (stack) {
+                    fprintf(live.f, "[qrxboot %us] core %u regs", ticks, k);
+                    for (int r = 0; r < 8; r++) fprintf(live.f, " d%d=%" PRIx64, r, c->d[r]);
+                    for (int r = 0; r < 8; r++) fprintf(live.f, " a%d=%" PRIx64, r, c->a[r]);
+                    fprintf(live.f, "\n");
+                }
                 if (stack && c->a[7] + 8 <= c->ram_size) {
                     unsigned shown = 0;
                     for (uint64_t at = c->a[7]; at + 8 <= c->ram_size && at < c->a[7] + 65536 && shown < 400; at += 8) {

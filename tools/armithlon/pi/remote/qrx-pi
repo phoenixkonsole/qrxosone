@@ -1,0 +1,76 @@
+#!/bin/bash
+# qrx-pi: the Pi with QRX OS One from a Mac (or any computer with ssh): watch it, steer it, test
+# and update it over the network while QRX OS One runs. Made for Claude Code on the Mac as much
+# as for a person: every command is one line, screenshots are PNG files.
+#
+# Once: the Mac's public key into authorized_keys on the SD card's boot partition QRXBOOT
+#   (cp ~/.ssh/id_ed25519.pub /Volumes/QRXBOOT/authorized_keys); the Pi starts SSH (keys only)
+#   at every boot. The Pi's name: QRX_PI=host (default qrx-armithlon; a FRITZ!Box knows it as
+#   qrx-armithlon.fritz.box; or the address shown in the router).
+#
+#   qrx-pi status                      versions, uptime, temperature, throttling, screen, apps
+#   qrx-pi shot [FILE.png]             screenshot of QRX OS One (default qrx-shot.png)
+#   qrx-pi click X Y [right|middle]    a click at screen pixel X,Y (as in the screenshot)
+#   qrx-pi dclick X Y | move X Y | drag X1 Y1 X2 Y2 | wheel N
+#   qrx-pi type TEXT                   types TEXT (US layout keys)
+#   qrx-pi key COMBO                   e.g. return, escape, ctrl+c, amiga+w, alt+f4
+#   qrx-pi do ARGS...                  several of those in one go, as qrx-remote takes them, e.g.
+#                                      qrx-pi do click 400 300 sleep 500 type dir key return sleep 1000 shot -
+#   qrx-pi log [session|engine|boot|dmesg|update]   the Pi's logs (default: engine and session)
+#   qrx-pi sh [COMMAND]                a shell on the Pi (Linux), or one command
+#   qrx-pi put LOCAL REMOTE | get REMOTE LOCAL      copy files (e.g. into /data/user/Home)
+#   qrx-pi deploy FILE.tar.xz          install a system update (make-update.sh) and start it as trial
+#   qrx-pi deploy-engine FILE [64]     only the engine (armithlon or armithlon64) of the current
+#                                      version, the one before kept as .prev; then restart
+#   qrx-pi update                      what the App Store does: check the channel and install
+#   qrx-pi restart | rollback | reboot | poweroff
+set -euo pipefail
+HOST=${QRX_PI:-qrx-armithlon}
+SSHO=(-o StrictHostKeyChecking=accept-new -o ConnectTimeout=8 -o ServerAliveInterval=10
+      -o ControlMaster=auto -o ControlPath="${TMPDIR:-/tmp}/qrx-pi-%r@%h:%p" -o ControlPersist=60)
+pi() { ssh "${SSHO[@]}" "root@$HOST" "$@"; }
+q() { printf '%q ' "$@"; }      # quote arguments for the remote shell
+cmd=${1:-}; shift || true
+case "$cmd" in
+status)
+    pi 'echo "host:      $(hostname), up $(cut -d" " -f1 /proc/uptime) s, $(cat /sys/class/thermal/thermal_zone0/temp 2>/dev/null | awk "{printf \"%.1f C\", \$1/1000}")"
+        echo "throttled: $(vcgencmd get_throttled 2>/dev/null || cat /sys/devices/platform/soc/soc:firmware/get_throttled 2>/dev/null || echo ?)"
+        echo "system:    $(cat /run/qrx-system 2>/dev/null || sed -n "s/^system=//p" /boot/qrx.txt | tail -1) (running: $(pidof armithlon64 >/dev/null && echo 64-bit || { pidof armithlon >/dev/null && echo 32-bit || echo none; }))"
+        qrx-update status | sed "s/^/update:    /"
+        tail -3 /boot/qrx-log/session.txt 2>/dev/null | sed "s/^/session:   /"
+        grep -h "LIO" /run/armithlon64.log /run/armithlon.log 2>/dev/null | tail -2 | sed "s/^/screen:    /"' ;;
+shot)
+    f=${1:-qrx-shot.png}
+    if [ "$f" = - ]; then pi qrx-remote shot -; else pi qrx-remote shot - > "$f"; echo "$f"; fi ;;
+click|dclick|move|drag|wheel|type|key) pi qrx-remote "$cmd" "$(q "$@")" ;;
+do) pi qrx-remote "$(q "$@")" ;;
+log)
+    case "${1:-}" in
+    session) pi cat /boot/qrx-log/session.txt ;;
+    engine)  pi 'tail -100 /run/armithlon64.log /run/armithlon.log 2>/dev/null' ;;
+    boot)    pi cat /boot/qrx-log/boot.txt ;;
+    dmesg)   pi dmesg ;;
+    update)  pi cat /data/system/update.log ;;
+    *)       pi 'tail -40 /run/armithlon64.log /run/armithlon.log 2>/dev/null; echo; tail -15 /boot/qrx-log/session.txt' ;;
+    esac ;;
+sh) if [ $# -gt 0 ]; then pi "$*"; else ssh -t "${SSHO[@]}" "root@$HOST"; fi ;;
+put) scp "${SSHO[@]}" -r "$1" "root@$HOST:$2" ;;
+get) scp "${SSHO[@]}" -r "root@$HOST:$1" "$2" ;;
+deploy)
+    f=$1; [ -s "$f" ] || { echo "no file $f" >&2; exit 1; }
+    pi mkdir -p /data/system/.work
+    scp "${SSHO[@]}" "$f" "root@$HOST:/data/system/.work/upload.tar.xz"
+    pi 'qrx-update install --local /data/system/.work/upload.tar.xz; r=$?; rm -f /data/system/.work/upload.tar.xz; [ $r = 0 ] && qrx-restart' ;;
+deploy-engine)
+    f=$1; e=armithlon; [ "${2:-}" = 64 ] && e=armithlon64
+    scp "${SSHO[@]}" "$f" "root@$HOST:/run/$e.new"
+    pi "set -e; s=\$(sed -n 's/^current=//p' /data/system/state 2>/dev/null | tail -1); d=/data/system/slots/\$s/bin
+        [ -n \"\$s\" ] && [ -d \$d ] || d=/qrx/bin
+        chmod +x /run/$e.new; cp -p \$d/$e \$d/$e.prev; mv /run/$e.new \$d/$e.tmp && mv \$d/$e.tmp \$d/$e; sync
+        echo \"\$d/$e replaced (the one before: $e.prev)\"; qrx-restart" ;;
+update) pi 'qrx-update check && qrx-update install && qrx-restart' ;;
+restart) pi qrx-restart ;;
+rollback) pi 'qrx-update rollback && qrx-restart' ;;
+reboot|poweroff) pi "$cmd" || true ;;
+*) sed -n '2,32p' "$0"; exit 2 ;;
+esac

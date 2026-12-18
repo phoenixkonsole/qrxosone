@@ -86,6 +86,8 @@ static uint64_t now_ns(void)
     return g_tscale == 1.0 ? r : t0 + (uint64_t)((double)(r - t0) * g_tscale);
 }
 static uint64_t now_ms(void) { return now_ns() / 1000000u; }
+/* RDTSC: the program's clock at 3 GHz, the same for every thread (Perfetto checks that it never goes back) */
+static uint64_t w64_tsc(x64cpu *c) { (void)c; return now_ns() * 3u; }
 
 /* ------------------------------------------------------------------ memory */
 /* the HLE's 32-bit page directory: the same x86page entries as the x86-64 table */
@@ -132,7 +134,7 @@ static int rdwstr(uint64_t a, wchar16 *o, int max)
 typedef struct w64api w64api;
 typedef uint64_t (*w64fn)(qwin *w, x64cpu *c, uint64_t *a);
 struct w64api { const char *dll, *name; w64fn fn; };
-typedef struct { const qhle *hle; uint32_t hle_idx; const w64api *ov; char name[48]; int warned; } w64stub;
+typedef struct { const qhle *hle; uint32_t hle_idx; const w64api *ov; char name[48]; int warned; uint32_t calls; } w64stub;   /* calls: since the last QRX_W64_PROGRESS report */
 static w64stub g_stub[W64_STUB_MAX];
 static uint32_t g_nstub;
 static const w64api *find_x64_api(const char *dll, const char *name);
@@ -365,10 +367,11 @@ static int api_hook(x64cpu *c, int vec)
     w->api_calls++;
     qw_sync_cur_tid = g_cur ? g_cur->tid : 0;
     retry = g_cur && g_cur->blocked;                                   /* the same blocking call once more */
-    {   static const char *at = (const char *)1; static int left = 5;   /* QRX_W64_STACK_AT=api: its first 5 calls with the call stack */
+    {   static const char *at = (const char *)1; static int left = 5; { const char *e = getenv("QRX_W64_STACK_N"); if (e && left == 5 && at == (const char *)1) left = atoi(e); }   /* QRX_W64_STACK_AT=api: its first 5 calls with the call stack */
         if (at == (const char *)1) at = getenv("QRX_W64_STACK_AT");
         static int tidf = -1; if (tidf < 0) tidf = getenv("QRX_W64_STACK_TID") ? (int)strtol(getenv("QRX_W64_STACK_TID"), NULL, 16) : 0;
-        if (at && left > 0 && !retry && !strcmp(at, g_stub[k].name) && (!tidf || (g_cur && (int)g_cur->tid == tidf))) { left--; qw_log(w, "%s(%llx, %llx, %llx, %llx), thread %x:", at, (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], g_cur ? g_cur->tid : 0); log_stack(w, c); }
+        static long skip = -1; if (skip < 0) skip = getenv("QRX_W64_STACK_SKIP") ? atol(getenv("QRX_W64_STACK_SKIP")) : 0;   /* ...after this many */
+        if (at && left > 0 && !retry && !strcmp(at, g_stub[k].name) && (!tidf || (g_cur && (int)g_cur->tid == tidf)) && skip-- <= 0) { left--; qw_log(w, "%s(%llx, %llx, %llx, %llx), thread %x:", at, (unsigned long long)a[0], (unsigned long long)a[1], (unsigned long long)a[2], (unsigned long long)a[3], g_cur ? g_cur->tid : 0); log_stack(w, c); }
     }
     if (g_cur) g_cur->blocked = 0;
     if (g_stub[k].ov) {
@@ -404,6 +407,7 @@ static int api_hook(x64cpu *c, int vec)
     }
     if (g_cur && g_cur->blocked) { c->r[X64_RAX] = r; return 1; }    /* blocked: no log, no ring entry, no signal */
     g_sig_gen++;
+    g_stub[k].calls++;
     if (w->trace) qw_log(w, "<- %s = %llx", g_stub[k].name, (unsigned long long)r);
     {   unsigned j = g_ringn++ & 15u; g_ring[j].k = k; g_ring[j].a0 = a[0]; g_ring[j].a1 = a[1]; g_ring[j].r = r; }
     if (w->exiting && !g_exit) { g_exit = 1; g_exit_code = (int)w->exit_code; }
@@ -660,7 +664,7 @@ static t64 *new_thread(qwin *w, uint64_t start, uint64_t param, uint32_t stack_s
     if (!main_thread) { x64_init(&t->c); x64_share_mem(&t->c, &g_thr[0].c); }
     t->used = 1; t->done = 0; t->closed = 0; t->hrefs = 1; t->tid = 0x100 + (uint32_t)i * 4u + ((t->gen & 0xFFFu) << 12);
     t->handle = 0x6E000000u + (uint32_t)i * 4u + ((t->gen & 0xFFFu) << 12); t->last_error = 0; t->wake_ms = 0;
-    t->c.user = w; t->c.int_hook = api_hook; t->c.cpu_level = g_thr[0].c.cpu_level;
+    t->c.user = w; t->c.int_hook = api_hook; t->c.tsc_hook = w64_tsc; t->c.cpu_level = g_thr[0].c.cpu_level;
     teb = t->teb = W64_TEB_BASE + (uint32_t)i * 0x2000u;
     x86_map(&w->cpu, teb, 0x2000, 1);
     if (!stack_size) stack_size = 0x100000u;
@@ -945,6 +949,130 @@ static uint64_t k_Sleep(qwin *w, x64cpu *c, uint64_t *a)
 }
 static uint64_t k_SleepEx(qwin *w, x64cpu *c, uint64_t *a) { return k_Sleep(w, c, a); }
 static uint64_t k_SwitchToThread(qwin *w, x64cpu *c, uint64_t *a) { if (!g_depth) c->stop = 1; return 1; }
+/* ------------------------------------------------------------------ thread pool (Vista+)
+ * CreateThreadpoolWork/SubmitThreadpoolWork, TrySubmitThreadpoolCallback and the thread-pool timers
+ * each run their callback on a normal cooperative pool thread (new_thread), so the scheduler runs it
+ * like any CreateThread thread and it can block and wait. A dummy PTP_CALLBACK_INSTANCE is passed; the
+ * ...WhenCallbackReturns helpers act at once (enough for a single callback run). CEF/Chromium (so
+ * Spotify) needs these to get past its task-scheduler start-up. */
+#define W64_TP_INST   0x7C0DED00u
+#define W64_TP_WORK   0x7A000000u
+#define W64_TP_TIMER  0x7B000000u
+typedef struct { int used, closed; uint64_t cb, ctx; uint32_t last_thr; } tpwork;
+typedef struct { int used, armed; uint64_t cb, ctx, next_ms; uint32_t period; } tptimer;
+static tpwork  g_tpwork[128];
+static tptimer g_tptimer[128];
+static t64 *tp_spawn(qwin *w, uint64_t cb, uint64_t ctx, uint32_t work_handle)
+{
+    t64 *t = new_thread(w, cb, ctx, 0, 0);                            /* new_thread already puts ctx in RCX */
+    if (!t) return NULL;
+    t->c.r[X64_RCX] = W64_TP_INST;                                    /* PTP_CALLBACK_INSTANCE */
+    t->c.r[X64_RDX] = ctx;                                            /* Context */
+    t->c.r[X64_R8]  = work_handle;                                    /* PTP_WORK / PTP_TIMER (0 for TrySubmit) */
+    return t;
+}
+static int tp_thread_done(uint32_t h) { if (!h) return 1; { t64 *t = thread_by_handle(h); return !t || t->done; } }
+static tpwork *tpwork_of(uint64_t h)
+{
+    uint32_t x = (uint32_t)h - W64_TP_WORK;
+    return ((uint32_t)h >= W64_TP_WORK && x < 128u * 4u && (x & 3) == 0 && g_tpwork[x / 4u].used) ? &g_tpwork[x / 4u] : NULL;
+}
+static tptimer *tptimer_of(uint64_t h)
+{
+    uint32_t x = (uint32_t)h - W64_TP_TIMER;
+    return ((uint32_t)h >= W64_TP_TIMER && x < 128u * 4u && (x & 3) == 0 && g_tptimer[x / 4u].used) ? &g_tptimer[x / 4u] : NULL;
+}
+/* CreateThreadpoolWork(pfnwk, pv, pcbe) */
+static uint64_t k_CreateThreadpoolWork(qwin *w, x64cpu *c, uint64_t *a)
+{
+    int i; for (i = 0; i < 128; i++) if (!g_tpwork[i].used) break;
+    if (i == 128) { w->last_error = 8; return 0; }
+    g_tpwork[i].used = 1; g_tpwork[i].closed = 0; g_tpwork[i].cb = A(0); g_tpwork[i].ctx = A(1); g_tpwork[i].last_thr = 0;
+    return W64_TP_WORK + (uint32_t)i * 4u;
+}
+/* SubmitThreadpoolWork(work): run the work callback on a pool thread */
+static uint64_t k_SubmitThreadpoolWork(qwin *w, x64cpu *c, uint64_t *a)
+{
+    tpwork *k = tpwork_of(A(0)); t64 *t;
+    if (!k) return 0;
+    t = tp_spawn(w, k->cb, k->ctx, (uint32_t)A(0));
+    if (t) k->last_thr = t->handle;
+    return 0;
+}
+/* WaitForThreadpoolWorkCallbacks(work, fCancelPendingCallbacks) */
+static uint64_t k_WaitForThreadpoolWorkCallbacks(qwin *w, x64cpu *c, uint64_t *a)
+{
+    tpwork *k = tpwork_of(A(0));
+    if (!k || g_depth || tp_thread_done(k->last_thr)) { if (k) k->last_thr = 0; return 0; }
+    return block_again(c);
+}
+/* CloseThreadpoolWork(work) */
+static uint64_t k_CloseThreadpoolWork(qwin *w, x64cpu *c, uint64_t *a)
+{
+    tpwork *k = tpwork_of(A(0));
+    if (k) { k->used = 0; k->closed = 1; }
+    return 0;
+}
+/* TrySubmitThreadpoolCallback(pfns, pv, pcbe): a one-shot SimpleCallback(instance, context) */
+static uint64_t k_TrySubmitThreadpoolCallback(qwin *w, x64cpu *c, uint64_t *a)
+{
+    return tp_spawn(w, A(0), A(1), 0) ? 1 : 0;
+}
+/* CreateThreadpoolTimer(pfnti, pv, pcbe) */
+static uint64_t k_CreateThreadpoolTimer(qwin *w, x64cpu *c, uint64_t *a)
+{
+    int i; for (i = 0; i < 128; i++) if (!g_tptimer[i].used) break;
+    if (i == 128) { w->last_error = 8; return 0; }
+    memset(&g_tptimer[i], 0, sizeof g_tptimer[i]);
+    g_tptimer[i].used = 1; g_tptimer[i].cb = A(0); g_tptimer[i].ctx = A(1);
+    return W64_TP_TIMER + (uint32_t)i * 4u;
+}
+/* SetThreadpoolTimer(timer, pftDueTime, msPeriod, msWindowLength): pftDueTime is a FILETIME*, a
+ * negative value is relative 100 ns units; NULL cancels the timer. ...Ex is the same with a BOOL back. */
+static void tp_set_timer(qwin *w, uint64_t *a)
+{
+    tptimer *k = tptimer_of(A(0));
+    if (!k) return;
+    if (!A(1)) { k->armed = 0; return; }
+    {   int64_t ft = (int64_t)rd64(A(1));
+        uint64_t rel = ft < 0 ? (uint64_t)(-ft) / 10000u : 0;        /* relative -> ms from now; absolute -> fire at once */
+        k->next_ms = now_ms() + rel; k->period = (uint32_t)A(2); k->armed = 1;
+    }
+}
+static uint64_t k_SetThreadpoolTimer(qwin *w, x64cpu *c, uint64_t *a) { (void)c; tp_set_timer(w, a); return 0; }
+static uint64_t k_SetThreadpoolTimerEx(qwin *w, x64cpu *c, uint64_t *a) { tptimer *k = tptimer_of(A(0)); int was = k && k->armed; (void)c; tp_set_timer(w, a); return (uint64_t)(was ? 1 : 0); }
+static uint64_t k_IsThreadpoolTimerSet(qwin *w, x64cpu *c, uint64_t *a) { tptimer *k = tptimer_of(A(0)); (void)w; (void)c; return (uint64_t)(k && k->armed ? 1 : 0); }
+/* CloseThreadpoolTimer(timer) */
+static uint64_t k_CloseThreadpoolTimer(qwin *w, x64cpu *c, uint64_t *a) { tptimer *k = tptimer_of(A(0)); (void)w; (void)c; if (k) { k->used = 0; k->armed = 0; } return 0; }
+/* WaitForThreadpoolTimerCallbacks(timer, fCancel): the callbacks run on pool threads, nothing to join */
+static uint64_t k_WaitForThreadpoolTimerCallbacks(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+/* run any due timers: called from the scheduler (g_cur is a valid thread, so new_thread can write memory) */
+static void tp_poll(qwin *w)
+{
+    int i;
+    for (i = 0; i < 128; i++) {
+        tptimer *k = &g_tptimer[i];
+        if (!k->used || !k->armed || now_ms() < k->next_ms) continue;
+        tp_spawn(w, k->cb, k->ctx, W64_TP_TIMER + (uint32_t)i * 4u);
+        if (k->period) k->next_ms = now_ms() + k->period; else k->armed = 0;
+    }
+}
+/* ---- helpers a pool callback may call on its PTP_CALLBACK_INSTANCE (second arg is the object) */
+static uint64_t k_CallbackMayRunLong(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 1; }
+static uint64_t k_DisassociateCurrentThreadFromCallback(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+static uint64_t k_FreeLibraryWhenCallbackReturns(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }   /* DLLs stay loaded */
+static uint64_t k_LeaveCriticalSectionWhenCallbackReturns(qwin *w, x64cpu *c, uint64_t *a) { (void)c; hle_call(w, "kernel32", "LeaveCriticalSection", 1, (uint32_t)A(1)); return 0; }
+static uint64_t k_ReleaseMutexWhenCallbackReturns(qwin *w, x64cpu *c, uint64_t *a) { (void)c; hle_call(w, "kernel32", "ReleaseMutex", 1, (uint32_t)A(1)); return 0; }
+static uint64_t k_ReleaseSemaphoreWhenCallbackReturns(qwin *w, x64cpu *c, uint64_t *a) { (void)c; hle_call(w, "kernel32", "ReleaseSemaphore", 3, (uint32_t)A(1), 1, 0); return 0; }
+static uint64_t k_SetEventWhenCallbackReturns(qwin *w, x64cpu *c, uint64_t *a) { (void)c; hle_call(w, "kernel32", "SetEvent", 1, (uint32_t)A(1)); return 0; }
+/* ---- an explicit pool / cleanup group: we have one global pool, so these are just handles we hand back */
+static uint64_t k_CreateThreadpool(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0x7D000001u; }
+static uint64_t k_SetThreadpoolThreadMaximum(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+static uint64_t k_SetThreadpoolThreadMinimum(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 1; }
+static uint64_t k_CloseThreadpool(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+static uint64_t k_CreateThreadpoolCleanupGroup(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0x7E000001u; }
+static uint64_t k_CloseThreadpoolCleanupGroupMembers(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+static uint64_t k_CloseThreadpoolCleanupGroup(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
 /* ---- I/O completion ports: handles 0x76000000 + 4i, a queue of packets each; GetQueuedCompletionStatus
  * waits like WaitForSingleObject (the cooperative scheduler runs the other threads meanwhile) */
 static uint32_t nt_to_win32(uint32_t st);
@@ -1055,6 +1183,15 @@ static uint32_t tmp32(qwin *w, uint32_t n);
 static void tfree(qwin *w, uint32_t p);
 #include "pipes.inc"
 #include "net64.inc"
+/* GetHandleInformation(handle, flags*): no handle here is inheritable or protected; NULL and
+ * INVALID_HANDLE_VALUE are not handles. Mojo asks it of the handles that come with a message
+ * and drops the channel when the call fails. */
+static uint64_t k_GetHandleInformation(qwin *w, x64cpu *c, uint64_t *a)
+{
+    if (!A(0) || A(0) == ~0ull || !A(1)) { w->last_error = 6; return 0; }
+    wr32(A(1), 0);
+    return 1;
+}
 static uint64_t k_CloseHandle(qwin *w, x64cpu *c, uint64_t *a)
 {
     t64 *t = thread_by_handle(A(0));
@@ -1265,6 +1402,75 @@ static uint64_t k_LoadLibraryExW(qwin *w, x64cpu *c, uint64_t *a)
 static uint64_t k_QueryPerformanceCounter(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), now_ns() / 100u); return 1; }
 static uint64_t k_QueryPerformanceFrequency(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), 10000000u); return 1; }
 static uint64_t k_GetTickCount64(qwin *w, x64cpu *c, uint64_t *a) { return now_ms(); }
+/* GetIfTable2(&table): an empty interface table (NumEntries 0) from the process heap; FreeMibTable frees it.
+ * (A stub that returned 0 without a table made Chromium read through a null pointer.) */
+static uint64_t ip_GetIfTable2(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t t;
+    if (!A(0)) return 87;                                    /* ERROR_INVALID_PARAMETER */
+    if (!(t = hle_call(w, "kernel32", "HeapAlloc", 3, 0x00150000u, 8u, 16u))) return 8;   /* ERROR_NOT_ENOUGH_MEMORY */
+    wr64(A(0), t);
+    return 0;
+}
+static uint64_t ip_FreeMibTable(qwin *w, x64cpu *c, uint64_t *a)
+{
+    if (A(0)) hle_call(w, "kernel32", "HeapFree", 3, 0x00150000u, 0u, (uint32_t)A(0));
+    return 0;
+}
+/* wlanapi: no WLAN service here (ERROR_SERVICE_NOT_ACTIVE), so callers skip it; a stub returning 0 meant
+ * success and Chromium read the interface list through a null pointer */
+static uint64_t wl_NoService(qwin *w, x64cpu *c, uint64_t *a) { return 1062; }
+static uint64_t wl_ok(qwin *w, x64cpu *c, uint64_t *a) { return 0; }
+/* KUSER_SHARED_DATA: the read-only page every Windows process has at 0x7FFE0000. Programs read the clocks
+ * there directly (GetTickCount and QueryInterruptTime are inlined from it), and the OS version, system root and
+ * processor features. The clocks are the program's clock (QRX_W64_TIME_SCALE), the system time the real one;
+ * kuser_update writes them again whenever the scheduler picks a thread. */
+#define W64_KUSER 0x7FFE0000u
+static uint8_t *g_kuser;
+static void ksystime(uint8_t *p, uint64_t v)       /* KSYSTEM_TIME: LowPart, High1Time, High2Time */
+{
+    uint32_t lo = (uint32_t)v, hi = (uint32_t)(v >> 32);
+    p[8] = (uint8_t)hi; p[9] = (uint8_t)(hi >> 8); p[10] = (uint8_t)(hi >> 16); p[11] = (uint8_t)(hi >> 24);   /* High2 first: readers retry while High1 != High2 */
+    p[0] = (uint8_t)lo; p[1] = (uint8_t)(lo >> 8); p[2] = (uint8_t)(lo >> 16); p[3] = (uint8_t)(lo >> 24);
+    p[4] = (uint8_t)hi; p[5] = (uint8_t)(hi >> 8); p[6] = (uint8_t)(hi >> 16); p[7] = (uint8_t)(hi >> 24);
+}
+static void kuser_update(void)
+{
+    struct timespec ts;
+    uint64_t ns, ms;
+    if (!g_kuser) return;
+    ns = now_ns(); ms = ns / 1000000u;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    g_kuser[0] = (uint8_t)ms; g_kuser[1] = (uint8_t)(ms >> 8); g_kuser[2] = (uint8_t)(ms >> 16); g_kuser[3] = (uint8_t)(ms >> 24);   /* TickCountLow */
+    ksystime(g_kuser + 0x008, ns / 100u);                                                      /* InterruptTime (100 ns) */
+    ksystime(g_kuser + 0x014, (uint64_t)ts.tv_sec * 10000000u + (uint64_t)ts.tv_nsec / 100u + 116444736000000000ull);   /* SystemTime */
+    ksystime(g_kuser + 0x320, ms);                                                             /* TickCount (multiplier 1 << 24: ms) */
+}
+static void kuser_init(x64cpu *c)
+{
+    static const char root[] = "C:\\Windows";
+    x86page *e;
+    uint8_t *p;
+    unsigned i;
+    int simd = 1;
+    if (!x64_map(c, W64_KUSER, 4096, 0) || !(e = x64_page(c, W64_KUSER))) return;
+    p = g_kuser = e->mem;
+    memset(p, 0, 4096);
+#define K32(o, v) do { uint32_t v_ = (uint32_t)(v); p[o] = (uint8_t)v_; p[(o) + 1] = (uint8_t)(v_ >> 8); p[(o) + 2] = (uint8_t)(v_ >> 16); p[(o) + 3] = (uint8_t)(v_ >> 24); } while (0)
+    K32(0x004, 1u << 24);                                                    /* TickCountMultiplier */
+    K32(0x02C, 0x86648664u);                                                 /* ImageNumberLow/High: AMD64 */
+    for (i = 0; root[i]; i++) p[0x030 + i * 2] = (uint8_t)root[i];          /* NtSystemRoot */
+    K32(0x260, 19045);                                                       /* NtBuildNumber */
+    K32(0x264, 1); p[0x268] = 1;                                             /* NtProductType WinNt, valid */
+    p[0x26A] = 9;                                                            /* NativeProcessorArchitecture AMD64 */
+    K32(0x26C, 10); K32(0x270, 0);                                           /* NtMajorVersion, NtMinorVersion */
+    p[0x274 + 2] = p[0x274 + 3] = p[0x274 + 6] = p[0x274 + 8] = p[0x274 + 10] = p[0x274 + 13] = (uint8_t)simd;   /* ProcessorFeatures: CX8, MMX, SSE, RDTSC, SSE2, SSE3 */
+    K32(0x2E8, 2u << 20);                                                    /* NumberOfPhysicalPages: 8 GB */
+    K32(0x300, 10000000u);                                                   /* QpcFrequency (as QueryPerformanceFrequency) */
+    K32(0x3C0, 4);                                                           /* ActiveProcessorCount */
+#undef K32
+    kuser_update();
+}
 static uint64_t k_GetSystemTimeAsFileTime(qwin *w, x64cpu *c, uint64_t *a)
 {
     struct timespec ts; clock_gettime(CLOCK_REALTIME, &ts);
@@ -1760,6 +1966,25 @@ static uint64_t cv_wake(uint64_t cv, int all)
 static uint64_t k_WakeConditionVariable(qwin *w, x64cpu *c, uint64_t *a) { return cv_wake(A(0), 0); }
 static uint64_t k_WakeAllConditionVariable(qwin *w, x64cpu *c, uint64_t *a) { return cv_wake(A(0), 1); }
 static uint64_t k_InitializeConditionVariable(qwin *w, x64cpu *c, uint64_t *a) { wr64(A(0), 0); return 0; }
+/* WaitOnAddress(Address, CompareAddress, AddressSize, ms): blocks while *Address == *CompareAddress (AddressSize
+ * bytes), until a WakeByAddress* or the timeout. Threads here share one address space and re-poll the live value
+ * on every re-schedule, so the wake is implicit (as for SRW locks) and WakeByAddress* need do nothing. */
+static uint64_t woa_read(uint64_t addr, uint64_t sz)
+{
+    switch (sz) { case 1: return rd32(addr) & 0xFFull; case 2: return rd32(addr) & 0xFFFFull; case 4: return (uint32_t)rd32(addr); default: return rd64(addr); }
+}
+static uint64_t k_WaitOnAddress(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t sz = A(2);
+    if (sz != 1 && sz != 2 && sz != 4 && sz != 8) { w->last_error = 87; g_cur->wake_ms = 0; return 0; }   /* ERROR_INVALID_PARAMETER */
+    if (woa_read(A(0), sz) != woa_read(A(1), sz)) { g_cur->wake_ms = 0; return 1; }   /* value already differs: return at once */
+    if (!(uint32_t)A(3) || g_depth) { g_cur->wake_ms = 0; w->last_error = 1460; return 0; }   /* 0 ms or inside a callback: time out */
+    if (!g_cur->wake_ms) g_cur->wake_ms = (uint32_t)A(3) == 0xFFFFFFFFu ? ~0ull : now_ms() + (uint32_t)A(3);
+    else if (g_cur->wake_ms != ~0ull && now_ms() >= g_cur->wake_ms) { g_cur->wake_ms = 0; w->last_error = 1460; return 0; }   /* ERROR_TIMEOUT */
+    return block_again(c);
+}
+static uint64_t k_WakeByAddressSingle(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
+static uint64_t k_WakeByAddressAll(qwin *w, x64cpu *c, uint64_t *a) { (void)w; (void)c; (void)a; return 0; }
 /* CreateFile2(name, access, share, disposition, CREATEFILE2_EXTENDED_PARAMETERS*) */
 static uint64_t k_CreateFile2(qwin *w, x64cpu *c, uint64_t *a)
 {
@@ -1962,7 +2187,39 @@ static uint64_t o_CoGetObjectContext(qwin *w, x64cpu *c, uint64_t *a)
     wr64(A(1), obj);
     return 0;
 }
-static uint64_t o_CoGetApartmentType(qwin *w, x64cpu *c, uint64_t *a) { wr32(A(0), g_cur == &g_thr[0] ? 3 : 1); wr32(A(1), 0); return 0; }   /* MAINSTA / MTA */
+/* COM apartments: TEB+0x1758 (ReservedForOle) points at the thread's OLE TLS block, whose flags at +0x14
+ * say STA (OLETLS_APARTMENTTHREADED 0x80) or MTA (OLETLS_MULTITHREADED|DISABLE_OLE1DDE 0x140); Chromium's
+ * base::win::GetComApartmentTypeForThread reads them directly and CHECKs them (BITS downloader, ...).
+ * The block lives in the unused tail of our 0x2000-byte TEB; +0x18 holds the CoInitialize count. */
+#define W64_OLETLS 0x1F00u
+static uint64_t ole_init(x64cpu *c, uint32_t flags)
+{
+    uint32_t teb = (uint32_t)c->gs_base, blk = teb + W64_OLETLS, cur;
+    if (!rd64(teb + 0x1758)) { wr64(teb + 0x1758, blk); wr32(blk + 0x14, 0); wr32(blk + 0x18, 0); }
+    cur = rd32(blk + 0x14) & 0x1C0u;
+    if (cur && cur != flags) return 0x80010106u;                     /* RPC_E_CHANGED_MODE */
+    wr32(blk + 0x14, (rd32(blk + 0x14) & ~0x1C0u) | flags);
+    wr32(blk + 0x18, rd32(blk + 0x18) + 1);
+    return cur ? 1 : 0;                                              /* S_FALSE when already initialised */
+}
+static uint64_t o_CoInitializeEx(qwin *w, x64cpu *c, uint64_t *a) { return ole_init(c, (A(1) & 2) ? 0x80u : 0x140u); }
+static uint64_t o_CoInitialize(qwin *w, x64cpu *c, uint64_t *a) { return ole_init(c, 0x80u); }
+static uint64_t o_CoUninitialize(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t teb = (uint32_t)c->gs_base, blk = (uint32_t)rd64(teb + 0x1758), n;
+    if (!blk || !(n = rd32(blk + 0x18))) return 0;
+    wr32(blk + 0x18, --n);
+    if (!n) wr32(blk + 0x14, rd32(blk + 0x14) & ~0x1C0u);
+    return 0;
+}
+static uint64_t o_CoGetApartmentType(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint32_t teb = (uint32_t)c->gs_base, blk = (uint32_t)rd64(teb + 0x1758), f = blk ? rd32(blk + 0x14) : 0;
+    if (f & 0x80u) { wr32(A(0), g_cur == &g_thr[0] ? 3 : 0); wr32(A(1), 0); return 0; }   /* MAINSTA / STA */
+    if ((f & 0x140u) == 0x140u) { wr32(A(0), 1); wr32(A(1), 0); return 0; }               /* MTA */
+    wr32(A(0), g_cur == &g_thr[0] ? 3 : 1); wr32(A(1), 0);           /* never initialised: as before */
+    return 0;
+}
 /* WinRT async operations that are done at once with a null result (BluetoothAdapter.GetDefaultAsync on
  * a PC without Bluetooth): IAsyncOperation<T> { IInspectable, put_Completed, get_Completed, GetResults }
  * and its IAsyncInfo tear-off { IInspectable, get_Id, get_Status, get_ErrorCode, Cancel, Close } */
@@ -2066,6 +2323,9 @@ static uint64_t trace_object(qwin *w, const char *cls)
 }
 #include "winrt_http.inc"
 #include "winrt_accept.inc"
+#include "nlm.inc"
+#include "dwm.inc"
+#include "shellopen.inc"
 static uint64_t r_RoGetActivationFactory(qwin *w, x64cpu *c, uint64_t *a)
 {
     char cn[200];
@@ -2098,6 +2358,7 @@ static uint64_t r_RoGetActivationFactory(qwin *w, x64cpu *c, uint64_t *a)
     return 0x80040154ull;                                           /* REGDB_E_CLASSNOTREG */
 }
 static uint64_t r_RoInitialize(qwin *w, x64cpu *c, uint64_t *a) { return 0; }
+static uint64_t r_RoInitializeApt(qwin *w, x64cpu *c, uint64_t *a) { return ole_init(c, A(0) ? 0x140u : 0x80u); }   /* RO_INIT_MULTITHREADED = 1 */
 static uint64_t r_WindowsCreateString(qwin *w, x64cpu *c, uint64_t *a)
 {
     uint32_t n = (uint32_t)A(1), h, i;
@@ -2388,6 +2649,52 @@ static uint64_t k_RtlUnwindEx(qwin *w, x64cpu *c, uint64_t *a)
     return A(3);
 }
 static uint64_t k_RtlUnwind(qwin *w, x64cpu *c, uint64_t *a) { uint64_t b[6] = { A(0), A(1), A(2), A(3), 0, 0 }; return k_RtlUnwindEx(w, c, b); }
+/* __C_specific_handler: the language handler for C __try. The MSVC CRT, mingw and ntdll route every
+ * __try/__except and __try/__finally through it (programs that statically link the CRT carry their own
+ * copy, which runs as guest code on the same machinery; programs that import it reach this one). It reads
+ * the function's scope table (the handler data behind the UNWIND_INFO) and, in the search phase, evaluates
+ * the matching __except filter -- EXCEPTION_EXECUTE_HANDLER unwinds to the handler block,
+ * EXCEPTION_CONTINUE_EXECUTION resumes at the fault -- while in the unwind phase it runs the __finally
+ * blocks the unwind passes through. DISPATCHER_CONTEXT: +0 ControlPc, +8 ImageBase, +0x28 ContextRecord,
+ * +0x38 HandlerData, +0x40 HistoryTable, +0x48 ScopeIndex. */
+static uint64_t k___C_specific_handler(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t rec = A(0), frame = A(1), ctx = A(2), dc = A(3);
+    uint64_t base = rd64(dc + 8), cpc = rd64(dc + 0), table = rd64(dc + 56);
+    uint64_t ctxrec = rd64(dc + 40), htab = rd64(dc + 64);
+    uint32_t flags = rd32(rec + 4), count, i, scope0 = rd32(dc + 72);
+    int unwinding = (flags & 2u) != 0;                                /* EXCEPTION_UNWINDING */
+    if (!table) return 1;
+    count = rd32(table);
+    if (count > 100000u) return 1;
+    for (i = scope0; i < count; i++) {
+        uint64_t e = table + 4 + (uint64_t)i * 16u;
+        uint64_t b = base + rd32(e), en = base + rd32(e + 4);
+        uint32_t hnd = rd32(e + 8), jmp = rd32(e + 12);
+        if (!(cpc >= b && cpc < en)) continue;
+        if (!jmp) {                                                  /* __finally: run only while unwinding */
+            if (unwinding) { uint64_t fa[2] = { 1, frame }; call64(w, base + hnd, 2, fa); }
+            continue;
+        }
+        if (unwinding) continue;                                     /* an __except body runs after the unwind */
+        {
+            int disp = 1;                                            /* EXCEPTION_EXECUTE_HANDLER (constant filter) */
+            if (hnd != 1) {                                          /* a real filter funclet: filter(EXCEPTION_POINTERS*, frame) */
+                uint64_t ep = (c->r[X64_RSP] - 0x20) & ~15ull, fa[2];
+                wr64(ep, rec); wr64(ep + 8, ctx);
+                fa[0] = ep; fa[1] = frame;
+                disp = (int)(int32_t)(uint32_t)call64(w, base + hnd, 2, fa);
+            }
+            if (disp < 0) return 0;                                  /* EXCEPTION_CONTINUE_EXECUTION */
+            if (disp == 0) continue;                                 /* EXCEPTION_CONTINUE_SEARCH */
+            {   uint64_t b6[6] = { frame, base + jmp, rec, rd32(rec), ctxrec ? ctxrec : ctx, htab };
+                wr32(dc + 72, i);                                    /* ScopeIndex: resume past this scope on a collided unwind */
+                k_RtlUnwindEx(w, c, b6);                             /* unwinds to the handler; does not return */
+            }
+        }
+    }
+    return 1;                                                        /* ExceptionContinueSearch */
+}
 static uint64_t k_RtlCaptureContext(qwin *w, x64cpu *c, uint64_t *a) { uctx u; caller_ctx(c, &u); ctx_write(c, A(0), &u, x64_get_flags(c)); return 0; }
 static uint64_t k_RtlRestoreContext(qwin *w, x64cpu *c, uint64_t *a) { uctx u; ctx_read(c, A(0), &u); x64_load_fpu(c, A(0) + 0x100); cpu_resume(c, &u); return u.r[X64_RAX]; }
 static uint64_t k_RtlLookupFunctionEntry(qwin *w, x64cpu *c, uint64_t *a) { uint64_t ib = 0, fe = lookup_entry(A(0), &ib); if (A(1)) wr64(A(1), ib); return fe; }
@@ -3181,7 +3488,7 @@ static uint64_t k_DuplicateHandle(qwin *w, x64cpu *c, uint64_t *a)
     if (s) {                                                           /* a section: a new handle with the access asked for */
         int ro = ((uint32_t)A(6) & 2) ? s->ro : !((uint32_t)A(4) & 2), i;   /* DUPLICATE_SAME_ACCESS, else FILE_MAP_WRITE asked? */
         if (w->verbose) qw_log(w, "DuplicateHandle(section %llx, access %x, options %x): %s", (unsigned long long)h, (unsigned)A(4), (unsigned)A(6), s->ro && !ro ? "denied (read-only)" : ro ? "read-only" : "writable");
-        if (s->ro && !ro) { w->last_error = 5; return 0; }              /* no write access from a read-only handle */
+        if (s->ro && !ro) { w->last_error = 5; return 0; }              /* no write access from a read-only handle (Windows bounds dup access to the source handle; Chromium's read-only regions depend on this) */
         for (i = 0; i < W64_NSEC && g_sec[i].used; i++) ;
         if (i == W64_NSEC) { w->last_error = 4; return 0; }
         g_sec[i] = *s; g_sec[i].ro = ro; g_sec[i].name[0] = 0; g_sec[i].refs = 1;
@@ -3424,7 +3731,7 @@ static const w64api x64_api[] = {
     { "kernel32", "GetOverlappedResult", p_GetOverlappedResult }, { "kernel32", "GetOverlappedResultEx", p_GetOverlappedResultEx },
     { "kernel32", "ReadFile", p_ReadFile }, { "kernel32", "WriteFile", p_WriteFile }, { "kernel32", "CreateFileW", p_CreateFileW },
     { "kernel32", "GetFileType", p_GetFileType }, { "kernel32", "FlushFileBuffers", p_FlushFileBuffers }, { "kernel32", "SetNamedPipeHandleState", s_one },
-    { "kernel32", "CreateIoCompletionPort", k_CreateIoCompletionPort }, { "kernel32", "PostQueuedCompletionStatus", k_PostQueuedCompletionStatus },
+    { "kernel32", "CreateIoCompletionPort", k_CreateIoCompletionPort }, { "kernel32", "PostQueuedCompletionStatus", k_PostQueuedCompletionStatus }, { "kernel32", "GetHandleInformation", k_GetHandleInformation },
     { "kernel32", "GetQueuedCompletionStatus", k_GetQueuedCompletionStatus }, { "kernel32", "GetQueuedCompletionStatusEx", k_GetQueuedCompletionStatusEx },
     { "advapi32", "InitializeAcl", s_InitializeAcl }, { "advapi32", "AddAccessAllowedAce", s_AddAccessAllowedAce }, { "advapi32", "AddAccessAllowedAceEx", s_AddAccessAllowedAceEx },
     { "advapi32", "AddAccessDeniedAce", s_AddAccessDeniedAce }, { "advapi32", "AddAccessDeniedAceEx", s_AddAccessDeniedAceEx }, { "advapi32", "AddMandatoryAce", s_AddMandatoryAce },
@@ -3448,6 +3755,20 @@ static const w64api x64_api[] = {
     { "kernel32", "GetCurrentThreadId", k_GetCurrentThreadId }, { "kernel32", "GetCurrentThread", k_GetCurrentThread },
     { "kernel32", "GetCurrentProcess", k_GetCurrentProcess },
     { "kernel32", "CreateThread", k_CreateThread }, { "kernel32", "ResumeThread", k_ResumeThread }, { "kernel32", "GetExitCodeThread", k_GetExitCodeThread },
+    { "kernel32", "CreateThreadpoolWork", k_CreateThreadpoolWork }, { "kernel32", "SubmitThreadpoolWork", k_SubmitThreadpoolWork },
+    { "kernel32", "WaitForThreadpoolWorkCallbacks", k_WaitForThreadpoolWorkCallbacks }, { "kernel32", "CloseThreadpoolWork", k_CloseThreadpoolWork },
+    { "kernel32", "TrySubmitThreadpoolCallback", k_TrySubmitThreadpoolCallback },
+    { "kernel32", "CreateThreadpoolTimer", k_CreateThreadpoolTimer }, { "kernel32", "SetThreadpoolTimer", k_SetThreadpoolTimer },
+    { "kernel32", "SetThreadpoolTimerEx", k_SetThreadpoolTimerEx }, { "kernel32", "IsThreadpoolTimerSet", k_IsThreadpoolTimerSet },
+    { "kernel32", "CloseThreadpoolTimer", k_CloseThreadpoolTimer }, { "kernel32", "WaitForThreadpoolTimerCallbacks", k_WaitForThreadpoolTimerCallbacks },
+    { "kernel32", "CallbackMayRunLong", k_CallbackMayRunLong }, { "kernel32", "DisassociateCurrentThreadFromCallback", k_DisassociateCurrentThreadFromCallback },
+    { "kernel32", "FreeLibraryWhenCallbackReturns", k_FreeLibraryWhenCallbackReturns }, { "kernel32", "LeaveCriticalSectionWhenCallbackReturns", k_LeaveCriticalSectionWhenCallbackReturns },
+    { "kernel32", "ReleaseMutexWhenCallbackReturns", k_ReleaseMutexWhenCallbackReturns }, { "kernel32", "ReleaseSemaphoreWhenCallbackReturns", k_ReleaseSemaphoreWhenCallbackReturns },
+    { "kernel32", "SetEventWhenCallbackReturns", k_SetEventWhenCallbackReturns },
+    { "kernel32", "CreateThreadpool", k_CreateThreadpool }, { "kernel32", "CloseThreadpool", k_CloseThreadpool },
+    { "kernel32", "SetThreadpoolThreadMaximum", k_SetThreadpoolThreadMaximum }, { "kernel32", "SetThreadpoolThreadMinimum", k_SetThreadpoolThreadMinimum },
+    { "kernel32", "CreateThreadpoolCleanupGroup", k_CreateThreadpoolCleanupGroup }, { "kernel32", "CloseThreadpoolCleanupGroupMembers", k_CloseThreadpoolCleanupGroupMembers },
+    { "kernel32", "CloseThreadpoolCleanupGroup", k_CloseThreadpoolCleanupGroup },
     { "kernel32", "WaitForSingleObject", k_WaitForSingleObject }, { "kernel32", "WaitForSingleObjectEx", k_WaitForSingleObjectEx },
     { "kernel32", "WaitForMultipleObjects", k_WaitForMultipleObjects }, { "kernel32", "WaitForMultipleObjectsEx", k_WaitForMultipleObjectsEx },
     { "user32", "MsgWaitForMultipleObjects", u_MsgWaitForMultipleObjects },
@@ -3471,8 +3792,15 @@ static const w64api x64_api[] = {
     { "ws2_32", "WSAStartup", ws_WSAStartup }, { "ws2_32", "WSACleanup", ws_WSACleanup }, { "ws2_32", "WSAGetLastError", ws_WSAGetLastError }, { "ws2_32", "WSASetLastError", ws_WSASetLastError },
     { "ws2_32", "WSALookupServiceBeginW", ws_WSALookupServiceBeginW }, { "ws2_32", "WSALookupServiceNextW", ws_WSALookupServiceNextW }, { "ws2_32", "WSALookupServiceEnd", ws_WSALookupServiceEnd },
     { "ws2_32", "ntohs", ws_ntohs }, { "ws2_32", "htons", ws_ntohs }, { "ws2_32", "ntohl", ws_ntohl }, { "ws2_32", "htonl", ws_ntohl },
-    { "iphlpapi", "GetAdaptersAddresses", ip_GetAdaptersAddresses }, { "iphlpapi", "NotifyAddrChange", ip_NotifyAddrChange },
+    { "iphlpapi", "GetAdaptersAddresses", ip_GetAdaptersAddresses }, { "ole32", "CoCreateInstance", o_CoCreateInstance }, { "iphlpapi", "NotifyAddrChange", ip_NotifyAddrChange },
+    { "iphlpapi", "GetIfTable2", ip_GetIfTable2 }, { "iphlpapi", "FreeMibTable", ip_FreeMibTable },
+    { "wlanapi", "WlanOpenHandle", wl_NoService }, { "wlanapi", "WlanEnumInterfaces", wl_NoService },
+    { "wlanapi", "WlanQueryInterface", wl_NoService }, { "wlanapi", "WlanCloseHandle", wl_ok }, { "wlanapi", "WlanFreeMemory", wl_ok },
 #endif
+    { "dwmapi", "DwmGetWindowAttribute", dwm_GetWindowAttribute }, { "dwmapi", "DwmGetCompositionTimingInfo", dwm_GetCompositionTimingInfo },
+    { "dwmapi", "DwmIsCompositionEnabled", dwm_IsCompositionEnabled }, { "dwmapi", "DwmFlush", dwm_ok }, { "dwmapi", "DwmSetWindowAttribute", dwm_ok },
+    { "dwmapi", "DwmExtendFrameIntoClientArea", dwm_ok }, { "dwmapi", "DwmEnableBlurBehindWindow", dwm_ok }, { "dwmapi", "DwmDefWindowProc", dwm_ok },
+    { "dwmapi", "DwmSetIconicThumbnail", dwm_notimpl }, { "dwmapi", "DwmSetIconicLivePreviewBitmap", dwm_notimpl }, { "dwmapi", "DwmInvalidateIconicBitmaps", dwm_ok },
     { "kernel32", "RegisterWaitForSingleObject", k_RegisterWaitForSingleObject }, { "kernel32", "UnregisterWaitEx", k_UnregisterWaitEx }, { "kernel32", "UnregisterWait", k_UnregisterWait },
     { "user32", "MsgWaitForMultipleObjectsEx", u_MsgWaitForMultipleObjectsEx }, { "kernel32", "Sleep", k_Sleep }, { "kernel32", "SleepEx", k_SleepEx },
     { "kernel32", "SwitchToThread", k_SwitchToThread }, { "kernel32", "CloseHandle", k_CloseHandle },
@@ -3494,11 +3822,13 @@ static const w64api x64_api[] = {
     { "kernel32", "UnhandledExceptionFilter", k_UnhandledExceptionFilter },
     { "kernel32", "AddVectoredExceptionHandler", k_AddVectoredExceptionHandler }, { "kernel32", "RemoveVectoredExceptionHandler", k_RemoveVectoredExceptionHandler },
     { "kernel32", "RtlLookupFunctionEntry", k_RtlLookupFunctionEntry }, { "kernel32", "RtlVirtualUnwind", k_RtlVirtualUnwind },
+    { "kernel32", "__C_specific_handler", k___C_specific_handler },   /* ntdll (-> kernel32 here) exports it too */
     { "kernel32", "QueryPerformanceCounter", k_QueryPerformanceCounter }, { "kernel32", "QueryPerformanceFrequency", k_QueryPerformanceFrequency },
     { "kernel32", "GetTickCount64", k_GetTickCount64 }, { "kernel32", "GetSystemTimeAsFileTime", k_GetSystemTimeAsFileTime },
     { "kernel32", "GetStartupInfoA", k_GetStartupInfo }, { "kernel32", "GetStartupInfoW", k_GetStartupInfo },
     { "version", "VerQueryValueW", v_VerQueryValueW }, { "kernel32", "FlsGetValue2", k_FlsGetValue2 },
-    { "kernel32", "RoGetActivationFactory", r_RoGetActivationFactory }, { "kernel32", "RoInitialize", r_RoInitialize }, { "kernel32", "RoUninitialize", r_RoInitialize },
+    { "kernel32", "RoGetActivationFactory", r_RoGetActivationFactory }, { "kernel32", "RoInitialize", r_RoInitializeApt }, { "kernel32", "RoUninitialize", o_CoUninitialize },
+    { "combase", "RoInitialize", r_RoInitializeApt }, { "combase", "RoUninitialize", o_CoUninitialize },
     { "kernel32", "WindowsCreateString", r_WindowsCreateString }, { "kernel32", "WindowsCreateStringReference", r_WindowsCreateStringReference },
     { "kernel32", "WindowsDeleteString", r_WindowsDeleteString }, { "kernel32", "WindowsGetStringRawBuffer", r_WindowsGetStringRawBuffer },
     { "kernel32", "WindowsGetStringLen", r_WindowsGetStringLen }, { "kernel32", "WindowsDuplicateString", r_WindowsDuplicateString }, { "kernel32", "WindowsIsStringEmpty", r_WindowsIsStringEmpty },
@@ -3550,7 +3880,7 @@ static const w64api x64_api[] = {
     { "advapi32", "GetSecurityDescriptorSacl", s_one }, { "advapi32", "GetSecurityDescriptorDacl", s_one }, { "advapi32", "GetAce", s_GetAce },
     { "advapi32", "BuildExplicitAccessWithNameW", s_BuildExplicitAccessWithNameW }, { "advapi32", "BuildTrusteeWithSidW", s_BuildTrusteeWithSidW },
     { "advapi32", "BuildTrusteeWithNameW", s_BuildTrusteeWithSidW },
-    { "shell32", "CommandLineToArgvW", sh_CommandLineToArgvW }, { "kernel32", "CommandLineToArgvW", sh_CommandLineToArgvW },
+    { "shell32", "CommandLineToArgvW", sh_CommandLineToArgvW }, { "shell32", "ShellExecuteW", sh_ShellExecuteW }, { "shell32", "ShellExecuteExW", sh_ShellExecuteExW }, { "kernel32", "CommandLineToArgvW", sh_CommandLineToArgvW },
     { "wintrust", "WinVerifyTrust", wt_WinVerifyTrust }, { "wintrust", "WTHelperProvDataFromStateData", wt_ProvDataFromStateData },
     { "wintrust", "WTHelperGetProvSignerFromChain", wt_GetProvSignerFromChain }, { "wintrust", "WTHelperGetProvCertFromChain", wt_GetProvCertFromChain },
     { "wintrust", "CryptCATAdminAcquireContext", wt_fail }, { "wintrust", "CryptCATAdminAcquireContext2", wt_fail },
@@ -3571,7 +3901,8 @@ static const w64api x64_api[] = {
     { "kernel32", "GetCurrentPackageFamilyName", k_no_package }, { "kernel32", "GetCurrentPackagePath", k_no_package },
     { "kernel32", "GetCurrentApplicationUserModelId", k_no_package }, { "kernel32", "GetPackageFamilyName", k_no_package },
     { "kernel32", "GetProcessTimes", k_GetProcessTimes }, { "ole32", "CoIncrementMTAUsage", o_CoIncrementMTAUsage },
-    { "ole32", "CoInitializeSecurity", n_ok }, { "ole32", "CoDecrementMTAUsage", n_ok },
+    { "ole32", "CoInitializeSecurity", n_ok }, { "ole32", "CoInitializeEx", o_CoInitializeEx }, { "combase", "CoInitializeEx", o_CoInitializeEx },
+    { "ole32", "CoInitialize", o_CoInitialize }, { "ole32", "CoUninitialize", o_CoUninitialize }, { "combase", "CoUninitialize", o_CoUninitialize }, { "ole32", "CoDecrementMTAUsage", n_ok },
     { "kernel32", "AppPolicyGetProcessTerminationMethod", n_ok },
     { "kernel32", "GetModuleFileNameW", k_GetModuleFileNameW }, { "kernel32", "GetModuleFileNameA", k_GetModuleFileNameA },
     { "kernel32", "CompareStringOrdinal", k_CompareStringOrdinal },
@@ -3608,6 +3939,7 @@ static const w64api x64_api[] = {
     { "kernel32", "InitializeSRWLock", k_InitializeSRWLock },
     { "kernel32", "SleepConditionVariableSRW", k_SleepConditionVariableSRW }, { "kernel32", "SleepConditionVariableCS", k_SleepConditionVariableCS },
     { "kernel32", "WakeConditionVariable", k_WakeConditionVariable }, { "kernel32", "WakeAllConditionVariable", k_WakeAllConditionVariable },
+    { "kernel32", "WaitOnAddress", k_WaitOnAddress }, { "kernel32", "WakeByAddressSingle", k_WakeByAddressSingle }, { "kernel32", "WakeByAddressAll", k_WakeByAddressAll },
     { "kernel32", "InitializeConditionVariable", k_InitializeConditionVariable },
     { "kernel32", "CreateFile2", k_CreateFile2 }, { "kernel32", "CopyFile2", k_CopyFile2 },
     { "kernel32", "GetFileInformationByHandleEx", k_GetFileInformationByHandleEx }, { "kernel32", "SetFileInformationByHandle", k_SetFileInformationByHandle },
@@ -3629,7 +3961,7 @@ static const w64api x64_api[] = {
     { "msvcrt", "_onexit", m_onexit }, { "msvcrt", "atexit", m_atexit }, { "msvcrt", "exit", m_exit }, { "msvcrt", "_exit", k_ExitProcess },
     { "msvcrt", "_cexit", m_cexit }, { "msvcrt", "abort", m_abort }, { "msvcrt", "_amsg_exit", m_amsg_exit },
     { "msvcrt", "__set_app_type", m_nop }, { "msvcrt", "__setusermatherr", m_nop }, { "msvcrt", "_lock", m_nop }, { "msvcrt", "_unlock", m_nop },
-    { "msvcrt", "___lc_codepage_func", m_nop }, { "msvcrt", "___mb_cur_max_func", m_mb_cur_max }, { "msvcrt", "__C_specific_handler", m_one },
+    { "msvcrt", "___lc_codepage_func", m_nop }, { "msvcrt", "___mb_cur_max_func", m_mb_cur_max }, { "msvcrt", "__C_specific_handler", k___C_specific_handler },
     { "msvcrt", "_errno", m_errno }, { "msvcrt", "localeconv", m_localeconv }, { "msvcrt", "signal", m_signal },
     { "msvcrt", "vfprintf", m_vfprintf }, { "msvcrt", "fprintf", m_fprintf }, { "msvcrt", "printf", m_printf }, { "msvcrt", "vprintf", m_vprintf },
     { "msvcrt", "sprintf", m_sprintf }, { "msvcrt", "_snprintf", m_snprintf }, { "msvcrt", "snprintf", m_snprintf },
@@ -3654,7 +3986,7 @@ static const w64api *find_x64_api(const char *dll, const char *name)
     if (!dll) return NULL;
     lower(d, dll, sizeof d);
     if ((dot = strchr(d, '.'))) *dot = 0;
-    if (!strncmp(d, "api-ms-win-crt-", 15) || !strcmp(d, "ucrtbase") || !strncmp(d, "msvcr", 5)) strcpy(d, "msvcrt");
+    if (!strncmp(d, "api-ms-win-crt-", 15) || !strcmp(d, "ucrtbase") || !strncmp(d, "msvcr", 5) || !strncmp(d, "vcruntime", 9)) strcpy(d, "msvcrt");
     {   /* an API set (also behind kernel32's handle, which LoadLibrary gives for one): any DLL's function of that name */
         int set = !strncmp(d, "api-ms-win-", 11) || !strncmp(d, "ext-ms-", 7) || !strcmp(d, "kernelbase") || !strcmp(d, "kernel32");
         if (set || !strcmp(d, "ntdll")) strcpy(d, "kernel32");
@@ -3738,6 +4070,7 @@ static int setup(qwin *w, const char *path, int argc, char **argv)
     wr32(W64_PEB + 0x118, 10); wr32(W64_PEB + 0x11C, 0);
     x64_write_mem(c, W64_PEB + 0x120, "\x61\x4a", 2);              /* build 19041 */
     wr32(W64_PEB + 0x124, 2);
+    kuser_init(c);
     g_thr[0].used = 0;
     if (!new_thread(w, (uint64_t)w->image_base + w->entry, W64_PEB, QW_STACK_SIZE, 1)) return 0;
     g_thr[0].c.r[X64_RCX] = W64_PEB;
@@ -3787,6 +4120,8 @@ static int schedule(qwin *w)
     while (!g_exit) {
         t64 *t = NULL;
         int alive = 0;
+        kuser_update();
+        tp_poll(w);                                                   /* fire any due thread-pool timers */
         for (i = 0; i < W64_MAXTHR; i++) if (g_thr[i].used && !g_thr[i].done) alive++;
         if (!alive || g_thr[0].done) break;
         idle = 1;
@@ -3819,12 +4154,24 @@ static int schedule(qwin *w)
         net_tick(w, 0);                                              /* at most once per ms */
 #endif
         rr = (unsigned)(t - g_thr) + 1u;
-        {   static uint64_t last; static int on = -1;                  /* QRX_W64_PROGRESS: where the threads are, every 30 s */
+        {   static uint64_t last; static int on = -1;                  /* QRX_W64_PROGRESS: where the threads are, every 30 s (real time) */
             if (on < 0) on = getenv("QRX_W64_PROGRESS") ? atoi(getenv("QRX_W64_PROGRESS")) : 0;   /* 2: with each thread's call stack */
             if (g_prof < 0) g_prof = getenv("QRX_W64_PROF") != NULL;
-            if (on && now_ms() - last > 30000) {
-                int k; last = now_ms();
+            if (on && real_ms() - last > 30000) {           /* real time: the program's clock may run slower */
+                int k; last = real_ms();
                 if (g_prof) prof_dump(w);
+                {   char line[4000]; int L = 0, q;                    /* the most called functions since the last report (QRX_W64_CALLS_TOP: how many, 12) */
+                    static int top = -1; if (top < 0) top = getenv("QRX_W64_CALLS_TOP") ? atoi(getenv("QRX_W64_CALLS_TOP")) : 12;
+                    for (q = 0; q < top; q++) {
+                        uint32_t best = 0, bi = 0, j;
+                        for (j = 0; j < g_nstub; j++) if (g_stub[j].calls > best) { best = g_stub[j].calls; bi = j; }
+                        if (!best) break;
+                        L += snprintf(line + L, sizeof line - (size_t)L, " %s %u", g_stub[bi].name, best);
+                        g_stub[bi].calls = 0;
+                        if (L > (int)sizeof line - 80) break;
+                    }
+                    for (uint32_t j = 0; j < g_nstub; j++) g_stub[j].calls = 0;
+                    qw_log(w, "calls:%s", line); }
                 {   extern uint64_t qw_heap_live, qw_heap_allocs, qw_heap_frees;
                     qw_log(w, "heap: top %08x, %llu MB live, %llu allocations, %llu frees; 64-bit blocks %d", w->heap_top, (unsigned long long)(qw_heap_live >> 20), (unsigned long long)qw_heap_allocs, (unsigned long long)qw_heap_frees, g_nbig); }
                 for (k = 0; k < W64_MAXTHR; k++) if (g_thr[k].used && !g_thr[k].done)
@@ -3909,7 +4256,7 @@ static int run_main(int argc, char **argv)
     const char *script = NULL;
     int i = 1, rc;
     memset(w, 0, sizeof *w);
-    w->windowed = 1; w->lang = 0x0407; w->log = stderr;
+    w->windowed = 1; qrx_syslocale_get(&qw_sysloc); w->lang = getenv("QRX_LANG") ? (uint16_t)strtoul(getenv("QRX_LANG"), NULL, 0) : qw_sysloc.lcid; w->log = stderr;
     snprintf(w->outdir, sizeof w->outdir, ".");
     while (i < argc && argv[i][0] == '-') {
         if (!strcmp(argv[i], "-s") && i + 1 < argc) script = argv[++i];

@@ -441,6 +441,18 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
         *r = qrx_os4_mos_call(m, "dos.library", lvo, d, NULL);
         return 1;
     }
+    if (!strcmp(name, "SystemTagList") || !strcmp(name, "System") || !strcmp(name, "SystemTags")) {
+        /* (command, tags): SYS_Asynch (TAG_USER+32+3) runs it in the background */
+        char cmd[2048];
+        uint32_t tags = !strcmp(name, "SystemTags") ? qrx_os4_tags(m, 2) : qrx_os4_arg(m, 2);
+        int async = qrx_os4_tag_value(m, tags, 0x80000023u, 0) != 0;
+        uint32_t out = qrx_os4_tag_value(m, tags, 0x80000022u, 0);          /* SYS_Output */
+        qrx_mos_str(m, qrx_os4_arg(m, 1), cmd, sizeof(cmd));
+        if (!strcmp(name, "SystemTags") && tags)
+            qrx_mos_dealloc(m, tags);
+        *r = (uint32_t)qrx_os4_system(m, cmd, async, out);
+        return 1;
+    }
     if (!strcmp(name, "SetCurrentDir")) {
         /* the classic CurrentDir (-126): the old directory lock */
         uint32_t d[8] = { 0xFFFFFFFFu, qrx_os4_arg(m, 1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
@@ -554,7 +566,33 @@ int qrx_os4_dos_method(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t *r
         return 1;
     }
     if (!strcmp(name, "ScanVars")) {
+        /* (hook, flags, userdata): the hook per variable with a ScanVarsMsg { size, flags, gdir,
+         * name, var, varlen }, until it answers non-zero. The variables are the environment that
+         * newlib's getenv reads here; SDL3 fills its hint table this way (SDL_RENDER_DRIVER). */
+        extern char **environ;
+        uint32_t hook = qrx_os4_arg(m, 1), flags = qrx_os4_arg(m, 2), ud = qrx_os4_arg(m, 3);
+        uint32_t msg = hook ? qrx_mos_alloc(m, 24 + 1024 + 4096, MEMF_CLEAR) : 0, n = 0;
         *r = 0;
+        for (char **e = environ; msg && e && *e && n < 512; e++) {
+            const char *eq = strchr(*e, '=');
+            size_t nl = eq ? (size_t)(eq - *e) : 0, vl = eq ? strlen(eq + 1) : 0;
+            if (!nl || nl >= 1024 || vl >= 4096)
+                continue;
+            qrx_mos_put(m, msg + 24, *e, (uint32_t)nl);
+            qrx_mos_wr8(m, msg + 24 + (uint32_t)nl, 0);
+            qrx_mos_put(m, msg + 24 + 1024, eq + 1, (uint32_t)vl + 1);
+            qrx_mos_wr32(m, msg, 24);
+            qrx_mos_wr32(m, msg + 4, flags);
+            qrx_mos_wr32(m, msg + 8, msg + 24 + (uint32_t)nl);     /* "": a local variable */
+            qrx_mos_wr32(m, msg + 12, msg + 24);
+            qrx_mos_wr32(m, msg + 16, msg + 24 + 1024);
+            qrx_mos_wr32(m, msg + 20, (uint32_t)vl);
+            n++;
+            if ((*r = qrx_os4_call_hook(m, hook, ud, msg)) != 0)
+                break;
+        }
+        if (msg)
+            qrx_mos_dealloc(m, msg);
         return 1;
     }
     if (!strcmp(name, "ParentOfFH")) {

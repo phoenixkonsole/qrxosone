@@ -1,0 +1,168 @@
+Short:        Port of Apogee's Duke Nukum episode 1
+Author:       zdrascic@gmail.com (Zeljko Drascic)
+Uploader:     zdrascic gmail com (Zeljko Drascic)
+Type:         game/jump
+Version:      1.0
+Requires:     512 KB chip RAM + 512 KB more, joystick or keyboard
+Architecture: m68k-amigaos >= 1.3.0
+
+DUKE NUKUM: EPISODE 1 - SHRAPNEL CITY (DOS) - Amiga port
+========================================================
+
+A port of the first episode of Apogee's Duke Nukem (Todd Replogle, 1991,
+DOS shareware, first released as Duke Nukum) to the Amiga. It runs
+bare-metal on the custom chips: the original's 16 EGA colours plus 16 for
+the sprites, blitter objects over a playfield redrawn every frame like
+the original's, and the PC-speaker sound effects played on Paula.
+
+Everything of episode 1 is here: all of Shrapnel City's levels and the
+corridors between them, Duke's moves (the boots, the grappling hooks, the
+glove, the access card), the gun and its power-ups, all the robots,
+traps, machines and Dr. Proton at the end, the seven secret bonuses, the
+hint terminals, the title with its menus (instructions, story, ordering
+info, game setup with redefinable keys, high scores), the recorded demo,
+saving and restoring games, and the ending. Graphics, levels, sounds and
+the demo are taken from the original shareware files; the game logic is a
+C re-implementation of DN1.EXE.
+
+Runs at the same speed on PAL (50 Hz) and NTSC (60 Hz) machines: the game
+ticks at the original's 16 Hz.
+
+
+REQUIREMENTS
+------------
+
+- An Amiga with 512 KB chip RAM and at least 512 KB more RAM (slow or fast),
+  Kickstart 1.3 or later: for example an A500 with the usual 512 KB
+  trapdoor expansion, an A2000, an A500+ or A600 with an expansion, an
+  A3000. A plain 512 KB A500 is not enough.
+- A joystick in port 2 with two buttons (button 1 jumps, button 2 fires),
+  or the keyboard, or both at once.
+- Tested on an A500 (68000, Kickstart 1.3, 512 KB chip + 512 KB slow, and
+  1 MB chip + 512 KB slow, OCS) and an A4000 (Kickstart 3.1, AGA), all in
+  emulation. AGA machines show the same 32-colour game.
+
+
+ARCHIVE CONTENTS
+----------------
+
+  DukeNukum1 Episode 1/            drawer for a hard disk (with icons):
+    DukeNukum1 Episode 1           the game
+    data/gfx/dn1.ocs               graphics, sounds, demo (needed)
+    data/gfx/dn1_l1.ocs            each level's backdrops, 1-11 (needed)
+    data/levels/dn1_l1.data        each level's map, 1-11 (needed)
+    ReadMe.text                    this file
+    LICENSE.txt                    licence of the game code (MIT)
+  DukeNukum1Episode1.adf           bootable floppy with the same game
+
+
+STARTING THE GAME
+-----------------
+
+From a floppy: write DukeNukum1Episode1.adf to a disk (or insert it in an
+emulator) and boot from it. Leave the disk write-enabled: saved games are
+written to it at once, the high scores, keys and your recorded demo when
+you quit. Loading from a real floppy takes about a minute.
+
+From a hard disk: copy the "DukeNukum1 Episode 1" drawer (with its
+.info) anywhere and double-click the game's icon in it, or start it from
+a Shell inside that drawer, so it finds its files next to it:
+
+  cd "Work:DukeNukum1 Episode 1"
+  "DukeNukum1 Episode 1"
+
+The game takes over the whole machine while it runs, gives it back for a
+moment when a level is loaded or a game saved, and gives it back for good
+when you quit. The icons use the 4 Workbench 2.x/3.x colours.
+
+
+CONTROLS
+--------
+
+  Action                         Joystick (port 2)    Keyboard
+  Walk                           left / right         cursor left / right
+  Use (doors, elevators, exit,   up                   cursor up
+  transporters, hint terminals)
+  Hang from a ceiling (hooks)    up                   cursor up
+  Let go                         down                 cursor down
+  Jump                           button 1             Ctrl
+  Fire                           button 2             Alt (either)
+  Help menu (save, restore ...)  -                    F1
+  Restart the level              -                    F10
+  Sound on / off                 -                    S
+  Quit (asks first)              -                    Esc or Q
+
+The keys can be changed in the game setup (G on the title menu, then K),
+and the joystick's buttons swapped (J). On the title menu: S, Space or
+Return starts a new game, R restores a saved game, I instructions, O
+ordering info, C credits, H high scores, P the demo, V your own demo
+(recorded in the first level of each new game), Q or Esc quits to the
+Workbench. Any key ends a demo.
+
+Games can be saved from the help menu (F1) in the corridors between the
+levels, nine slots, as in the original.
+
+
+FILES THE GAME WRITES
+---------------------
+
+All in the data drawer next to the game, in the original's own formats
+(the PC's files work here and the other way round):
+
+  HIGHS.DN1      high scores (written when you quit)
+  KEYS.DN1       redefined keys (written when you quit)
+  USERDEMO.DN1   your recorded demo (written when you quit)
+  SAVED1.DN1 ... saved games (written at once)
+
+Delete them to go back to the original state.
+
+
+HISTORY
+-------
+
+1.0  First release.
+
+
+CREDITS
+-------
+
+Original game: Todd Replogle, Apogee Software, 1991.
+
+Amiga port: Zeljko Drascic, written in C on SADE, a small bare-metal game
+library for the Amiga, with Bartman's amiga-debug toolchain.
+
+The re-implementation was guided by these open source projects:
+  lethal-guitar/Duke1Decomp - a decompilation of Duke Nukem 1's code
+    https://github.com/lethal-guitar/Duke1Decomp
+  mywave82/unlzexe - LZEXE unpacking (public domain)
+    https://github.com/mywave82/unlzexe
+  Bartman's amiga-debug - toolchain and emulator
+    https://github.com/BartmanAbyss/vscode-amiga-debug
+
+
+SOURCE CODE
+-----------
+
+The port's source code (C, MIT licence) and the tools that build this
+archive and the floppy:
+
+  https://github.com/zdrascic/duke-nukum-1-episode-1-amiga
+
+
+LEGAL
+-----
+
+Duke Nukum / Duke Nukem (c) 1991 Apogee Software. This port is a free,
+non-commercial fan project, not affiliated with or endorsed by the owners
+of the game. The graphics, levels, sounds and the demo in the data drawer
+come from the original shareware episode and remain the property of their
+owners.
+
+The game code is (c) 2026 Zeljko Drascic, MIT licence (see LICENSE.txt).
+It comes with no warranty of any kind.
+
+
+CONTACT
+-------
+
+Bug reports and comments: zdrascic@gmail.com

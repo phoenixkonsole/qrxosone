@@ -4,11 +4,16 @@ export PATH=/usr/sbin:/usr/bin
 mount -t proc proc /proc
 mount -t sysfs sysfs /sys
 mount -t devtmpfs devtmpfs /dev 2>/dev/null
+. /usr/sbin/qrx-lang          # English, or German (lang= in qrx.txt, else QRX OS One's Locale)
+/usr/sbin/qrx-splash "$(t 'Linux is starting' 'Linux startet')" "$(t 'Preparing devices and file systems.' 'Geraete und Dateisysteme werden vorbereitet.')"
 mkdir -p /dev/pts /dev/shm
 mount -t devpts devpts /dev/pts
 for d in /run /tmp /dev/shm; do mount -t tmpfs -o mode=1777 tmpfs $d; done
 mount -o remount,rw,noatime /
 mount -t vfat -o noatime /dev/mmcblk0p1 /boot 2>/dev/null
+QRX_UI_LANG=; . /usr/sbin/qrx-lang   # now with lang= from qrx.txt
+mkdir -p /run/qrx-usb
+mount -t tmpfs -o mode=0755 tmpfs /run/qrx-usb && mount --make-shared /run/qrx-usb
 echo /sbin/mdev > /proc/sys/kernel/hotplug
 mdev -s
 hostname -F /etc/hostname
@@ -19,11 +24,23 @@ ip link set lo up
 for g in /sys/devices/system/cpu/cpu*/cpufreq/scaling_governor; do echo performance > "$g" 2>/dev/null; done
 echo never > /sys/kernel/mm/transparent_hugepage/defrag 2>/dev/null
 
-# First start: the root partition grows to the whole SD card (one reboot).
-if [ -x /usr/sbin/qrx-grow ] && [ ! -e /etc/qrx/grown ]; then /usr/sbin/qrx-grow; fi
+# First start: the system partition grows, the rest of the card becomes /data with F2FS (one reboot).
+if [ -x /usr/sbin/qrx-grow ] && [ ! -e /etc/qrx/grown ]; then
+    /usr/sbin/qrx-splash "$(t 'First start' 'Ersteinrichtung')" "$(t 'Preparing the microSD.' 'Die microSD wird vorbereitet.')"
+    /usr/sbin/qrx-grow
+fi
 
+# /data: the F2FS partition (qrx-grow made it on the first start), else a folder of the system
+if [ -e /etc/qrx/data-f2fs ] && [ -b /dev/mmcblk0p3 ]; then
+    mount -t f2fs -o noatime,lazytime /dev/mmcblk0p3 /data 2>/dev/null || {
+        fsck.f2fs -a /dev/mmcblk0p3 >/run/fsck-data.log 2>&1; mount -t f2fs -o noatime /dev/mmcblk0p3 /data; }
+fi
+
+QRX_UI_LANG=; . /usr/sbin/qrx-lang   # and QRX OS One's Locale on /data
 [ -s /etc/machine-id ] || tr -d - < /proc/sys/kernel/random/uuid > /etc/machine-id
 mkdir -p /run/dbus /run/wpa_supplicant /var/lib/bluetooth /data/Apps
+
+/usr/sbin/qrx-splash "$(t 'Network in the background' 'Netzwerk im Hintergrund')" "$(t 'Ethernet and Wi-Fi start side by side.' 'Ethernet und WLAN starten parallel.')"
 
 # Ethernet and Wi-Fi with DHCP; Wi-Fi networks come from QRX OS One's settings
 [ -s /etc/qrx/wpa_supplicant.conf ] || cat > /etc/qrx/wpa_supplicant.conf <<W
@@ -31,12 +48,52 @@ ctrl_interface=/run/wpa_supplicant
 update_config=1
 country=DE
 W
-if [ -e /sys/class/net/eth0 ]; then ip link set eth0 up; udhcpc -b -S -x hostname:"$(hostname)" -i eth0 -p /run/udhcpc.eth0.pid >/dev/null 2>&1; fi
-if [ -e /sys/class/net/wlan0 ]; then
-  wpa_supplicant -B -D nl80211 -i wlan0 -c /etc/qrx/wpa_supplicant.conf -P /run/wpa_supplicant.pid
-  udhcpc -b -S -x hostname:"$(hostname)" -i wlan0 -p /run/udhcpc.wlan0.pid >/dev/null 2>&1
-fi
+# DHCP may wait for a cable or a wireless association indefinitely. Keep
+# each client in its own job so neither client delays the desktop or SSH.
+network_start() {
+    iface=$1
+    # SDIO firmware loading and PHY registration can finish after rcS.
+    until [ -e "/sys/class/net/$iface" ] && ip link set "$iface" up; do
+        sleep 2
+    done
+    if [ "$iface" = wlan0 ]; then
+        until wpa_supplicant -B -D nl80211 -i wlan0 -c /etc/qrx/wpa_supplicant.conf -P /run/wpa_supplicant.pid; do
+            sleep 5
+        done
+    fi
+    exec udhcpc -f -s /usr/share/udhcpc/default.script -A 5 -x hostname:"$(hostname)" -i "$iface" -p "/run/udhcpc.$iface.pid"
+}
+for nic in eth0 wlan0; do
+    # /run is RAM-backed. Retain the last block of DHCP retries when offline.
+    network_start "$nic" </dev/null 2>&1 | (
+        log="/run/network-$nic.log"
+        exec > "$log"
+        n=0
+        while IFS= read -r line; do
+            printf '%s\n' "$line"
+            n=$((n + 1))
+            if [ "$n" -ge 256 ]; then
+                mv "$log" "$log.old"
+                exec > "$log"
+                n=0
+            fi
+        done
+    ) &
+done
 
 # Bluetooth: the UART's hci0 comes up by itself (device tree + hci_uart in the kernel)
 dbus-daemon --system --fork
 /usr/libexec/bluetooth/bluetoothd -n >/run/bluetoothd.log 2>&1 &
+/usr/bin/bluealsa -p a2dp-source >/run/bluealsa.log 2>&1 &
+
+# SSH (keys only) whenever a key is there: a Mac can watch, steer and update QRX OS One while it
+# runs (tools/armithlon/pi/remote/qrx-pi); ssh=0 in qrx.txt switches it off
+if ! grep -qE '^[[:space:]]*ssh[[:space:]]*=[[:space:]]*0' /boot/qrx.txt 2>/dev/null; then
+    /usr/sbin/qrx-sshd keys
+    [ -s /root/.ssh/authorized_keys ] && /usr/sbin/qrx-sshd
+fi
+
+# Diagnostics for a card reader: QRXBOOT/qrx-log/ (qrx-log), once the display driver had a moment
+n=$(cat /etc/qrx/boots 2>/dev/null || echo 0); echo $((n + 1)) > /etc/qrx/boots
+(sleep 3; /usr/sbin/qrx-log boot) &
+/usr/sbin/qrx-splash "$(t 'Linux is ready' 'Linux ist bereit')" "$(t 'Loading the boot menu.' 'Das Startmenue wird geladen.')"

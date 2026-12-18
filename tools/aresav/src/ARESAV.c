@@ -684,6 +684,13 @@ static void draw_update(int x, int y, int w)
         text(F_BODY, cx[3], ry + 5, C_DIM, dbs[i].date[0] ? dbs[i].date : "-", x + w - cx[3] - 12);
     }
     y += h + 14;
+    {
+        char ram[120];
+        unsigned long need = ares_db_need_mb(), have = ares_free_mb();
+        snprintf(ram, sizeof ram, TR("Arbeitsspeicher: Signaturen brauchen ca. %lu MB, frei %lu MB", "Memory: the signatures need about %lu MB, %lu MB free"), need, have);
+        text(F_SMALL, x, y, need > have ? C_WARN : C_DIM, ram, w);
+        y += 20;
+    }
     if (upd_running) { progress_bar(x, y, w, 8, 0, 0); y += 18; }
     if (upd_status[0]) { text(F_BODY, x, y, upd_running ? C_TEXT : strstr(upd_status, "!") ? C_WARN : C_OK, upd_status, w); y += 26; }
     if (need_reload && !upd_running) { button(x, y, TR("Engine neu laden", "Reload engine"), 1, A_RELOAD, 0); y += 44; }

@@ -1,0 +1,29 @@
+Short:        Neon vector twin-stick shoot-'em-up
+Author:       Matt Fitzgerald (mafitzee)
+Uploader:     matt fitzgerald gmail com (Matt Fitzgerald)
+Type:         game/shoot
+Version:      2.0
+Requires:     AGA, 2 MB Chip RAM; 68060 + Fast RAM, or a stock A1200
+Architecture: m68k-amigaos >= 3.1.0
+Distribution: Aminet
+
+GeoWars is a fast neon shoot-'em-up for AGA Amigas, inspired by a certain
+famous geometric arcade game: a wobbly warping grid, flame trails,
+particle explosions, black holes, gates, closing walls, snakes,
+repulsors, mayfly swarms, four kinds of boss, timed weapon power-ups and
+rare loot drops of invincibility or a repel shield. Play Classic, or the
+Pacifism and Waves modes, with a saved high score table for each.
+
+There are two versions: one for 68060 Amigas, and one for a stock A1200.
+The A1200 version plays the same game, but leaves out some of the visual
+extras and keeps fewer enemies on screen at once.
+Sound effects are mixed by Dutch Retro Guy's AmigaAudioMixer.
+
+Archive contents:
+
+  geowars.exe ......... the 68060 version
+  geowars_a1200.exe ... the A1200 version
+  readme.txt .......... what's new, the differences between the two
+                        versions, and credits
+
+Run either from a Shell (there are no Workbench icons).

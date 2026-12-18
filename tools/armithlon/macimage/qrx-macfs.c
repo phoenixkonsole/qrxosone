@@ -94,27 +94,27 @@ static void put_code4(uint32_t code)
         text[i] = (c >= 0x20u && c < 0x7Fu) ? (char)c : '.';
     }
     text[4] = '\0';
-    Printf((STRPTR)"%s", (LONG)text);
+    Printf((STRPTR)"%s", (IPTR)text);
 }
 
 static void print_info(const qrx_macimg_t *img, const qrx_mfs_t *mfs)
 {
     Printf((STRPTR)"container=%s size=%ld ",
-           (LONG)qrx_macimg_container_name(img->container), (LONG)img->size);
+           (IPTR)qrx_macimg_container_name(img->container), (IPTR)img->size);
     if (img->container == QRX_MACIMG_DC42)
-        Printf((STRPTR)"name=\"%s\" checksum=%s ", (LONG)img->name,
-               (LONG)(img->checksum_ok ? "ok" : "bad"));
+        Printf((STRPTR)"name=\"%s\" checksum=%s ", (IPTR)img->name,
+               (IPTR)(img->checksum_ok ? "ok" : "bad"));
     if (img->container == QRX_MACIMG_NDIF)
-        Printf((STRPTR)"name=\"%s\" blocks=%ld ", (LONG)img->name,
-               (LONG)img->ndif_blocks);
+        Printf((STRPTR)"name=\"%s\" blocks=%ld ", (IPTR)img->name,
+               (IPTR)img->ndif_blocks);
     if (img->container == QRX_MACIMG_APM)
-        Printf((STRPTR)"partitions=%ld ", (LONG)img->nparts);
-    Printf((STRPTR)"volume=%s offset=%ld\n", (LONG)qrx_macimg_fs_name(img->fs),
-           (LONG)img->volume_offset);
+        Printf((STRPTR)"partitions=%ld ", (IPTR)img->nparts);
+    Printf((STRPTR)"volume=%s offset=%ld\n", (IPTR)qrx_macimg_fs_name(img->fs),
+           (IPTR)img->volume_offset);
     if (mfs)
         Printf((STRPTR)"volume name=\"%s\" blocks=%ld alloc=%ld free=%ld files=%ld\n",
-               (LONG)mfs->name, (LONG)mfs->alloc_blocks, (LONG)mfs->alloc_size,
-               (LONG)mfs->free_blocks, (LONG)mfs->nfiles);
+               (IPTR)mfs->name, (IPTR)mfs->alloc_blocks, (IPTR)mfs->alloc_size,
+               (IPTR)mfs->free_blocks, (IPTR)mfs->nfiles);
 }
 
 static void print_parts(const qrx_macimg_t *img)
@@ -124,8 +124,8 @@ static void print_parts(const qrx_macimg_t *img)
     for (i = 0; i < img->nparts; i++) {
         const qrx_macimg_part_t *part = &img->parts[i];
         Printf((STRPTR)"part %ld start=%ld count=%ld type=\"%s\" name=\"%s\"\n",
-               (LONG)(i + 1), (LONG)part->start_block, (LONG)part->block_count,
-               (LONG)part->type, (LONG)part->name);
+               (IPTR)(i + 1), (IPTR)part->start_block, (IPTR)part->block_count,
+               (IPTR)part->type, (IPTR)part->name);
     }
 }
 
@@ -135,22 +135,22 @@ static void print_files(const qrx_mfs_t *mfs)
 
     for (i = 0; i < mfs->nfiles; i++) {
         const qrx_mfs_file_t *file = &mfs->files[i];
-        Printf((STRPTR)"file %ld \"%s\" type=", (LONG)(i + 1), (LONG)file->name);
+        Printf((STRPTR)"file %ld \"%s\" type=", (IPTR)(i + 1), (IPTR)file->name);
         put_code4(file->type_code);
         Printf((STRPTR)" creator=");
         put_code4(file->creator);
-        Printf((STRPTR)" data=%ld rsrc=%ld locked=%ld\n", (LONG)file->logical_len,
-               (LONG)file->rsrc_len, (LONG)(file->flags & 1u));
+        Printf((STRPTR)" data=%ld rsrc=%ld locked=%ld\n", (IPTR)file->logical_len,
+               (IPTR)file->rsrc_len, (IPTR)(file->flags & 1u));
     }
 }
 
 static void print_hfs_volume(const qrx_hfs_t *hfs)
 {
     Printf((STRPTR)"volume fs=hfs name=\"%s\" blocks=%ld alloc=%ld free=%ld\n",
-           (LONG)hfs->name, (LONG)hfs->alloc_blocks, (LONG)hfs->alloc_size,
-           (LONG)hfs->free_blocks);
-    Printf((STRPTR)"volume files=%ld dirs=%ld\n", (LONG)hfs->file_count,
-           (LONG)hfs->dir_count);
+           (IPTR)hfs->name, (IPTR)hfs->alloc_blocks, (IPTR)hfs->alloc_size,
+           (IPTR)hfs->free_blocks);
+    Printf((STRPTR)"volume files=%ld dirs=%ld\n", (IPTR)hfs->file_count,
+           (IPTR)hfs->dir_count);
 }
 
 static void print_hfs_entries(const qrx_hfs_t *hfs)
@@ -160,20 +160,20 @@ static void print_hfs_entries(const qrx_hfs_t *hfs)
     for (i = 0; i < hfs->nentries; i++) {
         const qrx_hfs_entry_t *entry = &hfs->entries[i];
 
-        Printf((STRPTR)"entry %ld parent=%ld ", (LONG)(i + 1),
-               (LONG)entry->parent_id);
+        Printf((STRPTR)"entry %ld parent=%ld ", (IPTR)(i + 1),
+               (IPTR)entry->parent_id);
         if (entry->is_dir) {
-            Printf((STRPTR)"dir \"%s\" cnid=%ld icon=%ld\n", (LONG)entry->name,
-                   (LONG)entry->cnid, (LONG)entry->icon_id);
+            Printf((STRPTR)"dir \"%s\" cnid=%ld icon=%ld\n", (IPTR)entry->name,
+                   (IPTR)entry->cnid, (IPTR)entry->icon_id);
         } else {
-            Printf((STRPTR)"file \"%s\" cnid=%ld type=", (LONG)entry->name,
-                   (LONG)entry->cnid);
+            Printf((STRPTR)"file \"%s\" cnid=%ld type=", (IPTR)entry->name,
+                   (IPTR)entry->cnid);
             put_code4(entry->type_code);
             Printf((STRPTR)" creator=");
             put_code4(entry->creator);
             Printf((STRPTR)" flags=%ld icon=%ld data=%ld rsrc=%ld\n",
-                   (LONG)entry->fd_flags, (LONG)entry->icon_id,
-                   (LONG)entry->data_len, (LONG)entry->rsrc_len);
+                   (IPTR)entry->fd_flags, (IPTR)entry->icon_id,
+                   (IPTR)entry->data_len, (IPTR)entry->rsrc_len);
         }
     }
 }
@@ -182,11 +182,11 @@ static void print_hfsp_volume(const qrx_hfsp_t *fs)
 {
     Printf((STRPTR)"volume fs=hfs+ name=\"%s\" blocks=%ld blocksize=%ld "
                    "free=%ld\n",
-           (LONG)fs->name, (LONG)fs->total_blocks, (LONG)fs->block_size,
-           (LONG)fs->free_blocks);
+           (IPTR)fs->name, (IPTR)fs->total_blocks, (IPTR)fs->block_size,
+           (IPTR)fs->free_blocks);
     Printf((STRPTR)"volume files=%ld dirs=%ld journal=%ld wrapped=%ld\n",
-           (LONG)fs->file_count, (LONG)fs->folder_count, (LONG)fs->journaled,
-           (LONG)fs->wrapped);
+           (IPTR)fs->file_count, (IPTR)fs->folder_count, (IPTR)fs->journaled,
+           (IPTR)fs->wrapped);
 }
 
 static void print_hfsp_entries(const qrx_hfsp_t *fs)
@@ -196,20 +196,20 @@ static void print_hfsp_entries(const qrx_hfsp_t *fs)
     for (i = 0; i < fs->nentries; i++) {
         const qrx_hfsp_entry_t *entry = &fs->entries[i];
 
-        Printf((STRPTR)"entry %ld parent=%ld ", (LONG)(i + 1),
-               (LONG)entry->parent_id);
+        Printf((STRPTR)"entry %ld parent=%ld ", (IPTR)(i + 1),
+               (IPTR)entry->parent_id);
         if (entry->is_dir) {
-            Printf((STRPTR)"dir \"%s\" cnid=%ld icon=%ld\n", (LONG)entry->name,
-                   (LONG)entry->cnid, (LONG)entry->icon_id);
+            Printf((STRPTR)"dir \"%s\" cnid=%ld icon=%ld\n", (IPTR)entry->name,
+                   (IPTR)entry->cnid, (IPTR)entry->icon_id);
         } else {
-            Printf((STRPTR)"file \"%s\" cnid=%ld type=", (LONG)entry->name,
-                   (LONG)entry->cnid);
+            Printf((STRPTR)"file \"%s\" cnid=%ld type=", (IPTR)entry->name,
+                   (IPTR)entry->cnid);
             put_code4(entry->type_code);
             Printf((STRPTR)" creator=");
             put_code4(entry->creator);
             Printf((STRPTR)" flags=%ld icon=%ld data=%ld rsrc=%ld\n",
-                   (LONG)entry->fd_flags, (LONG)entry->icon_id,
-                   (LONG)entry->data_len, (LONG)entry->rsrc_len);
+                   (IPTR)entry->fd_flags, (IPTR)entry->icon_id,
+                   (IPTR)entry->data_len, (IPTR)entry->rsrc_len);
         }
     }
 }
@@ -240,18 +240,18 @@ static int cmd_forkfile(blob *file, const char *dest, int rsrc_flag)
     }
     status = qrx_forkfile_open(&ff, file->data, file->len, work, work_size);
     if (status != QRX_MACIMG_OK) {
-        Printf((STRPTR)"error=%s\n", (LONG)qrx_macimg_strerror(status));
+        Printf((STRPTR)"error=%s\n", (IPTR)qrx_macimg_strerror(status));
         FreeMem(work, work_size);
         return 20;
     }
     Printf((STRPTR)"fork format=%s name=\"%s\" ",
-           (LONG)qrx_forkfile_format_name(ff.format), (LONG)ff.name);
+           (IPTR)qrx_forkfile_format_name(ff.format), (IPTR)ff.name);
     Printf((STRPTR)"type=");
     put_code4(ff.type_code);
     Printf((STRPTR)" creator=");
     put_code4(ff.creator);
-    Printf((STRPTR)" flags=%ld data=%ld rsrc=%ld crc=%s\n", (LONG)ff.fd_flags,
-           (LONG)ff.data_len, (LONG)ff.rsrc_len, (LONG)crc_text(ff.crc_state));
+    Printf((STRPTR)" flags=%ld data=%ld rsrc=%ld crc=%s\n", (IPTR)ff.fd_flags,
+           (IPTR)ff.data_len, (IPTR)ff.rsrc_len, (IPTR)crc_text(ff.crc_state));
 
     if (dest == NULL) {
         FreeMem(work, work_size);
@@ -316,7 +316,7 @@ static int load_all(const char *path, blob *image, blob *rsrc, qrx_macimg_t *img
 
     status = qrx_macimg_open(img, image->data, image->len, rsrc->data, rsrc->len);
     if (status != QRX_MACIMG_OK) {
-        Printf((STRPTR)"error=%s\n", (LONG)qrx_macimg_strerror(status));
+        Printf((STRPTR)"error=%s\n", (IPTR)qrx_macimg_strerror(status));
         blob_free(rsrc);
         blob_free(image);
         return 20;
@@ -326,7 +326,7 @@ static int load_all(const char *path, blob *image, blob *rsrc, qrx_macimg_t *img
 
 static void report_image_error(int32_t status)
 {
-    Printf((STRPTR)"error=%s\n", (LONG)qrx_macimg_strerror(status));
+    Printf((STRPTR)"error=%s\n", (IPTR)qrx_macimg_strerror(status));
 }
 
 static int cmd_list(blob *image, blob *rsrc, const char *path, int partition)
@@ -436,8 +436,8 @@ static int finish_fork(const char *name, uint8_t *fork, uint32_t alloc_size,
             if (written)
                 Write(out, fork, (LONG)written);
             Close(out);
-            Printf((STRPTR)"extracted=\"%s\" bytes=%ld\n", (LONG)name,
-                   (LONG)written);
+            Printf((STRPTR)"extracted=\"%s\" bytes=%ld\n", (IPTR)name,
+                   (IPTR)written);
         }
     }
     FreeMem(fork, alloc_size);

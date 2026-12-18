@@ -191,6 +191,44 @@ const unsigned char *qgl_glGetString(unsigned int name)
 }
 extern __typeof__(qgl_glGetString) glGetString __attribute__((alias("qgl_glGetString")));
 
+/* ---- glGetStringi (GL 3: one extension at a time): copied into guest memory too, and kept, as
+ * the pointer has to stay valid (the door's request handed out the host's own pointer before) */
+const unsigned char *qgl_glGetStringi(unsigned int name, unsigned int index)
+{
+    static struct { unsigned name, index; char *s; } kept[512];
+    static unsigned nkept;
+    unsigned i, size = 128;
+    char *s = NULL;
+    for (i = 0; i < nkept; i++)
+        if (kept[i].name == name && kept[i].index == index)
+            return (const unsigned char *)kept[i].s;
+    if (!qgl_available())
+        return NULL;
+    for (;;) {
+        s = realloc(s, size);
+        uint32_t *q = op(QGL_OP_GETSTRING, 5);
+        q[0] = name;
+        q[1] = index;
+        q = qgl_ptr(q + 2, s);
+        q[0] = size;
+        unsigned len = (unsigned)qgl_sync();
+        if (len == 0xFFFFFFFFu) {
+            free(s);
+            return NULL;
+        }
+        if (len < size)
+            break;
+        size = len + 1;
+    }
+    if (nkept < 512) {
+        kept[nkept].name = name;
+        kept[nkept].index = index;
+        kept[nkept++].s = s;
+    }
+    return (const unsigned char *)s;
+}
+extern __typeof__(qgl_glGetStringi) glGetStringi __attribute__((alias("qgl_glGetStringi")));
+
 /* ---- shader text: all strings joined, sent inline. */
 static void shader_source(unsigned shader, unsigned arb, int count, const char *const *str, const int *len)
 {

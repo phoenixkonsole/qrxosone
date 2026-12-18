@@ -1,0 +1,27 @@
+Readme from The AROS Archives (quickcalc.x86_64-aros-v11.zip)
+Source: https://arosarchives.os4depot.net/download.php?file=utility/scientific/quickcalc.x86_64-aros-v11.zip
+
+Description:   QuickCalc MUI Calculator for Aros x86-64 ABIv11
+Version:       1.0
+Date:          24 Nov 26
+Author:        Mike R.
+Requirements:  Aros x86-64 ABIv11
+Category:      utility/scientific
+License:       Other
+Distribute:    yes
+
+This is a simple calculator written from scratch.
+It has color coding and large font for people who need it.
+File
+Version
+Size
+Date
+Dls
+Readme
+quickcalc.aarch64-aros.zip
+1.0
+18kb
+24 Nov 26
+26
+¤
+QuickCalc - QuickCalc MUI Calculator for Pi_Aros Aarch64

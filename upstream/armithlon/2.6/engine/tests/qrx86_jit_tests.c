@@ -13,13 +13,8 @@
 int main(void) { puts("skipped: not an AArch64 host"); return 0; }
 #else
 /* The door's host API and network services are not part of this test. */
-const QRXHostApi *qrx_hostapi_find(const char *name) { (void)name; return NULL; }
-void qrx_hostapi_context(QRXFullCPU *c, x86cpu *h, uint32_t a) { (void)c; (void)h; (void)a; }
-void qrx_hostapi_alloc_result(uint32_t a, uint32_t b) { (void)a; (void)b; }
-uint32_t qrx_hostapi_alloc_request;
-const QRXHostApi *qrx_d3d_thunks[QW_THUNKS];
-void qrx_d3d_new_process(void) {}
-uint32_t qrx_d3d_unimpl(x86cpu *c, const uint32_t *a) { (void)c; (void)a; return 0; }
+/* qrx_hostapi_find/_context (full68k/qrx_hostapi.c) and qrx_hostapi_alloc_*, qrx_d3d_*
+   (full68k/qrx_hostapi_d3d.c) come from the sources the target links */
 void qrx_hostnet_call(uint32_t op, uint32_t *a, uint8_t *ram) { (void)op; (void)a; (void)ram; }
 #ifdef __APPLE__   /* elsewhere qrx86_door.c has these stubs itself */
 void qrx_host_midi_short(uint32_t m) { (void)m; }

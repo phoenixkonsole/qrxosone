@@ -14,6 +14,7 @@
 #include <unistd.h>
 #include <exec/types.h>
 #include <dos/dosextens.h>
+#include <exec/memory.h>
 #include <proto/exec.h>
 #include <proto/dos.h>
 #include <clamav.h>
@@ -205,6 +206,22 @@ static cl_error_t compile_progress(size_t total, size_t now, void *ctx)
     ares_eng.load_phase = 1; ares_eng.load_total = total; ares_eng.load_done = now;
     return CL_SUCCESS;
 }
+/* RAM the loaded signatures will take: libclamav's tables come to about 6 times a compressed .cvd/.cld
+ * (main.cvd 160 MB -> about 1 GB with daily) and about 3 times a plain database; 64 MB on top for the scans.
+ * ARES_NEED_MB overrides the estimate (tests). */
+unsigned long ares_db_need_mb(void)
+{
+    const char *e = getenv("ARES_NEED_MB");
+    if (e && atol(e) > 0) return (unsigned long)atol(e);
+    ares_dbfile f[24];
+    int n = ares_db_list(f, 24);
+    unsigned long long need = 64ull << 20;
+    for (int i = 0; i < n; i++)
+        need += (unsigned long long)f[i].bytes * (f[i].version ? 6 : 3);
+    return (unsigned long)(need >> 20);
+}
+unsigned long ares_free_mb(void) { return (unsigned long)(AvailMem(MEMF_ANY) >> 20); }
+
 int ares_engine_load(const ares_prefs *p)
 {
     char db[128], certs[128], tmp[32];
@@ -212,6 +229,20 @@ int ares_engine_load(const ares_prefs *p)
     ares_eng.state = ARES_ENG_LOADING; ares_eng.load_phase = 0; ares_eng.load_done = ares_eng.load_total = 0;
     ares_eng.error[0] = 0;
     if (ares_engine_init()) { snprintf(ares_eng.error, sizeof ares_eng.error, "cl_init failed"); ares_eng.state = ARES_ENG_FAILED; return -1; }
+    /* Not more than the machine has: a load that runs out of memory fails only after minutes, and an
+     * AROS 64 before d1bbe65 even stopped when its memory was used up (genmodule's expunge stub, see
+     * tools/armithlon/aros-qrx/README.md). So check before loading. ARES_MEM_CHECK=0 skips the check. */
+    {
+        const char *mc = getenv("ARES_MEM_CHECK");
+        unsigned long need = ares_db_need_mb(), have = ares_free_mb();
+        if (!(mc && *mc == '0') && need > have) {
+            snprintf(ares_eng.error, sizeof ares_eng.error,
+                     "not enough RAM for the signatures: about %lu MB needed, %lu MB free (more guest RAM: QRX64_RAM)", need, have);
+            ares_eng.state = ARES_ENG_FAILED;
+            ares_log("engine: %s", ares_eng.error);
+            return -1;
+        }
+    }
     struct cl_engine *e = cl_engine_new();
     if (!e) { snprintf(ares_eng.error, sizeof ares_eng.error, "out of memory"); ares_eng.state = ARES_ENG_FAILED; return -1; }
     U(db, sizeof db, ARES_DB_DIR); U(certs, sizeof certs, ARES_CERTS_DIR); U(tmp, sizeof tmp, "T:");

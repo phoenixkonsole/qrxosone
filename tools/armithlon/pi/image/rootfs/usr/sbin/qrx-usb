@@ -1,0 +1,32 @@
+#!/bin/sh
+# mdev creates/removes the block node. Shared mounts make hotplug visible in HostFS.
+export PATH=/usr/sbin:/usr/bin
+base=/run/qrx-usb
+mounted() { awk -v p="$1" '$2 == p { found=1 } END { exit !found }' /proc/mounts; }
+mounted "$base" || exit 0
+if [ "$1" = share ]; then
+    guest=$2/USB
+    [ -d "$2" ] && [ ! -L "$guest" ] || exit 1
+    mounted "$guest" && exit 0
+    mkdir -p "$guest" && mount -o rbind "$base" "$guest" && mount --make-rslave "$guest"
+    exit $?
+fi
+printf '%s\n' "$MDEV" | grep -Eq '^sd[a-z]+[0-9]*$' || exit 0
+dir=$base/$MDEV
+if [ "$ACTION" = remove ]; then
+    if mounted "$dir"; then umount -l "$dir" || exit 1; fi
+    [ ! -d "$dir" ] || rmdir "$dir"
+    exit 0
+fi
+case "$(readlink -f "/sys/class/block/$MDEV")" in */usb[0-9]*/*) ;; *) exit 0 ;; esac
+mounted "$dir" && exit 0
+dev=/dev/$MDEV
+fs=$(/usr/sbin/blkid -p -s TYPE -o value "$dev") || exit 0
+opts=ro,nosuid,nodev,noexec
+case "$fs" in
+    ext4) opts=$opts,noload ;;
+    ntfs) fs=ntfs3 ;;
+    vfat|exfat|iso9660|udf) ;;
+    *) exit 0 ;;
+esac
+mkdir -p "$dir" && mount -t "$fs" -o "$opts" "$dev" "$dir" || { rmdir "$dir" 2>/dev/null; exit 1; }

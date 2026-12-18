@@ -107,6 +107,8 @@ uint32_t qrx_os4_tag_value(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t d
 
 /* A QRXMorphOS library vector by library name: d holds D0-D7, a A0-A5, 0xFFFFFFFF leaves one. */
 uint32_t qrx_os4_mos_call(qrx_mos_t *m, const char *lib, int32_t lvo, const uint32_t d[8], const uint32_t a[6]);
+int qrx_os4_in_image(uint32_t a);
+uint32_t qrx_os4_bsd_call(qrx_mos_t *m, const char *name, const uint32_t *args, int *found);
 
 /* dos.library methods AmigaOS 4 added (qrx_os4_dos.c): 1 if handled, result in *r. */
 int qrx_os4_dos_method(qrx_mos_t *m, struct qrx_os4 *o, const char *name, uint32_t *r);
@@ -121,6 +123,8 @@ uint32_t qrx_os4_boopsi_entry(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);
 int qrx_os4_boopsi_method(qrx_mos_t *m, struct qrx_os4 *o, const char *name, uint32_t *r);
 /* The whole file through QRXMorphOS' dos.library (malloc'ed), and a PowerPC "li r3,0; blr". */
 uint8_t *qrx_os4_read_all(qrx_mos_t *m, const char *path, uint32_t *len);
+int32_t qrx_os4_system(qrx_mos_t *m, const char *cmd, int async, uint32_t outfh);   /* qrx_os4_system.c */
+extern const char *qrx_os4_log_path;   /* --log of QRXOS4 (qrx-os4.c), for the programs it starts */
 uint32_t qrx_os4_ret0_stub(qrx_mos_t *m);
 /* Dynamically linked programs (qrx_os4_dyn.c): 1 if data has a PT_INTERP; load links the program
  * and its shared objects and runs their init functions; *entry and *sda for the program. */
@@ -130,19 +134,35 @@ qrx_mos_status_t qrx_os4_dyn_load(qrx_mos_t *m, struct qrx_os4 *o, const uint8_t
 void qrx_os4_dyn_init(qrx_mos_t *m, struct qrx_os4 *o);
 uint32_t qrx_os4_seg_entry(qrx_mos_t *m, uint32_t bptr, uint32_t *sda);
 uint32_t qrx_os4_mui_method(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);
+uint32_t qrx_os4_mui_bridge(qrx_mos_t *m, struct qrx_os4 *o, uint32_t slot);   /* QRX OS One: on Zune */
+/* qrx_os4_mesa.c: mesa.library on QRX OS One's GL door (QRX_OS4_MESA builds in QRX OS One 64) */
+int qrx_os4_mesa_available(void);
+uint32_t qrx_os4_mesa_method(qrx_mos_t *m, uint32_t iface, uint32_t slot);
+unsigned qrx_os4_mesa_nslots(void);
+/* the door's host writes the simple GL calls of that interface's window into the GL stream */
+void qrx_os4_mesa_fast_setup(qrx_mos_t *m, uint32_t window);
 uint32_t qrx_os4_call_hook(qrx_mos_t *m, uint32_t hook, uint32_t obj, uint32_t msg);
 /* ReAction (qrx_os4_reaction.c) on the BOOPSI of qrx_os4_boopsi.c */
 uint32_t qrx_os4_boopsi_rclass(qrx_mos_t *m, const char *id, int super, int rkind);
 int qrx_os4_boopsi_rkind(uint32_t cl);
+int qrx_os4_boopsi_known_class(uint32_t cl);   /* a class of qrx_os4_boopsi.c (QRXOS3's bridge) */
+int qrx_os4_boopsi_public(qrx_mos_t *m, uint32_t id);   /* a public class of that name */
 uint32_t qrx_os4_boopsi_super(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t obj, uint32_t msg);
 uint32_t qrx_os4_boopsi_do(qrx_mos_t *m, qrx_os4_t *o, uint32_t obj, uint32_t msg);
 int qrx_os4_boopsi_is_obj(uint32_t obj);
+int qrx_os4_boopsi_base(qrx_mos_t *m, uint32_t obj);   /* 1 gadgetclass, 2 imageclass, 3 ReAction's */
+/* the GadgetInfo of a ReAction window (its struct Window), for the program's own gadget classes */
+uint32_t qrx_os4_reaction_gi(qrx_mos_t *m, struct qrx_os4 *o, uint32_t win);
 uint32_t qrx_os4_reaction_dispatch(qrx_mos_t *m, qrx_os4_t *o, int kind, uint32_t cl, uint32_t obj, uint32_t msg);
 void qrx_os4_reaction_init(qrx_mos_t *m);
 uint32_t qrx_os4_pthreads_method(qrx_mos_t *m, qrx_os4_t *o, int sched, uint32_t slot, uint32_t tramp);
 uint32_t qrx_os4_pthreads_slots(void);
 int qrx_os4_reaction_known(const char *name);
 int qrx_os4_reaction_method(qrx_mos_t *m, qrx_os4_t *o, const char *lib, const char *name, uint32_t *r);
+int qrx_os4_font_method(qrx_mos_t *m, const char *name, uint32_t *r);
+int qrx_os4_font_text(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, unsigned style,
+                      uint8_t **mask, unsigned *w, unsigned *h, unsigned *base);   /* qrx_os4_font.c: outline fonts */
+unsigned qrx_os4_font_length(qrx_mos_t *m, uint32_t gtf, const uint8_t *s, unsigned n, unsigned style);
 void qrx_os4_argb_to_rp(qrx_mos_t *m, uint32_t argb, uint32_t mod, uint32_t rp, int32_t dx, int32_t dy,
                         uint32_t w, uint32_t h);
 int qrx_os4_intuition_call(qrx_mos_t *m, qrx_os4_t *o, const char *name, int32_t lvo, const uint32_t args[6],

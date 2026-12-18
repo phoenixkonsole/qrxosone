@@ -1,0 +1,85 @@
+Version 1.3
+___________
+
+- Carol no longer needs to be unlocked and is available from the start.
+- A new character is implemented: Milla the Hound. She is unavailable in the demo version, though.
+- Two new special abilities have been added for Lilac and Carol. They are the Dragon Cyclone and motorcycle, respectively. Carol can only use the motorcycle by collecting fuel tanks.
+- Carol can now pounce while jumping by pressing Jump while in midair.
+- The spike pillars in Shang Mu Academy rotate more slowly.
+- The player's gravity has been increased by 16%. Various gimmicks such as springs and jump pads have been tweaked slightly to accommodate the increased gravity.
+- The player's acceleration has been increased.
+- The S tunnels in Dragon Valley have been replaced with spiral slides.
+- All characters can now swim by holding the Jump key.
+
+Bug fixes
+- When travelling at high speeds, the player would be unable to grab a ladder if they were facing the opposite direction they were travelling in.
+- When attacking on a wall, ceiling or slope, the character's angle of rotation should no longer reset.
+- Standing between a wall and an item box and attempting to push either one would result in the player pushing indefinitely until they jumped.
+- Other various fixes.
+
+Current issues
+- Several missing animations for Carol's bike.
+- Players going backwards on the spiral slide while jumping can end up warping into the wall.
+
+
+Version 1.2
+___________
+
+- Graphic overhauls of various things, including Lilac and some of the powerups and enemies.
+- Shang Mu Academy has been added to the demo.
+- The time to unlock Carol is now 10 minutes or less.
+- Carol now has an energy meter and a special ability, the Wild Kick, which can be used by holding down the C button with at least 20% energy.
+- Lilac can now perform a low kick by attacking while crouching down.
+- It is now slightly easier to crouch while moving slowly.
+- New titlecard effect for the beginning of each stage.
+- Added ambient noises for waterfalls.
+- The boulder chase section has been tweaked to make it easier to pick up speed.
+- The end-of-stage boss now explodes upon death.
+- It is now easier to pick up speed while wallrunning in Dragon Valley.
+- Shield boxes have been replaced with shield crystals. They have the same effect of granting you a shield when destroyed, but they are now self-demonstrating and reflect elemental attacks without needing to be collected.
+- The orange projectiles that Spore Pods spit out have been flagged with the water element. They can now be reflected with water shields.
+
+Bug fixes
+- Pausing the game during the end-of-stage score tally would result in the music looping around.
+- The boss music had a strange looping position.
+- If the player was rolling and then started swimming as Lilac or clinging to a wall as Carol, they would be unable to move left or right until they touched the ground.
+- If you quit to the menu during a slow-motion effect, the rest of the game would retain the slow speed until another slow-motion effect took place.
+- The game wouldn't save properly after unlocking Carol, so players could "unlock" her twice if they played Time Attack again and beat the stage in 7 minutes without restarting the game.
+- Quitting the stage while swimming as Lilac, then starting the stage again, would result in the player being able to swim in midair until entering the next area.
+
+Current issues
+- Swapping shields right when a new shield is obtained after collecting 5 keystones causes the keystone gauge to become stuck in its flashing animation.
+- Various issues with keystones after playing for long periods of time.
+
+Verison 1.1
+___________
+
+- Lilac's boost has been mapped to the C button. Instead of pressing Jump twice, you must now press C in order to boost; Be sure to remember this! You can switch back to the old configuration in the Settings program if necessary.
+- Because of the above, Lilac can no longer hold an extra shield in storage. Carol still retains this ability.
+- The Wood shield now attracts life petals.
+- Lilac can now boost while on the ground by pressing C.
+- Carol now has a pouncing move. To use it, hold down to crouch and then press Jump.
+- Added new difficulty settings: Easy, Normal, and Hard. Easy mode doubles the life energy received from life petals and increases hit invincibility, while Hard mode doubles the damage enemies inflict.
+- Crystals in several areas have been replaced with life petals. Life petals in general are more abundant, especially in the second half of the stage. Several keystone boxes have also been added.
+- Reduced the damage of some enemies.
+- Dragonflies now have a slight delay before diving.
+- During the end-of-stage boss fight, the falling boulders can now be destroyed with normal attacks.
+- During the end-of-stage boulder chase, it is now easier to outrun the boulder while jumping.
+- Rolling will always knock down the tree trunks in the second half of the stage no matter how fast you are travelling. This is to alleviate a glitch where players can climb up the side of the log if it wobbles in place, among other issues.
+- Attempted to make several hidden areas more obvious.
+- The required time to unlock Carol is now 7 minutes.
+
+Bug fixes
+- If the player quit while the Speed powerup was active and began the stage again, they would retain the effect.
+- If the player pressed Esc to restart the game during the slow motion effect after defeating the end boss, the rest of the game would retain the slow motion effect until the boss was reached and destroyed again.
+- The end-of-stage boss music played instead of the normal stage music if the player died during the boss.
+- In the Settings program, joystick button names weren't loading properly.
+- There were lag issues when pushing objects.
+- If quitting the stage while underwater, starting the stage again as Lilac would allow her to swim in the air.
+
+
+
+Version 1.0
+___________
+
+Initial release.

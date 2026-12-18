@@ -14,8 +14,8 @@ ok() { echo "ok   $1"; }
 bad() { echo "FAIL $1" >&2; fail=$((fail + 1)); }
 
 $CC -O2 -std=gnu99 -Wall -Wno-unused-parameter -I"$HERE" \
-    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" "$HERE/qrx_mos_mui.c" "$HERE/qrx_mos_native.c" "$HERE/qrx_mos_stubs.c" "$HERE/qrx_mos_socket.c" "$HERE/qrx_mos_ahi.c" "$HERE/qrx_ppc_door.c" "$HERE/qrx_ppc_a64.c" \
-    "$HERE/qrx-mos.c" "$HERE/qrx_ppc.c" "$HERE/qrx_ppc_fpu.c" -lm -o "$W/QRXMorphOS"
+    "$HERE/qrx_mos.c" "$HERE/qrx_mos_exec.c" "$HERE/qrx_mos_dos.c" "$HERE/qrx_mos_libs.c" "$HERE/qrx_mos_gui.c" "$HERE/qrx_mos_mui.c" "$HERE/qrx_mos_native.c" "$HERE/qrx_mos_stubs.c" "$HERE/qrx_mos_sdl.c" "$HERE/qrx_mos_socket.c" "$HERE/qrx_mos_ahi.c" "$HERE/qrx_mos_math.c" "$HERE/qrx_mos_icon.c" "$HERE/qrx_mos_iffparse.c" "$HERE/qrx_mos_rexxbridge.c" "$HERE/qrx_mos_os3libs.c" "$HERE/qrx_mos_ixemul.c" "$HERE/qrx_mos_xad.c" "$HERE/qrx_mos_datatypes.c" "$HERE/qrx_vorbis.c" "$HERE/qrx_mos_fluid.c" "$HERE/qrx_mos_reggae.c" "$HERE/qrx_mod.c" "$HERE/qrx_ttf.c" "$HERE/qrx_mos_ttengine.c" "$HERE/qrx_os3_maggie.c" "$HERE/qrx_ppc_door.c" "$HERE/qrx_ppc_a64.c" \
+    "$HERE/qrx_os3_bridge.c" "$HERE/qrx_os4_boopsi.c" "$HERE/qrx_os4_reaction.c" "$HERE/qrx_os4_gfx.c" "$HERE/qrx_os4_font.c" "$HERE/qrx_os4_png.c" "$HERE/qrx_os4_jpeg.c" "$HERE/qrx_os4_ilbm.c" "$HERE/qrx-mos.c" "$HERE/qrx_ppc.c" "$HERE/qrx_ppc_fpu.c" -lz -lm -o "$W/QRXMorphOS"
 R="$W/QRXMorphOS"
 
 P="$HERE/mos-tests/bin"
@@ -39,11 +39,18 @@ if "$R" --assign "T=$W/T" "$P/apitest" > "$W/apitest.txt" 2>&1 &&
 else
     bad "apitest (see $W/apitest.txt)"
 fi
+# the exec calls the host answers behind the PowerPC door (qrx_mos_fast.h)
+if cc -O2 -w -I"$HERE" "$HERE/test_mos_fast.c" -lm -o "$W/test_mos_fast" 2>/dev/null &&
+   "$W/test_mos_fast" > "$W/fast.txt" 2>&1; then
+    ok "fast calls ($(tail -1 "$W/fast.txt"))"
+else
+    bad "fast calls (see $W/fast.txt)"
+fi
 # the guest heap: random allocations and frees, everything merges again
 if cc -O2 -w -I"$HERE" "$HERE/test_heap.c" "$HERE"/qrx_mos.c "$HERE"/qrx_mos_exec.c "$HERE"/qrx_mos_dos.c \
       "$HERE"/qrx_mos_libs.c "$HERE"/qrx_mos_gui.c "$HERE"/qrx_mos_mui.c "$HERE"/qrx_mos_native.c \
-      "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
-      "$HERE"/qrx_ppc_door.c -lm -o "$W/test_heap" 2>/dev/null && "$W/test_heap" > "$W/heap.txt" 2>&1; then
+      "$HERE"/qrx_mos_stubs.c "$HERE"/qrx_mos_sdl.c "$HERE"/qrx_mos_socket.c "$HERE"/qrx_mos_ahi.c "$HERE"/qrx_mos_math.c "$HERE"/qrx_mos_icon.c "$HERE"/qrx_mos_iffparse.c "$HERE"/qrx_mos_rexxbridge.c "$HERE"/qrx_mos_os3libs.c "$HERE"/qrx_mos_ixemul.c "$HERE"/qrx_mos_xad.c "$HERE"/qrx_mos_datatypes.c "$HERE"/qrx_vorbis.c "$HERE"/qrx_mos_fluid.c "$HERE"/qrx_mos_reggae.c "$HERE"/qrx_mod.c "$HERE"/qrx_ttf.c "$HERE"/qrx_mos_ttengine.c "$HERE"/qrx_os3_maggie.c "$HERE"/qrx_ppc.c "$HERE"/qrx_ppc_fpu.c \
+      "$HERE"/qrx_ppc_door.c "$HERE"/qrx_ppc_a64.c -lz -lm -o "$W/test_heap" 2>/dev/null && "$W/test_heap" > "$W/heap.txt" 2>&1; then
     ok "heap ($(cat "$W/heap.txt"))"
 else
     bad "heap (see $W/heap.txt)"
@@ -70,6 +77,22 @@ COUNT=5
 VERBOSE=yes
 REST=a
 REST=b" ] && ok "ReadArgs" || bad "ReadArgs: $out"
+
+# a Workbench start: no CLI, the WBStartup message with the program's drawer and name
+out=$("$R" --wb "$P/wbstart" 2>&1 || true)
+case $out in
+"wbstart: from the Workbench, 1 argument, wbstart in "*) ok "Workbench start (--wb)" ;;
+*) bad "Workbench start: $out" ;;
+esac
+# icon.library on real .info files: PutDiskObject, GetDiskObject, FindToolType, MatchToolValue
+if "$R" --assign "T=$W/T" "$P/icontest" > "$W/icontest.txt" 2>&1 &&
+   grep -q "icontest: 0 failure(s)" "$W/icontest.txt"; then
+    ok "icon.library ($(grep -c '^PASS' "$W/icontest.txt") checks)"
+else
+    bad "icon.library (see $W/icontest.txt)"
+fi
+out=$("$R" "$P/wbstart" 2>&1 || true)
+case $out in *"started from a shell"*) ok "shell start without --wb" ;; *) bad "shell start: $out" ;; esac
 if "$R" "$P/args" > "$W/args.txt" 2>&1; then bad "ReadArgs without FILE/A"
 elif grep -q "required argument missing" "$W/args.txt"; then ok "ReadArgs /A error"
 else bad "ReadArgs /A error text"; fi
@@ -87,8 +110,8 @@ cmp -s "$W/compute.txt" "$EXP" && ok "CPU differential (compute.c, PPC vs native
 
 out=$("$R" "$P/threads" 2>&1)
 case $out in
-*"counter 800 (expected 800), most holders at once 1, overlap yes"*"threads: 0 failure(s)"*)
-    ok "multitasking (CreateNewProc, semaphore, ports, Delay)" ;;
+*"counter 800 (expected 800), most holders at once 1, overlap yes"*"nested wait in a hook: signal and message arrived"*"semaphore in a hook: waited for its holder"*"threads: 0 failure(s)"*)
+    ok "multitasking (CreateNewProc, semaphore, ports, Delay, a Wait inside a hook)" ;;
 *) bad "threads: $out" ;;
 esac
 
@@ -104,6 +127,35 @@ if "$R" "$P/libtest" > "$W/libtest.txt" 2>&1 && grep -q "libtest: 0 failure(s)" 
     ok "native MorphOS PPC library from a file ($(grep -c '^PASS' "$W/libtest.txt") checks)"
 else
     bad "libtest (see $W/libtest.txt)"
+fi
+
+# powersdl's audio helpers, powersdl_image and powersdl_ttf (mos-tests/sdltest.c) on files made
+# here: a PNG with alpha, a 24-bit BMP, a WAVE file, and a TrueType font from the host
+FONT=${QRX_TEST_TTF:-/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf}
+if [ -f "$P/sdltest" ] && [ -f "$FONT" ]; then
+    cp "$FONT" "$W/T/sdl.ttf"
+    python3 -I - "$W/T" <<'PYEOF'
+import struct, sys, zlib
+d = sys.argv[1]
+def chunk(t, b): return struct.pack(">I", len(b)) + t + b + struct.pack(">I", zlib.crc32(t + b) & 0xFFFFFFFF)
+rows = [b"\0" + bytes([255, 0, 0, 255, 0, 255, 0, 128, 0, 0, 255, 255])] * 2
+png = b"\x89PNG\r\n\x1a\n" + chunk(b"IHDR", struct.pack(">IIBBBBB", 3, 2, 8, 6, 0, 0, 0)) + \
+      chunk(b"IDAT", zlib.compress(b"".join(rows))) + chunk(b"IEND", b"")
+open(d + "/sdl.png", "wb").write(png)
+# 2x2, bottom-up: the last row in the file is the top one (blue, white)
+px = bytes([0, 0, 0, 0, 255, 0]) + b"\0\0" + bytes([255, 0, 0, 255, 255, 255]) + b"\0\0"
+bmp = b"BM" + struct.pack("<IHHI", 54 + len(px), 0, 0, 54) + struct.pack("<IiiHHIIiiII", 40, 2, 2, 1, 24, 0, len(px), 0, 0, 0, 0) + px
+open(d + "/sdl.bmp", "wb").write(bmp)
+pcm = struct.pack("<200h", *[(i * 10000) % 30000 for i in range(200)])
+wav = b"RIFF" + struct.pack("<I", 36 + len(pcm)) + b"WAVEfmt " + struct.pack("<IHHIIHH", 16, 1, 1, 22050, 44100, 2, 16) + \
+      b"data" + struct.pack("<I", len(pcm)) + pcm
+open(d + "/sdl.wav", "wb").write(wav)
+PYEOF
+    if "$R" --assign "T=$W/T" "$P/sdltest" > "$W/sdltest.txt" 2>&1 && grep -q "sdltest: 0 failure(s)" "$W/sdltest.txt"; then
+        ok "powersdl audio, powersdl_image, powersdl_ttf ($(grep -c '^PASS' "$W/sdltest.txt") checks)"
+    else
+        bad "sdltest (see $W/sdltest.txt)"
+    fi
 fi
 
 if "$R" "$HERE/mos-tests/compute.c" > "$W/notelf.txt" 2>&1; then bad "non-ELF accepted"

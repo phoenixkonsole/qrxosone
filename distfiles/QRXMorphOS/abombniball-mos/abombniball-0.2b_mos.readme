@@ -1,0 +1,9 @@
+Short:        Defuse bombs before they explode
+Author:       Herbert 'HAK' Klackl
+Uploader:     Herbert Klackl <hak vip at>
+Type:         game/think
+Version:      0.2b
+Requires:     powersdl.library
+Architecture: ppc-morphos
+
+Small logical game where you have to defuse bombs within a time limit.

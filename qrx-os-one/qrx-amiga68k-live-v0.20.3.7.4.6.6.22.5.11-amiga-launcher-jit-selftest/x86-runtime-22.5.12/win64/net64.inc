@@ -1020,8 +1020,53 @@ static uint64_t ws_WSALookupServiceNextW(qwin *w, x64cpu *c, uint64_t *a) { wsa_
 static uint64_t ws_WSALookupServiceEnd(qwin *w, x64cpu *c, uint64_t *a) { return 0; }
 static uint64_t ws_ntohs(qwin *w, x64cpu *c, uint64_t *a) { return (A(0) & 0xFF) << 8 | (A(0) >> 8 & 0xFF); }
 static uint64_t ws_ntohl(qwin *w, x64cpu *c, uint64_t *a) { uint32_t v = (uint32_t)A(0); return v << 24 | (v & 0xFF00u) << 8 | (v >> 8 & 0xFF00u) | v >> 24; }
-/* GetAdaptersAddresses: no adapter to list (ERROR_NO_DATA) */
-static uint64_t ip_GetAdaptersAddresses(qwin *w, x64cpu *c, uint64_t *a) { if (A(4)) wr32(A(4), 0); return 232; }
+/* GetAdaptersAddresses(family, flags, reserved, buffer, *size): one Ethernet adapter that is up, 10.0.2.15/24
+ * with gateway 10.0.2.2 and DNS server 10.0.2.3 (the host does the real networking; programs only want to
+ * see that there is a network). IPv6 alone: no data.
+ * IP_ADAPTER_ADDRESSES (x64, 448 bytes): Length 0, IfIndex 4, Next 8, AdapterName 16, FirstUnicastAddress 24,
+ * FirstAnycast 32, FirstMulticast 40, FirstDnsServer 48, DnsSuffix 56, Description 64, FriendlyName 72,
+ * PhysicalAddress 80, PhysicalAddressLength 88, Flags 92, Mtu 96, IfType 100, OperStatus 104, Ipv6IfIndex 108,
+ * ZoneIndices 112, FirstPrefix 176, TransmitLinkSpeed 184, ReceiveLinkSpeed 192, FirstWinsServer 200,
+ * FirstGateway 208, Ipv4Metric 216, Ipv6Metric 220, Luid 224, Dhcpv4Server 232, CompartmentId 248,
+ * NetworkGuid 252, ConnectionType 268, TunnelType 272, Dhcpv6Server 280, Dhcpv6ClientDuid 296, ... 448.
+ * Unicast entry (64): Length 0, Flags 4, Next 8, Address {sockaddr* 16, length 24}, PrefixOrigin 32,
+ * SuffixOrigin 36, DadState 40, ValidLifetime 44, PreferredLifetime 48, LeaseLifetime 52, OnLinkPrefixLength 56.
+ * DNS server and gateway entries (32): Length 0, Next 8, Address 16. */
+#define GAA_SIZE 1024u
+static void gaa_wstr(uint64_t p, const char *s) { for (;; p += 2, s++) { wr32(p, 0); x64_write_mem(&g_cur->c, p, (const uint8_t[2]){ (uint8_t)*s, 0 }, 2); if (!*s) break; } }
+static uint64_t ip_GetAdaptersAddresses(qwin *w, x64cpu *c, uint64_t *a)
+{
+    uint64_t p = A(3);
+    uint32_t i;
+    if (!A(4)) return 87;
+    if ((uint32_t)A(0) == 23) { wr32(A(4), 0); return 232; }   /* AF_INET6 only: none */
+    if (!p || rd32(A(4)) < GAA_SIZE) { wr32(A(4), GAA_SIZE); return 111; }   /* ERROR_BUFFER_OVERFLOW */
+    for (i = 0; i < GAA_SIZE; i += 8) wr64(p + i, 0);
+    uint64_t uni = p + 448, gw = uni + 64, dns = gw + 32, sa = dns + 32, name = sa + 48, wdesc = name + 48, wfriendly = wdesc + 64, wsuffix = wfriendly + 32;
+    static const uint8_t ip[3][4] = { { 10, 0, 2, 15 }, { 10, 0, 2, 2 }, { 10, 0, 2, 3 } };
+    for (i = 0; i < 3; i++) x64_write_mem(c, sa + i * 16u, (const uint8_t[8]){ 2, 0, 0, 0, ip[i][0], ip[i][1], ip[i][2], ip[i][3] }, 8);
+    x64_write_mem(c, name, "{4D36E972-E325-11CE-BFC1-08002BE10318}", 39);
+    gaa_wstr(wdesc, "QRX Ethernet Adapter"); gaa_wstr(wfriendly, "Ethernet"); gaa_wstr(wsuffix, "");
+    wr32(p, 448); wr32(p + 4, 1);
+    wr64(p + 16, name); wr64(p + 24, uni); wr64(p + 48, dns);
+    wr64(p + 56, wsuffix); wr64(p + 64, wdesc); wr64(p + 72, wfriendly);
+    x64_write_mem(c, p + 80, (const uint8_t[6]){ 0x02, 0x51, 0x52, 0x58, 0x00, 0x01 }, 6); wr32(p + 88, 6);
+    wr32(p + 92, 0x80 | 0x01 | 0x04);                    /* IPV4_ENABLED, DDNS_ENABLED, DHCP_ENABLED */
+    wr32(p + 96, 1500); wr32(p + 100, 6); wr32(p + 104, 1);   /* MTU, IF_TYPE_ETHERNET_CSMACD, IfOperStatusUp */
+    for (i = 0; i < 16; i++) wr32(p + 112 + i * 4u, 1);
+    wr64(p + 184, 1000000000ull); wr64(p + 192, 1000000000ull);
+    wr64(p + 208, gw); wr32(p + 216, 25);
+    wr64(p + 224, (uint64_t)6 << 48 | 1);                   /* LUID: Ethernet, index 1 */
+    wr32(p + 248, 1); wr32(p + 268, 1);                      /* compartment 1, NET_IF_CONNECTION_DEDICATED */
+    x64_write_mem(c, p + 252, (const uint8_t[16]){ 0x51, 0x52, 0x58, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 1 }, 16);
+    wr32(uni, 64); wr64(uni + 16, sa); wr32(uni + 24, 16);
+    wr32(uni + 32, 3); wr32(uni + 36, 3); wr32(uni + 40, 4);   /* DHCP, DHCP, IpDadStatePreferred */
+    wr32(uni + 44, 0xFFFFFFFFu); wr32(uni + 48, 0xFFFFFFFFu); wr32(uni + 52, 86400); wr32(uni + 56, 24);
+    wr32(gw, 32); wr64(gw + 16, sa + 16); wr32(gw + 24, 16);
+    wr32(dns, 32); wr64(dns + 16, sa + 32); wr32(dns + 24, 16);
+    wr32(A(4), GAA_SIZE);
+    return 0;
+}
 static uint64_t ip_NotifyAddrChange(qwin *w, x64cpu *c, uint64_t *a) { if (A(0)) { wr64(A(0), 0); return 997; } return 0; }   /* overlapped: never changes */
 #else
 static int ns_cancel_io(qwin *w, uint64_t h, uint64_t ov) { return 0; }

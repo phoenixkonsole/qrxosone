@@ -23,6 +23,12 @@ der Test läuft im EC64-Gast durch.
 | `qrxos64-desktop-5b5fd4c-m68k64.tar.xz` | QRX OS One 64 startfertig: `System64` mit QRXDesktop, Hintergrundbildern, Design-Icons, Zune, QRXMorphOS, App Store; `kickstart/`, `run.sh QRX_EC64_RUN [Optionen]` |
 | Quellen | LLVM 22.1.2, rustc 1.100.0, die Fremdarchive des AROS-Baus (alle mit Prüfsummen) |
 
+**Achtung (8.12.2026):** `rust-1.100.0-m68k64-linux-x86_64.tar.xz` enthält ein LLVM vor der Korrektur der
+Aufrufkonvention `fastcc` und des Hilfsregisters beim Neuausrichten des Stapels. Damit übersetzter Rust-Code kann
+Argumente verlieren (gesehen in ThunderCat, WebRender). Bis das Archiv erneuert ist, rustc mit
+`tools/armithlon/rust/build-rustc.sh` gegen das gepatchte LLVM selbst bauen (Details in
+[qrx-appstore.md](qrx-appstore.md#thundercat-for-aros-im-store-qrx-os-one-64)).
+
 Die Teile sind kleiner als 100 MB (Grenze von GitHub). `unpack.sh` prüft jedes Archiv gegen `SHA256SUMS`,
 bevor es etwas auspackt. Die Patches, mit denen die Compiler gebaut sind, liegen im Arbeitszweig unter
 `tools/armithlon/ec64-llvm/` und `tools/armithlon/aros-qrx/`.

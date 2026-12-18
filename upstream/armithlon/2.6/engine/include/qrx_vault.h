@@ -16,7 +16,8 @@
 #define QRX_VAULT_SERVICE 9u
 
 enum {
-    QRX_VAULT_STATUS = 1,   /* a[8] users, a[10] the logged-in user's number + 1, a[11] 1 admin, a[12] sectors */
+    QRX_VAULT_STATUS = 1,   /* a[8] users, a[10] the logged-in user's number + 1, a[11] 1 admin, a[12] sectors,
+                             a[13] MB free where the homes are (for the size the desktop suggests) */
     QRX_VAULT_LIST = 2,     /* a[1], a[2] out: "name admin|user\n" per user; a[8] bytes */
     QRX_VAULT_CREATE = 3,   /* "name\npassword\nadmin|user\nsize in MB": the first user is the admin, later ones need an admin */
     QRX_VAULT_LOGIN = 4,    /* "name\npassword": a[8] sectors, a[10] number + 1, a[11] 1 admin */
@@ -25,12 +26,14 @@ enum {
     QRX_VAULT_WRITE = 7,
     QRX_VAULT_PASSWD = 8,   /* "old\nnew" for the logged-in user */
     QRX_VAULT_RESET = 9,    /* admin: "name\nnew password", through the recovery key */
+    QRX_VAULT_CREATE_START = 11, /* CREATE arguments, returns 1 while starting */
+    QRX_VAULT_CREATE_POLL = 12,  /* 1..100 = 0..99 percent, 0 done, UINT32_MAX error; a[10..11] written/total MiB */
     QRX_VAULT_DELETE = 10,  /* admin: "name"; never the admin who is logged in */
 };
 enum {
     QRX_VAULT_EARGS = 1, QRX_VAULT_EEXISTS = 2, QRX_VAULT_ENOUSER = 3, QRX_VAULT_EPASSWORD = 4,
     QRX_VAULT_EADMIN = 5, QRX_VAULT_ENOLOGIN = 6, QRX_VAULT_EIO = 7, QRX_VAULT_ECRYPTO = 8,
-    QRX_VAULT_EUNAVAILABLE = 9,
+    QRX_VAULT_EUNAVAILABLE = 9, QRX_VAULT_ESPACE = 10,   /* ESPACE: the home does not fit (a[10] MB that would) */
 };
 
 /* One host call: a[] as above, guest memory ram[0..ram_size) */

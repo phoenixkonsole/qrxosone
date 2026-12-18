@@ -1,0 +1,62 @@
+name: Firefront
+description: A top-down tank shooter for the Amiga, with a ten-
+date: 20261130-17.48
+author: Christian Foltin
+submitter: Christian Foltin
+email: cfoltin/t-online de
+url: https://tuxermuh.itch.io/firefront
+donateurl: https://paypal.me/cfoltin
+category: game/action
+requirements: AmigaOS4.1 and Amiga0S3.x + Picasso96
+license: Other
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14357
+hend:
+
+
+Title: Firefront
+
+Short description (tagline): A top-down tank shooter for the Amiga, with a ten-mission campaign.
+
+Description
+
+Firefront is a top-down tank game for the Amiga. Drive your tank through the desert, destroy enemy turrets, tanks and strongholds, and rescue trapped soldiers before time runs out.
+
+Features
+
+Campaign of 10 missions with rising difficulty: river crossings, a radar station, a canyon, a convoy route, a fortress, a prison camp and a final battle
+
+Different mission goals: destroy all turrets, destroy the enemy HQ, destroy tanks, rescue soldiers
+
+Three tanks to choose from: Light, Medium and Heavy (speed, armour and room for soldiers differ)
+
+Rescue system: destroy tents, pick up the soldiers and bring them to the drop-off zone
+
+Medkits, fuel signs and explosive crates on the map
+
+Time limits, lives, score carry-over between missions and a top-ten high-score list
+
+Pause (P) and a mission goals window (V) at any time
+
+Smooth movement with 16 tank directions
+
+English and German
+
+Settings tool (FirefrontConfig) for resolution, sound and joystick
+
+Joystick or keyboard
+
+Controls
+
+Arrow keys or joystick: drive, Space or fire button: shoot, P: pause, V: mission goals, Esc: back to the title screen.
+
+Requirements
+
+Amiga with AmigaOS 3.x (68030 or better) and a graphics card with Picasso96, or AmigaOS 4
+
+Tested on A2000 with 68030 and ZZ9000, Amiberry, PiStorm and AmigaOS 4
+
+
+

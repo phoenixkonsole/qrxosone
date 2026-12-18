@@ -1,0 +1,90 @@
+name: WordCraft-OS4
+description: The Word clone for OS4.
+version: 0.2.2
+date: 20261120-12.26
+author: kikems / AmigaWave
+submitter: kikems
+email: kikems/mac com
+donateurl: https://ko-fi.com/kikems
+category: office/wordprocessing
+replaces: office/wordprocessing/wordcraft.lha
+requirements: mesa lib and Clib4
+license: APL
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14299
+hend:
+
+
+WordCraft is an open-source word processor with a familiar workflow: the
+ribbon, styles, tables, pictures, headers and footers, footnotes, comments,
+track changes, references, mail merge and spelling. It reads and writes Word
+documents (.docx), opens and saves .doc, ODT, RTF, HTML, Markdown and plain
+text, and exports PDF. This is an unofficial port of WordCraft 0.11.0 to
+AmigaOS 4 (PPC). It is based on WordCraft by the ArtCraft team
+(https://github.com/storytold/wordcraft) and is not made, endorsed or
+supported by the ArtCraft team. WordCraft is not affiliated with Microsoft
+Corporation.
+
+Requirements
+- AmigaOS 4.1 on a PowerPC G3 or newer (tested on an AmigaOne X5000)
+- clib4.library 2.5 or newer
+- mesa.library 1.2 or newer (Mesa 3D for AmigaOS 4 by kas1e)
+  (if one is missing or too old, WordCraft says which version is needed)
+- A Radeon graphics card supported by Mesa, with A-EON's RadeonHD or
+  RadeonRX driver (tested with RadeonRX); Warp3D Nova is not used
+- About 512 MB of free RAM
+
+Installation
+Unpack the archive anywhere writable and double-click the WordCraft icon. To
+try it out, open the "Studio handbook" template from File > Home.
+
+Notes
+- The pages are painted by the CPU and the interface by the GPU.
+- The interface follows the Locale language: English, Bulgarian, Croatian,
+  Czech, Danish, Dutch, Estonian, French, German, Hungarian, Italian, Polish,
+  Portuguese (Brazil), Romanian, Russian, Serbian (Cyrillic and Latin),
+  Slovenian, Spanish, Swedish, Turkish and Ukrainian. Other languages show
+  in English.
+- Spelling is checked in English, Spanish, Portuguese (Brazil), Italian,
+  Polish, Czech, Turkish and Russian; their Hunspell dictionaries (from
+  LibreOffice) are included.
+- Files are opened and saved with ASL requesters; copy and paste go through
+  the Amiga clipboard (text), and typing and pasting follow the character
+  set of your Locale (Polish, Czech, Russian...).
+- All open documents share one window, with a tab for each; the window
+  remembers its position and size and can be zoomed and iconified.
+- Recovery copies of unsaved work, offered after a crash (File > Recover).
+- Printing goes to the printer set in Prefs/Printer (printer.device, pages
+  in 24-bit colour at 300 dpi); Save as PDF is still there.
+- Full English and Spanish instructions are in ReadMe and LEEME; all
+  licenses are in the Licenses drawer.
+
+History
+0.2.2  The pointer changes with the tool, as on other systems: text cursor,
+       crosshair for drawing, arrows over borders and table edges, hand over
+       links. Full screen opens on a screen of its own. Documents open when
+       their icons are dropped on the window or the iconified WordCraft.
+       Amiga+Q and other shortcuts work with the Greek keymap. Less CPU
+       while idle on slower machines (Sam460, A1222, X1000).
+0.2.1  Typing and pasting in other character sets than Latin-1 (Polish,
+       Czech, Russian...); AltGr letters no longer trigger Alt shortcuts;
+       Ctrl+V pastes once; shortcuts work with Cyrillic keymaps; About shows
+       the port version. Saving over an existing file works (it failed with
+       "File exists"); file names with accented letters open and save, also
+       from the Shell, where they made WordCraft quit at startup.
+0.2    Printing through the printer.device; document tabs; typing about five
+       times faster; recovery copies work; library version check with a
+       requester.
+0.1.1  The iconify gadget works when WordCraft is started from Workbench.
+0.1    First release.
+
+Built with the Rust compiler for AmigaOS 4 by AmigaLabs and clib4.
+Thanks to kas1e for Mesa on AmigaOS 4, and to Andrea Palmate (afxgroup)
+and the clib4 developers for clib4 (based on clib2 by Olaf Barthel), and to
+Javier Rivas (Javirulo) for testing and help.
+
+Source code: https://github.com/kikems-retro/WordCraft-amiga
+
+

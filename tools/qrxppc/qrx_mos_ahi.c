@@ -62,6 +62,7 @@ typedef struct {
     qrx_mos_t *m;
     uint32_t io;
     uint32_t *frames;        /* 48 kHz, (left << 16) | right, host order */
+    uint32_t cap;            /* frames the buffer holds (buffers are reused: see buf_get) */
     uint32_t n, pushed;
     uint64_t end;            /* the stream position after its last frame */
 } ahi_req_t;
@@ -75,6 +76,48 @@ static int board = -1;                  /* 1: the EC64 audio ring is there */
 static uint32_t stage[4096] __attribute__((aligned(16)));
 #endif
 unsigned long qrx_mos_ahi_frames;       /* (--heartbeat) */
+
+/* buffers of finished requests, for the next ones (a malloc and a free per request cost) */
+static struct { uint32_t *p; uint32_t cap; } spare[8];
+
+static uint32_t *buf_get(uint32_t n, uint32_t *cap)
+{
+    unsigned i, best = 8;
+    for (i = 0; i < 8; i++)
+        if (spare[i].p && spare[i].cap >= n && (best == 8 || spare[i].cap < spare[best].cap))
+            best = i;
+    if (best < 8) {
+        uint32_t *p = spare[best].p;
+        *cap = spare[best].cap;
+        spare[best].p = NULL;
+        return p;
+    }
+    *cap = n < 4096u ? 4096u : n;
+    return (uint32_t *)malloc(*cap * sizeof(uint32_t));
+}
+
+static void buf_put(uint32_t *p, uint32_t cap)
+{
+    unsigned i, small = 0;
+    if (!p)
+        return;
+    for (i = 0; i < 8; i++) {
+        if (!spare[i].p) {
+            spare[i].p = p;
+            spare[i].cap = cap;
+            return;
+        }
+        if (spare[i].cap < spare[small].cap)
+            small = i;
+    }
+    if (spare[small].cap < cap) {                   /* keep the larger one */
+        free(spare[small].p);
+        spare[small].p = p;
+        spare[small].cap = cap;
+    } else {
+        free(p);
+    }
+}
 
 static int board_there(void)
 {
@@ -149,6 +192,22 @@ static uint32_t push(const uint32_t *f, uint32_t n)
     return n;
 }
 
+/* Frames mixed elsewhere (QRXOS3's Paula and Arne, qrx_os3_audio.c) into the same ring: how many
+ * frames are queued and not yet played (-1: no board, the sound goes nowhere), and the push. */
+int qrx_mos_ahi_raw_queued(void)
+{
+    if (!board_there())
+        return -1;
+    return (int)(pushed_total - played());
+}
+
+uint32_t qrx_mos_ahi_raw_push(const uint32_t *f, uint32_t n)
+{
+    if (!board_there())
+        return n;
+    return push(f, n);
+}
+
 static int16_t clamp16(int32_t v)
 {
     return (int16_t)(v > 32767 ? 32767 : v < -32768 ? -32768 : v);
@@ -170,10 +229,13 @@ static int convert(qrx_mos_t *m, uint32_t io, ahi_req_t *r)
         return -3;                              /* AHIE_BADSAMPLETYPE */
     if (freq < 1000u || freq > 192000u)
         freq = OUT_HZ;
-    if (getenv("QRX_AHI_DEBUG")) {
+    static int ahi_debug = -1;
+    if (ahi_debug < 0)
+        ahi_debug = qrx_mos_env_on("QRX_AHI_DEBUG");
+    if (ahi_debug) {
         static unsigned shown;
         if (shown++ < 8 || shown % 100 == 0)
-            fprintf(stderr, "[ahi] %llu ms: CMD_WRITE %u, type %u, %u Hz, %u bytes, volume %08x, position %08x, link %08x\n",
+            qrx_mos_log(m, "[ahi] %llu ms: CMD_WRITE %u, type %u, %u Hz, %u bytes, volume %08x, position %08x, link %08x",
                     (unsigned long long)qrx_mos_now_ms() % 1000000u, shown, type, freq, len, (unsigned)vol,
                     (unsigned)pos, RD32(io + 76));
     }
@@ -181,7 +243,7 @@ static int convert(qrx_mos_t *m, uint32_t io, ahi_req_t *r)
     if (in && !qrx_mos_valid(m, data, in * ch * bps))
         return -3;
     out = (uint32_t)(((uint64_t)in * OUT_HZ + freq - 1u) / freq);
-    r->frames = out ? (uint32_t *)malloc(out * sizeof(uint32_t)) : NULL;
+    r->frames = out ? buf_get(out, &r->cap) : NULL;
     if (out && !r->frames)
         return -1;
     r->n = out;
@@ -204,10 +266,12 @@ static int convert(qrx_mos_t *m, uint32_t io, ahi_req_t *r)
         for (c = 0; c < 2; c++) {
             uint32_t idx = k + c < in ? k + c : in - 1u, chn;
             for (chn = 0; chn < 2; chn++) {
-                uint32_t a = data + (idx * ch + (ch == 2 ? chn : 0u)) * bps;
-                int32_t v = bps == 1 ? (int32_t)(int8_t)qrx_mos_rd8(m, a) << 8
-                          : bps == 2 ? (int32_t)(int16_t)qrx_mos_rd16(m, a)
-                          : (int32_t)RD32(a) >> 16;
+                /* (the whole range was checked above: big-endian samples read in place) */
+                const uint8_t *a = m->mem + data + (idx * ch + (ch == 2 ? chn : 0u)) * bps;
+                int32_t v = bps == 1 ? (int32_t)(int8_t)a[0] << 8
+                          : bps == 2 ? (int32_t)(int16_t)(uint16_t)(a[0] << 8 | a[1])
+                          : (int32_t)((uint32_t)a[0] << 24 | (uint32_t)a[1] << 16 |
+                                      (uint32_t)a[2] << 8 | a[3]) >> 16;
                 s[c][chn] = v;
             }
         }
@@ -229,7 +293,7 @@ static void finish_last(int err)
     qrx_mos_t *m = r.m;
     WR32(r.io + 32, err ? 0 : RD32(r.io + 36));  /* io_Actual */
     qrx_mos_wr8(m, r.io + 31, (uint8_t)err);
-    free(r.frames);
+    buf_put(r.frames, r.cap);
     qrx_mos_reply_io(m, r.io);
 }
 
@@ -281,9 +345,16 @@ int qrx_mos_ahi_begin(qrx_mos_t *m, uint32_t io)
     int err;
     qrx_mos_wr8(m, io + 31, 0);
     WR32(io + 32, 0);
+    if (qrx_mos_env_on("QRX_AHI_DEBUG")) {
+        static unsigned said;
+        if (said++ < 16)
+            qrx_mos_log(m, "[ahi] request 0x%08x: command %u, %u bytes", io, cmd, RD32(io + 36));
+    }
     if (cmd == 1 || cmd == 6 || cmd == 7 || cmd == 8)   /* CMD_RESET STOP START FLUSH */
         return 0;
     if (cmd != 3) {                                     /* CMD_WRITE */
+        if (qrx_mos_env_on("QRX_AHI_DEBUG"))
+            qrx_mos_log(m, "[ahi] command %u not known", cmd);
         qrx_mos_wr8(m, io + 31, (uint8_t)-3);           /* IOERR_NOCMD */
         return 0;
     }
@@ -298,6 +369,8 @@ int qrx_mos_ahi_begin(qrx_mos_t *m, uint32_t io)
     r->io = io;
     err = convert(m, io, r);
     if (err) {
+        if (qrx_mos_env_on("QRX_AHI_DEBUG"))
+            qrx_mos_log(m, "[ahi] CMD_WRITE refused: error %d", err);
         qrx_mos_wr8(m, io + 31, (uint8_t)err);
         return 0;
     }

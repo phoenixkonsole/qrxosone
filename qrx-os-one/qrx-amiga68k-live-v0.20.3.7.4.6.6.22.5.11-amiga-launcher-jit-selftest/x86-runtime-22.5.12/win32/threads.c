@@ -34,6 +34,7 @@ typedef struct qthread {
     int lf_op, lf_sz, top, depth;
     uint16_t sreg_fs, fsw, fcw, ftw;
     double st[8];
+    uint32_t xmm[8][4], mmx[8][2], mxcsr; int simd_live;
     jmp_buf *jb;
     /* The last errors while switched out; the running thread's are in qwin. */
     uint32_t last_error, net_error;
@@ -128,6 +129,7 @@ static void save_cpu(qwin *w, qthread *t)
     memcpy(t->st, c->st, sizeof(t->st));
     t->top = c->top; t->fsw = c->fsw; t->fcw = c->fcw; t->ftw = c->ftw;
     t->depth = c->depth; t->jb = c->jb;
+    memcpy(t->xmm, c->xmm, sizeof(t->xmm)); memcpy(t->mmx, c->mmx, sizeof(t->mmx)); t->mxcsr = c->mxcsr; t->simd_live = c->simd_live;
 }
 static void load_cpu(qwin *w, qthread *t)
 {
@@ -139,7 +141,9 @@ static void load_cpu(qwin *w, qthread *t)
     memcpy(c->st, t->st, sizeof(t->st));
     c->top = t->top; c->fsw = t->fsw; c->fcw = t->fcw; c->ftw = t->ftw;
     c->depth = t->depth; c->jb = t->jb;
+    memcpy(c->xmm, t->xmm, sizeof(t->xmm)); memcpy(c->mmx, t->mmx, sizeof(t->mmx)); c->mxcsr = t->mxcsr; c->simd_live = t->simd_live | c->simd_live;
 }
+static unsigned g_st_tick, g_st_block;
 static void switch_to(qwin *w, int n)
 {
     qthread *from = &g_t[g_cur], *to = &g_t[n];
@@ -148,6 +152,19 @@ static void switch_to(qwin *w, int n)
     load_cpu(w, to);
     from->last_error = w->last_error; from->net_error = w->net_error;
     w->last_error = to->last_error; w->net_error = to->net_error;
+    static int sstat = -1;
+    if (sstat < 0) sstat = getenv("QRX_SCHED_STAT") != NULL;
+    if (sstat) {                                  /* per-thread time between switches, once a second */
+        static uint64_t t0, acc[QT_MAX], last; static unsigned cnt[QT_MAX];
+        uint64_t now = w->be->now(w);
+        if (!last) last = t0 = now;
+        acc[g_cur] += now - last; cnt[g_cur]++; last = now;
+        if (now - t0 >= 1000) {
+            fprintf(stderr, "sched: t0 %ums/%u t1 %ums/%u t2 %ums/%u ticks %u blocks %u\n", (unsigned)acc[0], cnt[0], (unsigned)acc[1], cnt[1], (unsigned)acc[2], cnt[2], g_st_tick, g_st_block);
+            g_st_tick = g_st_block = 0;
+            memset(acc, 0, sizeof acc); memset(cnt, 0, sizeof cnt); t0 = now;
+        }
+    }
     g_cur = n;
     g_slice_start = w->be->now(w);
     qw_co_switch(&from->ctx, &to->ctx);
@@ -180,29 +197,57 @@ void qw_thread_yield(qwin *w)
 void qw_thread_tick(qwin *w)
 {
     if (g_live <= 1) return;
+    g_st_tick++;
     static uint32_t slice;
     if (!slice) { const char *e = getenv("QRX_THREAD_SLICE_MS"); slice = e && atoi(e) > 0 ? (uint32_t)atoi(e) : QT_SLICE_MS; }
     if (w->be->now(w) - g_slice_start >= slice) {
         static int samp = -1;
         if (samp < 0) samp = getenv("QRX_EIP_SAMPLE") != NULL;
-        if (samp) { uint32_t bp = C->r[X86_EBP]; uint32_t r1 = x86_is_mapped(C, bp + 4) ? x86_rd32(C, bp + 4) : 0, bp2 = x86_is_mapped(C, bp) ? x86_rd32(C, bp) : 0; uint32_t r2 = x86_is_mapped(C, bp2 + 4) ? x86_rd32(C, bp2 + 4) : 0; qw_log(w, "sample thread %d eip %08x esp %08x ret %08x %08x", g_cur, C->eip, C->r[X86_ESP], r1, r2); }
+        if (samp) {
+            uint32_t bp = C->r[X86_EBP], rs[6] = { 0 };
+            int k;
+            for (k = 0; k < 6 && x86_is_mapped(C, bp) && x86_is_mapped(C, bp + 4); k++) { rs[k] = x86_rd32(C, bp + 4); bp = x86_rd32(C, bp); }
+            qw_log(w, "sample thread %d eip %08x esp %08x ebp %08x ret %08x %08x %08x %08x %08x %08x", g_cur, C->eip, C->r[X86_ESP], C->r[X86_EBP], rs[0], rs[1], rs[2], rs[3], rs[4], rs[5]);
+            if (getenv("QRX_EIP_REGS")) qw_log(w, "  regs eax %08x ecx %08x edx %08x ebx %08x esi %08x edi %08x", C->r[X86_EAX], C->r[X86_ECX], C->r[X86_EDX], C->r[X86_EBX], C->r[X86_ESI], C->r[X86_EDI]);
+        }
         qw_thread_yield(w);
     }
 }
 static void yield_hook(x86cpu *c) { qw_thread_tick((qwin *)c->user); }
 
+/* input handled while blocked: a waiting message pump must look at its queue again */
+static unsigned g_input_seq;
 /* One step of a blocking wait: run the others, and rest when everybody is waiting. */
 void qw_thread_block(qwin *w, uint32_t max_rest_ms)
 {
     int i, all = 1;
     qevent ev;
     g_t[g_cur].waiting = 1;
+    g_st_block++;
+    {   /* QRX_THREAD_DUMP=1: every 5 s, where each thread is (waits that never end) */
+        static int dump = -1;
+        static uint64_t last;
+        if (dump < 0) dump = getenv("QRX_THREAD_DUMP") != NULL;
+        if (dump && w->be->now(w) - last >= 5000) {
+            last = w->be->now(w);
+            for (i = 0; i < QT_MAX; i++) {
+                const qthread *t = &g_t[i];
+                uint32_t eip = i == g_cur ? C->eip : t->eip, esp = i == g_cur ? C->r[X86_ESP] : t->r[X86_ESP];
+                if (!t->used || t->done) continue;
+                qw_log(w, "thread %d (id %u)%s%s eip %08x [esp] %08x %08x %08x", i, t->id, t->waiting ? " waiting" : "", t->suspended ? " suspended" : "",
+                       eip, x86_is_mapped(C, esp) ? x86_rd32(C, esp) : 0, x86_is_mapped(C, esp + 4) ? x86_rd32(C, esp + 4) : 0, x86_is_mapped(C, esp + 8) ? x86_rd32(C, esp + 8) : 0);
+            }
+        }
+    }
     for (i = 0; i < QT_MAX; i++) {
         if (g_t[i].used && !g_t[i].done && !g_t[i].suspended && !g_t[i].waiting) { all = 0; break; }
     }
     if (all && max_rest_ms) {
-        int r = w->be->wait(w, max_rest_ms > 2u ? 2u : max_rest_ms, &ev);
-        if (r > 0) user_input_event(w, &ev);
+        int r;
+        extern void (*qw_com_idle)(qwin *w);
+        if (qw_com_idle) qw_com_idle(w);             /* COM calls from another process */
+        r = w->be->wait(w, max_rest_ms > 2u ? 2u : max_rest_ms, &ev);
+        if (r > 0) { user_input_event(w, &ev); g_input_seq++; }
     }
     qw_thread_yield(w);
     g_t[g_cur].waiting = 0;
@@ -221,7 +266,12 @@ void qw_thread_sleep(qwin *w, uint32_t ms)
 int qw_be_wait(qwin *w, uint32_t timeout, qevent *ev)
 {
     uint64_t end;
+    extern void (*qw_com_idle)(qwin *w);
+    if (qw_com_idle) qw_com_idle(w);                 /* COM calls from another process */
+    qw_sent_dispatch(w);                             /* SendMessage from other threads */
     if (g_live <= 1) return w->be->wait(w, timeout, ev);
+    unsigned seq = g_input_seq;
+    int qt = w->qt;
     end = w->be->now(w) + timeout;
     for (;;) {
         int r = w->be->wait(w, 0, ev);
@@ -229,7 +279,10 @@ int qw_be_wait(qwin *w, uint32_t timeout, qevent *ev)
         if (r) return r;
         now = w->be->now(w);
         if (now >= end || w->exiting) return 0;
+        if (seq != g_input_seq) return 0;            /* a click or key went in meanwhile */
+        if (qt != w->qt) return 0;                   /* another thread (a timer callback) posted */
         qw_thread_block(w, (uint32_t)(end - now));
+        if (qw_sent_dispatch(w)) return 0;           /* a SendMessage came in meanwhile */
     }
 }
 
@@ -296,7 +349,7 @@ static int thread_new(qwin *w, uint32_t start, uint32_t param, void (*cfn)(qwin 
     x86_wr32(C, teb + 0x18, teb);
     x86_wr32(C, teb + 0x20, 0x100);
     x86_wr32(C, teb + 0x24, 0x200u + (uint32_t)i * 4u);
-    x86_wr32(C, teb + 0x2C, teb + 0x1000);
+    x86_wr32(C, teb + 0x2C, teb + 0x1100);                       /* static TLS array, apart from TlsAlloc slots */
     { extern void qw_tls_new_thread(qwin *w, uint32_t teb); qw_tls_new_thread(w, teb); }
     x86_wr32(C, teb + 0x30, QW_PEB);
     t->used = 1; t->done = 0; t->waiting = 0; t->suspended = suspended;
@@ -309,6 +362,7 @@ static int thread_new(qwin *w, uint32_t start, uint32_t param, void (*cfn)(qwin 
     t->sbase_fs = teb;
     t->depth = 0; t->jb = NULL;
     t->top = 0; t->fsw = 0; t->ftw = 0xFFFF;
+    memset(t->xmm, 0, sizeof(t->xmm)); t->mxcsr = 0x1F80;
     t->last_error = 0; t->net_error = 0;
     t->ctx.sp = NULL;
     co_prepare(&t->ctx, t->cstack, QT_CSTACK, thread_entry);
@@ -330,6 +384,13 @@ int qw_thread_handle_index(uint32_t h)
     return i < QT_MAX && g_t[i].used ? (int)i : -1;
 }
 int qw_thread_finished(int idx) { return g_t[idx].done; }
+int qw_thread_guest_alive(uint32_t id)
+{
+    int i;
+    if (!g_init) return id == 0x104;
+    for (i = 0; i < QT_MAX; i++) if (g_t[i].used && g_t[i].id == id) return !g_t[i].done && !g_t[i].cfn;
+    return 0;
+}
 #define FN(name) uint32_t name(qwin *w, uint32_t *a)
 FN(qw_api_CreateThread)
 {

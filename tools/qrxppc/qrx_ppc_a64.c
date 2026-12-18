@@ -665,6 +665,24 @@ static entry_t *slot(qrx_a64_t *j, uint32_t pc)
 
 static uint32_t rd_be32(const uint8_t *p) { return (uint32_t)p[0] << 24 | (uint32_t)p[1] << 16 | (uint32_t)p[2] << 8 | p[3]; }
 
+void qrx_a64_invalidate(qrx_a64_t *j, uint32_t addr, uint32_t len)
+{
+    uint32_t a, end;
+    if (!j || !len)
+        return;
+    if (len > (256u << 10)) {
+        qrx_a64_flush(j);
+        return;
+    }
+    /* a block starts at most MAX_BLOCK - 1 instructions before the first word it covers */
+    end = (addr + len + 3u) & ~3u;
+    for (a = (addr & ~3u) - 4u * (MAX_BLOCK - 1u); a != end; a += 4u) {
+        entry_t *e = slot(j, a);
+        if (e->pc == a && e->n && a + 4u * e->n > addr)
+            e->pc = NO_PC;
+    }
+}
+
 /* translate the block at pc into the arena; its entry, n = 0 when not even the first
  * instruction can be translated */
 static entry_t *compile(qrx_a64_t *j, qrx_ppc_t *p, uint32_t pc, int mem_ok)
@@ -777,11 +795,16 @@ qrx_ppc_status_t qrx_ppc_run_a64(qrx_ppc_t *p, qrx_a64_t *j, uint32_t max_insns)
     return st;
 }
 
-#else   /* no AArch64: the interpreter */
+#elif defined(__x86_64__) && !defined(QRX_PPC_NO_X64_JIT)
+
+#include "qrx_ppc_x64.h"   /* the same interface, x86-64 code */
+
+#else   /* neither: the interpreter */
 
 qrx_a64_t *qrx_a64_new(void) { return NULL; }
 void qrx_a64_flush(qrx_a64_t *j) { (void)j; }
 void qrx_a64_stats(const qrx_a64_t *j, qrx_a64_stats_t *s) { (void)j; memset(s, 0, sizeof(*s)); }
+void qrx_a64_invalidate(qrx_a64_t *j, uint32_t addr, uint32_t len) { (void)j; (void)addr; (void)len; }
 qrx_ppc_status_t qrx_ppc_run_a64(qrx_ppc_t *p, qrx_a64_t *j, uint32_t max_insns)
 {
     (void)j;

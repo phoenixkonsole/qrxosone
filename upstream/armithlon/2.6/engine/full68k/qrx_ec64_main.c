@@ -37,6 +37,7 @@
 #include "qrx_gl3.h"
 #include "qrx_ec64_x86door.h"
 #include "qrx_ec64_ppcdoor.h"
+#include "qrx_ec64_m68kdoor.h"
 #if defined(__APPLE__) || defined(QRX_SDL_FRONTEND)
 #define QEC64_WINDOW 1
 #include "../macos/qrx_ec64_window.h"
@@ -167,6 +168,15 @@ static unsigned prof_task(qec64_cpu *c, FILE *names)
     uint64_t tls = c->a[8], task, name;
     if (tls + 24 > c->ram_size) return 0xFFFF;
     task = be64(c->ram + tls + 16);
+    { /* a task renamed after it was first seen (QRXOS4 names itself): its name now */
+      static const char *want; static int asked;
+      if (!asked) { want = getenv("QRX_EC64_PROF_OFFCPU"); asked = 1; }
+      if (want && !prof_offcpu_task && task && task + 32 <= c->ram_size && (name = be64(c->ram + task + 24)) &&
+          name < c->ram_size) {
+          size_t n = strlen(want);
+          if (name + n + 1 <= c->ram_size && !memcmp(c->ram + name, want, n) && !c->ram[name + n])
+              prof_offcpu_task = task;
+      } }
     for (unsigned i = 0; i < prof_ntasks; i++)
         if (prof_task_ptr[i] == task) return i;
     if (prof_ntasks >= PROF_TASKS || !names) return 0xFFFF;
@@ -353,7 +363,10 @@ static void *events_thread(void *arg)
     return NULL;
 }
 
-/* --audio-wav: drains the board's sound ring at 48 kHz, as the Mac's audio output would, into a file */
+/* --audio-wav: drains the board's sound ring at 48 kHz, as the Mac's audio output would, into a file.
+ * Without --audio-wav (and without a window) the same thread drains it into nothing: a ring nobody
+ * plays fills up, and then the guest's ahi.device never replies a request again (SDL's audio thread
+ * of Mupen64Plus waited in WaitIO for good, and its start with it). */
 typedef struct { qec64_board *board; FILE *f; } wav_out;
 static void wav_header(FILE *f, uint32_t frames)
 {
@@ -371,11 +384,12 @@ static void *wav_writer(void *arg)
     wav_out *w = arg;
     int16_t pcm[480 * 2];
     uint32_t frames = 0;
-    wav_header(w->f, 0);
+    if (w->f) wav_header(w->f, 0);
     for (;;) {
         struct timespec ts = { 0, 10 * 1000 * 1000 };
         nanosleep(&ts, NULL);
         size_t n = qec64_board_pull_audio(w->board, pcm, 480);
+        if (!w->f) continue;
         if (n < 480) memset(pcm + n * 2, 0, (480 - n) * 4);   /* an underrun plays as silence */
         fwrite(pcm, 4, 480, w->f);
         frames += 480;
@@ -481,10 +495,10 @@ int main(int argc, char **argv)
             pthread_create(&th, NULL, view_later, &va[v]);
         }
         static wav_out wav;
-        if (wav_path && !use_window && boot == 0) {
+        if (!use_window && boot == 0) {
             wav.board = board;
-            wav.f = fopen(wav_path, "wb");
-            if (wav.f) { pthread_t w; pthread_create(&w, NULL, wav_writer, &wav); }
+            wav.f = wav_path ? fopen(wav_path, "wb") : NULL;
+            if (wav.f || !wav_path) { pthread_t w; pthread_create(&w, NULL, wav_writer, &wav); }
         }
         static capture_run car;
         if (capture_at && !use_window && boot == 0) {
@@ -530,9 +544,36 @@ int main(int argc, char **argv)
         code = r.st == QEC64_HALTED ? (long long)ender->exit_code : -1;
         fflush(stdout);
         fprintf(stderr, "\n[EC64] end: status %d on core %u, value %#llx, %.2f s\n", r.st, r.who, code, t1 - t0);
+        {   /* QRX_EC64_DUMP_AT_END=ADDR:LEN:FILE (hex address and length): guest memory after the run,
+             * e.g. the stack of a task that crashed (its SP from the Software Failure's register dump);
+             * sp:LEN:FILE takes core 0's stack pointer (a task that hangs: its call chain) */
+            const char *e = getenv("QRX_EC64_DUMP_AT_END");
+            unsigned long long a = 0, n = 0;
+            char path[512];
+            int ok = 0;
+            if (e && !strncmp(e, "sp:", 3) && sscanf(e + 3, "%llx:%511s", &n, path) == 2) {
+                qec64_cpu *c0 = qec64_machine_core(m, 0);
+                a = c0->a[7];
+                fprintf(stderr, "[EC64] core 0 at the end: pc %#llx sp %#llx\n", (unsigned long long)c0->pc, a);
+                if (a < board->ram_size && n > board->ram_size - a)
+                    n = board->ram_size - a;
+                ok = 1;
+            } else if (e && sscanf(e, "%llx:%llx:%511s", &a, &n, path) == 3)
+                ok = 1;
+            if (ok && a < board->ram_size && n <= board->ram_size - a) {
+                FILE *f = fopen(path, "wb");
+                if (f) { fwrite(board->ram + a, 1, (size_t)n, f); fclose(f); }
+            }
+        }
         qrx_gl3_report();   /* [QRX-GL3] streams=... calls=...: what programs drew on the host's OpenGL 3.3 */
         qrx_ec64_x86door_report();   /* [EC64-X86] runs=... x86=...: Windows code the host ran */
         qrx_ec64_ppcdoor_report();   /* [EC64-PPC] runs=... ppc=...: PowerPC code the host ran */
+        {   /* [EC64-68K]: QRXOS3's 68k code the host ran (service 19) */
+            uint64_t dc, di;
+            qrx_ec64_m68kdoor_stats(&dc, &di);
+            if (dc)
+                fprintf(stderr, "[EC64-68K] runs=%llu 68k=%llu\n", (unsigned long long)dc, (unsigned long long)di);
+        }
         if (show_stats || (r.st != QEC64_HALTED && r.st != QEC64_RUNNING)) {
             uint64_t total = 0;
             for (unsigned k = 0; k < cores; k++) {

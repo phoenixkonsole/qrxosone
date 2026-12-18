@@ -54,6 +54,17 @@ static ULONG a_dispatch(void)
             return 1;
         }
         return DoSuperMethodA(cl, obj, msg);
+    case 0x80420F1CUL:                                   /* MUIM_Export(dataspace) */
+        d = INST_DATA(cl, obj);
+        DoMethod((APTR)msg[1], 0x80423366UL, (ULONG)&d->value, 4, MY_Value);   /* MUIM_Dataspace_Add */
+        return DoSuperMethodA(cl, obj, msg);
+    case 0x8042D012UL: {                                 /* MUIM_Import(dataspace) */
+        ULONG *p = (ULONG *)DoMethod((APTR)msg[1], 0x8042832CUL, MY_Value);   /* MUIM_Dataspace_Find */
+        d = INST_DATA(cl, obj);
+        if (p)
+            d->value = *p;
+        return DoSuperMethodA(cl, obj, msg);
+    }
     case MUIM_AskMinMax: {
         struct MUI_MinMax *mm = (struct MUI_MinMax *)msg[1];
         DoSuperMethodA(cl, obj, msg);
@@ -187,6 +198,19 @@ int main(char *args, ULONG len)
         GetAttr(MY_Bonus, b, &bonus);
         GetAttr(MY_Value, b, &bv);
         check("subclass of a custom class (DoSuperMethod in PPC code)", v == 1 && bonus == 10 && bv == 1);
+    }
+    {   /* MUIM_Export/MUIM_Import (MUI's settings): the dataspace reaches the PPC dispatcher as an
+         * object it can call (Odyssey read its settings back that way) */
+        APTR ds = MUI_NewObjectA("Dataspace.mui", 0);
+        ULONG before = ad->value;
+        if (ds) {
+            DoMethod(a, 0x80420F1CUL, (ULONG)ds);
+            ad->value = 0;
+            DoMethod(a, 0x8042D012UL, (ULONG)ds);
+            MUI_DisposeObject(ds);
+        }
+        check("MUIM_Export/MUIM_Import with a Dataspace (Add/Find from PPC code)", ds && ad->value == before);
+        ad->value = before;
     }
     {
         ULONG p[] = { (ULONG)"Inc" };

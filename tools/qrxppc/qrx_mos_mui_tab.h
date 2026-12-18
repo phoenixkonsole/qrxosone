@@ -565,7 +565,7 @@ static const struct { uint32_t id; uint8_t kind; } qrx_mos_mui_attrs[] = {
     { 0x8042120Bu, MT_SINT }, /* MUIA_ControlChar char */
     { 0x80421261u, MT_OBJ }, /* MUIA_Scrollgroup_Contents Object * */
     { 0x80421266u, MT_OBJ }, /* MUIA_Application_DropObject Object * */
-    { 0x804212A2u, MT_UINT }, /* MUIA_Process_SourceObject ULONG */
+    { 0x804212A2u, MT_OBJ }, /* MUIA_Process_SourceObject ULONG */
     { 0x80421422u, MT_UINT }, /* MUIA_Group_Forward BOOL */
     { 0x804214F5u, MT_UINT }, /* MUIA_Text_HiCharIdx  */
     { 0x80421560u, MT_SINT }, /* MUIA_Bitmap_Height LONG */
@@ -699,7 +699,7 @@ static const struct { uint32_t id; uint8_t kind; } qrx_mos_mui_attrs[] = {
     { 0x80426E8Au, MT_UINT }, /* MUIA_String_Integer ULONG */
     { 0x80426F32u, MT_PTR }, /* MUIA_Menuitem_Trigger struct MenuItem * */
     { 0x8042713Au, MT_UINT }, /* MUIA_Colorfield_Pen  */
-    { 0x8042732Bu, MT_UINT }, /* MUIA_Process_Name ULONG */
+    { 0x8042732Bu, MT_STR }, /* MUIA_Process_Name ULONG */
     { 0x80427484u, MT_SINT }, /* MUIA_String_Format LONG */
     { 0x80427521u, MT_UINT }, /* MUIA_Window_MenuAction ULONG */
     { 0x8042757Fu, MT_UINT }, /* MUIA_Boopsi_MaxHeight ULONG */

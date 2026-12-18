@@ -15,6 +15,12 @@
 #define _POSIX_C_SOURCE 200809L
 #include <stdio.h>
 #include <stdlib.h>
+#ifdef __AROS__
+int qrx_mkstemp(char *);            /* aros_compat.c: the AROS 64 C library has only a stub */
+int qrx_link_make(const char *target, const char *path);
+int qrx_link_read(const char *path, char *out, size_t n);
+#define mkstemp qrx_mkstemp
+#endif
 #include <string.h>
 #include <errno.h>
 #include <fcntl.h>
@@ -29,6 +35,8 @@
 #include <sys/eventfd.h>
 #endif
 #include <signal.h>
+#include "qrx_xsrv.h"
+#include "qrx_dbus.h"
 #if !defined(__AROS__) && !defined(QRX_NO_HOST_SOCKETS)
 #define QRX_HOST_SOCKETS 1
 #include <sys/socket.h>
@@ -36,6 +44,8 @@
 #include <sys/ioctl.h>
 #include <netinet/in.h>
 #include <netinet/tcp.h>
+#include <netdb.h>
+#include <arpa/inet.h>
 #endif
 #if !defined(__AROS__) && !defined(QRX_NO_SYSV_SHM)
 #define QRX_SYSV_SHM 1
@@ -99,10 +109,11 @@
 #define LX_EXEC_BIAS  0x555555554000ull
 #define LX_INTERP_BIAS 0x7FFFF7DC0000ull
 
-enum { F_FREE, F_HOST, F_DIR, F_NULL, F_EVENT, F_EPOLL };
-typedef struct { int fd; uint32_t events; uint64_t data; } l64epi;
+enum { F_FREE, F_HOST, F_DIR, F_NULL, F_EVENT, F_EPOLL, F_TIMER, F_SVC, F_LOOP };
+typedef struct { int fd; uint32_t events; uint64_t data; uint64_t seen; short last; } l64epi;   /* EPOLLET: seen = the eventfd's writes when last reported; last = readiness last reported (host eventfds, timerfds) */
 /* eventfd and epoll objects: shared by dup'ed descriptors */
-typedef struct { int refs; uint64_t count; int sema; int n, cap; l64epi *v; } l64obj;
+typedef struct { int refs; uint64_t count; int sema; int n, cap; l64epi *v; uint64_t writes;   /* writes: eventfd writes so far (EPOLLET edges) */
+    int t_mono; uint64_t t_next, t_iv; } l64obj;                       /* timerfd: clock, next expiry (ns of that clock, 0 = disarmed), interval */
 typedef struct {
     int kind, hfd, cloexec, zero;
     int nbio;               /* host fd is non-blocking; a blocking guest read/write waits in the scheduler */
@@ -116,6 +127,9 @@ typedef struct {
     char **vlist; int vn, vpos;  /* a directory made up here (/proc/<pid>/fd, task) */
     DIR *dir; char *path, *gpath;
     l64obj *obj;
+    struct l64svc *svc;     /* F_SVC: an in-process service behind a Unix socket path (X11 display, D-Bus) */
+    struct lend *loop;      /* F_LOOP: a pipe end or Unix socket inside the emulator (loop.inc) */
+    struct l64sfile *sf; unsigned sgen;   /* F_HOST: the file's MAP_SHARED pages, if any (looked up at generation sgen) */
 } l64file;
 typedef struct l64resv { uint64_t a, b; struct l64resv *next; } l64resv;
 enum { W_NONE, W_FUTEX, W_IO, W_SLEEP, W_CHILD, W_VFORK, W_SIGSUSPEND };
@@ -126,7 +140,8 @@ typedef struct l64thr {
     struct l64thr *next;
     int tid, dead;
     int in_wait, again, wait_kind, io_ready;
-    uint64_t wait_nr, deadline;            /* deadline: monotonic ns, 0 = none */
+    uint64_t wait_nr, deadline;            /* deadline: monotonic ns, 0 = none; when the thread looks again */
+    uint64_t udl;                          /* the waiting call's own deadline (its timeout), 0 = none */
     uint64_t fx_addr; uint32_t fx_bits; int fx_woken;
     int io_n; int io_fd[LX_IOW]; short io_ev[LX_IOW];
     uint64_t clear_tid;
@@ -160,6 +175,38 @@ typedef struct l64proc {
 } l64proc;
 #define PCPU(p) (&(p)->cur->cpu)
 static l64proc *g_procs;                 /* every process of the session, the first one first */
+#ifdef __AROS__
+/* AROS deletes a file that is still open, and its descriptors stop working; Linux programs delete
+ * open files and go on using them. Here a file deleted while open goes when its last descriptor
+ * closes (each F_HOST file keeps its host path in path). */
+static char *g_unlinked[256];
+static int host_path_open(const char *hp)
+{
+    l64proc *q;
+    int i;
+    for (q = g_procs; q; q = q->next) for (i = 0; i < LX_MAXFD; i++)
+        if (q->fd[i].kind == F_HOST && q->fd[i].path && !strcmp(q->fd[i].path, hp)) return 1;
+    return 0;
+}
+static int host_unlink(const char *hp)
+{
+    int i;
+    if (!host_path_open(hp)) return unlink(hp);
+    for (i = 0; i < 256; i++) if (g_unlinked[i] && !strcmp(g_unlinked[i], hp)) return 0;
+    for (i = 0; i < 256; i++) if (!g_unlinked[i]) { g_unlinked[i] = strdup(hp); return 0; }
+    return unlink(hp);
+}
+static void host_closed(const char *hp)
+{
+    int i;
+    for (i = 0; i < 256; i++) if (g_unlinked[i] && !strcmp(g_unlinked[i], hp)) {
+        if (host_path_open(hp)) return;
+        unlink(hp); free(g_unlinked[i]); g_unlinked[i] = NULL; return;
+    }
+}
+#else
+#define host_unlink(hp) unlink(hp)
+#endif
 static int g_next_pid = 1000;
 static l64proc *g_procs_fwd(void) { return g_procs; }
 static l64proc *proc_by_pid(int pid);
@@ -273,6 +320,43 @@ static void hostpath(l64proc *p, const char *g, char *h, size_t n)
     if (!strcmp(ab, "/proc/self/exe")) normalize(ab, sizeof(ab), "/", p->exe);
     guest_to_host(p->o, ab, h, n);
 }
+#ifdef __AROS__
+/* symbolic links on AROS are small files (aros_compat.c): a host path whose file is one becomes the
+ * host path of its target, up to 8 links deep; st is the file's stat, updated */
+static int link_target(const struct stat *st, const char *hp, char *t, size_t n)
+{
+    int k;
+    if (!S_ISREG(st->st_mode) || st->st_size < 15 || st->st_size > 1100) return -1;
+    if ((k = qrx_link_read(hp, t, n - 1)) < 0) return -1;
+    t[k] = 0;
+    return k;
+}
+static int link_follow(l64proc *p, const char *g, char *hp, size_t n, struct stat *st)
+{
+    char ab[1536], t[1100], nx[1536];
+    int depth;
+    normalize(ab, sizeof ab, p->cwd, g);
+    for (depth = 0; depth < 8; depth++) {
+        if (link_target(st, hp, t, sizeof t) < 0) return 0;
+        if (t[0] == '/') snprintf(nx, sizeof nx, "%s", t);
+        else { char *sl = strrchr(ab, '/'); snprintf(nx, sizeof nx, "%.*s/%s", sl ? (int)(sl - ab) : 0, ab, t); }
+        normalize(ab, sizeof ab, "/", nx);
+        guest_to_host(p->o, ab, hp, n);
+        if (stat(hp, st)) return -1;
+    }
+    errno = ELOOP;
+    return -1;
+}
+/* stat (follow) or lstat of a host path: links as above */
+static int stat_follow(l64proc *p, const char *g, char *hp, size_t n, struct stat *st, int follow)
+{
+    char t[1100];
+    if (stat(hp, st)) return -1;
+    if (follow) return link_follow(p, g, hp, n, st);
+    if (link_target(st, hp, t, sizeof t) >= 0) { st->st_mode = S_IFLNK | 0777; st->st_size = (off_t)strlen(t); }
+    return 0;
+}
+#endif
 
 /* ---------------------------------------------------------------- files */
 static int falloc(l64proc *p, int from)
@@ -281,14 +365,88 @@ static int falloc(l64proc *p, int from)
     for (i = from; i < LX_MAXFD; i++) if (p->fd[i].kind == F_FREE) return i;
     return -1;
 }
+/* ---- in-process services behind Unix socket paths: the X11 display (QRX64_X11=1, always on AROS; DISPLAY=:N
+ * reaches /tmp/.X11-unix/XN) and a D-Bus session bus (QRX64_DBUS=1, always on AROS; the guest's
+ * DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/qrx-dbus-session). A connect to such a path gets the service
+ * instead of a host socket; it answers in the same call, so reads after a request find the reply. */
+enum { SVC_NONE, SVC_X11, SVC_DBUS };
+typedef struct l64svc { int refs, kind; void *p; } l64svc;
+static void svc_drop(l64svc *s)
+{
+    if (--s->refs > 0) return;
+    if (s->kind == SVC_X11 && s->p) qxs_free((qxs *)s->p);
+    if (s->kind == SVC_DBUS && s->p) qdb_free((qdb *)s->p);
+    free(s);
+}
+static int svc_on(const char *var)
+{
+#ifdef __AROS__
+    (void)var; return 1;
+#else
+    const char *e = getenv(var); return e && *e && strcmp(e, "0");
+#endif
+}
+static const char *svc_dbus_path(void) { const char *e = getenv("QRX64_DBUS_PATH"); return e && *e ? e : "/tmp/qrx-dbus-session"; }
+static int svc_for_path(const char *path)
+{
+    if (!strncmp(path, "/tmp/.X11-unix/X", 16) && path[16] >= '0' && path[16] <= '9' && svc_on("QRX64_X11")) return SVC_X11;
+    if (!strcmp(path, svc_dbus_path()) && svc_on("QRX64_DBUS")) return SVC_DBUS;
+    return SVC_NONE;
+}
+static int svc_write(l64svc *s, const void *d, size_t n)
+{
+    if (!s->p) return -1;
+    return s->kind == SVC_X11 ? qxs_write((qxs *)s->p, d, n) : qdb_write((qdb *)s->p, d, n);
+}
+static int svc_read(l64svc *s, void *d, size_t n)
+{
+    if (!s->p) return 0;
+    return s->kind == SVC_X11 ? qxs_read((qxs *)s->p, d, n) : qdb_read((qdb *)s->p, d, n);
+}
+static int svc_ready(l64svc *s)
+{
+    if (!s->p) return 0;
+    if (s->kind == SVC_X11) return qxs_ready((qxs *)s->p);
+    return qdb_ready((qdb *)s->p);
+}
+/* random bytes for getrandom and /dev/urandom: the host kernel's on Linux hosts; elsewhere (AROS has no
+ * secure source) a xorshift generator stirred with the clock - not good enough for keys, said here */
+static void qrx_random(uint8_t *b, size_t n)
+{
+#ifdef __linux__
+    static int fd = -2;
+    if (fd == -2) fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
+    while (n && fd >= 0) { ssize_t r = read(fd, b, n); if (r <= 0) break; b += r; n -= (size_t)r; }
+#endif
+    if (n) {
+        static uint64_t st;
+        struct timespec ts; size_t i;
+        clock_gettime(CLOCK_MONOTONIC, &ts);
+        st ^= (uint64_t)ts.tv_nsec * 0x9E3779B97F4A7C15ull ^ (uint64_t)ts.tv_sec ^ (uint64_t)(uintptr_t)b;
+        if (!st) st = 0x2545F4914F6CDD1Dull;
+        for (i = 0; i < n; i++) { st ^= st << 13; st ^= st >> 7; st ^= st << 17; b[i] = (uint8_t)(st >> 24); }
+    }
+}
 static l64file *fget(l64proc *p, uint64_t fd) { fd = (uint32_t)fd; return fd < LX_MAXFD && p->fd[fd].kind != F_FREE ? &p->fd[fd] : NULL; }   /* fds are C ints: the kernel ignores the upper half */
+static void lend_drop(struct lend *e);
+static void lend_ref(struct lend *e);
+static int lend_is_sock(const struct lend *e);
 static void fclose_(l64file *f)
 {
+    if (f->loop) lend_drop(f->loop);
     if (f->kind == F_HOST && f->hfd > 2) close(f->hfd);
     if (f->dir) closedir(f->dir);
     if (f->obj && !--f->obj->refs) { free(f->obj->v); free(f->obj); }
-    free(f->path); free(f->gpath);
+    if (f->svc) svc_drop(f->svc);
+#ifdef __AROS__
+    if (f->kind != F_HOST)
+#endif
+    free(f->path);
+    free(f->gpath);
     if (f->vlist) { int i; for (i = 0; i < f->vn; i++) free(f->vlist[i]); free(f->vlist); }
+#ifdef __AROS__
+    if (f->kind == F_HOST && f->path) { char *hp = f->path; memset(f, 0, sizeof(*f)); host_closed(hp); free(hp); return; }
+#endif
     memset(f, 0, sizeof(*f));
 }
 
@@ -302,13 +460,14 @@ static void kick_io(l64proc *p)                 /* an in-process object changed:
     l64thr *t;
     for (t = p->threads; t; t = t->next) if (t->wait_kind == W_IO) t->io_ready = 1;
 }
-/* deadline of a waiting call: set on the first try, kept when it runs again */
+/* deadline of a waiting call: set on the first try, kept when it runs again. Waits on objects inside
+ * the emulator may bring the wake-up (deadline) forward to look again; only udl is the call's timeout. */
 static uint64_t wait_deadline(l64thr *t, int64_t timeout_ns)
 {
-    if (!t->again) t->deadline = timeout_ns < 0 ? 0 : now_ns(1) + (uint64_t)timeout_ns;
-    return t->deadline;
+    if (!t->again) t->udl = timeout_ns < 0 ? 0 : now_ns(1) + (uint64_t)timeout_ns;
+    return t->deadline = t->udl;
 }
-static int timed_out(l64thr *t) { return t->again && t->deadline && now_ns(1) >= t->deadline; }
+static int timed_out(l64thr *t) { return t->again && t->udl && now_ns(1) >= t->udl; }
 static void io_add(l64thr *t, int hfd, short ev)
 {
     if (t->io_n < LX_IOW) { t->io_fd[t->io_n] = hfd; t->io_ev[t->io_n] = ev; t->io_n++; }
@@ -325,6 +484,38 @@ static void set_host_nonblock(int hfd)
     int fl = fcntl(hfd, F_GETFL);
     if (fl >= 0) fcntl(hfd, F_SETFL, fl | O_NONBLOCK);
 }
+/* timerfd: the expirations since the last read, the timer moved on past them */
+static uint64_t timer_take(l64obj *o)
+{
+    uint64_t now = now_ns(o->t_mono), n;
+    if (!o->t_next || now < o->t_next) return 0;
+    if (!o->t_iv) { o->t_next = 0; return 1; }
+    n = 1 + (now - o->t_next) / o->t_iv;
+    o->t_next += n * o->t_iv;
+    return n;
+}
+static int timer_due(const l64obj *o) { return o->t_next && now_ns(o->t_mono) >= o->t_next; }
+/* a thread waiting on a timer: its deadline no later than the expiry (in monotonic time) */
+static void timer_deadline(l64thr *t, const l64obj *o)
+{
+    uint64_t at;
+    if (!o->t_next) return;
+    at = o->t_mono ? o->t_next : now_ns(1) + (o->t_next > now_ns(0) ? o->t_next - now_ns(0) : 0);
+    if (!t->deadline || at < t->deadline) t->deadline = at;
+}
+static uint64_t timer_read(l64proc *p, l64file *f, uint64_t buf, uint64_t n)
+{
+    uint64_t k;
+    if (n < 8) return NEG(L_EINVAL);
+    if (!(k = timer_take(f->obj))) {
+        if (f->nonblock) return NEG(L_EAGAIN);
+        wait_deadline(p->cur, -1); timer_deadline(p->cur, f->obj);
+        p->cur->wait_kind = W_IO; p->cur->io_ready = 0;
+        return LX_BLOCK;
+    }
+    x64_wr64(PCPU(p), buf, k);
+    return 8;
+}
 static uint64_t event_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int wr)
 {
     l64obj *o = f->obj;
@@ -332,7 +523,7 @@ static uint64_t event_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int w
     if (wr) {
         uint64_t v = x64_rd64(PCPU(p), buf);
         if (v == ~0ull) return NEG(L_EINVAL);
-        o->count += v;
+        o->count += v; o->writes++;
         kick_io(p);
         return 8;
     }
@@ -354,6 +545,8 @@ static void fd_clone(l64file *g, const l64file *f)
     g->vlist = NULL;
     if (f->vlist) { int k; g->vlist = (char **)calloc((size_t)f->vn + 1, sizeof(char *)); for (k = 0; k < f->vn; k++) g->vlist[k] = strdup(f->vlist[k]); }
     if (f->obj) f->obj->refs++;
+    if (f->svc) f->svc->refs++;
+    if (f->loop) lend_ref(f->loop);
     if (f->kind == F_HOST) g->hfd = f->hfd > 2 ? dup(f->hfd) : f->hfd;
     g->dir = f->kind == F_DIR && f->path ? opendir(f->path) : NULL;
 }
@@ -417,6 +610,9 @@ static void put_statx(l64proc *p, uint64_t a, const struct stat *st)
 static l64proc *g_procs_fwd(void);
 static l64proc *proc_by_pid(int pid);
 /* a file with made-up contents: an unlinked temporary file, so read/lseek/fstat/mmap just work */
+#ifdef __AROS__
+static char g_tmpname[64];                          /* the last temporary file made */
+#endif
 static int tmp_with(const char *data, size_t n)
 {
     char tmpl[64];
@@ -427,7 +623,11 @@ static int tmp_with(const char *data, size_t n)
     snprintf(tmpl, sizeof tmpl, "/tmp/qrx-proc-XXXXXX");
 #endif
     if ((hf = mkstemp(tmpl)) < 0) return -1;
+#ifdef __AROS__
+    snprintf(g_tmpname, sizeof g_tmpname, "%s", tmpl);      /* deleted when closed: see host_unlink */
+#else
     unlink(tmpl);
+#endif
     if (n && write(hf, data, n) != (ssize_t)n) { close(hf); return -1; }
     lseek(hf, 0, SEEK_SET);
     return hf;
@@ -522,9 +722,9 @@ have:
             p->fd[fd].hfd = keep; }
         p->fd[fd].cloexec = (fl & 02000000u) != 0;
         if (f->kind == F_HOST) {
-            char hp[64];
             int nh = -1;
 #ifdef __linux__
+            char hp[64];
             snprintf(hp, sizeof hp, "/proc/self/fd/%d", f->hfd);
             if (!f->sock) nh = open(hp, acc == 0 ? O_RDONLY : acc == 1 ? O_WRONLY : O_RDWR);
 #endif
@@ -578,6 +778,9 @@ fdhave:
     free(sb.b);
     if (hf < 0) return -(int64_t)L_EIO;
     p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hf; p->fd[fd].acc = 0; p->fd[fd].gpath = strdup(ab);
+#ifdef __AROS__
+    if (g_tmpname[0]) { p->fd[fd].path = strdup(g_tmpname); host_unlink(g_tmpname); g_tmpname[0] = 0; }
+#endif
     p->fd[fd].cloexec = (fl & 02000000u) != 0;
     return fd;
 }
@@ -591,6 +794,7 @@ static uint64_t do_open(l64proc *p, const char *g, uint64_t fl, uint64_t mode)
     fd = falloc(p, 0);
     if (fd < 0) return NEG(L_EMFILE);
     if (!strcmp(ab, "/dev/null") || !strcmp(ab, "/dev/zero")) { p->fd[fd].kind = F_NULL; p->fd[fd].zero = ab[5] == 'z'; return (uint64_t)fd; }
+    if (!strcmp(ab, "/dev/urandom") || !strcmp(ab, "/dev/random")) { p->fd[fd].kind = F_NULL; p->fd[fd].zero = 2; return (uint64_t)fd; }
     if (!strncmp(ab, "/proc/", 6)) {
         int64_t r = proc_open(p, ab, fl, fd);
         if (r >= 0) return (uint64_t)r;
@@ -608,13 +812,16 @@ static uint64_t do_open(l64proc *p, const char *g, uint64_t fl, uint64_t mode)
         p->fd[fd].kind = F_HOST; p->fd[fd].hfd = !strcmp(ab, "/dev/stdin") ? 0 : !strcmp(ab, "/dev/stderr") ? 2 : 1; return (uint64_t)fd;
     }
     hostpath(p, g, hp, sizeof(hp));
+#ifdef __AROS__
+    if (stat(hp, &st) == 0 && link_follow(p, g, hp, sizeof hp, &st) < 0) return HERR();
+#endif
     if (stat(hp, &st) == 0 && S_ISDIR(st.st_mode)) {
         if ((fl & 3) != 0) return NEG(L_EISDIR);
         p->fd[fd].dir = opendir(hp);
         if (!p->fd[fd].dir) return HERR();
         p->fd[fd].kind = F_DIR; p->fd[fd].path = strdup(hp); p->fd[fd].gpath = strdup(ab);
     } else {
-        if (fl & 0200000u) return NEG(L_ENOTDIR);                    /* O_DIRECTORY */
+        if (fl & 0200000u) { if (stat(hp, &st) != 0) return HERR(); return NEG(L_ENOTDIR); }   /* O_DIRECTORY: nothing there, or a file */
         hfl = (fl & 3) == 0 ? O_RDONLY : (fl & 3) == 1 ? O_WRONLY : O_RDWR;
         if (fl & 0100u) hfl |= O_CREAT;
         if (fl & 0200u) hfl |= O_EXCL;
@@ -624,6 +831,9 @@ static uint64_t do_open(l64proc *p, const char *g, uint64_t fl, uint64_t mode)
         if (hf < 0) return HERR();
         p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hf;
         p->fd[fd].acc = (int)(fl & 3); p->fd[fd].append = (fl & 02000u) != 0;
+#ifdef __AROS__
+        p->fd[fd].path = strdup(hp);                                  /* for host_unlink */
+#endif
     }
     p->fd[fd].cloexec = (fl & 02000000u) != 0;
     return (uint64_t)fd;
@@ -668,22 +878,65 @@ static uint64_t do_getdents64(l64proc *p, l64file *f, uint64_t buf, uint64_t cnt
     }
     return pos;
 }
+static uint64_t loop_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int wr);
+static short loop_ready(l64file *f, short ev);
+/* reads and writes of a service socket; a read with nothing there waits (looked at again every 20 ms:
+ * an X display's input comes from the host's windows) */
+static uint64_t svc_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int wr)
+{
+    uint8_t *tmp;
+    int r;
+    if (!f->svc || !f->svc->p) return NEG(L_ENOTCONN);
+    if (n > (8u << 20)) n = 8u << 20;
+    if (!(tmp = (uint8_t *)malloc(n ? (size_t)n : 1))) return NEG(L_ENOMEM);
+    if (wr) {
+        x64_read_mem(PCPU(p), buf, tmp, n);
+        r = svc_write(f->svc, tmp, (size_t)n);
+        free(tmp);
+        kick_io(p);                                                    /* replies (and D-Bus messages to others) are there now */
+        return r < 0 ? NEG(L_EPIPE) : n;
+    }
+    if (svc_ready(f->svc) <= 0) {
+        free(tmp);
+        if (f->nonblock) return NEG(L_EAGAIN);
+        p->cur->deadline = now_ns(1) + 20000000u;
+        return block_io(p->cur);
+    }
+    r = svc_read(f->svc, tmp, (size_t)n);
+    if (r > 0) x64_write_mem(PCPU(p), buf, tmp, (uint64_t)r);
+    free(tmp);
+    return r > 0 ? (uint64_t)r : 0;
+}
+typedef struct l64sfile l64sfile;
+static l64sfile *sfile_of(l64file *f);
+static void sfile_flush(l64sfile *sf);
+static void sfile_wrote(l64sfile *sf, uint64_t at, const uint8_t *d, uint64_t n);
 static uint64_t do_rw(l64proc *p, l64file *f, uint64_t buf, uint64_t n, int wr, int64_t off)
 {
     uint64_t done = 0;
+    l64sfile *sf;
     if (!f) return NEG(L_EBADF);
     if (f->kind == F_DIR) return NEG(L_EISDIR);
     if (f->kind == F_EVENT) return event_rw(p, f, buf, n, wr);
+    if (f->kind == F_TIMER) return wr ? NEG(L_EINVAL) : timer_read(p, f, buf, n);
     if (f->kind == F_EPOLL) return NEG(L_EINVAL);
+    if (f->kind == F_SVC) return svc_rw(p, f, buf, n, wr);
+    if (f->kind == F_LOOP) return loop_rw(p, f, buf, n, wr);
+    sf = sfile_of(f);
+    if (sf && !wr) sfile_flush(sf);
     while (done < n) {
         uint8_t *h = x64_host_ptr(PCPU(p), buf + done);
         uint64_t k = X86_PAGE_SIZE - ((buf + done) & X86_PAGE_MASK);
         ssize_t r;
         if (!h) return done ? done : NEG(L_EFAULT);
         if (k > n - done) k = n - done;
-        if (f->kind == F_NULL) { if (!wr) { if (!f->zero) return done; memset(h, 0, (size_t)k); } r = (ssize_t)k; }
+        if (f->kind == F_NULL) { if (!wr) { if (!f->zero) return done; if (f->zero == 2) qrx_random(h, (size_t)k); else memset(h, 0, (size_t)k); } r = (ssize_t)k; }
         else if (off >= 0) r = wr ? pwrite(f->hfd, h, (size_t)k, (off_t)(off + (int64_t)done)) : pread(f->hfd, h, (size_t)k, (off_t)(off + (int64_t)done));
         else r = wr ? write(f->hfd, h, (size_t)k) : read(f->hfd, h, (size_t)k);
+        if (sf && wr && r > 0) {
+            off_t at = off >= 0 ? (off_t)(off + (int64_t)done) : lseek(f->hfd, 0, SEEK_CUR) - (off_t)r;
+            if (at >= 0) sfile_wrote(sf, (uint64_t)at, h, (uint64_t)r);
+        }
 #ifdef QRX_HOST_SOCKETS
         if (wr && r > 0 && f->sock) cred_sent(p, f->hfd);
 #endif
@@ -732,10 +985,8 @@ static void resv_drop(l64proc *p, uint64_t a, uint64_t b)
 }
 static int range_free(l64proc *p, uint64_t a, uint64_t len)
 {
-    uint64_t x;
     if (resv_hit(p, a, a + len)) return 0;
-    for (x = a; x < a + len; x += X86_PAGE_SIZE) if (x64_is_mapped(PCPU(p), x)) return 0;
-    return 1;
+    return !x64_range_has_mapped(PCPU(p), a, a + len);
 }
 /* PROT_NONE reservations (glibc, V8 and the like reserve big ranges) are bookkeeping only */
 static uint64_t find_space(l64proc *p, uint64_t len)
@@ -749,51 +1000,114 @@ static uint64_t find_space(l64proc *p, uint64_t len)
     return 0;
 }
 /* MAP_SHARED: one host page per (file, offset), shared by every process that maps it (fork shares
- * the host pages too); written back to the file on msync, munmap and at the end of a process */
-typedef struct l64sfile { uint64_t dev, ino; int hfd; struct l64sfile *next; } l64sfile;
-typedef struct l64spage { uint64_t dev, ino, pgoff; uint8_t *mem; l64sfile *file; struct l64spage *next; } l64spage;
+ * the host pages too). The pages stay coherent with the file: writes through a descriptor go into them
+ * as well, ftruncate clears what lies beyond the end, and pages mapped writable are written back before
+ * the file is read through a descriptor, on msync and when a process ends (SQLite reads its database
+ * through such a mapping right after writing it with pwrite). */
+typedef struct l64spage { uint64_t dev, ino, pgoff; uint8_t *mem; int wr; struct l64sfile *file; struct l64spage *next, *fnext; } l64spage;
+struct l64sfile { uint64_t dev, ino; int hfd, wr; l64spage *pages; struct l64sfile *next; };
 static l64spage *g_spages[4096];
 static l64sfile *g_sfiles;
-static uint8_t *spage_get(int hfd, uint64_t pgoff)
+static unsigned g_sgen;                            /* changes when a file gets its first shared page */
+static l64spage *spage_find(l64sfile *sf, uint64_t pgoff)
+{
+    l64spage *sp;
+    for (sp = g_spages[(unsigned)((sf->ino * 2654435761u + pgoff) & 4095u)]; sp; sp = sp->next)
+        if (sp->file == sf && sp->pgoff == pgoff) return sp;
+    return NULL;
+}
+static l64sfile *sfile_get(int hfd)                /* the shared pages' record of a host file (one fstat) */
 {
     struct stat st;
-    l64spage *sp;
     l64sfile *sf;
-    unsigned h;
     if (fstat(hfd, &st)) return NULL;
-    h = (unsigned)(((uint64_t)st.st_ino * 2654435761u + pgoff) & 4095u);
-    for (sp = g_spages[h]; sp; sp = sp->next) if (sp->dev == (uint64_t)st.st_dev && sp->ino == (uint64_t)st.st_ino && sp->pgoff == pgoff) return sp->mem;
-    for (sf = g_sfiles; sf; sf = sf->next) if (sf->dev == (uint64_t)st.st_dev && sf->ino == (uint64_t)st.st_ino) break;
-    if (!sf) {                                     /* one host descriptor per file, for the write-back */
-        if (!(sf = (l64sfile *)calloc(1, sizeof(*sf)))) return NULL;
-        sf->dev = (uint64_t)st.st_dev; sf->ino = (uint64_t)st.st_ino; sf->hfd = dup(hfd);
-        sf->next = g_sfiles; g_sfiles = sf;
-    }
-    if (!(sp = (l64spage *)calloc(1, sizeof(*sp)))) return NULL;
+    for (sf = g_sfiles; sf; sf = sf->next) if (sf->dev == (uint64_t)st.st_dev && sf->ino == (uint64_t)st.st_ino) return sf;
+    if (!(sf = (l64sfile *)calloc(1, sizeof(*sf)))) return NULL;   /* one host descriptor per file (it keeps the inode, so its number stays unique) */
+    sf->dev = (uint64_t)st.st_dev; sf->ino = (uint64_t)st.st_ino; sf->hfd = dup(hfd);
+    sf->next = g_sfiles; g_sfiles = sf; g_sgen++;
+    return sf;
+}
+static l64spage *spage_add(l64sfile *sf, uint64_t pgoff, const uint8_t *data)   /* a new page with these contents */
+{
+    unsigned h = (unsigned)((sf->ino * 2654435761u + pgoff) & 4095u);
+    l64spage *sp = (l64spage *)calloc(1, sizeof(*sp));
+    if (!sp) return NULL;
 #if defined(_POSIX_C_SOURCE) && _POSIX_C_SOURCE >= 200112L
     if (posix_memalign((void **)&sp->mem, 4096, X86_PAGE_SIZE)) sp->mem = NULL;
 #else
     sp->mem = (uint8_t *)malloc(X86_PAGE_SIZE);
 #endif
     if (!sp->mem) { free(sp); return NULL; }
-    memset(sp->mem, 0, X86_PAGE_SIZE);
-    if (pread(hfd, sp->mem, X86_PAGE_SIZE, (off_t)(pgoff * X86_PAGE_SIZE)) < 0) { }
-    sp->dev = (uint64_t)st.st_dev; sp->ino = (uint64_t)st.st_ino; sp->pgoff = pgoff; sp->file = sf;
+    memcpy(sp->mem, data, X86_PAGE_SIZE);
+    sp->dev = sf->dev; sp->ino = sf->ino; sp->pgoff = pgoff; sp->file = sf;
     sp->next = g_spages[h]; g_spages[h] = sp;
-    return sp->mem;
+    sp->fnext = sf->pages; sf->pages = sp;
+    return sp;
+}
+/* the pages pgoff .. pgoff+n-1 of a file, made where missing: runs of missing pages are read with one
+ * pread each (on AROS every read is several DOS packets, and Chromium maps files of 10-20 MB shared) */
+static int spages_ensure(l64sfile *sf, uint64_t pgoff, uint64_t n)
+{
+    uint64_t i = 0;
+    while (i < n) {
+        uint64_t k = 0, j;
+        uint8_t *buf;
+        if (spage_find(sf, pgoff + i)) { i++; continue; }
+        while (i + k < n && k < 512 && !spage_find(sf, pgoff + i + k)) k++;
+        if (!(buf = (uint8_t *)calloc((size_t)k, X86_PAGE_SIZE))) return 0;
+        if (pread(sf->hfd, buf, (size_t)(k * X86_PAGE_SIZE), (off_t)((pgoff + i) * X86_PAGE_SIZE)) < 0) { }
+        for (j = 0; j < k; j++) if (!spage_add(sf, pgoff + i + j, buf + j * X86_PAGE_SIZE)) { free(buf); return 0; }
+        free(buf);
+        i += k;
+    }
+    return 1;
+}
+static l64sfile *sfile_of(l64file *f)              /* the shared pages of a descriptor's file, or NULL */
+{
+    struct stat st;
+    l64sfile *sf;
+    if (!g_sfiles || f->kind != F_HOST) return NULL;
+    if (f->sgen == g_sgen) return f->sf;
+    f->sgen = g_sgen; f->sf = NULL;
+    if (fstat(f->hfd, &st) || !S_ISREG(st.st_mode)) return NULL;
+    for (sf = g_sfiles; sf; sf = sf->next) if (sf->dev == (uint64_t)st.st_dev && sf->ino == (uint64_t)st.st_ino) return f->sf = sf;
+    return NULL;
+}
+static void sfile_flush(l64sfile *sf)              /* pages mapped writable back into the file */
+{
+    struct stat st;
+    l64spage *sp;
+    if (!sf->wr || fstat(sf->hfd, &st)) return;
+    for (sp = sf->pages; sp; sp = sp->fnext) {
+        uint64_t at = sp->pgoff * X86_PAGE_SIZE, n;
+        if (!sp->wr || (uint64_t)st.st_size <= at) continue;
+        n = (uint64_t)st.st_size - at;
+        if (n > X86_PAGE_SIZE) n = X86_PAGE_SIZE;
+        if (pwrite(sf->hfd, sp->mem, (size_t)n, (off_t)at) < 0) { }
+    }
 }
 static void spage_flush(void)
 {
-    unsigned h;
+    l64sfile *sf;
+    for (sf = g_sfiles; sf; sf = sf->next) sfile_flush(sf);
+}
+static void sfile_wrote(l64sfile *sf, uint64_t at, const uint8_t *d, uint64_t n)   /* n bytes went to the file at offset at */
+{
+    while (n) {
+        uint64_t in = at & X86_PAGE_MASK, k = X86_PAGE_SIZE - in;
+        l64spage *sp = spage_find(sf, at / X86_PAGE_SIZE);
+        if (k > n) k = n;
+        if (sp) memcpy(sp->mem + in, d, (size_t)k);
+        at += k; d += k; n -= k;
+    }
+}
+static void sfile_truncated(l64sfile *sf, uint64_t len)
+{
     l64spage *sp;
-    for (h = 0; h < 4096; h++) for (sp = g_spages[h]; sp; sp = sp->next) {
-        struct stat st;
-        uint64_t at = sp->pgoff * X86_PAGE_SIZE, n;
-        int fd = sp->file ? sp->file->hfd : -1;
-        if (fd < 0 || fstat(fd, &st) || (uint64_t)st.st_size <= at) continue;
-        n = (uint64_t)st.st_size - at;
-        if (n > X86_PAGE_SIZE) n = X86_PAGE_SIZE;
-        if (pwrite(fd, sp->mem, (size_t)n, (off_t)at) < 0) { }
+    for (sp = sf->pages; sp; sp = sp->fnext) {
+        uint64_t at = sp->pgoff * X86_PAGE_SIZE;
+        if (at + X86_PAGE_SIZE <= len) continue;
+        memset(sp->mem + (len > at ? len - at : 0), 0, (size_t)(X86_PAGE_SIZE - (len > at ? len - at : 0)));
     }
 }
 static uint64_t do_mmap(l64proc *p, uint64_t addr, uint64_t len, uint64_t prot, uint64_t flags, int64_t fd, uint64_t off)
@@ -823,11 +1137,14 @@ static uint64_t do_mmap(l64proc *p, uint64_t addr, uint64_t len, uint64_t prot, 
             return a;
         } else {
             l64file *f = fget(p, (uint64_t)fd);
+            l64sfile *sf;
             if (!f || f->kind != F_HOST) return NEG(L_EBADF);
             if (off & X86_PAGE_MASK) return NEG(L_EINVAL);
+            if (!(sf = sfile_get(f->hfd)) || !spages_ensure(sf, off / X86_PAGE_SIZE, len / X86_PAGE_SIZE)) return NEG(L_ENOMEM);
             for (x = 0; x < len; x += X86_PAGE_SIZE) {
-                uint8_t *m = spage_get(f->hfd, off / X86_PAGE_SIZE + x / X86_PAGE_SIZE);
-                if (!m || !x64_map_ext(PCPU(p), a + x, X86_PAGE_SIZE, m, (prot & 2) != 0)) return NEG(L_ENOMEM);
+                l64spage *sp = spage_find(sf, off / X86_PAGE_SIZE + x / X86_PAGE_SIZE);
+                if (!sp || !x64_map_ext(PCPU(p), a + x, X86_PAGE_SIZE, sp->mem, (prot & 2) != 0)) return NEG(L_ENOMEM);
+                if (prot & 2) sp->wr = sp->file->wr = 1;
             }
             return a;
         }
@@ -836,7 +1153,9 @@ static uint64_t do_mmap(l64proc *p, uint64_t addr, uint64_t len, uint64_t prot, 
     if (!(flags & 0x20) && fd >= 0) {                              /* file: a private copy */
         l64file *f = fget(p, (uint64_t)fd);
         uint64_t done = 0;
+        l64sfile *sf;
         if (!f || f->kind != F_HOST) return NEG(L_EBADF);
+        if ((sf = sfile_of(f))) sfile_flush(sf);
         while (done < len) {
             uint8_t *h = x64_host_ptr(PCPU(p), a + done);
             ssize_t r = pread(f->hfd, h, X86_PAGE_SIZE, (off_t)(off + done));
@@ -1003,7 +1322,9 @@ static uint64_t do_stat_path(l64proc *p, uint64_t pa, uint64_t buf, int follow, 
     int r;
     if (!gstr(p, pa, g, sizeof g)) return NEG(L_EFAULT);
     hostpath(p, g, hp, sizeof hp);
-#ifdef S_ISLNK
+#ifdef __AROS__
+    r = stat_follow(p, g, hp, sizeof hp, &st, follow);
+#elif defined(S_ISLNK)
     r = follow ? stat(hp, &st) : lstat(hp, &st);
 #else
     (void)follow; r = stat(hp, &st);
@@ -1019,6 +1340,9 @@ static uint64_t do_fstat(l64proc *p, uint64_t fd, uint64_t buf, int statx)
     if (!f) return NEG(L_EBADF);
     memset(&st, 0, sizeof st);
     if (f->kind == F_NULL) st.st_mode = S_IFCHR | 0666;
+    else if (f->kind == F_LOOP) st.st_mode = (f->loop && lend_is_sock(f->loop) ? S_IFSOCK : S_IFIFO) | 0600;   /* in-emulator pipe or socket */
+    else if (f->kind == F_SVC) st.st_mode = S_IFSOCK | 0600;
+    else if (f->kind == F_EVENT || f->kind == F_TIMER || f->kind == F_EPOLL) st.st_mode = 0600;         /* anon_inode */
     else if (f->kind == F_DIR) { if (!f->path) st.st_mode = S_IFDIR | 0555; else if (stat(f->path, &st)) return HERR(); }
     else if (fstat(f->hfd, &st)) return HERR();
     if (statx) put_statx(p, buf, &st); else put_stat(p, buf, &st);
@@ -1047,7 +1371,9 @@ static uint64_t stat_g(l64proc *p, const char *g, uint64_t buf, int follow, int 
     struct stat st;
     int r;
     hostpath(p, g, hp, sizeof hp);
-#ifdef S_ISLNK
+#ifdef __AROS__
+    r = stat_follow(p, g, hp, sizeof hp, &st, follow);
+#elif defined(S_ISLNK)
     r = follow ? stat(hp, &st) : lstat(hp, &st);
 #else
     (void)follow; r = stat(hp, &st);
@@ -1159,6 +1485,9 @@ static short fd_ready(l64proc *p, int fd, short ev)
     switch (f->kind) {
     case F_HOST: return (short)host_ready(f->hfd, ev);
     case F_EVENT: return (short)((f->obj->count ? POLLIN : 0) | POLLOUT) & (ev | POLLERR | POLLHUP);
+    case F_TIMER: return timer_due(f->obj) ? (ev & POLLIN) : 0;
+    case F_LOOP: return loop_ready(f, ev);
+    case F_SVC: { int k = f->svc ? svc_ready(f->svc) : -1; return (short)((k < 0 ? POLLHUP : k > 0 ? (ev & POLLIN) : 0) | (ev & POLLOUT)); }
     case F_NULL: return ev & (POLLIN | POLLOUT);
     case F_DIR: return ev & POLLIN;
     case F_EPOLL: {
@@ -1174,6 +1503,9 @@ static void wait_on(l64proc *p, int fd, short ev)
     int i;
     if (!f) return;
     if (f->kind == F_HOST) io_add(p->cur, f->hfd, ev);
+    else if (f->kind == F_TIMER) timer_deadline(p->cur, f->obj);
+    else if (f->kind == F_LOOP) { uint64_t at = now_ns(1) + 50000000u; if (!p->cur->deadline || at < p->cur->deadline) p->cur->deadline = at; }
+    else if (f->kind == F_SVC) { uint64_t at = now_ns(1) + 20000000u; if (!p->cur->deadline || at < p->cur->deadline) p->cur->deadline = at; }   /* X input: look again */
     else if (f->kind == F_EPOLL) for (i = 0; i < f->obj->n; i++) wait_on(p, f->obj->v[i].fd, (short)(f->obj->v[i].events & 0xFFFF));
 }
 static uint64_t do_poll(l64proc *p, uint64_t fds, uint64_t n, int64_t timeout_ns)
@@ -1187,6 +1519,9 @@ static uint64_t do_poll(l64proc *p, uint64_t fds, uint64_t n, int64_t timeout_ns
         uint8_t b[2] = { (uint8_t)rv, (uint8_t)((uint16_t)rv >> 8) };
         x64_write_mem(PCPU(p), fds + i * 8 + 6, b, 2);
         if (rv) ready++;
+        if (rv && p->o->trace > 1) { l64file *tf = fget(p, (uint64_t)fd);
+            fprintf(stderr, "[qrx-x64] poll: fd %d events %x ready %x (kind %d host %d sock %d %s)\n", fd, (unsigned)(uint16_t)ev, (unsigned)(uint16_t)rv,
+                    tf ? tf->kind : -1, tf ? tf->hfd : -1, tf ? tf->sock : 0, tf && tf->gpath ? tf->gpath : ""); }
     }
     if (ready || !timeout_ns || timed_out(t)) return ready;
     wait_deadline(t, timeout_ns);
@@ -1252,11 +1587,16 @@ static uint64_t do_epoll_ctl(l64proc *p, uint64_t epfd, uint64_t op, uint64_t fd
         o->n++;
     }
     o->v[i].fd = (int)fd;
+    o->v[i].seen = fget(p, fd)->kind == F_EVENT ? fget(p, fd)->obj->writes - 1 : 0;   /* ready now: reported once */
+    o->v[i].last = 0;                                                  /* ADD and MOD arm EPOLLET again */
     o->v[i].events = x64_rd32(PCPU(p), ev);
     o->v[i].data = x64_rd64(PCPU(p), ev + 4);                     /* struct epoll_event is packed on x86-64 */
+    kick_io(p);                                                        /* a thread in epoll_wait looks again (EPOLLET armed again) */
     return 0;
 }
-/* level-triggered (EPOLLET is reported like level: programs using it read until EAGAIN anyway) */
+/* level-triggered, except EPOLLET on an eventfd: reported once per write (Chromium's wakeup eventfd is
+ * edge-triggered and not read until it is drained; level-triggered it spun). EPOLLET on host descriptors is
+ * reported like level: programs using it read until EAGAIN anyway. */
 static uint64_t do_epoll_wait(l64proc *p, uint64_t epfd, uint64_t evs, uint64_t max, int64_t timeout_ns)
 {
     l64thr *t = p->cur;
@@ -1273,7 +1613,19 @@ static uint64_t do_epoll_wait(l64proc *p, uint64_t epfd, uint64_t evs, uint64_t 
         if (!want || !fget(p, (uint64_t)o->v[i].fd)) continue;
         rv = fd_ready(p, o->v[i].fd, (short)(want & 0xFFFF));
         rv &= (short)((want & 0xFFFF) | POLLERR | POLLHUP);
+        {   l64file *tf = fget(p, (uint64_t)o->v[i].fd);           /* EPOLLET on a host eventfd or a timerfd: rising readiness only */
+            int edge = (want & 0x80000000u) && ((tf->kind == F_HOST && tf->gpath && !strcmp(tf->gpath, "anon_inode:[eventfd]")) || tf->kind == F_TIMER);
+            if (edge) { short nw = (short)(rv & ~o->v[i].last); o->v[i].last = rv; if (!nw) continue; rv = nw; }
+            else if (!rv) continue;
+        }
         if (!rv) continue;
+        if ((want & 0x80000000u) && fget(p, (uint64_t)o->v[i].fd)->kind == F_EVENT) {   /* EPOLLET on an eventfd: a new write only */
+            l64obj *eo = fget(p, (uint64_t)o->v[i].fd)->obj;
+            if ((rv & POLLIN) && eo->writes == o->v[i].seen) rv &= (short)~POLLIN;
+            if (rv & POLLOUT && o->v[i].seen == eo->writes && !(rv & POLLIN)) rv &= (short)~POLLOUT;   /* writable: an edge only with a write */
+            if (!rv) continue;
+            o->v[i].seen = eo->writes;
+        }
         {   uint8_t b[12]; uint32_t r32 = (uint16_t)rv; int j;
             for (j = 0; j < 4; j++) b[j] = (uint8_t)(r32 >> (8 * j));
             for (j = 0; j < 8; j++) b[4 + j] = (uint8_t)(o->v[i].data >> (8 * j));
@@ -1283,7 +1635,10 @@ static uint64_t do_epoll_wait(l64proc *p, uint64_t epfd, uint64_t evs, uint64_t 
     }
     if (k || !timeout_ns || timed_out(t)) return k;
     wait_deadline(t, timeout_ns);
-    for (i = 0; i < o->n; i++) if (o->v[i].events) wait_on(p, o->v[i].fd, (short)(o->v[i].events & 0xFFFF));
+    for (i = 0; i < o->n; i++) if (o->v[i].events) {
+        if ((o->v[i].events & 0x80000000u) && o->v[i].last) continue;    /* EPOLLET, reported and not armed again: wait for epoll_ctl */
+        wait_on(p, o->v[i].fd, (short)(o->v[i].events & 0xFFFF));
+    }
     return block_io(t);
 }
 static uint64_t do_memfd(l64proc *p)
@@ -1298,8 +1653,12 @@ static uint64_t do_memfd(l64proc *p)
 #endif
     hf = mkstemp(tmpl);
     if (hf < 0) return HERR();
-    unlink(tmpl);
     p->fd[fd].kind = F_HOST; p->fd[fd].hfd = hf; p->fd[fd].acc = 2;
+#ifdef __AROS__
+    p->fd[fd].path = strdup(tmpl); host_unlink(tmpl);
+#else
+    unlink(tmpl);
+#endif
     return (uint64_t)fd;
 }
 
@@ -1339,8 +1698,11 @@ static int sa_in(l64proc *p, uint64_t a, uint64_t len, struct sockaddr_storage *
             snprintf(s->sun_path, sizeof s->sun_path, "/tmp/.qrx-abstract-%08x", h);
         } else {
             hostpath(p, g, hp, sizeof hp);
-            if (strlen(hp) >= sizeof s->sun_path) return -L_ENAMETOOLONG;
-            snprintf(s->sun_path, sizeof s->sun_path, "%s", hp);
+            if (strlen(hp) >= sizeof s->sun_path) {               /* below a deep ROOT the host path is too long: a short one for it */
+                unsigned h = 2166136261u; size_t i;
+                for (i = 0; hp[i]; i++) h = (h ^ (uint8_t)hp[i]) * 16777619u;
+                snprintf(s->sun_path, sizeof s->sun_path, "/tmp/.qrx-unix-%08x", h);
+            } else snprintf(s->sun_path, sizeof s->sun_path, "%s", hp);
         }
         *hl = (socklen_t)sizeof(*s);
     } else return -L_EAFNOSUPPORT;
@@ -1431,6 +1793,120 @@ static int sockopt_map(uint64_t level, uint64_t name, int *hl, int *hn)
     if (level == 41 && name == 26) { *hl = IPPROTO_IPV6; *hn = IPV6_V6ONLY; return 1; }
     return 0;
 }
+/* ---- behind an HTTP proxy (QRX_NET_PROXY, else HTTPS_PROXY / https_proxy of qrx-x64 itself, never the guest's;
+ * QRX_NET_PROXY=0 turns it off): a TCP connect to a public IPv4 address becomes "CONNECT name:port" through the
+ * proxy, the name taken from the DNS answers the guest received (its resolver or its own DNS client over UDP).
+ * The handshake runs at the connect, the tunnel then replaces the guest's socket. IPv6 is unreachable then, so
+ * programs take IPv4. As in qrx-win64's Winsock (net64.inc). QRX64_NETTRACE=1 logs the tunnels. */
+static char g_px_host[256]; static int g_px_port = -1;
+static int px_on(void)
+{
+    if (g_px_port < 0) {
+        const char *e = getenv("QRX_NET_PROXY");
+        g_px_port = 0;
+        if (e && !strcmp(e, "0")) return 0;
+        if (!e || !*e) e = getenv("HTTPS_PROXY");
+        if (!e || !*e) e = getenv("https_proxy");
+        if (e && *e) {
+            const char *q = strstr(e, "://"), *at, *col;
+            char hp[300];
+            q = q ? q + 3 : e;
+            if ((at = strchr(q, '@'))) q = at + 1;
+            snprintf(hp, sizeof hp, "%s", q);
+            hp[strcspn(hp, "/")] = 0;
+            col = strrchr(hp, ':');
+            g_px_port = col ? atoi(col + 1) : 80;
+            if (col) hp[col - hp] = 0;
+            snprintf(g_px_host, sizeof g_px_host, "%s", hp);
+        }
+    }
+    return g_px_port > 0;
+}
+#define DNSMAP 2048
+static struct { uint32_t ip; char name[200]; } g_dnsmap[DNSMAP];
+static int g_ndnsmap, g_dnsnext;
+static void dns_note(uint32_t ip, const char *name)
+{
+    int i;
+    for (i = 0; i < g_ndnsmap; i++) if (g_dnsmap[i].ip == ip) { snprintf(g_dnsmap[i].name, sizeof g_dnsmap[i].name, "%s", name); return; }
+    i = g_ndnsmap < DNSMAP ? g_ndnsmap++ : (g_dnsnext++ % DNSMAP);
+    g_dnsmap[i].ip = ip; snprintf(g_dnsmap[i].name, sizeof g_dnsmap[i].name, "%s", name);
+}
+static const char *dns_name(uint32_t ip) { int i; for (i = 0; i < g_ndnsmap; i++) if (g_dnsmap[i].ip == ip) return g_dnsmap[i].name; return NULL; }
+/* a DNS name at off (labels and pointers) into out; the offset after it in the message, 0 if broken */
+static size_t dns_rdname(const uint8_t *m, size_t n, size_t off, char *out, size_t max)
+{
+    size_t k = 0, end = 0; int jumps = 0;
+    out[0] = 0;
+    while (off < n) {
+        uint8_t L = m[off];
+        if (!L) { if (!end) end = off + 1; out[k] = 0; return end; }
+        if ((L & 0xC0) == 0xC0) { if (off + 1 >= n || ++jumps > 16) return 0; if (!end) end = off + 2; off = ((size_t)(L & 0x3F) << 8) | m[off + 1]; continue; }
+        if (L > 63 || off + 1 + L > n) return 0;
+        if (k && k < max - 1) out[k++] = '.';
+        if (k + L >= max - 1) return 0;
+        memcpy(out + k, m + off + 1, L); k += L; off += 1 + (size_t)L;
+    }
+    return 0;
+}
+/* a DNS answer (QR set, one question): its A records stand for the name asked */
+static void dns_snoop(const uint8_t *m, size_t n)
+{
+    char q[200], an[200];
+    size_t off;
+    unsigned qd, ancount, i;
+    if (n < 12 || !(m[2] & 0x80) || (m[2] & 0x78)) return;
+    qd = (unsigned)m[4] << 8 | m[5]; ancount = (unsigned)m[6] << 8 | m[7];
+    if (qd != 1 || !ancount) return;
+    if (!(off = dns_rdname(m, n, 12, q, sizeof q)) || off + 4 > n) return;
+    off += 4;
+    for (i = 0; i < ancount && off < n; i++) {
+        unsigned type, rdlen;
+        if (!(off = dns_rdname(m, n, off, an, sizeof an)) || off + 10 > n) return;
+        type = (unsigned)m[off] << 8 | m[off + 1]; rdlen = (unsigned)m[off + 8] << 8 | m[off + 9];
+        off += 10;
+        if (off + rdlen > n) return;
+        if (type == 1 && rdlen == 4) dns_note((uint32_t)m[off] << 24 | (uint32_t)m[off + 1] << 16 | (uint32_t)m[off + 2] << 8 | m[off + 3], q);
+        off += rdlen;
+    }
+}
+static int sock_type(int hfd) { int t = 0; socklen_t l = sizeof t; return getsockopt(hfd, SOL_SOCKET, SO_TYPE, &t, &l) ? 0 : t; }
+/* the tunnel for a connect to ip:port, put in place of hfd; 0 when it stands, else an errno */
+static int px_tunnel(int hfd, uint32_t ip, int port)
+{
+    struct addrinfo h, *r = NULL;
+    char ps[16], name[220], req[600], resp[1024];
+    const char *nm = dns_name(ip);
+    int fd, k = 0, code = 0, fl;
+    struct timeval tv = { 20, 0 };
+    if (nm) snprintf(name, sizeof name, "%s", nm);
+    else snprintf(name, sizeof name, "%u.%u.%u.%u", ip >> 24, (ip >> 16) & 255, (ip >> 8) & 255, ip & 255);
+    memset(&h, 0, sizeof h); h.ai_family = AF_UNSPEC; h.ai_socktype = SOCK_STREAM;
+    snprintf(ps, sizeof ps, "%d", g_px_port);
+    if (getaddrinfo(g_px_host, ps, &h, &r) || !r) return ENETUNREACH;
+    fd = socket(r->ai_family, SOCK_STREAM, 0);
+    if (fd < 0) { freeaddrinfo(r); return ENETUNREACH; }
+    setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    if (connect(fd, r->ai_addr, r->ai_addrlen)) { freeaddrinfo(r); close(fd); return ECONNREFUSED; }
+    freeaddrinfo(r);
+    snprintf(req, sizeof req, "CONNECT %s:%d HTTP/1.1\r\nHost: %s:%d\r\n\r\n", name, port, name, port);
+    if (send(fd, req, strlen(req), MSG_NOSIGNAL) != (ssize_t)strlen(req)) { close(fd); return ECONNRESET; }
+    while (k < (int)sizeof resp - 1) {                                   /* byte by byte: nothing of the tunnel's data is taken */
+        ssize_t got = recv(fd, resp + k, 1, 0);
+        if (got <= 0) { close(fd); return ECONNRESET; }
+        resp[++k] = 0;
+        if (k >= 4 && !strcmp(resp + k - 4, "\r\n\r\n")) break;
+    }
+    sscanf(resp, "HTTP/%*s %d", &code);
+    if (getenv("QRX64_NETTRACE")) fprintf(stderr, "[qrx-x64] net: tunnel to %s:%d: %d\n", name, port, code);
+    if (code != 200) { close(fd); return ECONNREFUSED; }
+    tv.tv_sec = 0; setsockopt(fd, SOL_SOCKET, SO_RCVTIMEO, &tv, sizeof tv); setsockopt(fd, SOL_SOCKET, SO_SNDTIMEO, &tv, sizeof tv);
+    fl = fcntl(hfd, F_GETFL);
+    if (dup2(fd, hfd) < 0) { close(fd); return ENETUNREACH; }
+    close(fd);
+    if (fl >= 0) fcntl(hfd, F_SETFL, fl);
+    return 0;
+}
 static uint64_t do_msg(l64proc *p, uint64_t fd, uint64_t msg, uint64_t flags, int send_)
 {
     l64file *f = sockf(p, fd);
@@ -1495,6 +1971,7 @@ static uint64_t do_msg(l64proc *p, uint64_t fd, uint64_t msg, uint64_t flags, in
         }
         return HERR();
     }
+    if (!send_ && r > 12 && niov >= 1 && px_on() && hv[0].iov_len >= (size_t)r && sock_type(f->hfd) == SOCK_DGRAM) dns_snoop(bufs[0], (size_t)r);
     if (!send_) {
         uint64_t left = (uint64_t)r, outctl = 0;
         struct cmsghdr *cm;
@@ -1583,6 +2060,16 @@ static uint64_t do_sock(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uint6
             return 0;
         }
         if ((e = sa_in(p, a2, a3, &ss, &hl))) return NEG(-e);
+        if (px_on() && (ss.ss_family == AF_INET || ss.ss_family == AF_INET6) && sock_type(f->hfd) == SOCK_STREAM) {
+            if (ss.ss_family == AF_INET6) {                              /* behind the proxy: IPv4 only, except loopback */
+                static const uint8_t lo6[16] = { 0,0,0,0,0,0,0,0,0,0,0,0,0,0,0,1 };
+                if (memcmp(&((struct sockaddr_in6 *)&ss)->sin6_addr, lo6, 16)) return NEG(L_ENETUNREACH);
+            } else {
+                uint32_t ip = ntohl(((struct sockaddr_in *)&ss)->sin_addr.s_addr);
+                int priv = (ip >> 24) == 127 || (ip >> 24) == 10 || (ip >> 16) == 0xC0A8 || (ip >> 20) == 0xAC1 || !ip;
+                if (!priv) { int err = px_tunnel(f->hfd, ip, ntohs(((struct sockaddr_in *)&ss)->sin_port)); return err ? NEG(lerr(err)) : 0; }
+            }
+        }
         if (connect(f->hfd, (struct sockaddr *)&ss, hl) == 0) return 0;
         if (errno == EINPROGRESS && !f->nonblock) { wait_deadline(p->cur, -1); io_add(p->cur, f->hfd, POLLOUT); return block_io(p->cur); }
         return HERR();
@@ -1671,6 +2158,9 @@ static uint64_t misc_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2,
         for (i = 0; i < n; i++) { uint8_t v = x64_is_mapped(PCPU(p), a1 + i * X86_PAGE_SIZE) ? 1 : 0; if (!v) return NEG(L_ENOMEM); if (!x64_write_mem(PCPU(p), a3 + i, &v, 1)) return NEG(L_EFAULT); }
         return 0; }
     case 221: return 0;                                          /* fadvise64 */
+    case 191: case 192: case 193: case 197: case 198: case 199: return NEG(61);   /* (l/f)getxattr, removexattr: ENODATA, files have none */
+    case 194: case 195: case 196: return 0;                      /* (l/f)listxattr: an empty list */
+    case 188: case 189: case 190: return NEG(L_EOPNOTSUPP);      /* (l/f)setxattr */
     case 73: return fget(p, a1) ? 0 : NEG(L_EBADF);              /* flock: one session, no other lockers */
     case 285: {                                                  /* fallocate: grow the file */
         struct stat st;
@@ -1739,7 +2229,11 @@ static uint64_t misc_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2,
         else if (nr == 265) { if ((e = at_path(p, a1, a2, g, sizeof g)) || (e = at_path(p, a3, a4, g2, sizeof g2))) return e; }
         else { if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); if ((e = at_path(p, a2, a3, g2, sizeof g2))) return e; }
         hostpath(p, g2, hp2, sizeof hp2);
+#ifdef __AROS__
+        if (sym) return qrx_link_make(g, hp2) ? HERR() : 0;      /* a link file (aros_compat.c) */
+#else
         if (sym) return symlink(g, hp2) ? HERR() : 0;            /* the target stays a guest path */
+#endif
         hostpath(p, g, hp, sizeof hp);
         return link(hp, hp2) ? HERR() : 0; }
     case 81: {                                                   /* fchdir */
@@ -1756,7 +2250,6 @@ static uint64_t misc_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2,
     case 102: case 107: return (uint64_t)getuid();
     case 104: case 108: return (uint64_t)getgid();
     case 26: spage_flush(); return 0;                            /* msync */
-    case 11: spage_flush(); *done = 0; return 0;                 /* munmap: write back, then the usual */
 #ifdef QRX_SYSV_SHM
     case 29: { int id = shmget((key_t)(int32_t)a1, (size_t)a2, (int)(a3 & 0x1FF) | ((a3 & 01000) ? IPC_CREAT : 0) | ((a3 & 02000) ? IPC_EXCL : 0));
         return id < 0 ? HERR() : (uint64_t)id; }
@@ -2202,6 +2695,93 @@ static uint64_t sig_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
     return 0;
 }
 
+#include "loop.inc"
+static int loop_fionread(l64file *f) { return f->loop && f->loop->rx ? (int)f->loop->rx->bytes : 0; }
+/* socket calls on service sockets, before (or, without host sockets, instead of) the host's */
+static uint64_t svc_msg(l64proc *p, l64file *f, uint64_t msg, int send_)
+{
+    uint64_t iov = x64_rd64(PCPU(p), msg + 16), niov = x64_rd64(PCPU(p), msg + 24), i, tot = 0;
+    for (i = 0; i < niov && i < 1024; i++) {
+        uint64_t base = x64_rd64(PCPU(p), iov + i * 16), len = x64_rd64(PCPU(p), iov + i * 16 + 8), r;
+        if (!len) continue;
+        if (!send_ && tot && svc_ready(f->svc) <= 0) break;            /* what is there; no wait after the first bytes */
+        r = svc_rw(p, f, base, len, send_);
+        if ((int64_t)r < 0) return tot ? tot : r;
+        tot += r;
+        if (r < len) break;
+    }
+    if (!send_) {
+        if (x64_rd64(PCPU(p), msg)) x64_wr32(PCPU(p), msg + 8, 0);     /* no peer address */
+        x64_wr64(PCPU(p), msg + 40, 0); x64_wr32(PCPU(p), msg + 48, 0);   /* no control data, no flags */
+    }
+    return tot;
+}
+static uint64_t svc_sock(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, int *done)
+{
+    l64file *f;
+    *done = 1;
+#if 0
+    if (nr == 41) {                                              /* (AF_UNIX sockets are loop.inc's on AROS) */
+        int fd;
+        if (a1 != 1 || (a2 & 0xF) != 1) return NEG(L_EAFNOSUPPORT);
+        if ((fd = falloc(p, 0)) < 0) return NEG(L_EMFILE);
+        p->fd[fd].kind = F_SVC; p->fd[fd].sock = 1; p->fd[fd].acc = 2; p->fd[fd].hfd = -1;
+        p->fd[fd].nonblock = (a2 & 04000) != 0; p->fd[fd].cloexec = (a2 & 02000000) != 0;
+        return (uint64_t)fd;
+    }
+#endif
+    if (nr == 41 || nr == 53) { *done = 0; return 0; }
+    f = fget(p, a1);
+    if (nr == 42 && f && (f->kind == F_SVC || (f->kind == F_HOST && f->sock) || (f->kind == F_LOOP && f->loop && !f->loop->rx && !f->loop->tx))) {
+        uint8_t sa[112];
+        char path[112];
+        int kind;
+        l64svc *sv;
+        if (f->kind == F_SVC && f->svc) return NEG(106);           /* EISCONN */
+        if (a3 < 3 || a3 > sizeof sa) { if (f->kind == F_SVC) return NEG(L_EINVAL); *done = 0; return 0; }
+        x64_read_mem(PCPU(p), a2, sa, a3);
+        if (sa[0] != 1 || sa[1] != 0) { if (f->kind == F_SVC) return NEG(L_EAFNOSUPPORT); *done = 0; return 0; }
+        {   size_t off = sa[2] ? 2 : 3, L = (size_t)a3 - off;       /* pathname, or abstract (leading NUL) */
+            memcpy(path, sa + off, L); path[L] = 0; }
+        kind = svc_for_path(path);
+        if (!kind) { if (f->kind == F_SVC) return NEG(L_ENOENT); *done = 0; return 0; }
+        if (f->kind == F_LOOP) { lend_drop(f->loop); f->loop = NULL; }
+        if (!(sv = (l64svc *)calloc(1, sizeof *sv))) return NEG(L_ENOMEM);
+        sv->refs = 1; sv->kind = kind;
+        if (kind == SVC_X11) sv->p = qxs_new(); else { qdb_set_pid(p->pid); sv->p = qdb_new(); }
+        if (!sv->p) { free(sv); return NEG(L_ECONNREFUSED); }
+        if (f->kind == F_HOST && f->hfd > 2) close(f->hfd);
+        f->kind = F_SVC; f->hfd = -1; f->nbio = 0; f->sock = 1; f->svc = sv;
+        return 0;
+    }
+    if (!f || f->kind != F_SVC) { *done = 0; return 0; }
+    switch (nr) {
+    case 42: return NEG(106);
+    case 43: case 288: case 49: case 50: return NEG(L_EINVAL);
+    case 44: return svc_rw(p, f, a2, a3, 1);                      /* sendto */
+    case 45: { uint64_t r = svc_rw(p, f, a2, a3, 0); if ((int64_t)r >= 0 && a5 && a6) x64_wr32(PCPU(p), a6, 0); return r; }
+    case 46: return svc_msg(p, f, a2, 1);
+    case 47: return svc_msg(p, f, a2, 0);
+    case 48: return 0;                                           /* shutdown */
+    case 51: case 52: {                                          /* getsockname, getpeername: AF_UNIX, no path */
+        if (a2 && a3 && x64_rd32(PCPU(p), a3) >= 2) { uint8_t b[2] = { 1, 0 }; x64_write_mem(PCPU(p), a2, b, 2); x64_wr32(PCPU(p), a3, 2); }
+        return 0; }
+    case 54: return 0;                                           /* setsockopt */
+    case 55: {                                                   /* getsockopt(fd, level, name, val, len) */
+        uint32_t room = a5 ? x64_rd32(PCPU(p), a5) : 0;
+        if (a2 == 1 && a3 == 17 && room >= 12) {                 /* SO_PEERCRED: this process */
+            x64_wr32(PCPU(p), a4, (uint32_t)p->pid); x64_wr32(PCPU(p), a4 + 4, 0); x64_wr32(PCPU(p), a4 + 8, 0); x64_wr32(PCPU(p), a5, 12); return 0; }
+        if (room >= 4) {
+            uint32_t v = 0;
+            if (a2 == 1 && a3 == 3) v = 1;                       /* SO_TYPE: SOCK_STREAM */
+            else if (a2 == 1 && (a3 == 7 || a3 == 8)) v = 212992; /* SO_SNDBUF, SO_RCVBUF */
+            x64_wr32(PCPU(p), a4, v); x64_wr32(PCPU(p), a5, 4);
+        }
+        return 0; }
+    }
+    *done = 0;
+    return 0;
+}
 static uint64_t ext_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, uint64_t a3, uint64_t a4, uint64_t a5, uint64_t a6, int *done)
 {
     l64thr *t = p->cur;
@@ -2236,6 +2816,32 @@ static uint64_t ext_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
     case 233: return do_epoll_ctl(p, a1, a2, a3, a4);
     case 232: case 281: return do_epoll_wait(p, a1, a2, a3, (int64_t)(int32_t)a4 < 0 ? -1 : (int64_t)(int32_t)a4 * 1000000);
     case 441: return do_epoll_wait(p, a1, a2, a3, a4 ? (int64_t)ts_ns(p, a4) : -1);
+    case 283: {                                                  /* timerfd_create(clock, flags) */
+        uint64_t fd;
+        if ((uint32_t)a1 != 0 && (uint32_t)a1 != 1 && (uint32_t)a1 != 7 && (uint32_t)a1 != 8 && (uint32_t)a1 != 9) return NEG(L_EINVAL);
+        fd = new_obj_fd(p, F_TIMER, a2);
+        if ((int64_t)fd >= 0) { p->fd[fd].obj->t_mono = (uint32_t)a1 != 0 && (uint32_t)a1 != 8; p->fd[fd].gpath = strdup("anon_inode:[timerfd]"); }
+        return fd; }
+    case 286: case 287: {                                        /* timerfd_settime(fd, flags, new, old), timerfd_gettime(fd, cur) */
+        l64file *f = fget(p, a1);
+        l64obj *o;
+        uint64_t old = nr == 286 ? a4 : a2, now;
+        if (!f) return NEG(L_EBADF);
+        if (f->kind != F_TIMER) return NEG(L_EINVAL);
+        o = f->obj; now = now_ns(o->t_mono);
+        if (old) {                                                   /* struct itimerspec: interval, then value (sec, nsec each) */
+            uint64_t left = o->t_next && o->t_next > now ? o->t_next - now : (o->t_next ? 1 : 0);
+            x64_wr64(PCPU(p), old, o->t_iv / 1000000000u); x64_wr64(PCPU(p), old + 8, o->t_iv % 1000000000u);
+            x64_wr64(PCPU(p), old + 16, left / 1000000000u); x64_wr64(PCPU(p), old + 24, left % 1000000000u);
+        }
+        if (nr == 286) {
+            uint64_t iv = x64_rd64(PCPU(p), a3) * 1000000000u + x64_rd64(PCPU(p), a3 + 8);
+            uint64_t val = x64_rd64(PCPU(p), a3 + 16) * 1000000000u + x64_rd64(PCPU(p), a3 + 24);
+            o->t_iv = iv;
+            o->t_next = !val ? 0 : (a2 & 1) ? val : now + val;          /* TFD_TIMER_ABSTIME */
+            kick_io(p);
+        }
+        return 0; }
     case 284: case 290: {                                        /* eventfd, eventfd2 */
         uint64_t fd;
         if (nr == 290 && ((uint32_t)a2 & ~(1u | 04000u | 02000000u))) return NEG(L_EINVAL);
@@ -2272,6 +2878,15 @@ static uint64_t ext_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
         a = falloc(p, 0); if (a < 0) return NEG(L_EMFILE);
         p->fd[a].kind = F_NULL; b = falloc(p, 0); p->fd[a].kind = F_FREE;
         if (b < 0) return NEG(L_EMFILE);
+        if (loop_on()) {                                         /* inside the emulator (loop.inc) */
+            lchan *ch = lchan_new(); lend *r = lend_new(0), *w = lend_new(0);
+            if (!ch || !r || !w) { free(ch); free(r); free(w); return NEG(L_ENOMEM); }
+            r->rx = ch; w->tx = ch;
+            loop_install(&p->fd[a], r, 0, nr == 293 ? a2 : 0); loop_install(&p->fd[b], w, 0, nr == 293 ? a2 : 0);
+            p->fd[a].acc = 0; p->fd[b].acc = 1;
+            x64_wr32(PCPU(p), a1, (uint32_t)a); x64_wr32(PCPU(p), a1 + 4, (uint32_t)b);
+            return 0;
+        }
         if (pipe(h)) return HERR();
         set_host_nonblock(h[0]); set_host_nonblock(h[1]);
         p->fd[a].kind = p->fd[b].kind = F_HOST; p->fd[a].hfd = h[0]; p->fd[b].hfd = h[1];
@@ -2294,6 +2909,8 @@ static uint64_t ext_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
             if (f->kind == F_HOST && ioctl(f->hfd, FIONREAD, &n)) n = 0;
 #endif
             if (f->kind == F_EVENT) n = f->obj->count ? 8 : 0;
+            if (f->kind == F_SVC && f->svc) n = svc_ready(f->svc) > 0 ? svc_ready(f->svc) : 0;
+            if (f->kind == F_LOOP) n = loop_fionread(f);
             x64_wr32(PCPU(p), a3, (uint32_t)n); return 0;
         }
         break;
@@ -2302,10 +2919,12 @@ static uint64_t ext_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t a2, 
     case 324: return NEG(L_ENOSYS);                              /* membarrier */
     default: break;
     }
+    if ((nr >= 41 && nr <= 55) || nr == 288) { int d; uint64_t r = svc_sock(p, nr, a1, a2, a3, a4, a5, a6, &d); if (d) return r; }
+    if (((nr >= 41 && nr <= 55) || nr == 288) && (loop_on() || (fget(p, a1) && fget(p, a1)->kind == F_LOOP && nr != 41 && nr != 53))) { int d; uint64_t r = loop_sock(p, nr, a1, a2, a3, a4, a5, a6, &d); if (d) return r; }
 #ifdef QRX_HOST_SOCKETS
-    if (nr >= 41 && nr <= 55 || nr == 288) { int d; uint64_t r = do_sock(p, nr, a1, a2, a3, a4, a5, a6, &d); if (d) return r; }
+    if ((nr >= 41 && nr <= 55) || nr == 288) { int d; uint64_t r = do_sock(p, nr, a1, a2, a3, a4, a5, a6, &d); if (d) return r; }
 #else
-    if (nr >= 41 && nr <= 55 || nr == 288) return NEG(L_EAFNOSUPPORT);
+    if ((nr >= 41 && nr <= 55) || nr == 288) return NEG(L_EAFNOSUPPORT);
 #endif
     *done = 0;
     return 0;
@@ -2381,7 +3000,12 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
         l64file *f = fget(p, a1);
         if (!f) return NEG(L_EBADF);
         if (f->kind != F_HOST || !isatty(f->hfd)) return NEG(L_ENOTTY);
-        if (a2 == 0x5401) { uint8_t t[60]; memset(t, 0, sizeof t); wle(t, 0, 0x500, 4); wle(t, 4, 5, 4); wle(t, 8, 0xBF, 4); wle(t, 12, 0x8A3B, 4); x64_write_mem(c, a3, t, sizeof t); return 0; }
+        if (a2 == 0x5401) {                                      /* TCGETS: the kernel's struct termios, 36 bytes */
+            static const uint8_t cc[] = { 3, 0x1C, 0x7F, 0x15, 4, 0, 1, 0, 0x11, 0x13, 0x1A, 0, 0x12, 0x0F, 0x17, 0x16, 0 };
+            uint8_t t[36]; memset(t, 0, sizeof t); wle(t, 0, 0x500, 4); wle(t, 4, 5, 4); wle(t, 8, 0xBF, 4); wle(t, 12, 0x8A3B, 4);
+            memcpy(t + 17, cc, sizeof cc);                       /* VINTR VQUIT VERASE VKILL VEOF VTIME VMIN ... */
+            return x64_write_mem(c, a3, t, sizeof t) ? 0 : NEG(L_EFAULT); }
+        if (a2 >= 0x5402 && a2 <= 0x5404) return 0;              /* TCSETS(W)(F): accepted */
         if (a2 == 0x5413) { uint8_t w[8] = { 24, 0, 80, 0, 0, 0, 0, 0 }; x64_write_mem(c, a3, w, 8); return 0; }
         return NEG(L_EINVAL); }
     case 21: case 269: case 439: {                               /* access / faccessat(2) */
@@ -2432,8 +3056,9 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
             else if (f->kind == F_HOST && f->sock) snprintf(out, sizeof out, "socket:[%d]", f->hfd);
             else if (f->kind == F_HOST && f->nbio) snprintf(out, sizeof out, "pipe:[%d]", f->hfd);
             else if (f->kind == F_EVENT) snprintf(out, sizeof out, "anon_inode:[eventfd]");
+            else if (f->kind == F_TIMER) snprintf(out, sizeof out, "anon_inode:[timerfd]");
             else if (f->kind == F_EPOLL) snprintf(out, sizeof out, "anon_inode:[eventpoll]");
-            else if (f->kind == F_NULL) snprintf(out, sizeof out, "/dev/null");
+            else if (f->kind == F_NULL) snprintf(out, sizeof out, f->zero == 2 ? "/dev/urandom" : f->zero ? "/dev/zero" : "/dev/null");
 #ifdef __linux__
             else if (f->kind == F_HOST) { char hl[64]; ssize_t k; snprintf(hl, sizeof hl, "/proc/self/fd/%d", f->hfd); k = readlink(hl, out, sizeof out - 1); out[k > 0 ? k : 0] = 0; }
 #endif
@@ -2446,7 +3071,13 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
             if (sscanf(g, "/proc/%d", &pid2) == 1 && !proc_by_pid(pid2)) return NEG(L_ENOENT);   /* no such process */
             if (!strncmp(g, "/proc/", 6)) return NEG(L_EINVAL);
             hostpath(p, g, hp, sizeof hp);                      /* a real symbolic link */
+#ifdef __AROS__
+            {   struct stat st;
+                if (stat(hp, &st)) return HERR();
+                if ((k = link_target(&st, hp, out, sizeof out)) < 0) return NEG(L_EINVAL); }
+#else
             if ((k = readlink(hp, out, sizeof out)) < 0) return HERR();
+#endif
             L = (size_t)k; if (L > sz) L = (size_t)sz;
             if (!x64_write_mem(c, buf, out, L)) return NEG(L_EFAULT);
             return L; } }
@@ -2496,24 +3127,29 @@ static uint64_t syscall_dispatch(l64proc *p, uint64_t nr, uint64_t a1, uint64_t 
         if (op == 0 || op == 9) return x64_rd32(c, a1) != (uint32_t)a3 ? NEG(L_EAGAIN) : NEG(L_ETIMEDOUT);
         return 0; }
     case 318: {                                                  /* getrandom */
-        uint64_t i; for (i = 0; i < a2; i++) { uint8_t v = (uint8_t)(rand() >> 7); x64_write_mem(c, a1 + i, &v, 1); } return a2; }
+        uint8_t tmp[4096]; uint64_t done = 0;
+        while (done < a2) { size_t k = a2 - done < sizeof tmp ? (size_t)(a2 - done) : sizeof tmp; qrx_random(tmp, k); x64_write_mem(c, a1 + done, tmp, k); done += k; }
+        return a2; }
     case 60: case 231:
         p->exited = 1; p->status = (int)(a1 & 0xFF); c->stop = 1; return 0;
     case 56: case 57: case 58: case 435:                         /* clone fork vfork clone3: next step */
         return NEG(L_ENOSYS);
-    case 87: if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); hostpath(p, g, hp, sizeof hp); return unlink(hp) ? HERR() : 0;
+    case 87: if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); hostpath(p, g, hp, sizeof hp); return host_unlink(hp) ? HERR() : 0;
     case 258: { uint64_t e = at_path(p, a1, a2, g, sizeof g); if (e) return e; hostpath(p, g, hp, sizeof hp); return mkdir(hp, (mode_t)(a3 & 0777)) ? HERR() : 0; }
     case 264: case 316: { char g2[1024], hp2[1600]; uint64_t e;
         if ((e = at_path(p, a1, a2, g, sizeof g)) || (e = at_path(p, a3, a4, g2, sizeof g2))) return e;
         hostpath(p, g, hp, sizeof hp); hostpath(p, g2, hp2, sizeof hp2); return rename(hp, hp2) ? HERR() : 0; }
     case 268: case 90: return 0;                                 /* fchmodat / chmod: accepted */
-    case 263: { uint64_t e = at_path(p, a1, a2, g, sizeof g); if (e) return e; } hostpath(p, g, hp, sizeof hp); return ((a3 & 0x200) ? rmdir(hp) : unlink(hp)) ? HERR() : 0;
+    case 263: { uint64_t e = at_path(p, a1, a2, g, sizeof g); if (e) return e; } hostpath(p, g, hp, sizeof hp); return ((a3 & 0x200) ? rmdir(hp) : host_unlink(hp)) ? HERR() : 0;
     case 83: if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); hostpath(p, g, hp, sizeof hp); return mkdir(hp, (mode_t)(a2 & 0777)) ? HERR() : 0;
     case 84: if (!gstr(p, a1, g, sizeof g)) return NEG(L_EFAULT); hostpath(p, g, hp, sizeof hp); return rmdir(hp) ? HERR() : 0;
     case 82: { char g2[1024], hp2[1600];
         if (!gstr(p, a1, g, sizeof g) || !gstr(p, a2, g2, sizeof g2)) return NEG(L_EFAULT);
         hostpath(p, g, hp, sizeof hp); hostpath(p, g2, hp2, sizeof hp2); return rename(hp, hp2) ? HERR() : 0; }
-    case 77: { l64file *f = fget(p, a1); if (!f || f->kind != F_HOST) return NEG(L_EBADF); return ftruncate(f->hfd, (off_t)a2) ? HERR() : 0; }
+    case 77: { l64file *f = fget(p, a1); l64sfile *sf; if (!f || f->kind != F_HOST) return NEG(L_EBADF);
+        if (ftruncate(f->hfd, (off_t)a2)) return HERR();
+        if ((sf = sfile_of(f))) sfile_truncated(sf, a2);
+        return 0; }
     case 74: case 75: return 0;                                  /* fsync, fdatasync */
     case 22: case 293: {                                         /* pipe / pipe2: a host pipe (self-pipes, one process) */
         int h[2], a, b;
@@ -2543,6 +3179,8 @@ static int sys_hook(x64cpu *c)
     t->again = t->in_wait && t->wait_nr == nr;
     t->in_wait = 0;
     t->io_n = 0;
+    if (p->o->trace > 2) { fprintf(stderr, "[qrx-x64 %d/%d] -> %llu(%llx, %llx, %llx, %llx)\n", p->pid, t->tid, (unsigned long long)nr,   /* -t -t -t: also before */
+                                   (unsigned long long)c->r[X64_RDI], (unsigned long long)c->r[X64_RSI], (unsigned long long)c->r[X64_RDX], (unsigned long long)a4); fflush(stderr); }
     r = syscall_dispatch(p, nr, c->r[X64_RDI], c->r[X64_RSI], c->r[X64_RDX], c->r[X64_R10], c->r[X64_R8], c->r[X64_R9]);
     if (p->zombie || t->dead) {
         if (p->o->trace) fprintf(stderr, "[qrx-x64 %d/%d] syscall %llu(%llx, %llx, %llx): the thread/process ends\n", p->pid, t->tid, (unsigned long long)nr,
@@ -2569,8 +3207,9 @@ static int sys_hook(x64cpu *c)
         case 280: case 316: case 322: case 332: case 437: case 439: pa = c->r[X64_RSI]; break;
         }
         if (pa && !gstr(p, pa, ps, sizeof ps)) ps[0] = 0;
-        fprintf(stderr, "[qrx-x64 %d/%d] syscall %llu(%llx, %llx, %llx) = %lld%s%s%s\n", p->pid, t->tid, (unsigned long long)nr,
-                (unsigned long long)c->r[X64_RDI], (unsigned long long)c->r[X64_RSI], (unsigned long long)c->r[X64_RDX], (long long)r,
+        fprintf(stderr, "[qrx-x64 %d/%d] syscall %llu(%llx, %llx, %llx, %llx) = %lld%s%s%s\n", p->pid, t->tid, (unsigned long long)nr,
+                (unsigned long long)c->r[X64_RDI], (unsigned long long)c->r[X64_RSI], (unsigned long long)c->r[X64_RDX],
+                (unsigned long long)c->r[X64_R10], (long long)r,
                 ps[0] ? "  \"" : "", ps, ps[0] ? "\"" : "");
     }
     if (r == LX_NORET) { c->stop = 1; return 1; }
@@ -2646,6 +3285,10 @@ static int schedule(const char *path)
         int seen = 0;
         if (!(++rounds & 15)) io_poll(0);
         if (g_dump) { g_dump = 0; dump_threads(); }                  /* sockets and pipes that became ready meanwhile */
+        {   static uint64_t every, next;                       /* QRX64_WATCH=seconds (real ones): the thread table that often (AROS has no SIGUSR1) */
+            if (!every) { const char *e = getenv("QRX64_WATCH"); every = e && atoi(e) > 0 ? (uint64_t)atoi(e) * 1000000000ull : ~0ull; }
+            uint64_t real = host_ns(1);                       /* real time, whatever QRX64_TIME_SCALE says */
+            if (every != ~0ull && real >= next) { if (next) dump_threads(); next = real + every; } }
         for (q = g_procs; q; q = q->next)                  /* timers */
             if (!q->zombie && q->alarm_at && now >= q->alarm_at) { proc_signal(q, 14); q->alarm_at = q->alarm_every ? now + q->alarm_every : 0; }
         /* round robin over all threads of all processes, after the last one run */

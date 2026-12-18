@@ -107,7 +107,8 @@ Getestet im Gast (`tools/gimp/test/run-gui.sh`, QRX OS One 64 von einem Host-Ord
 ![GIMP 3.2 auf QRX OS One 64](gimp-main-qrxos64.png)
 
 - Stand des Tests: AROS 64 mit dem SMP-Fix (87ebaa4: Per-Kern-Daten in einem Befehl, IPIs ohne
-  Verklemmung), clang mit den Fixes c806671 und 10ccb6b, alles von Grund auf neu gebaut. Erster Start auf
+  Verklemmung), clang mit den Fixes c806671 und 10ccb6b, alles von Grund auf neu gebaut; gelinkt mit dem
+  `libpthread.a`, das statisch initialisierte Mutexe nur einmal einrichtet (4f568b4, `build-pthread.sh`). Erster Start auf
   frischem System bis zum Hauptfenster ohne Absturz und ohne „supervisor mode“-Meldung; das Fenster blieb danach
   stehen.
 - Erster Start auf dem Referenzrechner: etwa 25 Minuten Gastzeit bis zum Hauptfenster, davon rund 15 Minuten

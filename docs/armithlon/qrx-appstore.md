@@ -57,7 +57,45 @@ Namen (HostFS oder SFS, nicht FFS). Die Oberfläche ist deutsch (`ENV:LANG` übe
 ## Sicherheit
 
 - BusyBox-`wget` prüft keine TLS-Zertifikate. Dass niemand ein manipuliertes Archiv unterschiebt, sichert allein der SHA-256-Vergleich mit dem Katalog.
-- Der Katalog kommt mit dem Image und wird **nie** aus dem Netz geladen. Neue Apps oder neue Versionen erfordern also ein neues Image bzw. einen neuen Katalog.
+- Der Katalog kommt mit dem Image. Neuere Kataloge lädt der Pi aus dem Netz, aber nur signiert (siehe unten).
+
+## App-Updates ohne System-Update: der signierte Katalog
+
+Neue Apps und neue App-Versionen kommen über einen eigenen Katalog-Kanal auf den Pi, ohne neues Image und ohne
+System-Update.
+
+- **Kanal:** das GitHub-Release `qrx-appstore` mit `catalog.tsv` und `catalog.sig`. Ein anderer Kanal lässt sich mit
+  `catalog_url=` in `QRXBOOT/qrx-update.conf` einstellen.
+- **Abruf:** Der Store fragt höchstens alle 6 Stunden im Hintergrund nach (`qrx-update catalog`), beim Öffnen des
+  App Stores. Von Hand: `qrx-update catalog`.
+- **Vertrauen:** `catalog.sig` ist eine Ed25519-Signatur mit demselben Schlüssel wie die System-Updates
+  (`/etc/qrx/update.pub`). Die erste Zeile `# qrx-appstore-catalog 1 serial=YYYYMMDDHHMM` nummeriert die Kataloge:
+  Angenommen wird nur eine höhere Nummer als die des benutzten Katalogs. Ein wiedereingespielter alter Katalog bewirkt
+  also nichts. Jede Zeile braucht eine gültige ID, einen SHA-256 und eine https-Adresse.
+- **Benutzung:** `qrx-update catalog-path` nennt den Katalog, den der Store nimmt: den geladenen
+  (`/data/system/appstore/catalog.tsv`), wenn seine Signatur bei jeder Benutzung noch stimmt und er neuer ist als der
+  des Images, sonst den des Images. Ein beschädigter Katalog oder ein neueres Image mit neuerem Katalog führt also
+  zurück auf den Katalog des Images.
+- **Wirkung:** Eine App mit neuer Versionsnummer zeigt „Update“; GET lädt die neue Version, prüft ihren SHA-256 und
+  ersetzt die alte. Neue Apps erscheinen einfach.
+
+Veröffentlichen (auf dem Mac mit OpenSSL 3):
+
+```sh
+# 1. das Archiv ins Release appstore-ID-VERSION-N hochladen, die Zeile mit add-to-catalog.sh in catalog.tsv eintragen
+# 2. signieren: setzt die Nummer neu (in der Datei im Repository: committen) und schreibt OUT/catalog.tsv, catalog.sig
+tools/armithlon/appstore/sign-catalog.sh qrx-update.key
+# 3. catalog.tsv und catalog.sig ins Release qrx-appstore hochladen (die alten ersetzen)
+```
+
+Getestet mit `tools/armithlon/pi/update/test-catalog.sh` (als root, auf Linux, ohne Pi; 13 Prüfungen bestanden):
+- signierter Katalog angenommen, neue App angeboten und installiert;
+- neuere Version als „Update“ angezeigt und installiert;
+- älterer Katalog (niedrigere Nummer) abgelehnt;
+- nachträglich veränderter Katalog und Katalog mit fremdem Schlüssel abgelehnt;
+- beschädigte gespeicherte Kopie: Store nimmt den Katalog des Images;
+- neueres Image mit neuerem Katalog hat Vorrang;
+- der Store stößt die Prüfung selbst an.
 - Nur `https://`-Adressen sind erlaubt. App-IDs müssen `[a-z0-9][a-z0-9._-]*` entsprechen, damit kein Pfad aus `APPS:` hinausführt.
 - `QRX_STORE_MIRROR=URL` holt die Archive unter demselben Dateinamen von einem Spiegel, für Tests oder eine Offline-Kopie. Die Prüfung des Hashs bleibt dabei dieselbe.
 
@@ -103,9 +141,9 @@ nur im 64-Bit-Store sichtbar.
 
 | | |
 |---|---|
-| Datei | `thundercat-153.8.0-qrx64-1.tar.xz`, 92.159.372 Bytes, installiert 547,2 MB |
-| SHA-256 | `def34cd83e470c1e333100e91aa673960779c4358c8b2b5388df352b94df500f` |
-| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thundercat-153.8.0-1/thundercat-153.8.0-qrx64-1.tar.xz` |
+| Datei | `thundercat-153.8.0-qrx64-2.tar.xz` (in `dist/appstore/`), 93.106.792 Bytes, installiert 554,4 MB |
+| SHA-256 | `58010230138237e5284555786714a4da499aaa494248037f8a885300274e22b0` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thundercat-153.8.0-2/thundercat-153.8.0-qrx64-2.tar.xz` |
 | Inhalt | `thundercat/`: Programm `ThunderCat`, `omni.ja`, `browser/omni.ja`, `Fonts/TrueType`, Startskript `Start` (optional eine Adresse: `Execute APPS:thundercat/Start URL`), `start.html`, `logo.png`, AROS-PNG-Icons, `NOTICE` |
 
 `Start` setzt 2 MB Stack, mountet `PIPE:`, weist `FONTS:` auf die mitgelieferten Schriften, legt das Profil in
@@ -123,11 +161,28 @@ Gemessen (Host x86-64, 2 Kerne, Engine mit JIT): qrx.rocks ist nach dem Start vo
 AROS-Fehler (Signale an beendete Threads, Port-Sperre in uninitialisiertem Speicher) brachten das System zum
 Stehen.
 
+![ThunderCat for AROS mit der Startseite, gezeichnet von WebRender in Software](screenshots/thundercat-qrx64.png)
+
+**Wichtig beim Bauen: rustc mit dem aktuellen LLVM-Patch.** Das rustc-Archiv vom 24.11.2026 im Zweig
+`prebuilt-toolchains` enthält ein älteres m68k64-Backend (rustc hat sein LLVM fest eingebaut). Dort bekommen interne
+Funktionen (`fastcc`) ihre Argumente in Registern, und der Prolog, der den Stapel auf 16 Bytes ausrichtet,
+benutzt `d0` als Hilfsregister und überschreibt damit ein Argument. In ThunderCat traf das
+`create_webrender_instance`: Die Vtable von `gl` ging verloren, der Renderer sprang ins Leere (Privilegverletzung
+bzw. Busfehler beim Start). `llvm-22.1.2-m68k64.patch` behebt beides (fastcc über den Stapel, freies Hilfsregister),
+das Archiv ist aber nie damit neu gebaut worden. Abhilfe: LLVM mit X86 und `llvm-config` aus den Patches bauen
+(`ninja llvm-config llvm-libraries`), dann `tools/armithlon/rust/build-rustc.sh <LLVM-Build> <Arbeitsordner>`.
+Weil das neue rustc dieselbe Versionskennung trägt, erkennt cargo den Wechsel nicht: `obj-browser/release` und
+`obj-browser/m68k64-unknown-aros` vor dem Bau löschen.
+
 Neu bauen: `tools/armithlon/spidermonkey/branding/install-branding.sh <Quellbaum>`, Gecko bauen, dann
-`tools/armithlon/spidermonkey/package-appstore.sh OBJ-BROWSER OUT 1` und
+`tools/armithlon/spidermonkey/package-appstore.sh OBJ-BROWSER OUT 2` und
 `tools/armithlon/appstore/add-to-catalog.sh` (dazu die Spalte `m68k64`).
 
-**Noch zu tun (von Hand):** Release mit dem Tag `appstore-thundercat-153.8.0-1` anlegen und genau diese Datei
+Revision 2 (15.12.2026): derselbe Gecko-Stand wie Revision 1, neu gelinkt gegen das aktuelle AROS-64-SDK. Geprüft auf der
+x86-Engine mit dem aktuellen System, 2 Kerne, 2 GB und 4 GB Gast-RAM, gestartet aus der Shell und wie vom App Store
+(asynchron, Eingabe `NIL:`): Startseite vollständig, kein Guru. Auf der Pi-Engine noch nicht geprüft.
+
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-thundercat-153.8.0-2` anlegen und genau diese Datei
 anhängen. Das frühere Firefox-Archiv (`appstore-firefox-153.8.0-1`) ist durch ThunderCat ersetzt.
 
 Kein Mozilla-Produkt; „Firefox“ ist eine Marke der Mozilla Foundation.
@@ -140,8 +195,8 @@ eigenen Icons) ist in `QRXAppStore.c` (`icon_gimp.h`).
 
 | | |
 |---|---|
-| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.853.720 Bytes, installiert 328,2 MB |
-| SHA-256 | `1eadbab33c87bd01d064f8c149f24b851b6dbf4d5bb13587ff35810586569e6f` |
+| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.854.596 Bytes, installiert 328,2 MB |
+| SHA-256 | `6378ca799a1d8e3a5118260ab135418b8d17dfa8de71872635c5c7310a9c7a2b` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-gimp-3.2.8-1/gimp-3.2.8-qrx64-1.tar.xz` |
 | Inhalt | `gimp/`: `bin/gimp`, `lib/gimp/3.0/gimp-plugins` (alle Plug-ins) mit den Starter-Dateien, `share/` (Daten, Icons, Schemas), Startskript `Start` (optional Dateien: `Execute APPS:gimp/Start Bild.png`), `logo.png`, `Start.info`, `NOTICE`, `COPYING` |
 
@@ -166,8 +221,8 @@ und bleibt bei Update oder Entfernen erhalten.
 
 | Feld | Wert |
 | --- | --- |
-| Größe | 97160080 Bytes, installiert 595239026 Bytes |
-| SHA-256 | `7ca0457f5dffbca1da9174ece658145d704d2ebd7fd991cf07ebedb8f2df3511` |
+| Größe | 94897116 Bytes, installiert 592847514 Bytes |
+| SHA-256 | `c8afd33c708fa0215cc0f7e9220649f72215ac3bcb70915a911718b4423395d4` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-thunderraven-153.8.0-1/thunderraven-153.8.0-qrx64-1.tar.xz` |
 
 Im Gast geprüft (`tools/armithlon/thunderraven/tests/run-thunderraven.sh`): Das Mail-Fenster kommt nach rund
@@ -232,9 +287,9 @@ unter der Düse) ist in `QRXAppStore.c` (`icon_pawslic3.h`).
 
 | | |
 |---|---|
-| Datei | `pawslic3-2.9.7-qrx64-1.tar.xz`, 79.900.392 Bytes, installiert 468.803.505 Bytes |
-| SHA-256 | `1bec0c28e76e5beaed2de97fffb06c5845467eb3887214eec6027db4d40da0d3` |
-| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawslic3-2.9.7-1/pawslic3-2.9.7-qrx64-1.tar.xz` |
+| Datei | `pawslic3-2.9.7-qrx64-2.tar.xz`, 79.965.976 Bytes, installiert 468.793.025 Bytes |
+| SHA-256 | `d8583684ecd2bcc8511d11a8d47529e9a5641ea5ae43d3e81d13e6b7b8c2ae50` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawslic3-2.9.7-2/pawslic3-2.9.7-qrx64-2.tar.xz` |
 | Inhalt | `pawslic3/`: `bin/PawSlic3`, `resources/` (Profile, Shader, Icons, Übersetzungen; Logo und Startbild von PawSlic3), `lib/fonts` (DejaVu), `share/ca-certificates`, Startskript `Start` (optional Modelle: `Execute APPS:pawslic3/Start Modell.stl`), `logo.png`, `NOTICE`, `LICENSES/` |
 
 `Start` setzt 16 MB Stack, legt Einstellungen und Profile nach `SYS:Home/.config/PawSlic3` (bleiben bei Update
@@ -247,5 +302,5 @@ die Frage vorab. Mit 2 Kernen braucht PawSlic3 den SMP-Kernelfix von AROS 64 (87
 Abschnitt „SMP: per-core data in one instruction“): Mit dem AROS aus `prebuilt-toolchains` (4fab819) hing der Gast im
 Assistenten („ObtainSemaphore called in supervisor mode“) oder die Engine stürzte ab.
 
-**Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawslic3-2.9.7-1` anlegen und genau diese Datei anhängen.
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawslic3-2.9.7-2` anlegen und genau diese Datei anhängen.
 Kein Produkt von Prusa Research; „PrusaSlicer“ und „Prusa“ sind Marken von Prusa Research a.s.

@@ -334,6 +334,84 @@ static void (*p_glVertexAttribP1ui)(uint32_t, uint32_t, uint8_t, uint32_t);
 static void (*p_glVertexAttribP2ui)(uint32_t, uint32_t, uint8_t, uint32_t);
 static void (*p_glVertexAttribP3ui)(uint32_t, uint32_t, uint8_t, uint32_t);
 static void (*p_glVertexAttribP4ui)(uint32_t, uint32_t, uint8_t, uint32_t);
+static void (*p_glDrawArraysIndirect)(uint32_t, const void *);
+static void (*p_glDrawElementsIndirect)(uint32_t, uint32_t, const void *);
+static void (*p_glBindTransformFeedback)(uint32_t, uint32_t);
+static void (*p_glDeleteTransformFeedbacks)(int32_t, const uint32_t *);
+static void (*p_glGenTransformFeedbacks)(int32_t, uint32_t *);
+static uint8_t (*p_glIsTransformFeedback)(uint32_t);
+static void (*p_glPauseTransformFeedback)(void);
+static void (*p_glResumeTransformFeedback)(void);
+static void (*p_glReleaseShaderCompiler)(void);
+static void (*p_glGetShaderPrecisionFormat)(uint32_t, uint32_t, int32_t *, int32_t *);
+static void (*p_glDepthRangef)(float, float);
+static void (*p_glClearDepthf)(float);
+static void (*p_glProgramParameteri)(uint32_t, uint32_t, int32_t);
+static void (*p_glUseProgramStages)(uint32_t, uint32_t, uint32_t);
+static void (*p_glActiveShaderProgram)(uint32_t, uint32_t);
+static void (*p_glBindProgramPipeline)(uint32_t);
+static void (*p_glDeleteProgramPipelines)(int32_t, const uint32_t *);
+static void (*p_glGenProgramPipelines)(int32_t, uint32_t *);
+static uint8_t (*p_glIsProgramPipeline)(uint32_t);
+static void (*p_glGetProgramPipelineiv)(uint32_t, uint32_t, int32_t *);
+static void (*p_glProgramUniform1i)(uint32_t, int32_t, int32_t);
+static void (*p_glProgramUniform1iv)(uint32_t, int32_t, int32_t, const int32_t *);
+static void (*p_glProgramUniform1f)(uint32_t, int32_t, float);
+static void (*p_glProgramUniform1fv)(uint32_t, int32_t, int32_t, const float *);
+static void (*p_glProgramUniform1ui)(uint32_t, int32_t, uint32_t);
+static void (*p_glProgramUniform1uiv)(uint32_t, int32_t, int32_t, const uint32_t *);
+static void (*p_glProgramUniform2i)(uint32_t, int32_t, int32_t, int32_t);
+static void (*p_glProgramUniform2iv)(uint32_t, int32_t, int32_t, const int32_t *);
+static void (*p_glProgramUniform2f)(uint32_t, int32_t, float, float);
+static void (*p_glProgramUniform2fv)(uint32_t, int32_t, int32_t, const float *);
+static void (*p_glProgramUniform2ui)(uint32_t, int32_t, uint32_t, uint32_t);
+static void (*p_glProgramUniform2uiv)(uint32_t, int32_t, int32_t, const uint32_t *);
+static void (*p_glProgramUniform3i)(uint32_t, int32_t, int32_t, int32_t, int32_t);
+static void (*p_glProgramUniform3iv)(uint32_t, int32_t, int32_t, const int32_t *);
+static void (*p_glProgramUniform3f)(uint32_t, int32_t, float, float, float);
+static void (*p_glProgramUniform3fv)(uint32_t, int32_t, int32_t, const float *);
+static void (*p_glProgramUniform3ui)(uint32_t, int32_t, uint32_t, uint32_t, uint32_t);
+static void (*p_glProgramUniform3uiv)(uint32_t, int32_t, int32_t, const uint32_t *);
+static void (*p_glProgramUniform4i)(uint32_t, int32_t, int32_t, int32_t, int32_t, int32_t);
+static void (*p_glProgramUniform4iv)(uint32_t, int32_t, int32_t, const int32_t *);
+static void (*p_glProgramUniform4f)(uint32_t, int32_t, float, float, float, float);
+static void (*p_glProgramUniform4fv)(uint32_t, int32_t, int32_t, const float *);
+static void (*p_glProgramUniform4ui)(uint32_t, int32_t, uint32_t, uint32_t, uint32_t, uint32_t);
+static void (*p_glProgramUniform4uiv)(uint32_t, int32_t, int32_t, const uint32_t *);
+static void (*p_glProgramUniformMatrix2fv)(uint32_t, int32_t, int32_t, uint8_t, const float *);
+static void (*p_glProgramUniformMatrix3fv)(uint32_t, int32_t, int32_t, uint8_t, const float *);
+static void (*p_glProgramUniformMatrix4fv)(uint32_t, int32_t, int32_t, uint8_t, const float *);
+static void (*p_glProgramUniformMatrix2x3fv)(uint32_t, int32_t, int32_t, uint8_t, const float *);
+static void (*p_glProgramUniformMatrix3x2fv)(uint32_t, int32_t, int32_t, uint8_t, const float *);
+static void (*p_glProgramUniformMatrix2x4fv)(uint32_t, int32_t, int32_t, uint8_t, const float *);
+static void (*p_glProgramUniformMatrix4x2fv)(uint32_t, int32_t, int32_t, uint8_t, const float *);
+static void (*p_glProgramUniformMatrix3x4fv)(uint32_t, int32_t, int32_t, uint8_t, const float *);
+static void (*p_glProgramUniformMatrix4x3fv)(uint32_t, int32_t, int32_t, uint8_t, const float *);
+static void (*p_glValidateProgramPipeline)(uint32_t);
+static void (*p_glGetProgramPipelineInfoLog)(uint32_t, int32_t, int32_t *, char *);
+static void (*p_glGetInternalformativ)(uint32_t, uint32_t, uint32_t, int32_t, int32_t *);
+static void (*p_glBindImageTexture)(uint32_t, uint32_t, int32_t, uint8_t, int32_t, uint32_t, uint32_t);
+static void (*p_glMemoryBarrier)(uint32_t);
+static void (*p_glTexStorage2D)(uint32_t, int32_t, uint32_t, int32_t, int32_t);
+static void (*p_glTexStorage3D)(uint32_t, int32_t, uint32_t, int32_t, int32_t, int32_t);
+static void (*p_glDispatchCompute)(uint32_t, uint32_t, uint32_t);
+static void (*p_glDispatchComputeIndirect)(intptr_t);
+static void (*p_glFramebufferParameteri)(uint32_t, uint32_t, int32_t);
+static void (*p_glGetFramebufferParameteriv)(uint32_t, uint32_t, int32_t *);
+static void (*p_glInvalidateFramebuffer)(uint32_t, int32_t, const uint32_t *);
+static void (*p_glInvalidateSubFramebuffer)(uint32_t, int32_t, const uint32_t *, int32_t, int32_t, int32_t, int32_t);
+static void (*p_glGetProgramInterfaceiv)(uint32_t, uint32_t, uint32_t, int32_t *);
+static uint32_t (*p_glGetProgramResourceIndex)(uint32_t, uint32_t, const char *);
+static void (*p_glGetProgramResourceName)(uint32_t, uint32_t, uint32_t, int32_t, int32_t *, char *);
+static void (*p_glGetProgramResourceiv)(uint32_t, uint32_t, uint32_t, int32_t, const uint32_t *, int32_t, int32_t *, int32_t *);
+static int32_t (*p_glGetProgramResourceLocation)(uint32_t, uint32_t, const char *);
+static void (*p_glTexStorage2DMultisample)(uint32_t, int32_t, uint32_t, int32_t, int32_t, uint8_t);
+static void (*p_glBindVertexBuffer)(uint32_t, uint32_t, intptr_t, int32_t);
+static void (*p_glVertexAttribFormat)(uint32_t, int32_t, uint32_t, uint8_t, uint32_t);
+static void (*p_glVertexAttribIFormat)(uint32_t, int32_t, uint32_t, uint32_t);
+static void (*p_glVertexAttribBinding)(uint32_t, uint32_t);
+static void (*p_glVertexBindingDivisor)(uint32_t, uint32_t);
+static void (*p_glMemoryBarrierByRegion)(uint32_t);
 static void qgl3_resolve(void) {
     p_glCullFace = QGL3_PROC("glCullFace");
     p_glFrontFace = QGL3_PROC("glFrontFace");
@@ -633,6 +711,84 @@ static void qgl3_resolve(void) {
     p_glVertexAttribP2ui = QGL3_PROC("glVertexAttribP2ui");
     p_glVertexAttribP3ui = QGL3_PROC("glVertexAttribP3ui");
     p_glVertexAttribP4ui = QGL3_PROC("glVertexAttribP4ui");
+    p_glDrawArraysIndirect = QGL3_PROC("glDrawArraysIndirect");
+    p_glDrawElementsIndirect = QGL3_PROC("glDrawElementsIndirect");
+    p_glBindTransformFeedback = QGL3_PROC("glBindTransformFeedback");
+    p_glDeleteTransformFeedbacks = QGL3_PROC("glDeleteTransformFeedbacks");
+    p_glGenTransformFeedbacks = QGL3_PROC("glGenTransformFeedbacks");
+    p_glIsTransformFeedback = QGL3_PROC("glIsTransformFeedback");
+    p_glPauseTransformFeedback = QGL3_PROC("glPauseTransformFeedback");
+    p_glResumeTransformFeedback = QGL3_PROC("glResumeTransformFeedback");
+    p_glReleaseShaderCompiler = QGL3_PROC("glReleaseShaderCompiler");
+    p_glGetShaderPrecisionFormat = QGL3_PROC("glGetShaderPrecisionFormat");
+    p_glDepthRangef = QGL3_PROC("glDepthRangef");
+    p_glClearDepthf = QGL3_PROC("glClearDepthf");
+    p_glProgramParameteri = QGL3_PROC("glProgramParameteri");
+    p_glUseProgramStages = QGL3_PROC("glUseProgramStages");
+    p_glActiveShaderProgram = QGL3_PROC("glActiveShaderProgram");
+    p_glBindProgramPipeline = QGL3_PROC("glBindProgramPipeline");
+    p_glDeleteProgramPipelines = QGL3_PROC("glDeleteProgramPipelines");
+    p_glGenProgramPipelines = QGL3_PROC("glGenProgramPipelines");
+    p_glIsProgramPipeline = QGL3_PROC("glIsProgramPipeline");
+    p_glGetProgramPipelineiv = QGL3_PROC("glGetProgramPipelineiv");
+    p_glProgramUniform1i = QGL3_PROC("glProgramUniform1i");
+    p_glProgramUniform1iv = QGL3_PROC("glProgramUniform1iv");
+    p_glProgramUniform1f = QGL3_PROC("glProgramUniform1f");
+    p_glProgramUniform1fv = QGL3_PROC("glProgramUniform1fv");
+    p_glProgramUniform1ui = QGL3_PROC("glProgramUniform1ui");
+    p_glProgramUniform1uiv = QGL3_PROC("glProgramUniform1uiv");
+    p_glProgramUniform2i = QGL3_PROC("glProgramUniform2i");
+    p_glProgramUniform2iv = QGL3_PROC("glProgramUniform2iv");
+    p_glProgramUniform2f = QGL3_PROC("glProgramUniform2f");
+    p_glProgramUniform2fv = QGL3_PROC("glProgramUniform2fv");
+    p_glProgramUniform2ui = QGL3_PROC("glProgramUniform2ui");
+    p_glProgramUniform2uiv = QGL3_PROC("glProgramUniform2uiv");
+    p_glProgramUniform3i = QGL3_PROC("glProgramUniform3i");
+    p_glProgramUniform3iv = QGL3_PROC("glProgramUniform3iv");
+    p_glProgramUniform3f = QGL3_PROC("glProgramUniform3f");
+    p_glProgramUniform3fv = QGL3_PROC("glProgramUniform3fv");
+    p_glProgramUniform3ui = QGL3_PROC("glProgramUniform3ui");
+    p_glProgramUniform3uiv = QGL3_PROC("glProgramUniform3uiv");
+    p_glProgramUniform4i = QGL3_PROC("glProgramUniform4i");
+    p_glProgramUniform4iv = QGL3_PROC("glProgramUniform4iv");
+    p_glProgramUniform4f = QGL3_PROC("glProgramUniform4f");
+    p_glProgramUniform4fv = QGL3_PROC("glProgramUniform4fv");
+    p_glProgramUniform4ui = QGL3_PROC("glProgramUniform4ui");
+    p_glProgramUniform4uiv = QGL3_PROC("glProgramUniform4uiv");
+    p_glProgramUniformMatrix2fv = QGL3_PROC("glProgramUniformMatrix2fv");
+    p_glProgramUniformMatrix3fv = QGL3_PROC("glProgramUniformMatrix3fv");
+    p_glProgramUniformMatrix4fv = QGL3_PROC("glProgramUniformMatrix4fv");
+    p_glProgramUniformMatrix2x3fv = QGL3_PROC("glProgramUniformMatrix2x3fv");
+    p_glProgramUniformMatrix3x2fv = QGL3_PROC("glProgramUniformMatrix3x2fv");
+    p_glProgramUniformMatrix2x4fv = QGL3_PROC("glProgramUniformMatrix2x4fv");
+    p_glProgramUniformMatrix4x2fv = QGL3_PROC("glProgramUniformMatrix4x2fv");
+    p_glProgramUniformMatrix3x4fv = QGL3_PROC("glProgramUniformMatrix3x4fv");
+    p_glProgramUniformMatrix4x3fv = QGL3_PROC("glProgramUniformMatrix4x3fv");
+    p_glValidateProgramPipeline = QGL3_PROC("glValidateProgramPipeline");
+    p_glGetProgramPipelineInfoLog = QGL3_PROC("glGetProgramPipelineInfoLog");
+    p_glGetInternalformativ = QGL3_PROC("glGetInternalformativ");
+    p_glBindImageTexture = QGL3_PROC("glBindImageTexture");
+    p_glMemoryBarrier = QGL3_PROC("glMemoryBarrier");
+    p_glTexStorage2D = QGL3_PROC("glTexStorage2D");
+    p_glTexStorage3D = QGL3_PROC("glTexStorage3D");
+    p_glDispatchCompute = QGL3_PROC("glDispatchCompute");
+    p_glDispatchComputeIndirect = QGL3_PROC("glDispatchComputeIndirect");
+    p_glFramebufferParameteri = QGL3_PROC("glFramebufferParameteri");
+    p_glGetFramebufferParameteriv = QGL3_PROC("glGetFramebufferParameteriv");
+    p_glInvalidateFramebuffer = QGL3_PROC("glInvalidateFramebuffer");
+    p_glInvalidateSubFramebuffer = QGL3_PROC("glInvalidateSubFramebuffer");
+    p_glGetProgramInterfaceiv = QGL3_PROC("glGetProgramInterfaceiv");
+    p_glGetProgramResourceIndex = QGL3_PROC("glGetProgramResourceIndex");
+    p_glGetProgramResourceName = QGL3_PROC("glGetProgramResourceName");
+    p_glGetProgramResourceiv = QGL3_PROC("glGetProgramResourceiv");
+    p_glGetProgramResourceLocation = QGL3_PROC("glGetProgramResourceLocation");
+    p_glTexStorage2DMultisample = QGL3_PROC("glTexStorage2DMultisample");
+    p_glBindVertexBuffer = QGL3_PROC("glBindVertexBuffer");
+    p_glVertexAttribFormat = QGL3_PROC("glVertexAttribFormat");
+    p_glVertexAttribIFormat = QGL3_PROC("glVertexAttribIFormat");
+    p_glVertexAttribBinding = QGL3_PROC("glVertexAttribBinding");
+    p_glVertexBindingDivisor = QGL3_PROC("glVertexBindingDivisor");
+    p_glMemoryBarrierByRegion = QGL3_PROC("glMemoryBarrierByRegion");
 }
 static void qgl3_dispatch(QGL3 *g, unsigned id, const uint8_t *a, const uint8_t *end) {
     switch (id) {
@@ -961,6 +1117,84 @@ static void qgl3_dispatch(QGL3 *g, unsigned id, const uint8_t *a, const uint8_t 
     case 355: { /* glVertexAttribP2ui */ uint32_t v_index = (uint32_t)R32(a + 0); uint32_t v_type = (uint32_t)R32(a + 4); uint8_t v_normalized = (uint8_t)R32(a + 8); uint32_t v_value = (uint32_t)R32(a + 12); const uint8_t *in = a + 16; p_glVertexAttribP2ui(v_index, v_type, v_normalized, v_value); (void)in; break; }
     case 357: { /* glVertexAttribP3ui */ uint32_t v_index = (uint32_t)R32(a + 0); uint32_t v_type = (uint32_t)R32(a + 4); uint8_t v_normalized = (uint8_t)R32(a + 8); uint32_t v_value = (uint32_t)R32(a + 12); const uint8_t *in = a + 16; p_glVertexAttribP3ui(v_index, v_type, v_normalized, v_value); (void)in; break; }
     case 359: { /* glVertexAttribP4ui */ uint32_t v_index = (uint32_t)R32(a + 0); uint32_t v_type = (uint32_t)R32(a + 4); uint8_t v_normalized = (uint8_t)R32(a + 8); uint32_t v_value = (uint32_t)R32(a + 12); const uint8_t *in = a + 16; p_glVertexAttribP4ui(v_index, v_type, v_normalized, v_value); (void)in; break; }
+    case 361: { /* glDrawArraysIndirect */ uint32_t v_mode = (uint32_t)R32(a + 0); uint64_t ga_indirect = R64(a + 4); const uint8_t *in = a + 12; p_glDrawArraysIndirect(v_mode, (const void *)(uintptr_t)ga_indirect); (void)in; break; }
+    case 362: { /* glDrawElementsIndirect */ uint32_t v_mode = (uint32_t)R32(a + 0); uint32_t v_type = (uint32_t)R32(a + 4); uint64_t ga_indirect = R64(a + 8); const uint8_t *in = a + 16; p_glDrawElementsIndirect(v_mode, v_type, (const void *)(uintptr_t)ga_indirect); (void)in; break; }
+    case 363: { /* glBindTransformFeedback */ uint32_t v_target = (uint32_t)R32(a + 0); uint32_t v_id = (uint32_t)R32(a + 4); const uint8_t *in = a + 8; p_glBindTransformFeedback(v_target, v_id); (void)in; break; }
+    case 364: { /* glDeleteTransformFeedbacks */ int32_t v_n = (int32_t)R32(a + 0); uint64_t ga_ids = R64(a + 4); const uint8_t *in = a + 12; uint32_t * v_ids = (uint32_t *)qgl3_take_in(g, &in, end, 4); p_glDeleteTransformFeedbacks(v_n, v_ids); (void)in; break; }
+    case 365: { /* glGenTransformFeedbacks */ int32_t v_n = (int32_t)R32(a + 0); uint64_t ga_ids = R64(a + 4); const uint8_t *in = a + 12; size_t n_ids = (size_t)(v_n); uint32_t * v_ids = (uint32_t *)qgl3_out(g, ga_ids, n_ids, 4); p_glGenTransformFeedbacks(v_n, v_ids); qgl3_out_done(g, ga_ids, v_ids, n_ids, 4); (void)in; break; }
+    case 366: { /* glIsTransformFeedback */ uint32_t v_id = (uint32_t)R32(a + 0); const uint8_t *in = a + 4; g->ret = (uint64_t)(int64_t)p_glIsTransformFeedback(v_id); (void)in; break; }
+    case 367: { /* glPauseTransformFeedback */ const uint8_t *in = a + 0; p_glPauseTransformFeedback(); (void)in; break; }
+    case 368: { /* glResumeTransformFeedback */ const uint8_t *in = a + 0; p_glResumeTransformFeedback(); (void)in; break; }
+    case 369: { /* glReleaseShaderCompiler */ const uint8_t *in = a + 0; p_glReleaseShaderCompiler(); (void)in; break; }
+    case 370: { /* glGetShaderPrecisionFormat */ uint32_t v_shadertype = (uint32_t)R32(a + 0); uint32_t v_precisiontype = (uint32_t)R32(a + 4); uint64_t ga_range = R64(a + 8); uint64_t ga_precision = R64(a + 16); const uint8_t *in = a + 24; size_t n_range = (size_t)(2); int32_t * v_range = (int32_t *)qgl3_out(g, ga_range, n_range, 4); size_t n_precision = (size_t)(1); int32_t * v_precision = (int32_t *)qgl3_out(g, ga_precision, n_precision, 4); p_glGetShaderPrecisionFormat(v_shadertype, v_precisiontype, v_range, v_precision); qgl3_out_done(g, ga_range, v_range, n_range, 4); qgl3_out_done(g, ga_precision, v_precision, n_precision, 4); (void)in; break; }
+    case 371: { /* glDepthRangef */ float v_n = RF(a + 0); float v_f = RF(a + 4); const uint8_t *in = a + 8; p_glDepthRangef(v_n, v_f); (void)in; break; }
+    case 372: { /* glClearDepthf */ float v_d = RF(a + 0); const uint8_t *in = a + 4; p_glClearDepthf(v_d); (void)in; break; }
+    case 373: { /* glProgramParameteri */ uint32_t v_program = (uint32_t)R32(a + 0); uint32_t v_pname = (uint32_t)R32(a + 4); int32_t v_value = (int32_t)R32(a + 8); const uint8_t *in = a + 12; p_glProgramParameteri(v_program, v_pname, v_value); (void)in; break; }
+    case 374: { /* glUseProgramStages */ uint32_t v_pipeline = (uint32_t)R32(a + 0); uint32_t v_stages = (uint32_t)R32(a + 4); uint32_t v_program = (uint32_t)R32(a + 8); const uint8_t *in = a + 12; p_glUseProgramStages(v_pipeline, v_stages, v_program); (void)in; break; }
+    case 375: { /* glActiveShaderProgram */ uint32_t v_pipeline = (uint32_t)R32(a + 0); uint32_t v_program = (uint32_t)R32(a + 4); const uint8_t *in = a + 8; p_glActiveShaderProgram(v_pipeline, v_program); (void)in; break; }
+    case 376: { /* glBindProgramPipeline */ uint32_t v_pipeline = (uint32_t)R32(a + 0); const uint8_t *in = a + 4; p_glBindProgramPipeline(v_pipeline); (void)in; break; }
+    case 377: { /* glDeleteProgramPipelines */ int32_t v_n = (int32_t)R32(a + 0); uint64_t ga_pipelines = R64(a + 4); const uint8_t *in = a + 12; uint32_t * v_pipelines = (uint32_t *)qgl3_take_in(g, &in, end, 4); p_glDeleteProgramPipelines(v_n, v_pipelines); (void)in; break; }
+    case 378: { /* glGenProgramPipelines */ int32_t v_n = (int32_t)R32(a + 0); uint64_t ga_pipelines = R64(a + 4); const uint8_t *in = a + 12; size_t n_pipelines = (size_t)(v_n); uint32_t * v_pipelines = (uint32_t *)qgl3_out(g, ga_pipelines, n_pipelines, 4); p_glGenProgramPipelines(v_n, v_pipelines); qgl3_out_done(g, ga_pipelines, v_pipelines, n_pipelines, 4); (void)in; break; }
+    case 379: { /* glIsProgramPipeline */ uint32_t v_pipeline = (uint32_t)R32(a + 0); const uint8_t *in = a + 4; g->ret = (uint64_t)(int64_t)p_glIsProgramPipeline(v_pipeline); (void)in; break; }
+    case 380: { /* glGetProgramPipelineiv */ uint32_t v_pipeline = (uint32_t)R32(a + 0); uint32_t v_pname = (uint32_t)R32(a + 4); uint64_t ga_params = R64(a + 8); const uint8_t *in = a + 16; size_t n_params = (size_t)(1); int32_t * v_params = (int32_t *)qgl3_out(g, ga_params, n_params, 4); p_glGetProgramPipelineiv(v_pipeline, v_pname, v_params); qgl3_out_done(g, ga_params, v_params, n_params, 4); (void)in; break; }
+    case 381: { /* glProgramUniform1i */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_v0 = (int32_t)R32(a + 8); const uint8_t *in = a + 12; p_glProgramUniform1i(v_program, v_location, v_v0); (void)in; break; }
+    case 382: { /* glProgramUniform1iv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint64_t ga_value = R64(a + 12); const uint8_t *in = a + 20; int32_t * v_value = (int32_t *)qgl3_take_in(g, &in, end, 4); p_glProgramUniform1iv(v_program, v_location, v_count, v_value); (void)in; break; }
+    case 383: { /* glProgramUniform1f */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); float v_v0 = RF(a + 8); const uint8_t *in = a + 12; p_glProgramUniform1f(v_program, v_location, v_v0); (void)in; break; }
+    case 384: { /* glProgramUniform1fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint64_t ga_value = R64(a + 12); const uint8_t *in = a + 20; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniform1fv(v_program, v_location, v_count, v_value); (void)in; break; }
+    case 385: { /* glProgramUniform1ui */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); uint32_t v_v0 = (uint32_t)R32(a + 8); const uint8_t *in = a + 12; p_glProgramUniform1ui(v_program, v_location, v_v0); (void)in; break; }
+    case 386: { /* glProgramUniform1uiv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint64_t ga_value = R64(a + 12); const uint8_t *in = a + 20; uint32_t * v_value = (uint32_t *)qgl3_take_in(g, &in, end, 4); p_glProgramUniform1uiv(v_program, v_location, v_count, v_value); (void)in; break; }
+    case 387: { /* glProgramUniform2i */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_v0 = (int32_t)R32(a + 8); int32_t v_v1 = (int32_t)R32(a + 12); const uint8_t *in = a + 16; p_glProgramUniform2i(v_program, v_location, v_v0, v_v1); (void)in; break; }
+    case 388: { /* glProgramUniform2iv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint64_t ga_value = R64(a + 12); const uint8_t *in = a + 20; int32_t * v_value = (int32_t *)qgl3_take_in(g, &in, end, 4); p_glProgramUniform2iv(v_program, v_location, v_count, v_value); (void)in; break; }
+    case 389: { /* glProgramUniform2f */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); float v_v0 = RF(a + 8); float v_v1 = RF(a + 12); const uint8_t *in = a + 16; p_glProgramUniform2f(v_program, v_location, v_v0, v_v1); (void)in; break; }
+    case 390: { /* glProgramUniform2fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint64_t ga_value = R64(a + 12); const uint8_t *in = a + 20; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniform2fv(v_program, v_location, v_count, v_value); (void)in; break; }
+    case 391: { /* glProgramUniform2ui */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); uint32_t v_v0 = (uint32_t)R32(a + 8); uint32_t v_v1 = (uint32_t)R32(a + 12); const uint8_t *in = a + 16; p_glProgramUniform2ui(v_program, v_location, v_v0, v_v1); (void)in; break; }
+    case 392: { /* glProgramUniform2uiv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint64_t ga_value = R64(a + 12); const uint8_t *in = a + 20; uint32_t * v_value = (uint32_t *)qgl3_take_in(g, &in, end, 4); p_glProgramUniform2uiv(v_program, v_location, v_count, v_value); (void)in; break; }
+    case 393: { /* glProgramUniform3i */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_v0 = (int32_t)R32(a + 8); int32_t v_v1 = (int32_t)R32(a + 12); int32_t v_v2 = (int32_t)R32(a + 16); const uint8_t *in = a + 20; p_glProgramUniform3i(v_program, v_location, v_v0, v_v1, v_v2); (void)in; break; }
+    case 394: { /* glProgramUniform3iv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint64_t ga_value = R64(a + 12); const uint8_t *in = a + 20; int32_t * v_value = (int32_t *)qgl3_take_in(g, &in, end, 4); p_glProgramUniform3iv(v_program, v_location, v_count, v_value); (void)in; break; }
+    case 395: { /* glProgramUniform3f */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); float v_v0 = RF(a + 8); float v_v1 = RF(a + 12); float v_v2 = RF(a + 16); const uint8_t *in = a + 20; p_glProgramUniform3f(v_program, v_location, v_v0, v_v1, v_v2); (void)in; break; }
+    case 396: { /* glProgramUniform3fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint64_t ga_value = R64(a + 12); const uint8_t *in = a + 20; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniform3fv(v_program, v_location, v_count, v_value); (void)in; break; }
+    case 397: { /* glProgramUniform3ui */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); uint32_t v_v0 = (uint32_t)R32(a + 8); uint32_t v_v1 = (uint32_t)R32(a + 12); uint32_t v_v2 = (uint32_t)R32(a + 16); const uint8_t *in = a + 20; p_glProgramUniform3ui(v_program, v_location, v_v0, v_v1, v_v2); (void)in; break; }
+    case 398: { /* glProgramUniform3uiv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint64_t ga_value = R64(a + 12); const uint8_t *in = a + 20; uint32_t * v_value = (uint32_t *)qgl3_take_in(g, &in, end, 4); p_glProgramUniform3uiv(v_program, v_location, v_count, v_value); (void)in; break; }
+    case 399: { /* glProgramUniform4i */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_v0 = (int32_t)R32(a + 8); int32_t v_v1 = (int32_t)R32(a + 12); int32_t v_v2 = (int32_t)R32(a + 16); int32_t v_v3 = (int32_t)R32(a + 20); const uint8_t *in = a + 24; p_glProgramUniform4i(v_program, v_location, v_v0, v_v1, v_v2, v_v3); (void)in; break; }
+    case 400: { /* glProgramUniform4iv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint64_t ga_value = R64(a + 12); const uint8_t *in = a + 20; int32_t * v_value = (int32_t *)qgl3_take_in(g, &in, end, 4); p_glProgramUniform4iv(v_program, v_location, v_count, v_value); (void)in; break; }
+    case 401: { /* glProgramUniform4f */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); float v_v0 = RF(a + 8); float v_v1 = RF(a + 12); float v_v2 = RF(a + 16); float v_v3 = RF(a + 20); const uint8_t *in = a + 24; p_glProgramUniform4f(v_program, v_location, v_v0, v_v1, v_v2, v_v3); (void)in; break; }
+    case 402: { /* glProgramUniform4fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint64_t ga_value = R64(a + 12); const uint8_t *in = a + 20; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniform4fv(v_program, v_location, v_count, v_value); (void)in; break; }
+    case 403: { /* glProgramUniform4ui */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); uint32_t v_v0 = (uint32_t)R32(a + 8); uint32_t v_v1 = (uint32_t)R32(a + 12); uint32_t v_v2 = (uint32_t)R32(a + 16); uint32_t v_v3 = (uint32_t)R32(a + 20); const uint8_t *in = a + 24; p_glProgramUniform4ui(v_program, v_location, v_v0, v_v1, v_v2, v_v3); (void)in; break; }
+    case 404: { /* glProgramUniform4uiv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint64_t ga_value = R64(a + 12); const uint8_t *in = a + 20; uint32_t * v_value = (uint32_t *)qgl3_take_in(g, &in, end, 4); p_glProgramUniform4uiv(v_program, v_location, v_count, v_value); (void)in; break; }
+    case 405: { /* glProgramUniformMatrix2fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint8_t v_transpose = (uint8_t)R32(a + 12); uint64_t ga_value = R64(a + 16); const uint8_t *in = a + 24; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniformMatrix2fv(v_program, v_location, v_count, v_transpose, v_value); (void)in; break; }
+    case 406: { /* glProgramUniformMatrix3fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint8_t v_transpose = (uint8_t)R32(a + 12); uint64_t ga_value = R64(a + 16); const uint8_t *in = a + 24; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniformMatrix3fv(v_program, v_location, v_count, v_transpose, v_value); (void)in; break; }
+    case 407: { /* glProgramUniformMatrix4fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint8_t v_transpose = (uint8_t)R32(a + 12); uint64_t ga_value = R64(a + 16); const uint8_t *in = a + 24; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniformMatrix4fv(v_program, v_location, v_count, v_transpose, v_value); (void)in; break; }
+    case 408: { /* glProgramUniformMatrix2x3fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint8_t v_transpose = (uint8_t)R32(a + 12); uint64_t ga_value = R64(a + 16); const uint8_t *in = a + 24; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniformMatrix2x3fv(v_program, v_location, v_count, v_transpose, v_value); (void)in; break; }
+    case 409: { /* glProgramUniformMatrix3x2fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint8_t v_transpose = (uint8_t)R32(a + 12); uint64_t ga_value = R64(a + 16); const uint8_t *in = a + 24; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniformMatrix3x2fv(v_program, v_location, v_count, v_transpose, v_value); (void)in; break; }
+    case 410: { /* glProgramUniformMatrix2x4fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint8_t v_transpose = (uint8_t)R32(a + 12); uint64_t ga_value = R64(a + 16); const uint8_t *in = a + 24; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniformMatrix2x4fv(v_program, v_location, v_count, v_transpose, v_value); (void)in; break; }
+    case 411: { /* glProgramUniformMatrix4x2fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint8_t v_transpose = (uint8_t)R32(a + 12); uint64_t ga_value = R64(a + 16); const uint8_t *in = a + 24; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniformMatrix4x2fv(v_program, v_location, v_count, v_transpose, v_value); (void)in; break; }
+    case 412: { /* glProgramUniformMatrix3x4fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint8_t v_transpose = (uint8_t)R32(a + 12); uint64_t ga_value = R64(a + 16); const uint8_t *in = a + 24; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniformMatrix3x4fv(v_program, v_location, v_count, v_transpose, v_value); (void)in; break; }
+    case 413: { /* glProgramUniformMatrix4x3fv */ uint32_t v_program = (uint32_t)R32(a + 0); int32_t v_location = (int32_t)R32(a + 4); int32_t v_count = (int32_t)R32(a + 8); uint8_t v_transpose = (uint8_t)R32(a + 12); uint64_t ga_value = R64(a + 16); const uint8_t *in = a + 24; float * v_value = (float *)qgl3_take_in(g, &in, end, 4); p_glProgramUniformMatrix4x3fv(v_program, v_location, v_count, v_transpose, v_value); (void)in; break; }
+    case 414: { /* glValidateProgramPipeline */ uint32_t v_pipeline = (uint32_t)R32(a + 0); const uint8_t *in = a + 4; p_glValidateProgramPipeline(v_pipeline); (void)in; break; }
+    case 415: { /* glGetProgramPipelineInfoLog */ uint32_t v_pipeline = (uint32_t)R32(a + 0); int32_t v_bufSize = (int32_t)R32(a + 4); uint64_t ga_length = R64(a + 8); uint64_t ga_infoLog = R64(a + 16); const uint8_t *in = a + 24; size_t n_length = (size_t)(1); int32_t * v_length = (int32_t *)qgl3_out(g, ga_length, n_length, 4); size_t n_infoLog = (size_t)(v_bufSize); char * v_infoLog = (char *)qgl3_out(g, ga_infoLog, n_infoLog, 1); p_glGetProgramPipelineInfoLog(v_pipeline, v_bufSize, v_length, v_infoLog); qgl3_out_done(g, ga_length, v_length, n_length, 4); qgl3_out_done(g, ga_infoLog, v_infoLog, n_infoLog, 1); (void)in; break; }
+    case 416: { /* glGetInternalformativ */ uint32_t v_target = (uint32_t)R32(a + 0); uint32_t v_internalformat = (uint32_t)R32(a + 4); uint32_t v_pname = (uint32_t)R32(a + 8); int32_t v_count = (int32_t)R32(a + 12); uint64_t ga_params = R64(a + 16); const uint8_t *in = a + 24; size_t n_params = (size_t)(v_count); int32_t * v_params = (int32_t *)qgl3_out(g, ga_params, n_params, 4); p_glGetInternalformativ(v_target, v_internalformat, v_pname, v_count, v_params); qgl3_out_done(g, ga_params, v_params, n_params, 4); (void)in; break; }
+    case 417: { /* glBindImageTexture */ uint32_t v_unit = (uint32_t)R32(a + 0); uint32_t v_texture = (uint32_t)R32(a + 4); int32_t v_level = (int32_t)R32(a + 8); uint8_t v_layered = (uint8_t)R32(a + 12); int32_t v_layer = (int32_t)R32(a + 16); uint32_t v_access = (uint32_t)R32(a + 20); uint32_t v_format = (uint32_t)R32(a + 24); const uint8_t *in = a + 28; p_glBindImageTexture(v_unit, v_texture, v_level, v_layered, v_layer, v_access, v_format); (void)in; break; }
+    case 418: { /* glMemoryBarrier */ uint32_t v_barriers = (uint32_t)R32(a + 0); const uint8_t *in = a + 4; p_glMemoryBarrier(v_barriers); (void)in; break; }
+    case 419: { /* glTexStorage2D */ uint32_t v_target = (uint32_t)R32(a + 0); int32_t v_levels = (int32_t)R32(a + 4); uint32_t v_internalformat = (uint32_t)R32(a + 8); int32_t v_width = (int32_t)R32(a + 12); int32_t v_height = (int32_t)R32(a + 16); const uint8_t *in = a + 20; p_glTexStorage2D(v_target, v_levels, v_internalformat, v_width, v_height); (void)in; break; }
+    case 420: { /* glTexStorage3D */ uint32_t v_target = (uint32_t)R32(a + 0); int32_t v_levels = (int32_t)R32(a + 4); uint32_t v_internalformat = (uint32_t)R32(a + 8); int32_t v_width = (int32_t)R32(a + 12); int32_t v_height = (int32_t)R32(a + 16); int32_t v_depth = (int32_t)R32(a + 20); const uint8_t *in = a + 24; p_glTexStorage3D(v_target, v_levels, v_internalformat, v_width, v_height, v_depth); (void)in; break; }
+    case 421: { /* glDispatchCompute */ uint32_t v_num_groups_x = (uint32_t)R32(a + 0); uint32_t v_num_groups_y = (uint32_t)R32(a + 4); uint32_t v_num_groups_z = (uint32_t)R32(a + 8); const uint8_t *in = a + 12; p_glDispatchCompute(v_num_groups_x, v_num_groups_y, v_num_groups_z); (void)in; break; }
+    case 422: { /* glDispatchComputeIndirect */ intptr_t v_indirect = (intptr_t)R64(a + 0); const uint8_t *in = a + 8; p_glDispatchComputeIndirect(v_indirect); (void)in; break; }
+    case 423: { /* glFramebufferParameteri */ uint32_t v_target = (uint32_t)R32(a + 0); uint32_t v_pname = (uint32_t)R32(a + 4); int32_t v_param = (int32_t)R32(a + 8); const uint8_t *in = a + 12; p_glFramebufferParameteri(v_target, v_pname, v_param); (void)in; break; }
+    case 424: { /* glGetFramebufferParameteriv */ uint32_t v_target = (uint32_t)R32(a + 0); uint32_t v_pname = (uint32_t)R32(a + 4); uint64_t ga_params = R64(a + 8); const uint8_t *in = a + 16; size_t n_params = (size_t)(1); int32_t * v_params = (int32_t *)qgl3_out(g, ga_params, n_params, 4); p_glGetFramebufferParameteriv(v_target, v_pname, v_params); qgl3_out_done(g, ga_params, v_params, n_params, 4); (void)in; break; }
+    case 425: { /* glInvalidateFramebuffer */ uint32_t v_target = (uint32_t)R32(a + 0); int32_t v_numAttachments = (int32_t)R32(a + 4); uint64_t ga_attachments = R64(a + 8); const uint8_t *in = a + 16; uint32_t * v_attachments = (uint32_t *)qgl3_take_in(g, &in, end, 4); p_glInvalidateFramebuffer(v_target, v_numAttachments, v_attachments); (void)in; break; }
+    case 426: { /* glInvalidateSubFramebuffer */ uint32_t v_target = (uint32_t)R32(a + 0); int32_t v_numAttachments = (int32_t)R32(a + 4); uint64_t ga_attachments = R64(a + 8); int32_t v_x = (int32_t)R32(a + 16); int32_t v_y = (int32_t)R32(a + 20); int32_t v_width = (int32_t)R32(a + 24); int32_t v_height = (int32_t)R32(a + 28); const uint8_t *in = a + 32; uint32_t * v_attachments = (uint32_t *)qgl3_take_in(g, &in, end, 4); p_glInvalidateSubFramebuffer(v_target, v_numAttachments, v_attachments, v_x, v_y, v_width, v_height); (void)in; break; }
+    case 427: { /* glGetProgramInterfaceiv */ uint32_t v_program = (uint32_t)R32(a + 0); uint32_t v_programInterface = (uint32_t)R32(a + 4); uint32_t v_pname = (uint32_t)R32(a + 8); uint64_t ga_params = R64(a + 12); const uint8_t *in = a + 20; size_t n_params = (size_t)(1); int32_t * v_params = (int32_t *)qgl3_out(g, ga_params, n_params, 4); p_glGetProgramInterfaceiv(v_program, v_programInterface, v_pname, v_params); qgl3_out_done(g, ga_params, v_params, n_params, 4); (void)in; break; }
+    case 428: { /* glGetProgramResourceIndex */ uint32_t v_program = (uint32_t)R32(a + 0); uint32_t v_programInterface = (uint32_t)R32(a + 4); uint64_t ga_name = R64(a + 8); const uint8_t *in = a + 16; char * v_name = (char *)qgl3_raw(g, ga_name); g->ret = (uint64_t)(int64_t)p_glGetProgramResourceIndex(v_program, v_programInterface, v_name); (void)in; break; }
+    case 429: { /* glGetProgramResourceName */ uint32_t v_program = (uint32_t)R32(a + 0); uint32_t v_programInterface = (uint32_t)R32(a + 4); uint32_t v_index = (uint32_t)R32(a + 8); int32_t v_bufSize = (int32_t)R32(a + 12); uint64_t ga_length = R64(a + 16); uint64_t ga_name = R64(a + 24); const uint8_t *in = a + 32; size_t n_length = (size_t)(1); int32_t * v_length = (int32_t *)qgl3_out(g, ga_length, n_length, 4); size_t n_name = (size_t)(v_bufSize); char * v_name = (char *)qgl3_out(g, ga_name, n_name, 1); p_glGetProgramResourceName(v_program, v_programInterface, v_index, v_bufSize, v_length, v_name); qgl3_out_done(g, ga_length, v_length, n_length, 4); qgl3_out_done(g, ga_name, v_name, n_name, 1); (void)in; break; }
+    case 430: { /* glGetProgramResourceiv */ uint32_t v_program = (uint32_t)R32(a + 0); uint32_t v_programInterface = (uint32_t)R32(a + 4); uint32_t v_index = (uint32_t)R32(a + 8); int32_t v_propCount = (int32_t)R32(a + 12); uint64_t ga_props = R64(a + 16); int32_t v_count = (int32_t)R32(a + 24); uint64_t ga_length = R64(a + 28); uint64_t ga_params = R64(a + 36); const uint8_t *in = a + 44; uint32_t * v_props = (uint32_t *)qgl3_take_in(g, &in, end, 4); size_t n_length = (size_t)(1); int32_t * v_length = (int32_t *)qgl3_out(g, ga_length, n_length, 4); size_t n_params = (size_t)(v_count); int32_t * v_params = (int32_t *)qgl3_out(g, ga_params, n_params, 4); p_glGetProgramResourceiv(v_program, v_programInterface, v_index, v_propCount, v_props, v_count, v_length, v_params); qgl3_out_done(g, ga_length, v_length, n_length, 4); qgl3_out_done(g, ga_params, v_params, n_params, 4); (void)in; break; }
+    case 431: { /* glGetProgramResourceLocation */ uint32_t v_program = (uint32_t)R32(a + 0); uint32_t v_programInterface = (uint32_t)R32(a + 4); uint64_t ga_name = R64(a + 8); const uint8_t *in = a + 16; char * v_name = (char *)qgl3_raw(g, ga_name); g->ret = (uint64_t)(int64_t)p_glGetProgramResourceLocation(v_program, v_programInterface, v_name); (void)in; break; }
+    case 432: { /* glTexStorage2DMultisample */ uint32_t v_target = (uint32_t)R32(a + 0); int32_t v_samples = (int32_t)R32(a + 4); uint32_t v_internalformat = (uint32_t)R32(a + 8); int32_t v_width = (int32_t)R32(a + 12); int32_t v_height = (int32_t)R32(a + 16); uint8_t v_fixedsamplelocations = (uint8_t)R32(a + 20); const uint8_t *in = a + 24; p_glTexStorage2DMultisample(v_target, v_samples, v_internalformat, v_width, v_height, v_fixedsamplelocations); (void)in; break; }
+    case 433: { /* glBindVertexBuffer */ uint32_t v_bindingindex = (uint32_t)R32(a + 0); uint32_t v_buffer = (uint32_t)R32(a + 4); intptr_t v_offset = (intptr_t)R64(a + 8); int32_t v_stride = (int32_t)R32(a + 16); const uint8_t *in = a + 20; p_glBindVertexBuffer(v_bindingindex, v_buffer, v_offset, v_stride); (void)in; break; }
+    case 434: { /* glVertexAttribFormat */ uint32_t v_attribindex = (uint32_t)R32(a + 0); int32_t v_size = (int32_t)R32(a + 4); uint32_t v_type = (uint32_t)R32(a + 8); uint8_t v_normalized = (uint8_t)R32(a + 12); uint32_t v_relativeoffset = (uint32_t)R32(a + 16); const uint8_t *in = a + 20; p_glVertexAttribFormat(v_attribindex, v_size, v_type, v_normalized, v_relativeoffset); (void)in; break; }
+    case 435: { /* glVertexAttribIFormat */ uint32_t v_attribindex = (uint32_t)R32(a + 0); int32_t v_size = (int32_t)R32(a + 4); uint32_t v_type = (uint32_t)R32(a + 8); uint32_t v_relativeoffset = (uint32_t)R32(a + 12); const uint8_t *in = a + 16; p_glVertexAttribIFormat(v_attribindex, v_size, v_type, v_relativeoffset); (void)in; break; }
+    case 436: { /* glVertexAttribBinding */ uint32_t v_attribindex = (uint32_t)R32(a + 0); uint32_t v_bindingindex = (uint32_t)R32(a + 4); const uint8_t *in = a + 8; p_glVertexAttribBinding(v_attribindex, v_bindingindex); (void)in; break; }
+    case 437: { /* glVertexBindingDivisor */ uint32_t v_bindingindex = (uint32_t)R32(a + 0); uint32_t v_divisor = (uint32_t)R32(a + 4); const uint8_t *in = a + 8; p_glVertexBindingDivisor(v_bindingindex, v_divisor); (void)in; break; }
+    case 438: { /* glMemoryBarrierByRegion */ uint32_t v_barriers = (uint32_t)R32(a + 0); const uint8_t *in = a + 4; p_glMemoryBarrierByRegion(v_barriers); (void)in; break; }
     default: qgl3_bad_id(g, id); break;
     }
 }
@@ -1310,8 +1544,86 @@ static const char *const qgl3_id_names[] = {
     [358] = "glVertexAttribP3uiv",
     [359] = "glVertexAttribP4ui",
     [360] = "glVertexAttribP4uiv",
+    [361] = "glDrawArraysIndirect",
+    [362] = "glDrawElementsIndirect",
+    [363] = "glBindTransformFeedback",
+    [364] = "glDeleteTransformFeedbacks",
+    [365] = "glGenTransformFeedbacks",
+    [366] = "glIsTransformFeedback",
+    [367] = "glPauseTransformFeedback",
+    [368] = "glResumeTransformFeedback",
+    [369] = "glReleaseShaderCompiler",
+    [370] = "glGetShaderPrecisionFormat",
+    [371] = "glDepthRangef",
+    [372] = "glClearDepthf",
+    [373] = "glProgramParameteri",
+    [374] = "glUseProgramStages",
+    [375] = "glActiveShaderProgram",
+    [376] = "glBindProgramPipeline",
+    [377] = "glDeleteProgramPipelines",
+    [378] = "glGenProgramPipelines",
+    [379] = "glIsProgramPipeline",
+    [380] = "glGetProgramPipelineiv",
+    [381] = "glProgramUniform1i",
+    [382] = "glProgramUniform1iv",
+    [383] = "glProgramUniform1f",
+    [384] = "glProgramUniform1fv",
+    [385] = "glProgramUniform1ui",
+    [386] = "glProgramUniform1uiv",
+    [387] = "glProgramUniform2i",
+    [388] = "glProgramUniform2iv",
+    [389] = "glProgramUniform2f",
+    [390] = "glProgramUniform2fv",
+    [391] = "glProgramUniform2ui",
+    [392] = "glProgramUniform2uiv",
+    [393] = "glProgramUniform3i",
+    [394] = "glProgramUniform3iv",
+    [395] = "glProgramUniform3f",
+    [396] = "glProgramUniform3fv",
+    [397] = "glProgramUniform3ui",
+    [398] = "glProgramUniform3uiv",
+    [399] = "glProgramUniform4i",
+    [400] = "glProgramUniform4iv",
+    [401] = "glProgramUniform4f",
+    [402] = "glProgramUniform4fv",
+    [403] = "glProgramUniform4ui",
+    [404] = "glProgramUniform4uiv",
+    [405] = "glProgramUniformMatrix2fv",
+    [406] = "glProgramUniformMatrix3fv",
+    [407] = "glProgramUniformMatrix4fv",
+    [408] = "glProgramUniformMatrix2x3fv",
+    [409] = "glProgramUniformMatrix3x2fv",
+    [410] = "glProgramUniformMatrix2x4fv",
+    [411] = "glProgramUniformMatrix4x2fv",
+    [412] = "glProgramUniformMatrix3x4fv",
+    [413] = "glProgramUniformMatrix4x3fv",
+    [414] = "glValidateProgramPipeline",
+    [415] = "glGetProgramPipelineInfoLog",
+    [416] = "glGetInternalformativ",
+    [417] = "glBindImageTexture",
+    [418] = "glMemoryBarrier",
+    [419] = "glTexStorage2D",
+    [420] = "glTexStorage3D",
+    [421] = "glDispatchCompute",
+    [422] = "glDispatchComputeIndirect",
+    [423] = "glFramebufferParameteri",
+    [424] = "glGetFramebufferParameteriv",
+    [425] = "glInvalidateFramebuffer",
+    [426] = "glInvalidateSubFramebuffer",
+    [427] = "glGetProgramInterfaceiv",
+    [428] = "glGetProgramResourceIndex",
+    [429] = "glGetProgramResourceName",
+    [430] = "glGetProgramResourceiv",
+    [431] = "glGetProgramResourceLocation",
+    [432] = "glTexStorage2DMultisample",
+    [433] = "glBindVertexBuffer",
+    [434] = "glVertexAttribFormat",
+    [435] = "glVertexAttribIFormat",
+    [436] = "glVertexAttribBinding",
+    [437] = "glVertexBindingDivisor",
+    [438] = "glMemoryBarrierByRegion",
 };
-#define QGL3_NFUNCS 361
+#define QGL3_NFUNCS 439
 #define QGL3_ID_glGetError 52
 #define QGL3_ID_glGetString 55
 #define QGL3_ID_glGetStringi 275

@@ -52,6 +52,8 @@ void ares_engine_load_async(const ares_prefs *p, void (*done)(void *), void *ud)
 int  ares_engine_load(const ares_prefs *p);          /* blocking; 0 ok */
 void ares_engine_unload(void);
 const char *ares_engine_version(void);               /* "1.5.4" */
+unsigned long ares_db_need_mb(void);                 /* RAM the signatures will take, estimated (MB) */
+unsigned long ares_free_mb(void);                    /* free RAM (MB); ares_engine_load refuses below the need */
 
 /* one file, blocking (the port server, the download gate): 1 found, 0 clean, -1 error */
 int ares_scan_one(const char *amiga_path, char *virus, int vlen);

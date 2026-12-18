@@ -1,0 +1,16 @@
+Readme from The AROS Archives (fastviewer.aarch64-aros.zip)
+Source: https://arosarchives.os4depot.net/download.php?file=graphics/viewer/fastviewer.aarch64-aros.zip
+
+Description:   Fast Image Viewer for Pi_Aros
+Version:       1.0
+Date:          09 Dec 26
+Author:        Mike R.
+Requirements:  Raspberry Pi running Aros Aarch64
+Category:      graphics/viewer
+License:       APL
+Distribute:    yes
+
+This is the first version of the Fast Image Viewer.
+Currently it only displays Jpeg images in a directory.
+Start the program then select the first Jpeg image in the directory.
+Use the forward / backward buttons to view images.
