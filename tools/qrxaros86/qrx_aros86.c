@@ -1179,6 +1179,11 @@ uint32_t qa_i386_cli_offset(const uint8_t *e, size_t size)
     for (i = 0; i + 14 <= size; i++) {
         uint32_t d;
         if (e[i] != 0xFF || (e[i + 1] & 0xF8) != 0x90 || e[i + 2] != 0x3C || e[i + 3] != 0xFF || e[i + 4] != 0xFF || e[i + 5] != 0xFF) continue;
+        {   /* Free Pascal: "add $8,%esp; mov %eax,%ebx; cmpl $0,disp32(%eax)" */
+            size_t k;
+            for (k = i + 6; k < i + 16 && k + 7 <= size; k++)
+                if (e[k] == 0x83 && e[k + 1] == 0xB8 && e[k + 6] == 0 && ((d = le32(e + k + 2)) == 0xB8 || d == 0xC0)) return d;
+        }
         if (e[i + 6] != 0x8B || (e[i + 7] & 0xC7) != 0x80) continue;          /* mov disp32(%eax),%r32 */
         d = le32(e + i + 8);
         if (d == 0xB8 || d == 0xC0) {   /* the two layouts seen; then test/cmp within the next instructions */

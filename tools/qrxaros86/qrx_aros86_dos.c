@@ -460,6 +460,12 @@ static void fill_fib(qa_ctx *q, uint64_t fib, const char *name, struct stat *st)
     qa_wr32(q, fib + L->FileInfoBlock_fib_Date + L->DateStamp_ds_Tick, (uint32_t)(t % 60 * 50));
     qa_wr8(q, fib + L->FileInfoBlock_fib_Comment, 0);
 }
+/* dir + "/" + name, without the slash after "vol:" or "dir/" (on AROS "vol:/x" is the parent's x) */
+static void join_path(char *out, size_t n, const char *dir, const char *name)
+{
+    size_t l = strlen(dir);
+    snprintf(out, n, "%s%s%s", dir, l && dir[l - 1] != ':' && dir[l - 1] != '/' ? "/" : "", name);
+}
 static uint64_t d_examine(qa_ctx *q)
 {
     int i = slot_of(q, A(0));
@@ -481,7 +487,7 @@ static uint64_t d_exnext(qa_ctx *q)
         char p[QA_PATH * 2 + 300];
         struct stat st;
         if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..")) continue;
-        snprintf(p, sizeof(p), "%s/%s", q->files[i].host, de->d_name);
+        join_path(p, sizeof(p), q->files[i].host, de->d_name);
         if (stat(p, &st)) continue;
         fill_fib(q, A(1), de->d_name, &st);
         return 1;
@@ -489,6 +495,115 @@ static uint64_t d_exnext(qa_ctx *q)
     closedir((DIR *)q->files[i].dir);
     q->files[i].dir = NULL;
     return set_err(q, ERROR_NO_MORE_ENTRIES);
+}
+/* MatchFirst/MatchNext/MatchEnd (pattern, AnchorPath): the last part of the path may hold an
+ * AmigaDOS pattern (#?, ?, #c, (a|b), ~ not supported); the directories before it are taken as
+ * they are. The state lives here, keyed by the anchor; ap_Info gets the entry, ap_Buf (when
+ * ap_Strlen is set) its full Amiga path. */
+static int amatch(const char *p, const char *s)
+{
+    if (!*p) return !*s;
+    if (p[0] == '#' && p[1] == '?') { for (;; s++) { if (amatch(p + 2, s)) return 1; if (!*s) return 0; } }
+    if (p[0] == '#' && p[1]) { for (;; s++) { if (amatch(p + 2, s)) return 1; if (!*s || tolower((unsigned char)*s) != tolower((unsigned char)p[1])) return 0; } }
+    if (p[0] == '(') {   /* (a|b|c)rest */
+        const char *e = strchr(p, ')'), *a = p + 1;
+        char alt[256];
+        if (!e) return 0;
+        while (a <= e) {
+            const char *b = a;
+            size_t n;
+            while (b < e && *b != '|') b++;
+            n = (size_t)(b - a);
+            if (n + strlen(e + 1) < sizeof(alt)) {
+                memcpy(alt, a, n); strcpy(alt + n, e + 1);
+                if (amatch(alt, s)) return 1;
+            }
+            a = b + 1;
+        }
+        return 0;
+    }
+    if (!*s) return 0;
+    if (*p == '?' || tolower((unsigned char)*p) == tolower((unsigned char)*s)) return amatch(p + 1, s + 1);
+    return 0;
+}
+typedef struct { uint64_t anchor; DIR *dir; char host[QA_PATH * 2]; char amiga[QA_PATH]; char pat[256]; } match_t;
+static match_t matches[8];
+static uint64_t ap_info(qa_ctx *q) { unsigned o = 2 * q->psize + 12; return (o + q->psize - 1) & ~(q->psize - 1); }
+static void match_found(qa_ctx *q, match_t *m, uint64_t ap, const char *name, struct stat *st)
+{
+    uint64_t info = ap + ap_info(q);
+    int len = (int16_t)qa_rd16(q, ap + 2 * q->psize + 10);
+    fill_fib(q, info, name, st);
+    if (len > 0) {
+        char full[QA_PATH * 2];
+        size_t al = strlen(m->amiga), i;
+        snprintf(full, sizeof(full), "%s%s%s", m->amiga, al && m->amiga[al - 1] != ':' && m->amiga[al - 1] != '/' ? "/" : "", name);
+        for (i = 0; full[i] && (int)i < len - 1; i++) qa_wr8(q, info + L->FileInfoBlock_SIZE + i, (uint8_t)full[i]);
+        qa_wr8(q, info + L->FileInfoBlock_SIZE + i, 0);
+    }
+}
+static uint64_t d_matchnext_at(qa_ctx *q, uint64_t ap)
+{
+    int k;
+    for (k = 0; k < 8 && matches[k].anchor != ap; k++) ;
+    if (k == 8 || !matches[k].dir) { set_err(q, ERROR_NO_MORE_ENTRIES); return ERROR_NO_MORE_ENTRIES; }
+    {
+        match_t *m = &matches[k];
+        struct dirent *de;
+        while ((de = readdir(m->dir)) != NULL) {
+            char p[QA_PATH * 2 + 300];
+            struct stat st;
+            if (!strcmp(de->d_name, ".") || !strcmp(de->d_name, "..") || !amatch(m->pat, de->d_name)) continue;
+            join_path(p, sizeof(p), m->host, de->d_name);
+            if (stat(p, &st)) continue;
+            match_found(q, m, ap, de->d_name, &st);
+            return 0;
+        }
+        closedir(m->dir); m->dir = NULL;
+    }
+    set_err(q, ERROR_NO_MORE_ENTRIES);
+    return ERROR_NO_MORE_ENTRIES;
+}
+static uint64_t d_matchnext(qa_ctx *q) { return d_matchnext_at(q, A(0)); }
+static uint64_t d_matchfirst(qa_ctx *q)
+{
+    char pat[QA_PATH], dir[QA_PATH], host[QA_PATH * 2];
+    const char *last;
+    uint64_t ap = A(1);
+    match_t *m;
+    struct stat st;
+    int k;
+    qa_str(q, A(0), pat, sizeof(pat));
+    for (k = 0; k < 8 && matches[k].anchor != ap; k++) ;
+    if (k == 8) for (k = 0; k < 8 && matches[k].anchor; k++) ;
+    if (k == 8) { set_err(q, 103); return 103; }       /* ERROR_NO_FREE_STORE */
+    m = &matches[k];
+    if (m->dir) closedir(m->dir);
+    memset(m, 0, sizeof(*m));
+    m->anchor = ap;
+    last = strrchr(pat, '/');
+    if (!last) last = strchr(pat, ':');
+    snprintf(dir, sizeof(dir), "%.*s", last ? (int)(last - pat + (*last == ':')) : 0, pat);
+    snprintf(m->pat, sizeof(m->pat), "%s", last ? last + 1 : pat);
+    snprintf(m->amiga, sizeof(m->amiga), "%s", dir);
+    if (!qa_host_path(q, dir, host, sizeof(host))) { set_err(q, ERROR_OBJECT_NOT_FOUND); return ERROR_OBJECT_NOT_FOUND; }
+    snprintf(m->host, sizeof(m->host), "%s", host[0] ? host : ".");
+    if (!strpbrk(m->pat, "#?(|")) {                     /* no pattern: the one object */
+        char p[QA_PATH * 3];
+        join_path(p, sizeof(p), m->host, m->pat);
+        if (stat(p, &st)) { m->anchor = 0; set_err(q, ERROR_OBJECT_NOT_FOUND); return ERROR_OBJECT_NOT_FOUND; }
+        match_found(q, m, ap, m->pat, &st);
+        return 0;
+    }
+    if (!(m->dir = opendir(m->host))) { m->anchor = 0; set_err(q, ERROR_OBJECT_NOT_FOUND); return ERROR_OBJECT_NOT_FOUND; }
+    return d_matchnext_at(q, ap);
+}
+static uint64_t d_matchend(qa_ctx *q)
+{
+    int k;
+    for (k = 0; k < 8; k++)
+        if (matches[k].anchor == A(0)) { if (matches[k].dir) closedir(matches[k].dir); memset(&matches[k], 0, sizeof(matches[k])); }
+    return 0;
 }
 static uint64_t d_examinefh(qa_ctx *q)
 {
@@ -796,7 +911,7 @@ static const qa_func dos_funcs[] = {
     { -612, "AssignLock", d_assignlock }, { -618, "AssignLate", d_assignpath }, { -624, "AssignPath", d_assignpath }, { -630, "AssignAdd", d_assignlock },
     { -150, "LoadSeg", d_loadseg }, { -156, "UnLoadSeg", d_unloadseg }, { -756, "InternalLoadSeg", d_internalloadseg },
     { -762, "InternalUnLoadSeg", d_unloadseg },
-    { -798, "ReadArgs", d_readargs }, { -858, "FreeArgs", d_freeargs },
+    { -798, "ReadArgs", d_readargs }, { -822, "MatchFirst", d_matchfirst }, { -828, "MatchNext", d_matchnext }, { -834, "MatchEnd", d_matchend }, { -858, "FreeArgs", d_freeargs },
     { -870, "FilePart", d_filepart }, { -876, "PathPart", d_pathpart }, { -882, "AddPart", d_addpart },
     { -900, "SetVar", d_setvar }, { -906, "GetVar", d_getvar }, { -912, "DeleteVar", d_deletevar },
     { -948, "PutStr", d_putstr }, { -954, "VPrintf", d_vprintf },

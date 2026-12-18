@@ -605,3 +605,17 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
   host it shows the test page completely (tabs, flexbox, table, picture). reqtools, openurl and
   codesets.library are missing; Amelinium carries on without them, and non-ASCII letters in its
   language list are shown as "?".
+
+### MCAmiga (Free Pascal, AROS i386): pr_CLI test, MatchFirst/MatchNext, Amiga2Date (2026-12-18)
+- Free Pascal's startup tests `pr_CLI` with `cmpl $0,0xb8(%eax)` a few bytes after FindTask(NULL);
+  the CLI-offset detection knows this form now. Before, MCAmiga waited for a Workbench message.
+- dos `MatchFirst`, `MatchNext`, `MatchEnd`: the last path part may be an AmigaDOS pattern (`#?`,
+  `?`, `#c`, `(a|b)`; no `~`), the directories before it are taken as written. The state is kept
+  per AnchorPath; `ap_Info` (after `ap_Strlen`, aligned to the pointer size) gets the entry and
+  `ap_Buf` its full path when `ap_Strlen` is set. Without them MCAmiga's directory reader looped
+  forever on the unimplemented MatchNext.
+- utility `Amiga2Date`, `Date2Amiga`, `CheckDate` (seconds since 1.1.1978, civil date arithmetic
+  of its own).
+- Directory paths are joined without a "/" after "vol:" (on AROS "sys:/x" is the parent's x): in
+  the guest, ExNext and MatchNext on SYS: found nothing before.
+- MyCommander Amiga 0.9 (i386-aros) then opens its two-panel window and lists SYS: in the guest.
