@@ -65,6 +65,7 @@ static const char *home(void)
     }
     return h;
 }
+const char *qd_ns_home(void) { return home(); }
 static const char *home_root(void)
 {
     static char h[4096];
@@ -794,7 +795,9 @@ static void fm_createDirectory(qd_t *q)
 {
     char b[4096];
     const char *p = hp(q, ARG(0), b, sizeof b);
-    int ok = SEL_IS("createDirectoryAtPath:withIntermediateDirectories:attributes:error:") && (ARG(1) & 0xFF) ? mkdirs(p) : !mkdir(p, 0755);
+    int deep = SEL_IS("_web_createDirectoryAtPathWithIntermediateDirectories:attributes:") ||
+               (SEL_IS("createDirectoryAtPath:withIntermediateDirectories:attributes:error:") && (ARG(1) & 0xFF));
+    int ok = deep ? mkdirs(p) : !mkdir(p, 0755);
     if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: mkdir %s (%s) -> %d\n", p, qd_ns_cstr(q, ARG(0)) ? qd_ns_cstr(q, ARG(0)) : "?", ok);
     if (!ok && SEL_IS("createDirectoryAtPath:withIntermediateDirectories:attributes:error:")) set_error(q, ARG(3), errno);
     RET(ok);
@@ -979,6 +982,7 @@ static const qd_objc_method_t m_NSFileManager[] = {
     { "-isReadableFileAtPath:", fm_access }, { "-isWritableFileAtPath:", fm_access },
     { "-isExecutableFileAtPath:", fm_access }, { "-isDeletableFileAtPath:", fm_access },
     { "-createDirectoryAtPath:attributes:", fm_createDirectory },
+    { "-_web_createDirectoryAtPathWithIntermediateDirectories:attributes:", fm_createDirectory },
     { "-createDirectoryAtPath:withIntermediateDirectories:attributes:error:", fm_createDirectory },
     { "-contentsOfDirectoryAtPath:error:", fm_contents }, { "-directoryContentsAtPath:", fm_contents },
     { "-subpathsAtPath:", fm_subpaths }, { "-subpathsOfDirectoryAtPath:error:", fm_subpaths },
@@ -1049,7 +1053,7 @@ static void err_description(qd_t *q)
 static const qd_objc_method_t m_NSError[] = {
     { "+errorWithDomain:code:userInfo:", errc_error }, { "-initWithDomain:code:userInfo:", erri_init },
     { "-domain", err_domain }, { "-code", err_code }, { "-userInfo", err_userInfo },
-    { "-localizedDescription", err_localized }, { "-localizedFailureReason", err_localized },
+    { "-localizedDescription", err_localized }, { "-_web_localizedDescription", err_localized }, { "-localizedFailureReason", err_localized },
     { "-localizedRecoverySuggestion", err_localized }, { "-localizedRecoveryOptions", nil_ret },
     { "-recoveryAttempter", nil_ret }, { "-description", err_description }, { NULL }
 };
@@ -1279,10 +1283,12 @@ static const qd_objc_method_t m_NSTimer[] = {
     { "-setFireDate:", tm_setFireDate }, { "-userInfo", tm_userInfo }, { "-timeInterval", tm_interval }, { NULL }
 };
 /* delayed performs: performSelector:withObject:afterDelay: */
-typedef struct { uint32_t target, sel, arg; double when; int live; } perf_t;
+typedef struct { uint32_t target, sel, arg, thread, serial; double when; int live; } perf_t;
 static perf_t *perfs;
 static int nperfs, capperfs;
-static void perform_later(qd_t *q, uint32_t target, uint32_t sel, uint32_t arg, double delay)
+static uint32_t perf_serial;
+/* on the run loop of the thread that asks (performSelectorOnMainThread: that of the main thread) */
+static uint32_t perform_on(qd_t *q, uint32_t target, uint32_t sel, uint32_t arg, double delay, uint32_t thread)
 {
     if (nperfs == capperfs) { capperfs = capperfs ? 2 * capperfs : 64; perfs = realloc(perfs, capperfs * sizeof *perfs); }
     perfs[nperfs].target = retain(q, target);
@@ -1290,25 +1296,43 @@ static void perform_later(qd_t *q, uint32_t target, uint32_t sel, uint32_t arg, 
     perfs[nperfs].arg = retain(q, arg);
     perfs[nperfs].when = now_ref() + delay;
     perfs[nperfs].live = 1;
+    perfs[nperfs].thread = thread;
+    perfs[nperfs].serial = ++perf_serial;
     nperfs++;
+    return perf_serial;
 }
-static int in_timers;
+static void perform_later(qd_t *q, uint32_t target, uint32_t sel, uint32_t arg, double delay)
+{
+    perform_on(q, target, sel, arg, delay, qd_thread_self(q));
+}
+static int perf_pending(uint32_t serial)
+{
+    for (int i = 0; i < nperfs; i++) if (perfs[i].live && perfs[i].serial == serial) return 1;
+    return 0;
+}
+static uint8_t in_timers_tab[256];          /* per thread: one thread's callouts may wait on another */
 /* fire what is due; returns the seconds until the next timer (or 1) */
 double qd_ns_run_timers(qd_t *q)
 {
     double t = now_ref(), next = 1;
-    if (in_timers) return 0.01;
-    in_timers = 1;
+    uint32_t self = qd_thread_self(q);
+    uint8_t *in_timers = &in_timers_tab[((self - 0x8F3FF000u) >> 4) & 0xFF];
+    if (*in_timers) return 0.01;
+    *in_timers = 1;
+    int main_thread = self == 0x8F3FF000u;
     for (int i = 0; i < nperfs; i++) {
-        if (!perfs[i].live || perfs[i].when > t) continue;
-        perfs[i].live = 0;
+        if (perfs[i].live != 1 || perfs[i].when > t || perfs[i].thread != self) continue;
+        perfs[i].live = 2;                  /* running: a waiting thread goes on once it is done */
         perf_t p = perfs[i];
         qd_objc_send1(q, p.target, qd_str(q, p.sel), p.arg);
+        for (int j = 0; j < nperfs; j++) if (perfs[j].serial == p.serial) perfs[j].live = 0;
     }
     int k = 0;
     for (int i = 0; i < nperfs; i++) if (perfs[i].live) perfs[k++] = perfs[i];
     nperfs = k;
-    for (int i = 0; i < ntmrs; i++) {
+    /* timers, sockets and connections are the main run loop's: another thread's run loop only
+     * performs what was asked of that thread (WebKit insists on its main thread) */
+    for (int i = 0; main_thread && i < ntmrs; i++) {
         if (tmrs[i].valid != 1 || tmrs[i].fire > t) continue;
         uint32_t tm = tmrs[i].timer;
         if (tmrs[i].repeats) { tmrs[i].fire += tmrs[i].interval; if (tmrs[i].fire < t) tmrs[i].fire = t + tmrs[i].interval; }
@@ -1327,7 +1351,8 @@ double qd_ns_run_timers(qd_t *q)
     }
     ntmrs = k;
     for (int i = 0; i < nperfs; i++) if (perfs[i].when - t < next) next = perfs[i].when - t;
-    in_timers = 0;
+    next = qd_cf_run_timers(q, next);    /* those of this thread's run loop */
+    *in_timers = 0;
     return next < 0 ? 0 : next;
 }
 static void rlc_current(qd_t *q) { static uint32_t r; if (!r) r = retain(q, obj_new(q, "NSRunLoop", 0)); RET(r); }
@@ -1335,12 +1360,23 @@ static void rl_addTimer(qd_t *q) { tmr_t *e = tmr_of(ARG(0)); if (e && e->valid 
 static void rl_currentMode(qd_t *q) { RET(str(q, "kCFRunLoopDefaultMode")); }
 void qd_ns_run_once(qd_t *q, double max_wait)
 {
+    if (qd_thread_self(q) != 0x8F3FF000u) {
+        qd_net_pump(q);                     /* sources added to this thread's run loop */
+        double next = qd_ns_run_timers(q);
+        if (next > max_wait) next = max_wait;
+        qd_yield(q, next > 0.02 ? 0.02 : next > 0 ? next : 0);
+        return;
+    }
     qd_host_pump(q);
     qd_net_pump(q);
+    qd_nsurl_pump(q);
+    qd_cf_run_observers(q, 2);              /* kCFRunLoopBeforeTimers */
     double next = qd_ns_run_timers(q);
     if (next > max_wait) next = max_wait;
     if (next > 0.02) next = 0.02;
+    qd_cf_run_observers(q, 0x20);           /* kCFRunLoopBeforeWaiting */
     qd_yield(q, next > 0 ? next : 0);
+    qd_cf_run_observers(q, 0x40);           /* kCFRunLoopAfterWaiting */
 }
 static void rl_runUntil(qd_t *q)
 {
@@ -1369,8 +1405,12 @@ static void o_performAfterDelay(qd_t *q)
 }
 static void o_performOnMainThread(qd_t *q)
 {
-    /* performSelectorOnMainThread:withObject:waitUntilDone:(modes:) -- now, on this thread */
-    qd_objc_send1(q, SELF, qd_str(q, ARG(0)), ARG(1));
+    /* performSelectorOnMainThread:withObject:waitUntilDone:(modes:): on the main thread now; from
+     * another thread queued for the main thread's run loop, waiting for it if asked to */
+    if (qd_thread_self(q) == 0x8F3FF000u) { qd_objc_send1(q, SELF, qd_str(q, ARG(0)), ARG(1)); return; }
+    uint32_t serial = perform_on(q, SELF, ARG(0), ARG(1), 0, 0x8F3FF000u);
+    if (ARG(2) & 0xFF)
+        while (perf_pending(serial)) qd_yield(q, 0.001);
 }
 static void o_performInBackground(qd_t *q) { start_thread(q, SELF, ARG(0), ARG(1)); }
 static void oc_cancelPrevious(qd_t *q)

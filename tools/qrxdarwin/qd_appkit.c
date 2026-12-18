@@ -20,6 +20,7 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+#include <sys/stat.h>
 
 #define A(i) qd_arg(q, i)
 #define RET(v) qd_ret(q, (uint32_t)(v))
@@ -90,7 +91,7 @@ typedef struct ak {
     uint32_t superview, window, subviews, menu, tooltip, next_key;
     int tag, hidden, needs_display, autoresize, no_autoresize_subviews, posts_frame;
     /* NSWindow */
-    uint32_t wref, content, delegate, first, title, ctrl, initial, bg, toolbar, autosave, default_cell, field_editor;
+    uint32_t wref, content, delegate, first, title, ctrl, initial, bg, toolbar, autosave, default_cell, field_editor, tbview;
     float wfr[4], minsz[2], maxsz[2], alpha;
     int style, visible, level, release_closed, is_key, is_main, edited, mouse_moved, views_dirty, closing;
     uint32_t mouse_view;               /* the view that got the mouse down */
@@ -107,6 +108,14 @@ typedef struct ak {
     /* misc */
     uint32_t extra[4];
     double dextra[4];
+    /* controls (qd_controls.inc) */
+    uint32_t placeholder, formatter, tracking;
+    int ctl_size, line_break, continuous, allows_mixed, bg_style, refuses_first, secure, search, sel_index, pulls_down;
+    int bezel_style, image_pos, transparent, indeterminate, displayed_stopped, animating, spinning, box_type, border_type;
+    int title_pos, vertical, has_v, has_h, autohides, posts_bounds, tracking_mode;
+    double dmin, dmax;
+    uint32_t img_data, cgimg;          /* NSImage / NSImageRep: encoded data, decoded CGImage */
+    int img_tried;
 } ak_t;
 
 #define AK_BUCKETS 16384
@@ -117,11 +126,15 @@ static ak_t *akx(uint32_t o)
         if (a->self == o) return a;
     return NULL;
 }
-static ak_t *ak(qd_t *q, uint32_t o)
+/* noipa: the record outlives the call; GCC must not infer a malloc attribute from the calloc below and then
+   drop stores through the result as dead (it did: -[NSScrollView setContentView:] lost its clip view) */
+__attribute__((noipa)) static ak_t *ak(qd_t *q, uint32_t o)
 {
+    static ak_t scratch;
     (void)q;
     ak_t *a = akx(o);
-    if (a || !o) return a ? a : (ak_t *)calloc(1, sizeof(ak_t));   /* nil: a scratch record nobody keeps */
+    if (a) return a;
+    if (!o) { memset(&scratch, 0, sizeof scratch); return &scratch; }   /* nil: a scratch record nobody keeps */
     a = calloc(1, sizeof *a);
     a->self = o;
     a->tag = -1;
@@ -681,6 +694,23 @@ static const char *font_family(qd_t *q, uint32_t f)
     if (!strncmp(n, "Monaco", 6)) return "Monaco";
     return n;
 }
+/* for CoreText (qd_coretext.c): NSFont and NSColor objects, which are toll-free bridged with CTFont and CGColor there */
+int qd_ns_font_info(qd_t *q, uint32_t f, const char **family, double *size, int *bold)
+{
+    if (!f || !qd_objc_is_object(q, f) || !qd_objc_is_kind(q, f, C(q, "NSFont"))) return 0;
+    *family = font_family(q, f);
+    *size = font_size(q, f);
+    *bold = font_bold(q, f);
+    return 1;
+}
+int qd_ns_color_rgba(qd_t *q, uint32_t c, float rgba[4])
+{
+    if (!c || !qd_objc_is_object(q, c) || !qd_objc_is_kind(q, c, C(q, "NSColor"))) return 0;
+    double v[4];
+    color_rgba(q, c, v);
+    for (int i = 0; i < 4; i++) rgba[i] = (float)v[i];
+    return 1;
+}
 static double fsz(qd_t *q, int i) { double s = qd_farg(q, i); return s > 0 ? s : 13; }
 static void fc_withName(qd_t *q) { RET(font_new(q, S(q, ARG(0)), fsz(q, 0))); }
 static void fc_system(qd_t *q) { RET(font_new(q, "LucidaGrande", fsz(q, 0))); }
@@ -724,9 +754,22 @@ static void f_initWithCoder(qd_t *q)
     uint32_t name = send1(q, coder, "decodeObjectForKey:", str(q, "NSName"));
     double size;
     qd_objc_send1(q, coder, "decodeDoubleForKey:", str(q, "NSSize"));   /* the result is in f1 */
-    memcpy(&size, &q->p.cpu.fpr[1], 8);
+    size = qd_call_fret(q);
+    if (!(size > 0 && size < 1000)) size = 13;
     uint32_t f = font_new(q, name ? S(q, name) : "LucidaGrande", size);
     RET(retain(q, f));
+}
+/* -matrix: const CGFloat[6], the font size as a scale */
+static void f_matrix(qd_t *q)
+{
+    static struct { uint32_t font, m; } cache[128];
+    static int n;
+    for (int i = 0; i < n; i++) if (cache[i].font == SELF) { RET(cache[i].m); return; }
+    float sz = (float)font_size(q, SELF);
+    uint32_t m = qd_data_alloc(q, 24, 4);
+    qd_w32(q, m, fw(sz)); qd_w32(q, m + 4, 0); qd_w32(q, m + 8, 0); qd_w32(q, m + 12, fw(sz)); qd_w32(q, m + 16, 0); qd_w32(q, m + 20, 0);
+    if (n < 128) { cache[n].font = SELF; cache[n++].m = m; }
+    RET(m);
 }
 static void f_isFixedPitch(qd_t *q) { const char *n = S(q, qd_r32(q, SELF + 4)); RET(strstr(n, "Monaco") || strstr(n, "Courier")); }
 static void f_familyName(qd_t *q) { RET(str(q, font_family(q, SELF))); }
@@ -750,7 +793,7 @@ static const qd_objc_method_t m_NSFont[] = {
     { "-screenFontWithRenderingMode:", self_ret }, { "-numberOfGlyphs", f_numberOfGlyphs },
     { "-initWithCoder:", f_initWithCoder }, { "-encodeWithCoder:", noop }, { "-copyWithZone:", self_ret }, { "-copy", self_ret },
     { "-fontDescriptor", nil_ret }, { "-coveredCharacterSet", nil_ret }, { "-mostCompatibleStringEncoding", f_mostCompatible },
-    { "-renderingMode", nil_ret }, { "-matrix", nil_ret }, { "-isVertical", nil_ret }, { "-verticalFont", self_ret },
+    { "-renderingMode", nil_ret }, { "-matrix", f_matrix }, { "-textTransform", f_matrix }, { "-isVertical", nil_ret }, { "-verticalFont", self_ret },
     { "-glyphWithName:", nil_ret }, { "-_atsFontID", nil_ret },
     { NULL }
 };
@@ -775,18 +818,63 @@ static void fm_convertTrait(qd_t *q)
 }
 static void fm_traits(qd_t *q) { RET(font_bold(q, ARG(0)) ? 2 : 0); }
 static void fm_weight(qd_t *q) { RET(font_bold(q, ARG(0)) ? 9 : 5); }
+/* the Mac font families programs look for, with their PostScript names (regular, bold, italic, bold italic);
+   qd_text.c draws each with a sans, serif or monospaced host face */
+static const struct { const char *family, *ps[4]; } mac_fonts[] = {
+    { "Lucida Grande", { "LucidaGrande", "LucidaGrande-Bold", NULL, NULL } },
+    { "Helvetica", { "Helvetica", "Helvetica-Bold", "Helvetica-Oblique", "Helvetica-BoldOblique" } },
+    { "Helvetica Neue", { "HelveticaNeue", "HelveticaNeue-Bold", "HelveticaNeue-Italic", "HelveticaNeue-BoldItalic" } },
+    { "Arial", { "ArialMT", "Arial-BoldMT", "Arial-ItalicMT", "Arial-BoldItalicMT" } },
+    { "Verdana", { "Verdana", "Verdana-Bold", "Verdana-Italic", "Verdana-BoldItalic" } },
+    { "Geneva", { "Geneva", NULL, NULL, NULL } },
+    { "Times", { "Times-Roman", "Times-Bold", "Times-Italic", "Times-BoldItalic" } },
+    { "Times New Roman", { "TimesNewRomanPSMT", "TimesNewRomanPS-BoldMT", "TimesNewRomanPS-ItalicMT", "TimesNewRomanPS-BoldItalicMT" } },
+    { "Georgia", { "Georgia", "Georgia-Bold", "Georgia-Italic", "Georgia-BoldItalic" } },
+    { "Courier", { "Courier", "Courier-Bold", "Courier-Oblique", "Courier-BoldOblique" } },
+    { "Courier New", { "CourierNewPSMT", "CourierNewPS-BoldMT", "CourierNewPS-ItalicMT", "CourierNewPS-BoldItalicMT" } },
+    { "Monaco", { "Monaco", NULL, NULL, NULL } },
+};
 static void fm_families(qd_t *q)
 {
     uint32_t a = ar(q, arr_new(q));
-    for (const char **f = (const char *[]){ "Lucida Grande", "Helvetica", "Times", "Courier", "Monaco", NULL }; *f; f++)
-        send1(q, a, "addObject:", str(q, *f));
+    for (size_t i = 0; i < sizeof mac_fonts / sizeof mac_fonts[0]; i++) send1(q, a, "addObject:", str(q, mac_fonts[i].family));
     RET(a);
+}
+static void fm_fonts(qd_t *q)
+{
+    uint32_t a = ar(q, arr_new(q));
+    for (size_t i = 0; i < sizeof mac_fonts / sizeof mac_fonts[0]; i++)
+        for (int k = 0; k < 4; k++) if (mac_fonts[i].ps[k]) send1(q, a, "addObject:", str(q, mac_fonts[i].ps[k]));
+    RET(a);
+}
+/* -availableMembersOfFontFamily: -> ( (PostScript name, style name, weight, traits), ... ) */
+static void fm_members(qd_t *q)
+{
+    const char *fam = ARG(0) ? S(q, ARG(0)) : "";
+    static const char *const style[4] = { "Regular", "Bold", "Italic", "Bold Italic" };
+    for (size_t i = 0; i < sizeof mac_fonts / sizeof mac_fonts[0]; i++) {
+        if (strcasecmp(fam, mac_fonts[i].family)) continue;
+        uint32_t a = ar(q, arr_new(q));
+        for (int k = 0; k < 4; k++) {
+            if (!mac_fonts[i].ps[k]) continue;
+            uint32_t m = arr_new(q);
+            send1(q, m, "addObject:", str(q, mac_fonts[i].ps[k]));
+            send1(q, m, "addObject:", str(q, style[k]));
+            send1(q, m, "addObject:", qd_cf_number(q, (k & 1) ? 9 : 5));
+            send1(q, m, "addObject:", qd_cf_number(q, ((k & 1) ? 2 : 0) | ((k & 2) ? 1 : 0)));   /* NSBoldFontMask, NSItalicFontMask */
+            send1(q, a, "addObject:", m);
+            release(q, m);
+        }
+        RET(a);
+        return;
+    }
+    RET(0);
 }
 static const qd_objc_method_t m_NSFontManager[] = {
     { "+sharedFontManager", fm_shared }, { "-fontWithFamily:traits:weight:size:", fm_fontWithFamily },
     { "-convertFont:toSize:", fm_convertSize }, { "-convertFont:toHaveTrait:", fm_convertTrait },
     { "-convertFont:toNotHaveTrait:", fm_convertSize }, { "-traitsOfFont:", fm_traits }, { "-weightOfFont:", fm_weight },
-    { "-availableFontFamilies", fm_families }, { "-availableFonts", fm_families }, { "-availableMembersOfFontFamily:", nil_ret },
+    { "-availableFontFamilies", fm_families }, { "-availableFonts", fm_fonts }, { "-availableMembersOfFontFamily:", fm_members },
     { "-setDelegate:", noop }, { "-delegate", nil_ret }, { "-setAction:", noop }, { "-setTarget:", noop },
     { "-setSelectedFont:isMultiple:", noop }, { "-selectedFont", nil_ret }, { "-convertFont:", self_ret },
     { "-fontMenu:", nil_ret }, { "-setFontMenu:", noop }, { "-localizedNameForFamily:face:", self_ret },
@@ -1383,6 +1471,11 @@ static const qd_objc_method_t m_NSView[] = {
 
 /* ---- NSWindow ---- */
 static int title_h(int style) { return style & 1 ? 22 : 0; }     /* NSTitledWindowMask */
+/* the toolbar strip sits between the title bar and the content view (qd_controls.inc lays it out) */
+#define TOOLBAR_H 36
+static int toolbar_h(qd_t *q, ak_t *a) { return a->toolbar && akx(a->toolbar) && akx(a->toolbar)->visible ? TOOLBAR_H : 0; }
+static int frame_top(qd_t *q, ak_t *a) { return title_h(a->style) + toolbar_h(q, a); }
+static void win_toolbar_layout(qd_t *q, uint32_t w);
 static void win_apply_frame(qd_t *q, uint32_t w)
 {
     ak_t *a = ak(q, w);
@@ -1391,7 +1484,8 @@ static void win_apply_frame(qd_t *q, uint32_t w)
     int b = H - (int)lround(a->wfr[1]), r = l + (int)lround(a->wfr[2]);
     if (b <= t) b = t + 1;
     if (a->wref) qd_tb_window_set_bounds(q, a->wref, t, l, b, r);
-    if (a->content) view_set_frame(q, a->content, 0, 0, a->wfr[2], a->wfr[3] - th);
+    if (a->content) view_set_frame(q, a->content, 0, 0, a->wfr[2], a->wfr[3] - frame_top(q, a));
+    if (a->toolbar) win_toolbar_layout(q, w);
     a->views_dirty = 1;
 }
 static void win_ensure_ref(qd_t *q, uint32_t w)
@@ -1455,7 +1549,7 @@ static void w_setContentView(qd_t *q)
         ak_t *va = ak(q, v);
         if (va->superview) view_remove(q, v);
         va->next = SELF;
-        view_set_frame(q, v, 0, 0, a->wfr[2], a->wfr[3] - title_h(a->style));
+        view_set_frame(q, v, 0, 0, a->wfr[2], a->wfr[3] - frame_top(q, a));
         view_set_window(q, v, SELF);
         va->autoresize = 18;
     }
@@ -1473,7 +1567,12 @@ static void w_set_frame(qd_t *q, uint32_t w, double x, double y, double fw_, dou
     if (resized) notify(q, "NSWindowDidResizeNotification", w, a->delegate, "windowDidResize:");
     if (moved) notify(q, "NSWindowDidMoveNotification", w, a->delegate, "windowDidMove:");
 }
-static void w_setFrameDisplay(qd_t *q) { w_set_frame(q, SELF, wf(ARG(0)), wf(ARG(1)), wf(ARG(2)), wf(ARG(3))); }
+static void w_setFrameDisplay(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_TRACE_UI"))
+        fprintf(stderr, "qrx-darwin: window %x setFrame %.0f,%.0f %.0fx%.0f (lr %x)\n", SELF, wf(ARG(0)), wf(ARG(1)), wf(ARG(2)), wf(ARG(3)), q->p.cpu.lr);
+    w_set_frame(q, SELF, wf(ARG(0)), wf(ARG(1)), wf(ARG(2)), wf(ARG(3)));
+}
 static void w_setFrameOrigin(qd_t *q) { ak_t *a = ak(q, SELF); w_set_frame(q, SELF, wf(ARG(0)), wf(ARG(1)), a->wfr[2], a->wfr[3]); }
 static void w_setFrameTopLeft(qd_t *q) { ak_t *a = ak(q, SELF); w_set_frame(q, SELF, wf(ARG(0)), wf(ARG(1)) - a->wfr[3], a->wfr[2], a->wfr[3]); }
 static void w_cascade(qd_t *q)           /* -cascadeTopLeftFromPoint: (stret) */
@@ -1491,18 +1590,18 @@ static void w_cascade(qd_t *q)           /* -cascadeTopLeftFromPoint: (stret) */
 static void w_setContentSize(qd_t *q)
 {
     ak_t *a = ak(q, SELF);
-    double h = wf(ARG(1)) + title_h(a->style);
+    double h = wf(ARG(1)) + frame_top(q, a);
     w_set_frame(q, SELF, a->wfr[0], a->wfr[1] + a->wfr[3] - h, wf(ARG(0)), h);
 }
 static void w_contentRectForFrame(qd_t *q)
 {
     ak_t *a = ak(q, SELF_ST);
-    put_rect(q, A(0), wf(ARG_ST(0)), wf(ARG_ST(1)), wf(ARG_ST(2)), wf(ARG_ST(3)) - title_h(a->style));
+    put_rect(q, A(0), wf(ARG_ST(0)), wf(ARG_ST(1)), wf(ARG_ST(2)), wf(ARG_ST(3)) - frame_top(q, a));
 }
 static void w_frameRectForContent(qd_t *q)
 {
     ak_t *a = ak(q, SELF_ST);
-    put_rect(q, A(0), wf(ARG_ST(0)), wf(ARG_ST(1)), wf(ARG_ST(2)), wf(ARG_ST(3)) + title_h(a->style));
+    put_rect(q, A(0), wf(ARG_ST(0)), wf(ARG_ST(1)), wf(ARG_ST(2)), wf(ARG_ST(3)) + frame_top(q, a));
 }
 static void wc_contentRectForFrame(qd_t *q) { put_rect(q, A(0), wf(ARG_ST(0)), wf(ARG_ST(1)), wf(ARG_ST(2)), wf(ARG_ST(3)) - title_h((int)ARG_ST(4))); }
 static void wc_frameRectForContent(qd_t *q) { put_rect(q, A(0), wf(ARG_ST(0)), wf(ARG_ST(1)), wf(ARG_ST(2)), wf(ARG_ST(3)) + title_h((int)ARG_ST(4))); }
@@ -1570,7 +1669,9 @@ static void w_makeMainWindow(qd_t *q)
 static void w_becomeKey(qd_t *q)
 {
     ak_t *a = ak(q, SELF);
-    if (a->first) send0(q, a->first, "becomeKeyWindow") ;
+    /* a view first responder hears about it; the window itself is its own first responder at first */
+    if (a->first && a->first != SELF && !qd_objc_is_kind(q, a->first, C(q, "NSWindow")) && responds(q, a->first, "becomeKeyWindow"))
+        send0(q, a->first, "becomeKeyWindow");
     notify(q, "NSWindowDidBecomeKeyNotification", SELF, a->delegate, "windowDidBecomeKey:");
 }
 static void w_resignKey(qd_t *q) { ak_t *a = ak(q, SELF); notify(q, "NSWindowDidResignKeyNotification", SELF, a->delegate, "windowDidResignKey:"); }
@@ -1664,7 +1765,16 @@ static void w_setBackgroundColor(qd_t *q) { ak_t *a = ak(q, SELF); uint32_t o = 
 static void w_alphaValue(qd_t *q) { qd_fret(q, ak(q, SELF)->alpha); }
 static void w_setAlphaValue(qd_t *q) { ak(q, SELF)->alpha = (float)qd_farg(q, 0); }
 static void w_toolbar(qd_t *q) { RET(ak(q, SELF)->toolbar); }
-static void w_setToolbar(qd_t *q) { ak_t *a = ak(q, SELF); uint32_t o = a->toolbar; a->toolbar = retain(q, ARG(0)); release(q, o); }
+static void w_setToolbar(qd_t *q)
+{
+    uint32_t self = SELF;
+    ak_t *a = ak(q, self);
+    uint32_t o = a->toolbar;
+    a->toolbar = retain(q, ARG(0));
+    if (ARG(0)) ak(q, ARG(0))->window = self;
+    release(q, o);
+    win_apply_frame(q, self);
+}
 static void w_screen(qd_t *q) { RET(send0(q, C(q, "NSScreen"), "mainScreen")); }
 static void w_graphicsContext(qd_t *q)
 {
@@ -1731,6 +1841,14 @@ static void w_update(qd_t *q) { notify(q, "NSWindowDidUpdateNotification", SELF,
 
 /* events in a window: mouse to the view under it (and the following drags and the up to that view),
  * keys to the first responder */
+static uint32_t win_hit(qd_t *q, ak_t *a, uint32_t *p)
+{
+    if (a->tbview && toolbar_h(q, a) && wf(p[1]) >= a->wfr[3] - frame_top(q, a)) {
+        uint32_t v = qd_objc_send(q, a->tbview, "hitTest:", 2, p);
+        if (v && v != a->tbview) return v;
+    }
+    return a->content ? qd_objc_send(q, a->content, "hitTest:", 2, p) : 0;
+}
 static void w_sendEvent(qd_t *q)
 {
     uint32_t e = ARG(0), self = SELF;
@@ -1738,7 +1856,8 @@ static void w_sendEvent(qd_t *q)
     int type = (int)qd_r32(q, e + EV_TYPE);
     if (type == 1 || type == 3 || type == 25) {
         uint32_t p[2] = { qd_r32(q, e + EV_X), qd_r32(q, e + EV_Y) };
-        uint32_t v = a->content ? qd_objc_send(q, a->content, "hitTest:", 2, p) : 0;
+        uint32_t v = win_hit(q, a, p);
+        a = ak(q, self);
         a->mouse_view = v;
         if (key_win != self && (send0(q, self, "canBecomeKeyWindow") & 0xFF)) make_key(q, self);
         if (v && v != a->first && (send0(q, v, "acceptsFirstResponder") & 0xFF)) send1(q, self, "makeFirstResponder:", v);
@@ -1753,7 +1872,7 @@ static void w_sendEvent(qd_t *q)
         if (a->mouse_moved && a->first) send1(q, a->first, "mouseMoved:", e);
     } else if (type == 22) {
         uint32_t p[2] = { qd_r32(q, e + EV_X), qd_r32(q, e + EV_Y) };
-        uint32_t v = a->content ? qd_objc_send(q, a->content, "hitTest:", 2, p) : 0;
+        uint32_t v = win_hit(q, a, p);
         if (v) send1(q, v, "scrollWheel:", e);
     } else if (type == 10) {
         uint32_t r = a->first ? a->first : self;
@@ -1910,6 +2029,14 @@ static void display_window(qd_t *q, uint32_t w, int force)
     if (a->bg) color_rgba(q, a->bg, bg);
     qd_cg_set_fill(q, ctx, bg[0], bg[1], bg[2], 1);
     qd_cg_fill_rect(q, ctx, 0, 0, a->wfr[2], a->wfr[3]);
+    if (a->tbview && toolbar_h(q, a)) {
+        float tw = a->wfr[2], ty = a->wfr[3] - frame_top(q, a);
+        qd_cg_set_fill(q, ctx, .80, .80, .80, 1);
+        qd_cg_fill_rect(q, ctx, 0, ty, tw, TOOLBAR_H);
+        qd_cg_set_fill(q, ctx, .55, .55, .55, 1);
+        qd_cg_fill_rect(q, ctx, 0, ty, tw, 1);
+        draw_view(q, a->tbview, ctx);
+    }
     if (a->content) draw_view(q, a->content, ctx);
     qd_cg_release(q, ctx);
     displaying = 0;
@@ -2569,6 +2696,7 @@ static uint32_t next_event(qd_t *q, uint32_t mask, double until, int dequeue)
                 return e;
             }
         }
+        qd_nsurl_pump(q);                   /* connections deliver on the main run loop */
         qd_ns_run_timers(q);
         qd_tb_event_t ev;
         int r = qd_tb_poll(q, &ev);
@@ -2945,6 +3073,7 @@ static int load_nib(qd_t *q, const char *path, uint32_t owner, uint32_t tops)
 {
     char p[4096];
     snprintf(p, sizeof p, "%s", path);
+    if (getenv("QRX_DARWIN_TRACE_NIB")) fprintf(stderr, "qrx-darwin: nib: loading %s\n", path);
     size_t l = strlen(p);
     if (l > 4 && !strcmp(p + l - 4, ".nib")) {
         char k[4096];
@@ -3065,6 +3194,12 @@ static void wcn_init(qd_t *q) { RET(send1(q, SELF, "initWithWindow:", 0)); }
 static uint32_t wcn_load(qd_t *q, uint32_t self)
 {
     ak_t *a = ak(q, self);
+    if (!a->window && !a->nib_loaded && !a->nib_name) {    /* subclasses name their nib by overriding -windowNibName */
+        uint32_t n = send0(q, self, "windowNibName");
+        if (!n) n = send0(q, self, "windowNibPath");
+        a = ak(q, self);
+        if (n) a->nib_name = retain(q, n);
+    }
     if (!a->window && !a->nib_loaded && a->nib_name) {
         a->nib_loaded = 1;
         if (responds(q, self, "windowWillLoad")) send0(q, self, "windowWillLoad");
@@ -3098,7 +3233,7 @@ static void wcn_loadWindow(qd_t *q)
     ak_t *a = ak(q, SELF);
     uint32_t owner = a->owner ? a->owner : SELF;
     uint32_t bundle = send1(q, C(q, "NSBundle"), "bundleForClass:", qd_r32(q, owner));
-    uint32_t p = nib_path(q, bundle, a->nib_name);
+    uint32_t p = S(q, a->nib_name)[0] == '/' ? a->nib_name : nib_path(q, bundle, a->nib_name);
     if (p) load_nib(q, S(q, p), owner, 0);
     else fprintf(stderr, "qrx-darwin: window nib %s not found\n", S(q, a->nib_name));
 }
@@ -3454,8 +3589,9 @@ static void f_NSRunAlertPanel(qd_t *q)
     RET(1);
 }
 static void f_NSReleaseAlertPanel(qd_t *q) { (void)q; }
-static void f_NSDrawThreePartImage(qd_t *q) { (void)q; }
-static void f_NSDrawNinePartImage(qd_t *q) { (void)q; }
+static void f_NSDrawThreePartImage(qd_t *q);
+static void f_NSDrawNinePartImage(qd_t *q);
+static void f_NSDrawThreeSectionImage(qd_t *q);
 static void f_NSSetFocusRingStyle(qd_t *q) { (void)q; }
 static void f_NSDrawButton(qd_t *q) { f_NSFrameRect(q); }
 static void f_NSDrawGrayBezel(qd_t *q) { f_NSFrameRect(q); }
@@ -3478,6 +3614,8 @@ static void f_NSInterfaceStyleForKey(qd_t *q) { RET(3); }
 #define X(n) { "_" #n, f_##n }
 const qd_export_t qd_appkit[] = {
     X(NSApplicationMain), { "_NSApp", NULL, 4, f_NSApp_init },
+    { "__NSDrawThreeSectionImage", f_NSDrawThreeSectionImage },
+    { "__NSDrawThreeSectionImageWithOperation", f_NSDrawThreeSectionImage }, { "_NSDrawThreePartImageWithOperation", f_NSDrawThreePartImage },
     X(NSRectFill), X(NSRectFillUsingOperation), X(NSRectFillList), X(NSRectFillListWithColors),
     X(NSRectFillListUsingOperation), X(NSFrameRect), X(NSFrameRectWithWidth), X(NSRectClip), X(NSEraseRect),
     { "_NSFrameRectWithWidthUsingOperation", f_NSFrameRectWithWidth }, { "_NSRectClipList", f_NSRectClip },
@@ -3504,6 +3642,7 @@ const qd_export_t qd_appkit[] = {
 
 /* ---- the classes ---- */
 static const qd_objc_method_t m_none[] = { { NULL } };
+#include "qd_controls.inc"
 const qd_objc_ncls_t qd_appkit_classes[] = {
     { "NSResponder", "NSObject", 8, m_NSResponder },
     { "NSView", "NSResponder", 80, m_NSView },
@@ -3531,6 +3670,7 @@ const qd_objc_ncls_t qd_appkit_classes[] = {
     { "NSWindowController", "NSResponder", 64, m_NSWindowController },
     { "NSDocument", "NSObject", 64, m_NSDocument },
     { "NSDocumentController", "NSObject", 32, m_NSDocumentController },
+    QD_CONTROL_CLASSES
     { NULL }
 };
 
@@ -3539,6 +3679,8 @@ void qd_appkit_init(qd_t *q)
 {
     qd_objc_add_methods(q, C(q, "NSBundle"), m_NSBundle_appkit);
     qd_objc_add_methods(q, C(q, "NSString"), m_NSString_drawing);
+    qd_objc_add_methods(q, C(q, "NSView"), m_NSView_tracking);
+    qd_objc_add_methods(q, C(q, "NSApplication"), m_NSApplication_more);
     (void)m_none;
     (void)sel_of;
 }

@@ -344,6 +344,149 @@ static uint32_t reg(qrx_mos_t *m, uint8_t r)
     return qrx_mos_reg(m, r < 8 ? QRX_MOS_EH_D(r) : QRX_MOS_EH_A(r - 8));
 }
 
+/* Picasso96 screens for 68k programs (FireFront): p96BestModeIDTagList asks cybergraphics for its
+ * best RTG mode (so the screen on it is chunky, see c_bestcmodeidtaglist), p96OpenScreenTagList
+ * opens an intuition screen with the P96SA_ tags as SA_ tags, p96GetModeIDAttr describes that
+ * mode in the depth the program asked for (8 bits: CLUT). QRXOS4 keeps its windows on the
+ * Workbench (qrx_os4_gfx.c). */
+static uint32_t p96_id, p96_w, p96_h, p96_d;
+static uint32_t p96_scr[4], p96_scrbm[4][2];     /* screens p96OpenScreenTagList opened at 8 bits, their BitMaps */
+static uint32_t p96_bm[64], p96_bmw[64], p96_bmh[64];   /* 8-bit BitMaps p96AllocBitMap got from graphics */
+
+static uint32_t p96_tag(uint32_t t)
+{
+    uint32_t n = t - 0x80020060u;                  /* P96SA_Dummy */
+    if (n >= 1 && n <= 0x13) return 0x80000020u + n;   /* Left .. DClip: SA_ in the same order */
+    switch (n) {
+    case 0x14: return 0x80000036u;                 /* ShowTitle */
+    case 0x15: return 0x80000037u;                 /* Behind */
+    case 0x16: return 0x80000038u;                 /* Quiet */
+    case 0x17: return 0x80000039u;                 /* AutoScroll */
+    case 0x18: return 0x8000003Au;                 /* Pens */
+    case 0x19: return 0x80000040u;                 /* SharePens */
+    case 0x1a: return 0x80000041u;                 /* BackFill */
+    case 0x1b: return 0x80000043u;                 /* Colors32 */
+    case 0x1c: return 0x80000044u;                 /* VideoControl */
+    case 0x25: return 0x8000003Fu;                 /* Exclusive */
+    }
+    return 0;                                      /* RGBFormat, NoSprite, ...: none */
+}
+
+static int os3_p96(qrx_mos_t *m, const char *name, const uint32_t *arg, uint32_t *r)
+{
+    uint32_t list, out, n = 0, guard = 0, d[8], a[6], i;
+    for (i = 0; i < 8; i++) d[i] = 0xFFFFFFFFu;
+    for (i = 0; i < 6; i++) a[i] = 0xFFFFFFFFu;
+    if (!strcmp(name, "p96BestModeIDTagList")) {
+        uint32_t w = 0, h = 0, dp = 8;
+        for (list = arg[1]; list && guard++ < 64;) {
+            uint32_t t = RD32(list), v = RD32(list + 4);
+            if (t == 0) break;
+            if (t == 2) { list = v; continue; }
+            if (t == 0x80000063u) w = v;           /* P96BIDTAG_NominalWidth */
+            else if (t == 0x80000064u) h = v;      /* NominalHeight */
+            else if (t == 0x80000065u) dp = v;     /* Depth */
+            list += 8;
+        }
+        out = qrx_mos_alloc(m, 32, 1);
+        if (!out) return 0;
+        WR32(out, 0x80050000u); WR32(out + 4, dp);           /* CYBRBIDTG_Depth */
+        WR32(out + 8, 0x80050001u); WR32(out + 12, w ? w : 640);
+        WR32(out + 16, 0x80050002u); WR32(out + 20, h ? h : 480);
+        WR32(out + 24, 0);
+        a[0] = out;
+        *r = qrx_os4_mos_call(m, "cybergraphics.library", -60, d, a);
+        if (*r == 0xFFFFFFFFu) *r = 0;             /* INVALID_ID */
+        p96_id = *r; p96_w = w; p96_h = h; p96_d = dp;
+        return 1;
+    }
+    if (!strcmp(name, "p96OpenScreenTagList")) {
+        out = qrx_mos_alloc(m, 8 * 48, 1);
+        if (!out) return 0;
+        for (list = arg[1]; list && guard++ < 128 && n < 46;) {
+            uint32_t t = RD32(list), v = RD32(list + 4), st;
+            if (t == 0) break;
+            if (t == 2) { list = v; continue; }
+            if (t == 3) { list += 8 * (v + 1); continue; }
+            list += 8;
+            if (t == 1 || !(st = p96_tag(t))) continue;
+            WR32(out + n * 8, st); WR32(out + n * 8 + 4, v); n++;
+        }
+        WR32(out + n * 8, 0);
+        a[0] = 0; a[1] = out;
+        *r = qrx_os4_mos_call(m, "intuition.library", -612, d, a);   /* OpenScreenTagList */
+        for (i = 0; *r && i < n; i++)
+            if (RD32(out + i * 8) == 0x80000025u && RD32(out + i * 8 + 4) <= 8) {   /* SA_Depth */
+                unsigned k;
+                for (k = 0; k < 4 && p96_scr[k]; k++) ;
+                if (k < 4) { p96_scr[k] = *r; p96_scrbm[k][0] = RD32(*r + 88); p96_scrbm[k][1] = *r + 184; }
+                if (m->trace) qrx_mos_log(m, "p96OpenScreenTagList: %08x at 8 bits, BitMap %08x", *r, RD32(*r + 88));
+            }
+        return 1;
+    }
+    if (!strcmp(name, "p96CloseScreen")) {
+        for (i = 0; i < 4; i++)
+            if (p96_scr[i] == arg[1]) p96_scr[i] = p96_scrbm[i][0] = p96_scrbm[i][1] = 0;
+        a[0] = arg[1];
+        *r = qrx_os4_mos_call(m, "intuition.library", -66, d, a);    /* CloseScreen */
+        return 1;
+    }
+    if (!strcmp(name, "p96AllocBitMap") && arg[3] <= 8 && (arg[6] == 0 || arg[6] == 1)) {
+        /* (SizeX, SizeY, Depth, Flags, Friend, RGBFormat NONE/CLUT): graphics' own BitMap, so that
+         * WritePixel, BltBitMap and the RastPorts on it work as for any other one */
+        for (i = 0; i < 64 && p96_bm[i]; i++) ;
+        if (i == 64) return 0;
+        d[0] = arg[1]; d[1] = arg[2]; d[2] = arg[3]; d[3] = arg[4]; a[0] = arg[5];
+        *r = qrx_os4_mos_call(m, "graphics.library", -918, d, a);   /* AllocBitMap */
+        if (*r) { p96_bm[i] = *r; p96_bmw[i] = arg[1]; p96_bmh[i] = arg[2]; }
+        if (m->trace) qrx_mos_log(m, "p96AllocBitMap(%u, %u, %u) -> %08x (graphics)", arg[1], arg[2], arg[3], *r);
+        return 1;
+    }
+    if (!strcmp(name, "p96FreeBitMap") && arg[1]) {
+        for (i = 0; i < 64; i++)
+            if (p96_bm[i] == arg[1]) {
+                p96_bm[i] = 0;
+                a[0] = arg[1];
+                *r = qrx_os4_mos_call(m, "graphics.library", -924, d, a);   /* FreeBitMap */
+                return 1;
+            }
+        return 0;
+    }
+    if (!strcmp(name, "p96LockBitMap") && arg[1]) {
+        for (i = 0; i < 4; i++)
+            if (p96_scr[i] && (arg[1] == p96_scrbm[i][0] || arg[1] == p96_scrbm[i][1])) { *r = 0; return 1; }
+        for (i = 0; i < 64; i++)
+            if (p96_bm[i] == arg[1]) { *r = 0; return 1; }   /* no memory to lock: the program draws through graphics */
+        return 0;
+    }
+    if (!strcmp(name, "p96GetBitMapAttr") && arg[1]) {
+        for (i = 0; i < 64; i++)
+            if (p96_bm[i] && p96_bm[i] == arg[1]) {
+                uint32_t v[9] = { p96_bmw[i], p96_bmh[i], 8, 0, p96_bmw[i], 1, 8, 1, 1 };
+                *r = arg[2] < 9 ? v[arg[2]] : 0;
+                return 1;
+            }
+        /* the BitMap of an 8-bit screen: CLUT (WIDTH, HEIGHT, DEPTH, MEMORY, BYTESPERROW,
+         * BYTESPERPIXEL, BITSPERPIXEL, RGBFORMAT, ISP96) */
+        for (i = 0; i < 4; i++)
+            if (p96_scr[i] && (arg[1] == p96_scrbm[i][0] || arg[1] == p96_scrbm[i][1])) {
+                uint32_t w = (uint16_t)qrx_mos_rd16(m, p96_scr[i] + 12), h = (uint16_t)qrx_mos_rd16(m, p96_scr[i] + 14);
+                uint32_t v[9] = { w, h, 8, 0, w, 1, 8, 1, 1 };
+                *r = arg[2] < 9 ? v[arg[2]] : 0;
+                if (m->trace) qrx_mos_log(m, "p96GetBitMapAttr(%08x, %u) -> %u (8-bit screen)", arg[1], arg[2], *r);
+                return 1;
+            }
+        return 0;
+    }
+    if (!strcmp(name, "p96GetModeIDAttr") && p96_id && arg[1] == p96_id && p96_d <= 8) {
+        /* WIDTH, HEIGHT, DEPTH, BYTESPERPIXEL, BITSPERPIXEL, RGBFORMAT (CLUT), ISP96, BOARDNUMBER */
+        uint32_t v[8] = { p96_w ? p96_w : 640, p96_h ? p96_h : 480, p96_d, 1, 8, 1, 1, 0 };
+        *r = arg[2] < 8 ? v[arg[2]] : arg[2] == 8 ? v[0] : 0;     /* STDBYTESPERROW */
+        return 1;
+    }
+    return 0;
+}
+
 /* call the AmigaOS 4 method `name` of library `lib` with the 68k registers regs[0..n-1] */
 static int call4(qrx_mos_t *m, const char *lib, const char *name, const uint8_t *regs, unsigned n,
                  int gfx, uint32_t *r)
@@ -379,7 +522,9 @@ static int call4(qrx_mos_t *m, const char *lib, const char *name, const uint8_t 
             }
         }
     }
-    if (gfx)
+    if (gfx && !strcmp(lib, "Picasso96API") && os3_p96(m, name, args, r))
+        done = 1;
+    else if (gfx)
         done = qrx_os4_gfx_method(m, &os4, lib, name, r);
     else if (!strcmp(lib, "intuition"))
         done = qrx_os4_boopsi_method(m, &os4, name, r) || qrx_os4_reaction_method(m, &os4, lib, name, r);
@@ -541,7 +686,12 @@ int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
         *r = 0;
         return 1;
     }
-    if (!strcmp(m->libs[libi].def->name, "intuition.library")) {
+    /* (the definition of intuition.library remembered: this runs for every library call, and a
+     * strcmp there cost a quarter of the time of programs that draw point by point, FireFront) */
+    static const void *idef;
+    if (!idef && !strcmp(m->libs[libi].def->name, "intuition.library"))
+        idef = m->libs[libi].def;
+    if (m->libs[libi].def == idef) {
         for (i = 0; i < sizeof(v_intuition) / sizeof(v_intuition[0]); i++)
             if (v_intuition[i].lvo == lvo) {
                 if (!ours(m, lvo))

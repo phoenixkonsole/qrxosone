@@ -19,6 +19,28 @@
 
 static const char *known_dlls[] = { "lz32", "dsetup", "advpack", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll", "ddraw", "dsound", "dinput", "opengl32", "glide2x", "glide3x", "d3d8", "d3d9", "vulkan-1", "dplayx", "dplay", "ole32", "imm32", "version", "msacm32", "dinput8", "wsock32", "ws2_32", "oleaut32", "comdlg32", "winspool", "setupapi", "rpcrt4", "msvfw32", "shlwapi", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", "apphelp", "riched20", "riched32", "richedit", NULL };
 #define QW_NKNOWN ((uint32_t)(sizeof(known_dlls) / sizeof(known_dlls[0]) - 1))   /* the list without its NULL; a fixed 27 cut off wsock32 and ws2_32 */
+/* RichEdit 1.0 (riched32) from ReactOS where QRX_REACTOS_DIR has it: Delphi's TRichEdit adds each
+   line with EM_REPLACESEL and checks the selection after it with EM_EXGETSEL, which the built-in
+   Edit-based RichEdit does not keep. ReactOS's riched32 runs on its riched20, so once a program
+   has asked for riched32, riched20 comes from ReactOS as well. A program that asks only for
+   riched20 (WordPad) keeps the built-in one, as does any program without the ReactOS DLLs. */
+static int g_native_riched;   /* 0 not asked yet, 1 from ReactOS, -1 built in */
+static int riched_native(const char *n)
+{
+    if (strncmp(n, "riched32", 8) && strncmp(n, "riched20", 8)) return 0;
+    if (!g_native_riched && !strncmp(n, "riched32", 8)) {
+        const char *ros = getenv("QRX_REACTOS_DIR");
+        char p[1100];
+        FILE *f = NULL;
+#ifdef __AROS__
+        if (!ros) ros = "SYS:WINDOWS/ReactOS";
+#endif
+        if (ros && *ros) { snprintf(p, sizeof(p), "%s/riched32.dll", ros); f = fopen(p, "rb"); }
+        if (f) fclose(f);
+        g_native_riched = f ? 1 : -1;
+    }
+    return g_native_riched > 0;
+}
 /* one of the DLLs qrx-win32 provides itself (name with or without ".dll", any case) */
 int qw_known_dll(const char *dll)
 {
@@ -27,6 +49,7 @@ int qw_known_dll(const char *dll)
     uint32_t i;
     for (k = 0; dll[k] && dll[k] != '.' && k < 63; k++) n[k] = (char)tolower((unsigned char)dll[k]);
     n[k] = 0;
+    if (riched_native(n)) return 0;
     for (i = 0; i < QW_NKNOWN; i++) if (!strcmp(n, known_dlls[i])) return 1;
     return 0;
 }
@@ -796,6 +819,16 @@ FN(k_GetSystemTimeAsFileTime) {
     uint64_t ft = qw_wall_ft(w);
     WR32(a[0], (uint32_t)ft); WR32(a[0] + 4, (uint32_t)(ft >> 32)); return 0;
 }
+/* GetProcessTimes / GetThreadTimes (Factorio reads them for its profiler): created when the
+   program clock started, never exited, all of the time since as user time. */
+FN(k_GetProcessTimes) {
+    uint64_t us = qw_time_us(w), now = qw_wall_ft(w), cr = now - us * 10u, usr = us * 10u;
+    if (a[1]) { WR32(a[1], (uint32_t)cr); WR32(a[1] + 4, (uint32_t)(cr >> 32)); }
+    if (a[2]) { WR32(a[2], 0); WR32(a[2] + 4, 0); }
+    if (a[3]) { WR32(a[3], 0); WR32(a[3] + 4, 0); }
+    if (a[4]) { WR32(a[4], (uint32_t)usr); WR32(a[4] + 4, (uint32_t)(usr >> 32)); }
+    return 1;
+}
 /* Wall clock as the program sees it: the host's time when it first asks, then advancing with
    the program clock (virtual or real). GetSystemTime and its FILETIME stay consistent with
    timeGetTime and QueryPerformanceCounter; 3DMark2001 checks each test's duration against it. */
@@ -884,6 +917,15 @@ static uint32_t modhandle_for(const char *name)
        DSETUP on a CD) are served by the built-in ones, wherever the path points */
     if (!b) b = strrchr(name, '/');
     if (b && (!strncasecmp(b + 1, "advpack", 7) || !strncasecmp(b + 1, "dsetup", 6))) name = b + 1;
+    /* a system DLL named with the system directory (C:\WINDOWS\SYSTEM\dsound.dll, as
+       PathFindOnPath gives it) is the built-in one */
+    if (b) {
+        size_t d = (size_t)(b - name), j;
+        char dir[64];
+        for (j = 0; j < d && j < 63; j++) dir[j] = (char)tolower((unsigned char)name[j]);
+        dir[j] = 0;
+        if (d < 63 && (strstr(dir, "windows\\system") || strstr(dir, "windows/system"))) name = b + 1;
+    }
     for (k = 0; name[k] && k < 63; k++) low[k] = (char)tolower((unsigned char)name[k]);
     low[k] = 0;
     {   /* OLE Automation from ReactOS (pe.c, qw_native_oleaut): the DLL the loader brought in */
@@ -891,6 +933,9 @@ static uint32_t modhandle_for(const char *name)
         const char *bb = strrchr(low, '\\');
         bb = bb ? bb + 1 : low;
         if ((!strncmp(bb, "oleaut32", 8) || !strncmp(bb, "olepro32", 8)) && qw_native_oleaut()) return 0;
+    }
+    {   const char *bb = strrchr(low, '\\');
+        if (riched_native(bb ? bb + 1 : low)) return 0;
     }
     for (i = 0; known_dlls[i]; i++) {
         size_t L = strlen(known_dlls[i]);
@@ -1258,11 +1303,27 @@ FN(k_WideCharToMultiByte) {
 }
 FN(k_GetEnvironmentVariableA) { UNUSED; return 0; }
 FN(k_GetEnvironmentVariableW) { UNUSED; return 0; }
+/* A Delphi exception (0EEDFADE) carries its object as the second parameter; the object's
+   message string follows the class pointer. Logged so an unhandled one says what it was. */
+static void delphi_exc_log(qwin *w, uint32_t rec)
+{
+    uint32_t obj, msg, i;
+    char buf[200];
+    if (RD32(rec) != 0x0EEDFADEu || RD32(rec + 16) < 2) return;
+    obj = RD32(rec + 24);
+    if (!obj || !x86_is_mapped(C, obj + 4)) return;
+    msg = RD32(obj + 4);
+    if (!msg || !x86_is_mapped(C, msg)) return;
+    for (i = 0; i < sizeof buf - 1 && x86_rd8(C, msg + i); i++) buf[i] = (char)x86_rd8(C, msg + i);
+    buf[i] = 0;
+    qw_log(w, "  Delphi exception: %s", buf);
+}
 FN(k_SetUnhandledExceptionFilter) { uint32_t o = w->unhandled_filter; w->unhandled_filter = a[0]; return o; }
 FN(k_UnhandledExceptionFilter) {
     uint32_t rec = RD32(a[0]), r;
     if (w->unhandled_filter && (r = qw_call(w, w->unhandled_filter, 1, a[0], 0, 0, 0)) != 0) return r;
     qw_log(w, "unhandled exception %08x at %08x", RD32(rec), RD32(rec + 12));
+    delphi_exc_log(w, rec);
     return 1;
 }
 FN(k_TlsAlloc) { static uint32_t n; UNUSED; return n < 64 ? n++ : 0xFFFFFFFFu; }
@@ -1351,6 +1412,7 @@ static void seh_unhandled(qwin *w, uint32_t rec)
         if (r == SEH_NONE && !w->exiting) { seh_resume(w, rec + SEH_CTX); return; }
     }
     qw_log(w, "unhandled exception %08x at %08x", RD32(rec), RD32(rec + 12));
+    delphi_exc_log(w, rec);
     fault_dump(w, rec, 0);
     w->exit_code = RD32(rec);
     w->exiting = 1;
@@ -2027,7 +2089,7 @@ const qhle qw_kernel32[] = {
     K("EnterCriticalSection", k_zero, 1), K("LeaveCriticalSection", k_zero, 1), K("TryEnterCriticalSection", k_one, 1),
     K("GetTickCount", k_GetTickCount, 0), K("Sleep", k_Sleep, 1), K("SleepEx", k_zero, 2),
     K("QueryPerformanceCounter", k_QueryPerformanceCounter, 1), K("QueryPerformanceFrequency", k_QueryPerformanceFrequency, 1),
-    K("GetSystemTimeAsFileTime", k_GetSystemTimeAsFileTime, 1), K("GetLocalTime", k_GetLocalTime, 1), K("GetSystemTime", k_GetSystemTime, 1),
+    K("GetSystemTimeAsFileTime", k_GetSystemTimeAsFileTime, 1), K("GetProcessTimes", k_GetProcessTimes, 5), K("GetThreadTimes", k_GetProcessTimes, 5), K("GetLocalTime", k_GetLocalTime, 1), K("GetSystemTime", k_GetSystemTime, 1),
     K("GetStartupInfoW", k_GetStartupInfo, 1), K("GetStartupInfoA", k_GetStartupInfo, 1),
     K("GetVersion", k_GetVersion, 0), K("GetVersionExW", k_GetVersionEx, 1), K("GetVersionExA", k_GetVersionEx, 1),
     K("GetModuleHandleA", k_GetModuleHandleA, 1), K("GetModuleHandleW", k_GetModuleHandleW, 1),
@@ -2157,6 +2219,45 @@ FN(nt_RtlFreeHandle) {
     WR32(t + 16, h);
     return 1;
 }
+/* NtQueryInformationProcess (process, class, buffer, length, *returned): the classes run-time
+   libraries ask for. ProcessBasicInformation gives the PEB, whose Ldr lists psapi walks with
+   ReadProcessMemory; the debug classes say no debugger is attached. */
+FN(nt_NtQueryInformationProcess) {
+    uint32_t n;
+    switch (a[1]) {
+    case 0:                                                   /* ProcessBasicInformation */
+        n = 24; if (a[3] < n) return 0xC0000004u;
+        WR32(a[2], 0x103u); WR32(a[2] + 4, QW_PEB); WR32(a[2] + 8, 1u); WR32(a[2] + 12, 8u);
+        WR32(a[2] + 16, 0x100u); WR32(a[2] + 20, 0u);
+        break;
+    case 7: case 26: case 34:                                  /* DebugPort, Wow64Information, ExecuteFlags */
+        n = 4; if (a[3] < n) return 0xC0000004u;
+        WR32(a[2], 0u);
+        break;
+    case 31:                                                   /* ProcessDebugFlags: no debugger */
+        n = 4; if (a[3] < n) return 0xC0000004u;
+        WR32(a[2], 1u);
+        break;
+    case 30: return 0xC0000353u;                               /* ProcessDebugObjectHandle: STATUS_PORT_NOT_SET */
+    default: return 0xC0000003u;                               /* STATUS_INVALID_INFO_CLASS */
+    }
+    if (a[4]) WR32(a[4], n);
+    (void)w;
+    return 0;
+}
+/* Read/WriteProcessMemory: only this process's memory is reachable, whatever the handle. */
+static uint32_t proc_mem(qwin *w, uint32_t *a, int write)
+{
+    uint32_t i;
+    for (i = 0; i < a[3]; i++) {
+        if (write) x86_wr8(C, a[1] + i, x86_rd8(C, a[2] + i));
+        else x86_wr8(C, a[2] + i, x86_rd8(C, a[1] + i));
+    }
+    if (a[4]) WR32(a[4], a[3]);
+    return 1;
+}
+FN(k_ReadProcessMemory) { return proc_mem(w, a, 0); }
+FN(k_WriteProcessMemory) { return proc_mem(w, a, 1); }
 FN(nt_NtQuerySystemTime) { uint64_t ft = qw_wall_ft(w); WR32(a[0], (uint32_t)ft); WR32(a[0] + 4, (uint32_t)(ft >> 32)); return 0; }
 static uint32_t nt_not_implemented(qwin *w, uint32_t *a) { UNUSED; return 0xC0000002u; }
 /* Wine's own debug channels (DLLs from Wine, such as ucrtbase): every channel off */
@@ -2232,7 +2333,7 @@ const qhle qw_misc[] = {
     { "shell32", "ShellAboutW", 4, s_ShellAboutW },
     { "winmm", "PlaySoundW", 3, mm_PlaySound }, { "winmm", "#2", 3, mm_PlaySound }, { "winmm", "PlaySoundA", 3, mm_PlaySound },
     { "ntdll", "vDbgPrintExWithPrefix", -1, nt_vDbgPrintExWithPrefix }, { "ntdll", "DbgPrint", -1, nt_DbgPrint },
-    { "ntdll", "NtQuerySystemTime", 1, nt_NtQuerySystemTime },
+    { "ntdll", "NtQuerySystemTime", 1, nt_NtQuerySystemTime }, { "ntdll", "NtQueryInformationProcess", 5, nt_NtQueryInformationProcess }, K("ReadProcessMemory", k_ReadProcessMemory, 5), K("WriteProcessMemory", k_WriteProcessMemory, 5),
     { "ntdll", "RtlInitializeHandleTable", 3, nt_RtlInitializeHandleTable }, { "ntdll", "RtlDestroyHandleTable", 1, nt_RtlDestroyHandleTable },
     { "ntdll", "RtlAllocateHandle", 2, nt_RtlAllocateHandle }, { "ntdll", "RtlFreeHandle", 2, nt_RtlFreeHandle },
     { "ntdll", "RtlIsValidHandle", 2, nt_RtlIsValidHandle }, { "ntdll", "RtlIsValidIndexHandle", 3, nt_RtlIsValidIndexHandle }, K("GetSystemTimePreciseAsFileTime", k_GetSystemTimeAsFileTime, 1),

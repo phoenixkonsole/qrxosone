@@ -789,6 +789,9 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         } else {
             host_path(m, R(0), a, sizeof(a));
             ok = stat(a, &st) == 0;
+            if (qrx_mos_env_on("QRX_OS4_PATHDEBUG"))
+                qrx_mos_log(m, "newlib stat \"%s\": %s, mode 0%o", a, ok ? "there" : "not there",
+                            ok ? (unsigned)st.st_mode : 0u);
         }
         if (!ok || !sb) {
             qrx_mos_wr32(m, o->reent, 2);              /* errno ENOENT */
@@ -1295,7 +1298,7 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         qrx_mos_wr8(m, d + n, 0);
         return R(0);
     }
-    if (IS("strcmp"))
+    if (IS("strcmp") || IS("strcoll"))     /* (strcoll: the C locale; Freeciv sorts with it) */
         return (uint32_t)strcmp((char *)m->mem + R(0), (char *)m->mem + R(1));
     if (IS("strncmp"))
         return (uint32_t)strncmp((char *)m->mem + R(0), (char *)m->mem + R(1), R(2));
@@ -1585,10 +1588,20 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
         host_path(m, R(0), a, sizeof(a));
         fp = fopen(a, b);
         if (!fp) {
+            if (qrx_mos_env_on("QRX_OS4_PATHDEBUG"))
+                qrx_mos_log(m, "newlib fopen \"%s\" \"%s\": %s", a, b, strerror(errno));
             set_errno(m, o, errno);
             return 0;
         }
-        return new_file(m, o, fp, fileno(fp), 0);
+        {
+            uint32_t g = new_file(m, o, fp, fileno(fp), 0);
+            if (!g) {
+                qrx_mos_log(m, "newlib fopen \"%s\": no free FILE (%u open)", a, QRX_OS4_MAX_FILES);
+                fclose(fp);
+                set_errno(m, o, EMFILE);
+            }
+            return g;
+        }
     }
     if (IS("fclose")) {
         int i = file_slot(o, R(0));
@@ -1648,8 +1661,20 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
     if (IS("getchar"))
         return (uint32_t)getchar();
     if (IS("ungetc")) {
+        /* the byte just read, as programs give back (bzlib in Freeciv, before its fread): a step
+         * back in the file. AROS' ungetc followed by fread sets the stream's error (Freeciv's
+         * data files could not be read in QRX OS One 64) */
         FILE *fp = hostfp(m, o, R(1));
-        return fp ? (uint32_t)ungetc((int)R(0), fp) : (uint32_t)-1;
+        long at;
+        int c;
+        if (!fp || (int32_t)R(0) == -1)
+            return (uint32_t)-1;
+        if (fp != stdin && (at = ftell(fp)) > 0 && fseek(fp, at - 1, SEEK_SET) == 0) {
+            if ((c = fgetc(fp)) == (int)(R(0) & 0xFFu) && fseek(fp, at - 1, SEEK_SET) == 0)
+                return R(0) & 0xFFu;
+            fseek(fp, at, SEEK_SET);
+        }
+        return (uint32_t)ungetc((int)R(0), fp);
     }
     if (IS("feof")) {
         FILE *fp = hostfp(m, o, R(0));
@@ -1779,6 +1804,12 @@ uint32_t qrx_os4_newlib_call(qrx_mos_t *m, qrx_os4_t *o, uint32_t offset, const 
             memmove(m->mem + R(0), m->mem + R(1), c);
         }
         return len;
+    }
+    if (IS("ldexp") || IS("ldexpf") || IS("scalbn") || IS("scalbnf")) {
+        /* (x in f1, int exp in r3): x * 2^exp (Freeciv's SDL3 client while it loads) */
+        double x = ldexp(fpr_arg(m, 0), (int)R(0));
+        set_fret(m, (IS("ldexpf") || IS("scalbnf")) ? (double)(float)x : x);
+        return 0;
     }
     if (IS("frexp") || IS("frexpf")) {
         /* (x in f1, int *exp in r3): the mantissa in f1 (V-MPlayer's libavcodec builds tables with it) */

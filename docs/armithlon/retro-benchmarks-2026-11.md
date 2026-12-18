@@ -1217,6 +1217,92 @@ Fehler, die diese Demos aufgedeckt haben:
 Hinweis zum Testen: Ein Skript, das endet, schließt das Spiel mit `WM_CLOSE`. Spiele aus dieser
 Zeit brauchen `QRX_HL_REALTIME=1`, sonst läuft ihre Uhr mit dem virtuellen Takt von 10 MIPS.
 
+## Windows-Spieledemos 2013 (Stand 2026-12-16)
+
+| Demo (2013) | Setup | Installation | Spiel |
+|---|---|---|---|
+| Richard & Alice (Adventure Game Studio 3.21) | Inno Setup 5.5 | Willkommen, Lizenz, Ziel, Startmenü, Aufgaben, Installation, Abschluss; danach `winsetup.exe`, „Save and Run“ | spielbar: Titel, Steuerungshilfe, erste Szene im Schnee mit Figuren und Dialogen. Im Interpreter langsam (etwa 2 Bilder/s) |
+| Factorio 0.2.10 (Demo, Allegro 5 mit OpenGL) | Inno Setup 5.5 (Unicode) | alle Seiten bis „Fertig“ | lädt (im Interpreter etwa 15 Minuten, vor allem PNG-Dekodierung über WIC), Hauptmenü, Spielmenü und „Start new campaign“ mit Kampagnenbild; Bedienung mit der Maus. die Kampagne startet, die Karte bleibt schwarz (siehe unten) |
+| Troll Song, Verse One (Adventure Game Studio) | Zip, `Troll Song Setup.exe` (startet das Spiel mit `--setup`) | Einstellungen gespeichert, „Save and Run“ | läuft: Logos, Intro mit Zwischensequenz, Titel (Filter „4x nearest“, 1280×800) |
+| Space Trash (Adventure Game Studio) | Zip, `winsetup.exe` | „Save and Run“ | spielbar: Menü, Figurenwahl, erster Raum mit Verbleiste; die Figur läuft |
+| You Still Won't Make It (Demo, GameMaker Studio, Direct3D 9) | Selbstentpacker (IExpress) | entpackt sich nach `%TEMP%` und startet das Spiel | Titel, Weltauswahl, Levelauswahl und das erste Level mit Wänden, Plattformen, Stacheln, Lichtschacht und Partikeln (12–15 Bilder/s). Die Spielfigur ist auf den Testbildern noch nicht eindeutig zu sehen |
+
+Eine sechste Demo, Undertale (Demo vom Mai 2013, GameMaker 8.1, Zip ohne Installer), läuft jetzt
+bis zur Namenseingabe: Ladebild, Intro mit Bildern und Text, Titel, Anleitung und „Name the fallen
+human“ mit Eingabe über Z. Beim Start meldet sie „No sound device detected“ (ihre Audio-Erweiterung
+Caster findet über OpenAL kein Gerät); nach OK geht es weiter, Soundeffekte laufen über DirectSound.
+Ob die Pfeiltasten im Spiel wirken, ist noch nicht geprüft.
+
+Factorio startet die Kampagne: Die Oberfläche (Schnellleiste, Inventarplätze, Lebensbalken) ist zu
+sehen, die Karte bleibt aber auch nach zehn Minuten schwarz, bei unter einem Bild pro Sekunde. Das
+ist noch offen.
+
+![Richard & Alice](screenshots/richardalice-qrxwin32.png)
+![Factorio, Ladebild](screenshots/factorio-loading-qrxwin32.png)
+![Factorio, Hauptmenü](screenshots/factorio-menu-qrxwin32.png)
+![Factorio, neue Kampagne](screenshots/factorio-campaign-qrxwin32.png)
+![Troll Song](screenshots/trollsong-qrxwin32.png)
+![Space Trash](screenshots/spacetrash-qrxwin32.png)
+![You Still Won't Make It](screenshots/yswmi-qrxwin32.png)
+![You Still Won't Make It, erstes Level](screenshots/yswmi-level-qrxwin32.png)
+![Undertale, Intro](screenshots/undertale-intro-qrxwin32.png)
+![Undertale, Namenseingabe](screenshots/undertale-name-qrxwin32.png)
+
+Fehler, die diese Demos aufgedeckt haben:
+
+- `SendNotifyMessageA/W` (Inno Setup).
+- Flache Bildlaufleisten (`FlatSB_*`, `InitializeFlatSB`): werden wie unter Wine als normale
+  Bildlaufleisten behandelt.
+- `EnumFontsW`, `EnumFontFamiliesW` (Inno Setup, Unicode-Version).
+- `GetTextExtentExPointW` rechnet fette Schrift so breit wie `GetTextExtentPoint32W`. Vorher
+  brach das RichEdit aus ReactOS auf der Lizenzseite mit einer Assertion in `wrap.c` ab.
+- `GetConsoleWindow`; `EnumDisplaySettingsW/ExA/ExW` mit 32-Bit- und 1024×768-Modi und dem
+  richtigen `DEVMODEW`-Aufbau (Bits pro Pixel an Offset 168); `ChangeDisplaySettingsW/ExA/ExW`;
+  `EnumDisplayDevicesA/W` (ein Adapter, ein Monitor).
+- `NtQueryInformationProcess` (Grundinformationen, Debug-Port/-Flags) sowie
+  `ReadProcessMemory`/`WriteProcessMemory` im eigenen Prozess (psapi aus ReactOS).
+- `PathFindOnPathA/W`; `LoadLibrary` mit einem Pfad nach `C:\WINDOWS\SYSTEM` findet die
+  eingebauten DLLs (Allegro lädt `dsound.dll` so).
+- `PropVariantCopy`, `PropVariantClear` (WIC).
+- `GetProcessTimes`, `GetThreadTimes` (Factorio fragt sie in jedem Bild ab).
+- OpenGL: `DescribePixelFormat` liefert die Kanalbreiten; `GL_VERSION` meldet 1.2, weil
+  Allegro 5 mindestens 1.2 verlangt (mit `QRX_GL_VERSION` überschreibbar); Texturen in den
+  gepackten Formaten 8888/REV, 565, 4444 und 5551/1555_REV in RGBA- und BGRA-Reihenfolge.
+  Vorher blieben die Texturen von Factorio weiß.
+- Image-Listen (`ImageList_*`) merken sich Bildgröße und Anzahl; `ImageList_Read` liest den
+  Kopf aus dem Stream (Delphi-Formulare von GameMaker 8).
+- Fensterprozeduren in ANSI (ein RichEdit-1.0-Feld aus `riched32.dll`) bekommen den Text von
+  `EM_REPLACESEL` als ANSI, und `WM_GETTEXT` wird für sie in Unicode zurückgewandelt. Vorher
+  kam nur das erste Zeichen an.
+- `CoGetClassObject`: der WebBrowser (CLSID `8856F961-…`) kommt aus `ieframe.dll` von ReactOS.
+  Dabei wurde ein Fehler sichtbar: Der Puffer für den Namen „DllGetClassObject“ war nur so lang
+  wie der DLL-Name.
+- DirectDraw meldet zusätzlich 32-Bit-Modi für 320×200, 320×240 und 640×400 sowie 1280×720,
+  1280×800, 1280×960 und 1280×1024. AGS verlangt mit dem Filter „4x“ 1280×800 bei 32 Bit.
+- `ShellExecute` entfernt Anführungszeichen aus dem Arbeitsverzeichnis und übergeht ein
+  Verzeichnis, das es nicht gibt. AGS' `winsetup.exe` schneidet seine eigene Kommandozeile mit
+  Anführungszeichen ab und übergibt `"C:\SPIEL` als Verzeichnis.
+- `PeekMessage` mit `PM_NOREMOVE`, das eine fällige `WM_TIMER`-Nachricht liefert, lässt den Timer
+  fällig. Delphis Nachrichtenschleife schaut erst nach und holt die Nachricht dann ab; fand sie beim
+  zweiten Aufruf nichts, kam der `TTimer` nie an, und GameMaker 8 blieb nach dem Ladebild stehen.
+- RichEdit 1.0 (`riched32.dll`) kommt wieder aus ReactOS, wenn es dort liegt, und mit ihm
+  `riched20.dll`. Das eingebaute RichEdit auf Edit-Basis (für Programme, die nur `riched20` laden,
+  oder ohne ReactOS-DLLs) führt keine Auswahl nach `EM_REPLACESEL`; Delphis `TRichEdit` meldete
+  „RichEdit line insertion error“.
+- Direct3D 8/9: Beim Zeichnen in eine Textur scheitert ein Viewport, der größer als die Textur ist,
+  wie unter Direct3D, und der Viewport über die ganze Textur bleibt. GameMaker 8 setzt 640×480,
+  während es den Raum in eine 320×240-Textur zeichnet; vorher war nur ein vergrößerter Ausschnitt
+  zu sehen.
+- Direct3D 9: `GetRenderTarget` gibt das zuletzt gesetzte Render-Target zurück und nicht immer
+  den Bildschirm. GameMaker: Studio merkt sich so das Ziel, zeichnet in eine eigene Fläche und
+  setzt danach das alte Ziel zurück. Vorher landeten Wände und Plattformen auf dem Bildschirm und
+  wurden am Ende vom Bild der Fläche überdeckt.
+- Ein nicht behandelter Delphi-Fehler (`0EEDFADE`) schreibt jetzt seinen Meldungstext ins Log.
+  `QRX_MSG_LOG=1` zeigt zu jeder gesendeten Nachricht auch das Ergebnis.
+
+Hinweis zum Testen: AGS-Spiele mit DirectInput-Maus bekommen ihre Klicks relativ. Das Skript
+schiebt die Maus erst mit `move -2000 -2000` in die Ecke und dann um den gewünschten Abstand.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die

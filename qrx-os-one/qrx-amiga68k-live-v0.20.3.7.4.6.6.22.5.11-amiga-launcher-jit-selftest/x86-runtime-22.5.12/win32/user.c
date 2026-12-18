@@ -127,18 +127,26 @@ static int g_modal_pump;                      /* user_pump runs for a modal loop
    in UTF-16 inside). What it hands on to DefWindowProcA is widened again there. */
 static uint32_t call_proc(qwin *w, qwnd *x, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
 {
-    if (msg == WM_SETTEXT && x->ansi && lp && x->wndproc - QW_THUNK_BASE >= (uint32_t)w->nthunk) {
-        wchar16 t[QW_WTEXT];
-        char s[QW_WTEXT * 2];
+    int guest_ansi = x->ansi && lp && x->wndproc - QW_THUNK_BASE >= (uint32_t)w->nthunk;
+    if (guest_ansi && (msg == WM_SETTEXT || msg == 0x00C2)) {         /* EM_REPLACESEL too */
         uint32_t g, i, n, r;
-        qw_rd_wstr(w, lp, t, QW_WTEXT);
-        w2a(s, t, (int)sizeof(s));
-        n = (uint32_t)strlen(s);
+        for (n = 0; x86_rd16(C, lp + n * 2u); n++) ;
         g = qw_alloc(w, n + 1);
-        for (i = 0; i <= n; i++) x86_wr8(C, g + i, (uint8_t)s[i]);
+        for (i = 0; i < n; i++) { uint16_t ch = x86_rd16(C, lp + i * 2u); x86_wr8(C, g + i, ch < 256 ? (uint8_t)ch : '?'); }
+        x86_wr8(C, g + n, 0);
         r = qw_call(w, x->wndproc, 4, h, msg, wp, g);
         qw_free(w, g);
         return r;
+    }
+    /* WM_GETTEXT: an ANSI procedure (a RichEdit 1.0 control) fills an ANSI buffer, widened here */
+    if (guest_ansi && msg == WM_GETTEXT && wp) {
+        uint32_t g = qw_alloc(w, wp * 2u + 2u), i, r;
+        x86_wr8(C, g, 0);
+        r = qw_call(w, x->wndproc, 4, h, msg, wp * 2u, g);
+        for (i = 0; i + 1 < wp && i < r && x86_rd8(C, g + i); i++) x86_wr16(C, lp + i * 2u, x86_rd8(C, g + i));
+        x86_wr16(C, lp + i * 2u, 0);
+        qw_free(w, g);
+        return i;
     }
     return qw_call(w, x->wndproc, 4, h, msg, wp, lp);
 }
@@ -189,7 +197,12 @@ uint32_t win_send(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
             if (!x) return 0;
         }
     }
-    return call_proc(w, x, h, msg, wp, lp);
+    {   uint32_t r = call_proc(w, x, h, msg, wp, lp);
+        static int ml = -1;
+        if (ml < 0) ml = getenv("QRX_MSG_LOG") != NULL;
+        if (ml) qw_log(w, "  %x msg %04x -> %x", h, msg, r);
+        return r;
+    }
 }
 void win_post(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp)
 {
@@ -2722,6 +2735,14 @@ FN(u_PeekMessageW) {
     if (!(a[4] & 1) && m.msg != WM_PAINT && m.msg != WM_TIMER && m.msg != WM_QUIT) {
         int p = (w->qh - 1 + QW_MAXQ) % QW_MAXQ;
         w->q[p] = m; w->qh = p;
+    }
+    /* PM_NOREMOVE of a timer tick: the pump has moved the timer on, so make it due again. Delphi's
+       message loop peeks without removing, then removes, and gives up when the second call finds
+       nothing: its TTimer never fired (Undertale's GameMaker 8 runner waited forever). */
+    if (!(a[4] & 1) && m.msg == WM_TIMER) {
+        int i;
+        for (i = 0; i < QW_MAXTIMER; i++)
+            if (w->timer[i].used && w->timer[i].hwnd == m.hwnd && w->timer[i].id == m.wp) { w->timer[i].next = w->be->now(w); break; }
     }
     if (m.msg == WM_QUIT && (a[4] & 1)) w->quit_posted = 0;
     return 1;

@@ -37,7 +37,8 @@ typedef struct {
 static chan ch[16];
 static uint16_t dmacon = 0x0200, dmacon2;   /* DMAEN is on, as the system leaves it */
 static uint16_t other_req;                  /* INTREQ's other requests: VERTB (vbl_run), raised by programs */
-static uint16_t intena = 0x4000, aud_req;   /* INTENA (INTEN on); AUD0-3 interrupts raised, not yet run */
+static uint16_t intena = 0x602C, aud_req;   /* INTENA as AmigaOS leaves it (INTEN EXTER VERTB PORTS SOFT: programs
+                                             * save INTENAR and put it back, Maldita Castilla so); AUD0-3 raised, not yet run */
 static uint64_t last_us;
 
 static uint64_t now_us(void)
@@ -107,11 +108,16 @@ void qrx_os3_audio_regs(qrx_mos_t *m)
     }
     {
         /* INTENA ($DFF09A) and INTREQ ($DFF09C): set/clear words as DMACON; INTENAR/INTREQR read them */
-        uint16_t ie = qrx_mos_rd16(m, 0xDFF09Au), ir = qrx_mos_rd16(m, 0xDFF09Cu);
-        if (ie) {
+        uint16_t ie = qrx_mos_rd16(m, 0xDFF09Au), ir = qrx_mos_rd16(m, 0xDFF09Cu), core = qrx_mos_rd16(m, 0xDFF01Cu);
+        if (core != intena)
+            /* the core applied every write to INTENAR already (qrx_amiga_chips.h); $DFF09A holds only
+             * the last of them: $7FFF then $C000 in one slice left VERTB on here and the core's
+             * INTENAR was overwritten with it (Maldita Castilla's VERTB handler stopped) */
+            intena = core;
+        else if (ie)
             intena = (ie & 0x8000u) ? (uint16_t)(intena | (ie & 0x7FFFu)) : (uint16_t)(intena & ~ie);
+        if (ie)
             qrx_mos_wr16(m, 0xDFF09Au, 0);
-        }
         if (ir) {
             if (!(ir & 0x8000u)) {
                 aud_req &= (uint16_t)~((ir >> 7) & 0xFu);

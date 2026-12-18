@@ -307,6 +307,12 @@ static void diw(const ocs_t *o, uint32_t *v0, uint32_t *v1, uint32_t *h0, uint32
         *h0 |= ((hi >> 5) & 1u) << 8;
         *h1 = (de & 0xFFu) | ((hi >> 13) & 1u) << 8;
     }
+    /* a stop before the start never matches in this frame: the window stays open to the end of
+     * the frame or line (Maldita Castilla sets DIWSTOP 2ba0 with DIWHIGH 3010) */
+    if (*v1 <= *v0)
+        *v1 = 0x200u;
+    if (*h1 <= *h0)
+        *h1 = 0x1E0u;
 }
 
 #define FIRSTLINE 0x1Au

@@ -52,6 +52,8 @@ struct qd {
     int exited, exit_code;
     const char *exe_path;
     unsigned long long calls, runs;
+    uint64_t call_f1;       /* qd_call: the callee's f1 (a floating-point result; the caller's registers are restored) */
+    uint32_t call_r4;       /* and r4 (the low word of a long long result) */
 };
 
 /* memory: PowerPC is big-endian */
@@ -70,6 +72,7 @@ static inline uint32_t qd_arg(qd_t *q, int i)
 }
 static inline void qd_ret(qd_t *q, uint32_t v) { q->p.cpu.gpr[3] = v; }
 double qd_farg(qd_t *q, int i);             /* i-th floating-point argument (f1..f13) */
+static inline double qd_call_fret(qd_t *q) { double d; __builtin_memcpy(&d, &q->call_f1, 8); return d; }   /* f1 of the last qd_call */
 void qd_fret(qd_t *q, double d);
 
 /* allocation in the PowerPC space */
@@ -85,6 +88,10 @@ uint32_t qd_strdup(qd_t *q, const char *s);
 
 /* call PowerPC code from native code (callbacks): up to 8 word arguments */
 uint32_t qd_call(qd_t *q, uint32_t fn, int n, const uint32_t *args);
+int qd_eh_frame_for(qd_t *q, uint32_t pc, uint32_t *start, uint32_t *size);
+uint8_t *qd_decode_image(const uint8_t *data, size_t len, int *w, int *h);   /* straight RGBA, malloc'ed (qd_toolbox.c) */
+uint32_t qd_cg_image_rgba(qd_t *q, const uint8_t *rgba, int w, int h);      /* a CGImage from straight RGBA (qd_cg.c) */
+int qd_cg_image_dims(qd_t *q, uint32_t cg, int *w, int *h);                /* pixel size of a CGImage (qd_cg.c) */
 /* a function pointer as code address and TOC (r2): CFM transition vectors are followed */
 uint32_t qd_code_ptr(qd_t *q, uint32_t fn, uint32_t *toc);
 uint32_t qd_system_symbol(qd_t *q, const char *name);
@@ -106,6 +113,10 @@ void qd_yield(qd_t *q, double sleep_s);
 uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg);
 void qd_thread_set_coop(uint32_t id);
 uint32_t qd_thread_self(qd_t *q);
+void qd_thread_stack(uint32_t id, uint32_t *top, uint32_t *size);
+void qd_tsd_reset(uint32_t id);
+int qd_thread_regs(qd_t *q, uint32_t id, qrx_ppc_state_t *out);
+int qd_thread_suspend(uint32_t id, int on);
 int qd_thread_join(qd_t *q, uint32_t id, uint32_t *result);
 void qd_thread_exit(qd_t *q, uint32_t value);
 void qd_exit(qd_t *q, int code);
@@ -113,6 +124,8 @@ void qd_exit(qd_t *q, int code);
 /* the tables of the native libraries (qd_libsystem.c, ...) */
 extern const qd_export_t qd_libsystem[];
 extern const qd_export_t qd_cxx[];          /* C++ runtime and malloc zones (qd_cxx.c) */
+extern const qd_export_t qd_icu[];          /* ICU for WebKit, bridged to the host (qd_icu.c) */
+extern const qd_export_t qd_imageio[];      /* ImageIO image sources (qd_imageio.c) */
 extern const qd_export_t qd_dyld[];       /* dyld's image and NSSymbol API (qd_main.c) */
 extern const qd_export_t qd_carbon_files[];
 extern qd_export_t qd_opengl[];
@@ -132,6 +145,10 @@ void qd_ae_queue_url(const char *url);   /* delivered as a 'GURL' Apple event on
 extern const qd_export_t qd_iokit[];
 extern const qd_export_t qd_sound[];
 void qd_sound_pump(qd_t *q);
+int qd_sound_ring_room(void);                 /* CoreAudio output into the mixer (qd_sound.c) */
+void qd_sound_ring_write(const int16_t *stereo, int frames);
+extern const qd_export_t qd_coreaudio[];
+extern const qd_export_t qd_coretext[];    /* CTFont, CTLine, CTFrame (qd_coretext.c) */   /* CoreAudio output units and the HAL (qd_coreaudio.c) */
 void qd_classic_pump(qd_t *q);
 void qd_thread_set_stopped(qd_t *q, uint32_t id, int stopped);
 void qd_thread_set_switcher(uint32_t id, uint32_t proc, uint32_t param, int in);
@@ -141,6 +158,7 @@ extern const qd_export_t qd_classic[];
 extern const qd_export_t qd_cg[];          /* Quartz 2D (qd_cg.c) */
 extern const qd_export_t qd_text[];
 extern const qd_export_t qd_net[];         /* sockets, name lookups, CFSocket (qd_net.c) */
+uint32_t qd_cf_current_runloop(qd_t *q);  /* this thread's CFRunLoop */
 void qd_net_pump(qd_t *q);                 /* CFSocket and run loop source callbacks */
 int qd_net_is_socket(int fd);
 int qd_net_nonblock(int fd);
@@ -167,6 +185,7 @@ void qd_cg_fill_rect(qd_t *q, uint32_t h, double x, double y, double w, double h
 void qd_cg_stroke_rect(qd_t *q, uint32_t h, double x, double y, double w, double hh, double lw);
 void qd_cg_get_ctm(qd_t *q, uint32_t h, double m[6]);
 void qd_cg_set_ctm(qd_t *q, uint32_t h, const double m[6]);
+void qd_cg_draw_image(qd_t *q, uint32_t ctx, uint32_t img, double x, double y, double w, double h);
 double qd_text_draw(qd_t *q, uint32_t ctxh, double x, double y, const char *s, const char *family, double size, int bold,
                     const float rgba[4], double *asc, double *desc);
 void qd_port_dirty(qd_t *q, uint32_t port);
@@ -210,6 +229,7 @@ uint32_t qd_cf_bool(qd_t *q, int v);
 uint32_t qd_cf_array(qd_t *q);
 void qd_cf_array_append(qd_t *q, uint32_t a, uint32_t v);
 uint32_t qd_cf_dict(qd_t *q);
+uint32_t qd_cf_data(qd_t *q, const void *bytes, uint32_t n);
 void qd_cf_dict_set(qd_t *q, uint32_t d, uint32_t key, uint32_t v);
 uint32_t qd_cf_dict_get(qd_t *q, uint32_t d, const char *key);
 const char *qd_cf_url_path(qd_t *q, uint32_t url);

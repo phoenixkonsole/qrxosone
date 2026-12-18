@@ -10,7 +10,7 @@
  * - red-black tree nodes (std::map/set): {color (0 red, 1 black), parent, left, right}; the header node
  *   holds root (parent), leftmost (left) and rightmost (right).
  * - list nodes: {next, prev}.
- * C++ exceptions cannot be unwound yet: __cxa_throw reports the type and ends the program. */
+ * C++ exceptions unwind through the programs' own __eh_frame and LSDA tables (DWARF CFI, gxx personality). */
 #include <stdlib.h>
 #include <string.h>
 
@@ -30,13 +30,14 @@ static void cxx_fatal(qd_t *q, const char *what, const char *detail)
     qd_exit(q, 134);
 }
 
-static void f_throw_logic(qd_t *q) { cxx_fatal(q, "logic_error", qd_str(q, A(0))); }
-static void f_throw_length(qd_t *q) { cxx_fatal(q, "length_error", qd_str(q, A(0))); }
-static void f_throw_range(qd_t *q) { cxx_fatal(q, "out_of_range", qd_str(q, A(0))); }
-static void f_throw_bad_alloc(qd_t *q) { cxx_fatal(q, "bad_alloc", NULL); }
+static void throw_native(qd_t *q, const char *vt, const char *ti, const char *msg);
+static void f_throw_logic(qd_t *q) { throw_native(q, "__ZTVSt11logic_error", "__ZTISt11logic_error", qd_str(q, A(0))); }
+static void f_throw_invalid(qd_t *q) { throw_native(q, "__ZTVSt16invalid_argument", "__ZTISt16invalid_argument", qd_str(q, A(0))); }
+static void f_throw_length(qd_t *q) { throw_native(q, "__ZTVSt12length_error", "__ZTISt12length_error", qd_str(q, A(0))); }
+static void f_throw_range(qd_t *q) { throw_native(q, "__ZTVSt12out_of_range", "__ZTISt12out_of_range", qd_str(q, A(0))); }
+static void f_throw_bad_alloc(qd_t *q) { throw_native(q, "__ZTVSt9bad_alloc", "__ZTISt9bad_alloc", ""); }
 static void f_terminate(qd_t *q) { cxx_fatal(q, "terminate", NULL); }
 static void f_unexpected(qd_t *q) { cxx_fatal(q, "unexpected exception", NULL); }
-static void f_unwind_resume(qd_t *q) { cxx_fatal(q, "_Unwind_Resume", "exception unwinding is not implemented"); }
 static void f_zero(qd_t *q) { qd_ret(q, 0); }
 static void f_this(qd_t *q) { (void)q; }      /* returns its first argument (r3 unchanged) */
 
@@ -982,9 +983,16 @@ static void vt_invalid(qd_t *q, uint32_t a) { vtable(q, a, "__ZTISt16invalid_arg
 
 static void f_ti_name(qd_t *q) { qd_ret(q, qd_r32(q, A(0) + 4)); }
 
-/* ---- exceptions (__cxa_*) ---- */
+/* ---- exceptions (__cxa_*) and unwinding ----
+ * Each exception has a 64-byte header before the object: +0 type_info, +4 destructor, +8 handler count,
+ * +12 next caught exception, +16 adjusted pointer (what the handler gets), +20 selector, +32 the
+ * "unwind header" the landing pads receive in r3 and pass to __cxa_begin_catch / _Unwind_Resume.
+ * Unwinding reads the programs' own __eh_frame (DWARF CFI) and LSDA tables; the personality routine is
+ * native (the C++ ABI's gxx personality). */
 #define EXC_HEADER 64u
+#define UE_OFF 32u
 static int uncaught;
+static uint32_t caught_top;            /* the most recently caught exception (object address) */
 
 static void f_cxa_alloc(qd_t *q)
 {
@@ -995,21 +1003,406 @@ static void f_cxa_alloc(qd_t *q)
 
 static void f_cxa_free(qd_t *q) { if (A(0)) qd_free(q, A(0) - EXC_HEADER); }
 
-static void f_cxa_throw(qd_t *q)       /* (object, type_info, destructor) */
+/* register state of one frame: GPRs, FPRs (as raw doubles), CR, LR, the return address (pc) */
+typedef struct { uint32_t gpr[32]; uint64_t fpr[32]; uint32_t cr, lr, ctr, pc; } ureg_t;
+enum { R_LR = 65, R_CTR = 66, R_CR0 = 68, R_CR2 = 70, NREG = 110 };
+typedef struct { int how; int32_t off; } rule_t;          /* how: 0 same, 1 at CFA+off, 2 in register off, 3 undefined */
+typedef struct { rule_t r[NREG]; uint32_t cfa_reg; int32_t cfa_off; } cfa_t;
+
+static uint32_t rd_uleb(qd_t *q, uint32_t *p)
 {
-    uint32_t obj = A(0), ti = A(1);
-    const char *name = ti ? qd_str(q, qd_r32(q, ti + 4)) : "?";
-    char detail[256];
-    snprintf(detail, sizeof detail, "exception of type %s thrown (unwinding is not implemented)", name ? name : "?");
-    (void)obj;
-    uncaught++;
-    cxx_fatal(q, "throw", detail);
+    uint32_t v = 0, sh = 0, b;
+    do { b = *qd_ptr(q, (*p)++); if (sh < 32) v |= (b & 0x7F) << sh; sh += 7; } while (b & 0x80);
+    return v;
+}
+static int32_t rd_sleb(qd_t *q, uint32_t *p)
+{
+    int32_t v = 0; uint32_t sh = 0, b;
+    do { b = *qd_ptr(q, (*p)++); if (sh < 32) v |= (int32_t)((b & 0x7F) << sh); sh += 7; } while (b & 0x80);
+    if (sh < 32 && (b & 0x40)) v |= -(1 << sh);
+    return v;
+}
+/* a DWARF EH pointer: format in the low nibble, pc-relative 0x10, indirect 0x80; func = start for 0x40 */
+static uint32_t rd_ptr(qd_t *q, uint32_t *p, int enc, uint32_t func)
+{
+    if (enc == 0xFF) return 0;
+    uint32_t at = *p, v;
+    switch (enc & 0x0F) {
+    case 0x00: case 0x03: case 0x0B: v = qd_r32(q, at); *p += 4; break;
+    case 0x01: v = rd_uleb(q, p); break;
+    case 0x09: v = (uint32_t)rd_sleb(q, p); break;
+    case 0x02: v = qd_r16(q, at); *p += 2; break;
+    case 0x0A: v = (uint32_t)(int32_t)(int16_t)qd_r16(q, at); *p += 2; break;
+    case 0x04: case 0x0C: v = qd_r32(q, at + 4); *p += 8; break;
+    default: return 0;
+    }
+    if (!v && !(enc & 0x70)) return 0;
+    switch (enc & 0x70) {
+    case 0x10: v += at; break;
+    case 0x40: v += func; break;
+    }
+    if (enc & 0x80) v = qd_r32(q, v);
+    return v;
 }
 
-static void f_cxa_rethrow(qd_t *q) { cxx_fatal(q, "rethrow", "unwinding is not implemented"); }
-static void f_cxa_begin_catch(qd_t *q) { if (uncaught) uncaught--; qd_ret(q, A(0)); }
-static void f_cxa_get_exc_ptr(qd_t *q) { qd_ret(q, A(0)); }
+typedef struct { uint32_t func, end, lsda, insns, insns_end, cie_insns, cie_end, code_align; int32_t data_align; uint32_t ra; } fde_t;
+
+/* the FDE that covers pc */
+static int find_fde(qd_t *q, uint32_t pc, fde_t *f)
+{
+    uint32_t sec, size;
+    if (!qd_eh_frame_for(q, pc, &sec, &size)) return 0;
+    for (uint32_t p = sec, end = sec + size; p + 8 <= end;) {
+        uint32_t len = qd_r32(q, p), body = p + 4;
+        if (!len) break;
+        uint32_t next = body + len, id = qd_r32(q, body);
+        if (id) {                                            /* an FDE: id = offset back to its CIE */
+            uint32_t cie = body - id, cl = qd_r32(q, cie), c = cie + 8;
+            int ver = *qd_ptr(q, c++);
+            const char *aug = (const char *)qd_ptr(q, c);
+            c += (uint32_t)strlen(aug) + 1;
+            if (aug[0] == 'e' && aug[1] == 'h') c += 4;
+            uint32_t ca = rd_uleb(q, &c);
+            int32_t da = rd_sleb(q, &c);
+            uint32_t ra = ver == 1 ? *qd_ptr(q, c++) : rd_uleb(q, &c);
+            int fenc = 0, lenc = 0xFF;
+            uint32_t cie_insns_at = 0;
+            if (aug[0] == 'z') {
+                uint32_t al = rd_uleb(q, &c), ad = c;
+                for (const char *a = aug + 1; *a; a++) {
+                    if (*a == 'R') fenc = *qd_ptr(q, ad++);
+                    else if (*a == 'L') lenc = *qd_ptr(q, ad++);
+                    else if (*a == 'P') { int pe = *qd_ptr(q, ad++); rd_ptr(q, &ad, pe & 0x7F, 0); }
+                }
+                c += al;
+            }
+            cie_insns_at = c;
+            uint32_t fp = body + 4, start = rd_ptr(q, &fp, fenc & 0x7F, 0);
+            uint32_t range = rd_ptr(q, &fp, fenc & 0x0F, 0);
+            if (pc >= start && pc < start + range) {
+                uint32_t lsda = 0;
+                if (aug[0] == 'z') {
+                    uint32_t al = rd_uleb(q, &fp), ad = fp;
+                    if (lenc != 0xFF && strchr(aug, 'L')) lsda = rd_ptr(q, &ad, lenc, 0);
+                    fp += al;
+                }
+                f->func = start; f->end = start + range; f->lsda = lsda;
+                f->insns = fp; f->insns_end = next;
+                f->cie_insns = cie_insns_at; f->cie_end = cie + 4 + cl;
+                f->code_align = ca; f->data_align = da; f->ra = ra;
+                return 1;
+            }
+        }
+        p = next;
+    }
+    return 0;
+}
+
+/* run CFA instructions up to pc */
+static void run_cfi(qd_t *q, uint32_t p, uint32_t end, const fde_t *f, uint32_t pc, cfa_t *st, const cfa_t *init)
+{
+    cfa_t stack[8];
+    int sp = 0;
+    uint32_t loc = f->func;
+    while (p < end && loc <= pc) {
+        uint32_t op = *qd_ptr(q, p++), reg;
+        int32_t off;
+        switch (op & 0xC0) {
+        case 0x40: loc += (op & 0x3F) * f->code_align; continue;
+        case 0x80: off = (int32_t)rd_uleb(q, &p) * f->data_align; reg = op & 0x3F; if (reg < NREG) st->r[reg].how = 1, st->r[reg].off = off; continue;
+        case 0xC0: reg = op & 0x3F; if (reg < NREG) st->r[reg] = init ? init->r[reg] : (rule_t){ 0, 0 }; continue;
+        }
+        switch (op) {
+        case 0x00: break;
+        case 0x01: loc = rd_ptr(q, &p, 0, 0); break;
+        case 0x02: loc += *qd_ptr(q, p) * f->code_align; p += 1; break;
+        case 0x03: loc += qd_r16(q, p) * f->code_align; p += 2; break;
+        case 0x04: loc += qd_r32(q, p) * f->code_align; p += 4; break;
+        case 0x05: reg = rd_uleb(q, &p); off = (int32_t)rd_uleb(q, &p) * f->data_align; if (reg < NREG) st->r[reg].how = 1, st->r[reg].off = off; break;
+        case 0x06: reg = rd_uleb(q, &p); if (reg < NREG) st->r[reg] = init ? init->r[reg] : (rule_t){ 0, 0 }; break;
+        case 0x07: reg = rd_uleb(q, &p); if (reg < NREG) st->r[reg].how = 3; break;
+        case 0x08: reg = rd_uleb(q, &p); if (reg < NREG) st->r[reg].how = 0; break;
+        case 0x09: reg = rd_uleb(q, &p); off = (int32_t)rd_uleb(q, &p); if (reg < NREG) st->r[reg].how = 2, st->r[reg].off = off; break;
+        case 0x0A: if (sp < 8) stack[sp++] = *st; break;
+        case 0x0B: if (sp > 0) { cfa_t t = stack[--sp]; memcpy(st->r, t.r, sizeof st->r); } break;
+        case 0x0C: st->cfa_reg = rd_uleb(q, &p); st->cfa_off = (int32_t)rd_uleb(q, &p); break;
+        case 0x0D: st->cfa_reg = rd_uleb(q, &p); break;
+        case 0x0E: st->cfa_off = (int32_t)rd_uleb(q, &p); break;
+        case 0x0F: p += rd_uleb(q, &p); break;                       /* expressions: not used by GCC 4 on PowerPC */
+        case 0x10: rd_uleb(q, &p); p += rd_uleb(q, &p); break;
+        case 0x11: reg = rd_uleb(q, &p); off = rd_sleb(q, &p) * f->data_align; if (reg < NREG) st->r[reg].how = 1, st->r[reg].off = off; break;
+        case 0x12: st->cfa_reg = rd_uleb(q, &p); st->cfa_off = rd_sleb(q, &p) * f->data_align; break;
+        case 0x13: st->cfa_off = rd_sleb(q, &p) * f->data_align; break;
+        case 0x2E: rd_uleb(q, &p); break;
+        case 0x2F: reg = rd_uleb(q, &p); off = -(int32_t)rd_uleb(q, &p) * f->data_align; if (reg < NREG) st->r[reg].how = 1, st->r[reg].off = off; break;
+        default: return;
+        }
+    }
+}
+
+static uint32_t reg_get(const ureg_t *u, uint32_t r)
+{
+    if (r < 32) return u->gpr[r];
+    if (r == R_LR) return u->lr;
+    if (r == R_CTR) return u->ctr;
+    if (r >= R_CR0 && r < R_CR0 + 8) return u->cr;
+    return 0;
+}
+
+/* one frame up: from the state at u->pc to its caller's; 0 when there is no unwind information */
+static int step_frame(qd_t *q, ureg_t *u, fde_t *f)
+{
+    uint32_t pc = u->pc - 1;                  /* inside the call instruction */
+    if (!find_fde(q, pc, f)) return 0;
+    cfa_t init, st;
+    memset(&init, 0, sizeof init);
+    run_cfi(q, f->cie_insns, f->cie_end, f, 0xFFFFFFFFu, &init, NULL);
+    st = init;
+    run_cfi(q, f->insns, f->insns_end, f, pc, &st, &init);
+    uint32_t cfa = reg_get(u, st.cfa_reg) + (uint32_t)st.cfa_off;
+    ureg_t n = *u;
+    for (uint32_t r = 0; r < NREG; r++) {
+        rule_t ru = st.r[r];
+        if (ru.how == 0 || ru.how == 3) continue;
+        uint32_t a = cfa + (uint32_t)ru.off;
+        if (r < 32) n.gpr[r] = ru.how == 1 ? qd_r32(q, a) : reg_get(u, (uint32_t)ru.off);
+        else if (r < 64) { if (ru.how == 1) n.fpr[r - 32] = (uint64_t)qd_r32(q, a) << 32 | qd_r32(q, a + 4); }
+        else if (r == R_LR) n.lr = ru.how == 1 ? qd_r32(q, a) : reg_get(u, (uint32_t)ru.off);
+        else if (r == R_CTR) n.ctr = ru.how == 1 ? qd_r32(q, a) : n.ctr;
+        else if (r >= R_CR0 && r < R_CR0 + 8 && ru.how == 1) n.cr = qd_r32(q, a);
+    }
+    n.gpr[1] = cfa;
+    n.pc = f->ra == R_LR ? n.lr : reg_get(&n, f->ra);
+    *u = n;
+    return 1;
+}
+
+/* type matching: the thrown type against a catch clause; *adj gets the object pointer as the handler sees it */
+static uint32_t ti_vt(qd_t *q, const char *sym) { return qd_system_symbol(q, sym) + 8; }
+static int ti_same(qd_t *q, uint32_t a, uint32_t b)
+{
+    if (a == b) return 1;
+    const char *na = qd_str(q, qd_r32(q, a + 4)), *nb = qd_str(q, qd_r32(q, b + 4));
+    if (na && *na == '*') na++;
+    if (nb && *nb == '*') nb++;
+    return na && nb && !strcmp(na, nb);
+}
+static int ti_derives(qd_t *q, uint32_t thrown, uint32_t want, uint32_t obj, uint32_t *adj, int depth)
+{
+    if (ti_same(q, thrown, want)) { *adj = obj; return 1; }
+    if (depth > 16) return 0;
+    uint32_t vt = qd_r32(q, thrown);
+    if (vt == ti_vt(q, "__ZTVN10__cxxabiv120__si_class_type_infoE"))
+        return ti_derives(q, qd_r32(q, thrown + 8), want, obj, adj, depth + 1);
+    if (vt == ti_vt(q, "__ZTVN10__cxxabiv121__vmi_class_type_infoE")) {
+        uint32_t n = qd_r32(q, thrown + 12);
+        for (uint32_t i = 0; i < n && i < 64; i++) {
+            uint32_t base = qd_r32(q, thrown + 16 + 8 * i), of = qd_r32(q, thrown + 20 + 8 * i);
+            int32_t off = (int32_t)of >> 8;
+            if (of & 1) {                           /* virtual base: the offset is in the vtable */
+                uint32_t vptr = qd_r32(q, obj);
+                off = (int32_t)qd_r32(q, vptr + (uint32_t)off);
+            }
+            if (ti_derives(q, base, want, obj + (uint32_t)off, adj, depth + 1)) return 1;
+        }
+    }
+    return 0;
+}
+static int ti_matches(qd_t *q, uint32_t thrown, uint32_t want, uint32_t obj, uint32_t *adj)
+{
+    if (!want) { *adj = obj; return 1; }        /* catch (...) */
+    const char *tn = qd_str(q, qd_r32(q, thrown + 4)), *wn = qd_str(q, qd_r32(q, want + 4));
+    if (tn && wn && tn[0] == 'P' && wn[0] == 'P') {   /* pointers: the pointee types, the pointer as the value */
+        if (!strcmp(tn, wn) || !strcmp(wn, "Pv") || !strcmp(wn, "PKv")) { *adj = qd_r32(q, obj); return 1; }
+        return 0;
+    }
+    return ti_derives(q, thrown, want, obj, adj, 0);
+}
+
+/* __dynamic_cast(const void *sub, const __class_type_info *src, const __class_type_info *dst, ptrdiff_t hint): from the
+ * most derived object (offset-to-top and type_info in front of the vtable), the first dst base found; no ambiguity checks */
+static void f_dynamic_cast(qd_t *q)
+{
+    uint32_t sub = A(0), dst = A(2), adj = 0;
+    if (!sub || !dst) { qd_ret(q, 0); return; }
+    uint32_t vptr = qd_r32(q, sub);
+    if (!vptr) { qd_ret(q, 0); return; }
+    uint32_t whole = sub + qd_r32(q, vptr - 8), dyn = qd_r32(q, vptr - 4);
+    qd_ret(q, dyn && ti_derives(q, dyn, dst, whole, &adj, 0) ? adj : 0);
+}
+
+/* the gxx personality over one frame: 0 nothing, 1 cleanup, 2 handler (*lp, *sel, *adj set) */
+static int personality(qd_t *q, const fde_t *f, uint32_t pc, uint32_t obj, uint32_t ti, uint32_t *lp, int32_t *sel, uint32_t *adj)
+{
+    if (!f->lsda) return 0;
+    uint32_t p = f->lsda, lpstart = f->func;
+    int e = *qd_ptr(q, p++);
+    if (e != 0xFF) lpstart = rd_ptr(q, &p, e, f->func);
+    int tenc = *qd_ptr(q, p++);
+    uint32_t tbase = 0;
+    if (tenc != 0xFF) { uint32_t o = rd_uleb(q, &p); tbase = p + o; }
+    int cenc = *qd_ptr(q, p++);
+    uint32_t clen = rd_uleb(q, &p), cend = p + clen, actions = cend;
+    uint32_t ip = pc - 1;
+    while (p < cend) {
+        uint32_t cs = rd_ptr(q, &p, cenc, 0), cl = rd_ptr(q, &p, cenc, 0), cp = rd_ptr(q, &p, cenc, 0);
+        uint32_t act = rd_uleb(q, &p);
+        if (ip < f->func + cs) return 0;
+        if (ip >= f->func + cs + cl) continue;
+        if (!cp) return 0;
+        *lp = lpstart + cp;
+        if (!act) return 1;
+        uint32_t ap = actions + act - 1;
+        int cleanup = 0;
+        for (;;) {
+            int32_t filter = rd_sleb(q, &ap);
+            uint32_t dp = ap;
+            int32_t disp = rd_sleb(q, &ap);
+            if (filter > 0 && ti) {
+                int sz = (tenc & 7) == 2 ? 2 : (tenc & 7) == 4 ? 8 : 4;
+                uint32_t tp = tbase - (uint32_t)filter * (uint32_t)sz;
+                uint32_t want = rd_ptr(q, &tp, tenc, 0);
+                if (ti_matches(q, ti, want, obj, adj)) { *sel = filter; return 2; }
+            } else if (filter == 0) cleanup = 1;
+            if (!disp) break;
+            ap = dp + (uint32_t)disp;
+        }
+        return cleanup;
+    }
+    return 0;
+}
+
+static void cpu_to(qd_t *q, ureg_t *u, uint32_t pc)
+{
+    memcpy(u->gpr, q->p.cpu.gpr, sizeof u->gpr);
+    for (int i = 0; i < 32; i++) memcpy(&u->fpr[i], &q->p.cpu.fpr[i], 8);
+    u->cr = q->p.cpu.cr; u->lr = q->p.cpu.lr; u->ctr = q->p.cpu.ctr; u->pc = pc;
+}
+
+/* raise: unwind from the caller of the current system stub (pc = lr) to the first landing pad */
+static void raise_exc(qd_t *q, uint32_t obj, const char *what)
+{
+    uint32_t hdr = obj - EXC_HEADER, ti = qd_r32(q, hdr);
+    ureg_t u;
+    fde_t f;
+    /* phase 1: is there a handler at all? (otherwise terminate here, with the stack intact) */
+    cpu_to(q, &u, q->p.cpu.lr);
+    int found = 0;
+    for (int d = 0; d < 4096; d++) {
+        if (u.pc >= 0x8F000000u || !find_fde(q, u.pc - 1, &f)) break;
+        uint32_t lp, adj; int32_t sel;
+        if (personality(q, &f, u.pc, obj, ti, &lp, &sel, &adj) == 2) { found = 1; break; }
+        if (!step_frame(q, &u, &f)) break;
+    }
+    if (!found) {
+        const char *name = ti ? qd_str(q, qd_r32(q, ti + 4)) : "?";
+        char detail[256];
+        snprintf(detail, sizeof detail, "uncaught exception of type %s", name ? name : "?");
+        cxx_fatal(q, what, detail);
+        return;
+    }
+    /* phase 2: to the first frame with a cleanup or the handler */
+    cpu_to(q, &u, q->p.cpu.lr);
+    for (int d = 0; d < 4096; d++) {
+        if (!find_fde(q, u.pc - 1, &f)) break;
+        uint32_t lp = 0, adj = obj; int32_t sel = 0;
+        int r = personality(q, &f, u.pc, obj, ti, &lp, &sel, &adj);
+        if (r) {
+            if (r == 2) { qd_w32(q, hdr + 16, adj); qd_w32(q, hdr + 20, (uint32_t)sel); }
+            memcpy(q->p.cpu.gpr, u.gpr, sizeof u.gpr);
+            for (int i = 0; i < 32; i++) memcpy(&q->p.cpu.fpr[i], &u.fpr[i], 8);
+            q->p.cpu.cr = u.cr; q->p.cpu.lr = u.lr; q->p.cpu.ctr = u.ctr;
+            q->p.cpu.gpr[3] = hdr + UE_OFF;
+            q->p.cpu.gpr[4] = (uint32_t)sel;
+            q->p.cpu.pc = lp;
+            if (getenv("QRX_DARWIN_TRACE_EH"))
+                fprintf(stderr, "qrx-darwin: %s -> %s at %08x (selector %d)\n", what, r == 2 ? "handler" : "cleanup", lp, sel);
+            return;
+        }
+        if (!step_frame(q, &u, &f)) break;
+    }
+    cxx_fatal(q, what, "lost the handler while unwinding");
+}
+
+static void f_cxa_throw(qd_t *q)       /* (object, type_info, destructor) */
+{
+    uint32_t obj = A(0), hdr = obj - EXC_HEADER;
+    qd_w32(q, hdr, A(1));
+    qd_w32(q, hdr + 4, A(2));
+    qd_w32(q, hdr + 8, 0);
+    qd_w32(q, hdr + UE_OFF, 0x51444358u);    /* "QDCX" */
+    uncaught++;
+    raise_exc(q, obj, "throw");
+}
+/* a native throw (std::logic_error and friends from the string functions) */
+static void throw_native(qd_t *q, const char *vt, const char *ti, const char *msg)
+{
+    uint32_t a = qd_malloc(q, 8 + EXC_HEADER);
+    memset(qd_ptr(q, a), 0, EXC_HEADER + 8);
+    uint32_t obj = a + EXC_HEADER;
+    qd_w32(q, obj, qd_system_symbol(q, vt) + 8);
+    uint32_t rep = qd_malloc(q, 13 + (uint32_t)strlen(msg));
+    qd_w32(q, rep, (uint32_t)strlen(msg)); qd_w32(q, rep + 4, (uint32_t)strlen(msg)); qd_w32(q, rep + 8, 0);
+    strcpy((char *)qd_ptr(q, rep + 12), msg);
+    qd_w32(q, obj + 4, rep + 12);
+    qd_w32(q, obj - EXC_HEADER, qd_system_symbol(q, ti));
+    qd_w32(q, obj - EXC_HEADER + UE_OFF, 0x51444358u);
+    uncaught++;
+    char what[128];
+    snprintf(what, sizeof what, "%s (%s)", ti + 6, msg);
+    raise_exc(q, obj, what);
+}
+static uint32_t ue_obj(qd_t *q, uint32_t ue) { (void)q; return ue - UE_OFF + EXC_HEADER; }
+static void f_cxa_begin_catch(qd_t *q)
+{
+    uint32_t obj = ue_obj(q, A(0)), hdr = obj - EXC_HEADER;
+    uint32_t n = qd_r32(q, hdr + 8);
+    if ((int32_t)n < 0) n = -n + 1; else n++;
+    qd_w32(q, hdr + 8, n);
+    if (obj != caught_top) { qd_w32(q, hdr + 12, caught_top); caught_top = obj; }
+    if (uncaught) uncaught--;
+    qd_ret(q, qd_r32(q, hdr + 16) ? qd_r32(q, hdr + 16) : obj);
+}
+static void f_cxa_end_catch(qd_t *q)
+{
+    uint32_t obj = caught_top;
+    if (!obj) return;
+    uint32_t hdr = obj - EXC_HEADER;
+    int32_t n = (int32_t)qd_r32(q, hdr + 8);
+    if (n < 0) {                                  /* rethrown: it leaves the caught stack, stays alive */
+        n++;
+        qd_w32(q, hdr + 8, (uint32_t)n);
+        if (!n) caught_top = qd_r32(q, hdr + 12);
+        return;
+    }
+    if (--n > 0) { qd_w32(q, hdr + 8, (uint32_t)n); return; }
+    caught_top = qd_r32(q, hdr + 12);
+    uint32_t dtor = qd_r32(q, hdr + 4);
+    if (dtor) {
+        uint32_t r3 = q->p.cpu.gpr[3], r4 = q->p.cpu.gpr[4];
+        qd_call(q, dtor, 1, &obj);
+        q->p.cpu.gpr[3] = r3; q->p.cpu.gpr[4] = r4;
+    }
+    qd_free(q, hdr);
+}
+static void f_cxa_rethrow(qd_t *q)
+{
+    uint32_t obj = caught_top;
+    if (!obj) { cxx_fatal(q, "rethrow", "no exception being handled"); return; }
+    uint32_t hdr = obj - EXC_HEADER;
+    qd_w32(q, hdr + 8, (uint32_t)-(int32_t)qd_r32(q, hdr + 8));
+    qd_w32(q, hdr + 16, 0);
+    uncaught++;
+    raise_exc(q, obj, "rethrow");
+}
+static void f_unwind_resume(qd_t *q)       /* (unwind header): after a cleanup, on to the next frame */
+{
+    uint32_t obj = ue_obj(q, A(0));
+    raise_exc(q, obj, "_Unwind_Resume");
+}
+static void f_cxa_get_exc_ptr(qd_t *q) { uint32_t obj = ue_obj(q, A(0)); qd_ret(q, qd_r32(q, obj - EXC_HEADER + 16) ? qd_r32(q, obj - EXC_HEADER + 16) : obj); }
 static void f_uncaught(qd_t *q) { qd_ret(q, uncaught != 0); }
+static void f_current_exc_type(qd_t *q) { qd_ret(q, caught_top ? qd_r32(q, caught_top - EXC_HEADER) : 0); }
 
 /* function-local statics: the first byte of the 64-bit guard says "initialized" */
 static void f_guard_acquire(qd_t *q) { qd_ret(q, qd_ptr(q, A(0))[0] ? 0 : 1); }
@@ -1166,7 +1559,7 @@ const qd_export_t qd_cxx[] = {
     { "__ZSt19__throw_logic_errorPKc", f_throw_logic },
     { "__ZSt20__throw_length_errorPKc", f_throw_length },
     { "__ZSt20__throw_out_of_rangePKc", f_throw_range },
-    { "__ZSt24__throw_invalid_argumentPKc", f_throw_logic },
+    { "__ZSt24__throw_invalid_argumentPKc", f_throw_invalid },
     { "__ZSt9terminatev", f_terminate }, { "__ZSt10unexpectedv", f_unexpected },
     { "__ZSt18uncaught_exceptionv", f_uncaught },
     { "__ZNSt9exceptionD0Ev", f_exc_d0 }, { "__ZNSt9exceptionD1Ev", f_this }, { "__ZNSt9exceptionD2Ev", f_this },
@@ -1198,8 +1591,8 @@ const qd_export_t qd_cxx[] = {
     { "__ZTVN10__cxxabiv123__fundamental_type_infoE", NULL, 64, init_ti_vtable },
     /* C++ ABI */
     { "___cxa_allocate_exception", f_cxa_alloc }, { "___cxa_free_exception", f_cxa_free },
-    { "___cxa_throw", f_cxa_throw }, { "___cxa_rethrow", f_cxa_rethrow },
-    { "___cxa_begin_catch", f_cxa_begin_catch }, { "___cxa_end_catch", f_zero },
+    { "___cxa_throw", f_cxa_throw }, { "___dynamic_cast", f_dynamic_cast }, { "___cxa_rethrow", f_cxa_rethrow },
+    { "___cxa_begin_catch", f_cxa_begin_catch }, { "___cxa_end_catch", f_cxa_end_catch }, { "___cxa_current_exception_type", f_current_exc_type },
     { "___cxa_get_exception_ptr", f_cxa_get_exc_ptr }, { "___cxa_call_unexpected", f_unexpected },
     { "___cxa_guard_acquire", f_guard_acquire }, { "___cxa_guard_release", f_guard_release },
     { "___cxa_guard_abort", f_zero }, { "___cxa_demangle", f_cxa_demangle },

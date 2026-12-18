@@ -268,6 +268,9 @@ double qd_text_draw(qd_t *q, uint32_t ctxh, double x, double y, const char *s, c
     if (fam < 0) fam = find_family("Lucida Grande");
     double scale = 1, dx = 0, dy = 0, m[4] = { 1, 0, 0, 1 };
     if (ctxh && qd_cg_user_to_device(q, ctxh, x, y, &dx, &dy, m)) scale = sqrt(fabs(m[0] * m[3] - m[1] * m[2]));
+    if (ctxh && getenv("QRX_DARWIN_TRACE_UI"))
+        fprintf(stderr, "qrx-darwin: text \"%.40s\" %s %.1f at dev %.0f,%.0f scale %.2f rgba %.2f %.2f %.2f %.2f\n", s, family ? family : "-",
+                size, dx, dy, scale, rgba ? rgba[0] : -1, rgba ? rgba[1] : -1, rgba ? rgba[2] : -1, rgba ? rgba[3] : -1);
     if (scale <= 0) scale = 1;
     FT_Face f = face_at(family_face(fam, bold ? 1 : 0), size * scale);
     if (f) {
@@ -1180,25 +1183,37 @@ static void show_glyphs(qd_t *q, uint32_t ctx, const uint16_t *glyphs, const dou
     if (!qd_cg_text_state(q, ctx, &font, &size, tm, &tx, &ty, &sp)) return;
     if (getenv("QRX_DARWIN_TRACE_UI")) {
         double dx0, dy0;
-        qd_cg_user_to_device(q, ctx, tm[0] * tx + tm[2] * ty + tm[4], tm[1] * tx + tm[3] * ty + tm[5], &dx0, &dy0, NULL);
+        qd_cg_user_to_device(q, ctx, tx, ty, &dx0, &dy0, NULL);
         fprintf(stderr, "qrx-darwin: glyphs %d at dev %.0f,%.0f size %.1f\n", n, dx0, dy0, size);
     }
 #ifdef QD_HAVE_FT
     int face = cgfont_face(q, font);
     double dx, dy, m[4];
     qd_cg_user_to_device(q, ctx, 0, 0, &dx, &dy, m);
-    double scale = sqrt(fabs(m[0] * m[3] - m[1] * m[2])) * sqrt(fabs(tm[0] * tm[3] - tm[1] * tm[2]));
+    double cscale = sqrt(fabs(m[0] * m[3] - m[1] * m[2]));
+    if (cscale <= 0) cscale = 1;
+    double scale = cscale * sqrt(fabs(tm[0] * tm[3] - tm[1] * tm[2]));
     if (scale <= 0) scale = 1;
     double px = size * scale;
     FT_Face f = face_at(face, px > 0 ? px : 12);
+    /* what the text matrix and the CTM leave besides scale: the shear WebCore sets for synthetic
+     * italics (and rotation), applied by FreeType; device y up here */
+    double M00 = (m[0] * tm[0] + m[2] * tm[1]) / scale, M10 = (m[0] * tm[2] + m[2] * tm[3]) / scale;
+    double M01 = (m[1] * tm[0] + m[3] * tm[1]) / scale, M11 = (m[1] * tm[2] + m[3] * tm[3]) / scale;
+    int xform = f && (fabs(M10) > 0.01 || fabs(M01) > 0.01 || fabs(M00 - 1) > 0.01 || fabs(M11 - 1) > 0.01) &&
+                M00 * M11 - M01 * M10 > 0;      /* not mirrored */
+    if (xform) {
+        FT_Matrix fm = { (FT_Fixed)lround(M00 * 65536), (FT_Fixed)lround(M10 * 65536), (FT_Fixed)lround(M01 * 65536), (FT_Fixed)lround(M11 * 65536) };
+        FT_Set_Transform(f, &fm, NULL);
+    }
     for (int i = 0; i < n; i++) {
-        /* the pen in user space: text matrix applied to the text position */
-        double ux = tm[0] * tx + tm[2] * ty + tm[4], uy = tm[1] * tx + tm[3] * ty + tm[5];
+        /* the pen in user space: the text position is the text matrix's translation */
+        double ux = tx, uy = ty;
         double gx, gy;
         qd_cg_user_to_device(q, ctx, ux, uy, &gx, &gy, NULL);
         double step = 0;
         if (f && !FT_Load_Glyph(f, glyphs[i], FT_LOAD_DEFAULT | FT_LOAD_TARGET_LIGHT)) {
-            step = f->glyph->advance.x / 64.0 / scale;
+            step = f->glyph->advance.x / 64.0 / cscale;      /* user space */
             if (!FT_Render_Glyph(f->glyph, FT_RENDER_MODE_NORMAL)) {
                 FT_Bitmap *b = &f->glyph->bitmap;
                 if (b->pixel_mode == FT_PIXEL_MODE_GRAY && b->width && b->rows) {
@@ -1214,6 +1229,7 @@ static void show_glyphs(qd_t *q, uint32_t ctx, const uint16_t *glyphs, const dou
         if (adv) { tx += adv[2 * i]; ty += adv[2 * i + 1]; }
         else tx += step + sp;
     }
+    if (xform) FT_Set_Transform(f, NULL, NULL);
 #else
     (void)glyphs;
     if (!adv) tx += n * size * 0.5;
@@ -1291,7 +1307,174 @@ static void f_CGContextShowTextAtPoint(qd_t *q)   /* (ctx, x, y, const char *, l
     show_text(q, A(0), A(3), (int)A(4));
 }
 
+/* ---- the CGFont and CoreText calls WebCore makes; a CTFontRef is our NSFont {isa, name, size (float), bold} ---- */
+static int ctfont_face(qd_t *q, uint32_t f)
+{
+    scan();
+    const char *n = f && f < QD_SPACE - 16 ? qd_cf_cstr(q, qd_r32(q, f + 4)) : NULL;
+    int bold = f && f < QD_SPACE - 16 ? qd_r32(q, f + 12) != 0 : 0;
+    int fi = n ? find_family(n) : -1, face = fi >= 0 ? family_face(fi, bold) : -1;
+    if (face < 0 && n)
+        for (int i = 0; i < nfonts && face < 0; i++) if (face_named(i, n)) face = i;
+    if (face < 0 && n) {
+        /* a Mac name: a monospaced, serif or sans host family, in the style the name asks for */
+        int mono = strstr(n, "Courier") || strstr(n, "Monaco") || strstr(n, "Menlo") || strstr(n, "Mono");
+        int serif = !mono && (strstr(n, "Times") || strstr(n, "Georgia") || strstr(n, "Serif") || strstr(n, "Palatino") || strstr(n, "Charter"));
+        int style = (bold || strstr(n, "Bold") ? 1 : 0) | (strstr(n, "Italic") || strstr(n, "Oblique") ? 2 : 0);
+        static const char *const monos[] = { "DejaVu Sans Mono", "Liberation Mono", "FreeMono", NULL };
+        static const char *const serifs[] = { "DejaVu Serif", "Liberation Serif", "FreeSerif", NULL };
+        static const char *const sans[] = { "DejaVu Sans", "Liberation Sans", "FreeSans", NULL };
+        for (const char *const *c = mono ? monos : serif ? serifs : sans; *c && face < 0; c++)
+            if ((fi = find_family(*c)) >= 0) face = family_face(fi, style);
+    }
+    if (face < 0 && bold && default_face >= 0) {
+        for (int i = 0; i < nfonts && face < 0; i++)
+            if (!strcasecmp(fonts[i].family, fonts[default_face].family) && strstr(fonts[i].style, "Bold") && !strstr(fonts[i].style, "Oblique") && !strstr(fonts[i].style, "Italic")) face = i;
+    }
+    return face >= 0 ? face : default_face;
+}
+static double ctfont_size(qd_t *q, uint32_t f)
+{
+    if (!f || f >= QD_SPACE - 16) return 12;
+    uint32_t b = qd_r32(q, f + 8);
+    float v;
+    memcpy(&v, &b, 4);
+    return v > 0 && v < 1000 ? v : 12;
+}
+static void put_f32(qd_t *q, uint32_t a, double v) { float f = (float)v; uint32_t b; memcpy(&b, &f, 4); qd_w32(q, a, b); }
+static double get_f32(qd_t *q, uint32_t a) { uint32_t b = qd_r32(q, a); float f; memcpy(&f, &b, 4); return f; }
+static void f_CGFontSetShouldUseMulticache(qd_t *q) { (void)q; }
+/* ATSFontNotificationSubscribe(callback, options, refcon, ATSFontNotificationRef *): no font changes are ever sent */
+static void f_ATSFontNotificationSubscribe(qd_t *q) { if (A(3)) qd_w32(q, A(3), 0); RET(0); }
+static void f_ATSFontNotificationUnsubscribe(qd_t *q) { RET(0); }
+static void f_CTFontCopyGraphicsFont(qd_t *q) { RET(cgfont_new(q, ctfont_face(q, A(0)))); }
+/* CGFontGetGlyphsForUnichars(font, const UniChar[], CGGlyph[], count) */
+static void f_CGFontGetGlyphsForUnichars(qd_t *q)
+{
+    uint32_t n = A(3), ok = 1;
+#ifdef QD_HAVE_FT
+    FT_Face f = face_at(cgfont_face(q, A(0)), 0);
+    for (uint32_t i = 0; i < n; i++) {
+        uint32_t c = qd_r16(q, A(1) + 2 * i), g = 0;
+        if (c >= 0xD800 && c < 0xDC00 && i + 1 < n) {      /* a surrogate pair: the glyph goes in the first slot */
+            uint32_t lo = qd_r16(q, A(1) + 2 * (i + 1));
+            if (lo >= 0xDC00 && lo < 0xE000) {
+                uint32_t cp = 0x10000 + ((c - 0xD800) << 10) + (lo - 0xDC00);
+                g = f ? FT_Get_Char_Index(f, cp) : 0;
+                qd_w16(q, A(2) + 2 * i, (uint16_t)g);
+                qd_w16(q, A(2) + 2 * (i + 1), 0);
+                if (!g) ok = 0;
+                i++;
+                continue;
+            }
+        }
+        g = f ? FT_Get_Char_Index(f, c) : 0;
+        if (!g) ok = 0;
+        qd_w16(q, A(2) + 2 * i, (uint16_t)g);
+    }
+#else
+    for (uint32_t i = 0; i < n; i++) qd_w16(q, A(2) + 2 * i, 0);
+    ok = 0;
+#endif
+    RET(ok);
+}
+/* CGFontGetGlyphAdvancesForStyle(font, const CGAffineTransform *, style, const CGGlyph *, count, CGSize *advances):
+   the advances in the units of the transform (font size for a scale) */
+static void f_CGFontGetGlyphAdvancesForStyle(qd_t *q)
+{
+    double upem = 2048, a = 1, b = 0;
+    uint32_t n = A(4);
+    if (A(1)) { a = get_f32(q, A(1)); b = get_f32(q, A(1) + 4); }
+#ifdef QD_HAVE_FT
+    FT_Face f = face_at(cgfont_face(q, A(0)), 0);
+    if (f && f->units_per_EM) upem = f->units_per_EM;
+#endif
+    for (uint32_t i = 0; i < n && A(5); i++) {
+        double adv = 0;
+#ifdef QD_HAVE_FT
+        if (f && A(3) && !FT_Load_Glyph(f, qd_r16(q, A(3) + 2 * i), FT_LOAD_NO_SCALE)) adv = f->glyph->advance.x;
+#endif
+        put_f32(q, A(5) + 8 * i, adv / upem * a);
+        put_f32(q, A(5) + 8 * i + 4, adv / upem * b);
+    }
+    RET(1);
+}
+static void f_CGFontGetLeading(qd_t *q)
+{
+#ifdef QD_HAVE_FT
+    FT_Face f = face_at(cgfont_face(q, A(0)), 0);
+    int lg = f ? f->height - (f->ascender - f->descender) : 0;
+    RET((uint32_t)(lg > 0 ? lg : 0));
+#else
+    RET(0);
+#endif
+}
+static int font_glyph_top(int face, uint32_t ch, int cap)
+{
+#ifdef QD_HAVE_FT
+    FT_Face f = face_at(face, 0);
+    if (f && !FT_Load_Glyph(f, FT_Get_Char_Index(f, ch), FT_LOAD_NO_SCALE)) return (int)f->glyph->metrics.horiBearingY;
+    if (f) return (int)(f->units_per_EM * (cap ? 0.7 : 0.5));
+#endif
+    (void)face; (void)ch;
+    return cap ? 1434 : 1024;
+}
+static void f_CGFontGetXHeight(qd_t *q) { RET((uint32_t)font_glyph_top(cgfont_face(q, A(0)), 'x', 0)); }
+static void f_CGFontGetCapHeight(qd_t *q) { RET((uint32_t)font_glyph_top(cgfont_face(q, A(0)), 'H', 1)); }
+static void f_CGFontGetItalicAngle(qd_t *q) { qd_fret(q, 0); }
+/* CGFontGetFontBBox: CGRect by hidden pointer, in font units */
+static void f_CGFontGetFontBBox(qd_t *q)
+{
+    double x = 0, y = -500, w = 2048, h = 2548;
+#ifdef QD_HAVE_FT
+    FT_Face f = face_at(cgfont_face(q, A(1)), 0);
+    if (f) { x = f->bbox.xMin; y = f->bbox.yMin; w = f->bbox.xMax - f->bbox.xMin; h = f->bbox.yMax - f->bbox.yMin; }
+#endif
+    put_f32(q, A(0), x); put_f32(q, A(0) + 4, y); put_f32(q, A(0) + 8, w); put_f32(q, A(0) + 12, h);
+}
+/* CGFontCopyTableForTag(font, tag) -> CFData or NULL */
+static void f_CGFontCopyTableForTag(qd_t *q)
+{
+#ifdef QD_HAVE_FT
+    FT_Face f = face_at(cgfont_face(q, A(0)), 0);
+    FT_ULong len = 0;
+    if (f && FT_IS_SFNT(f) && !FT_Load_Sfnt_Table(f, A(1), 0, NULL, &len) && len && len < (16u << 20)) {
+        uint8_t *b = malloc(len);
+        if (b && !FT_Load_Sfnt_Table(f, A(1), 0, b, &len)) { uint32_t d = qd_cf_data(q, b, (uint32_t)len); free(b); RET(d); return; }
+        free(b);
+    }
+#endif
+    RET(0);
+}
+/* CTFontGetBoundingRectsForGlyphs(font, orientation, const CGGlyph *, CGRect *rects, count): the overall CGRect
+   comes back through the hidden pointer in r3, so the arguments start at A(1) */
+static void f_CTFontGetBoundingRectsForGlyphs(qd_t *q)
+{
+    uint32_t font = A(1), glyphs = A(3), rects = A(4), n = A(5);
+    double sz = ctfont_size(q, font), x0 = 1e9, y0 = 1e9, x1 = -1e9, y1 = -1e9;
+#ifdef QD_HAVE_FT
+    FT_Face f = face_at(ctfont_face(q, font), 0);
+    double k = f && f->units_per_EM ? sz / f->units_per_EM : sz / 2048;
+#endif
+    for (uint32_t i = 0; i < n; i++) {
+        double x = 0, y = 0, w = 0, h = 0;
+#ifdef QD_HAVE_FT
+        if (f && glyphs && !FT_Load_Glyph(f, qd_r16(q, glyphs + 2 * i), FT_LOAD_NO_SCALE)) {
+            FT_Glyph_Metrics *m = &f->glyph->metrics;
+            x = m->horiBearingX * k; y = (m->horiBearingY - m->height) * k; w = m->width * k; h = m->height * k;
+        }
+#endif
+        if (rects) { put_f32(q, rects + 16 * i, x); put_f32(q, rects + 16 * i + 4, y); put_f32(q, rects + 16 * i + 8, w); put_f32(q, rects + 16 * i + 12, h); }
+        if (w > 0 && h > 0) { if (x < x0) x0 = x; if (y < y0) y0 = y; if (x + w > x1) x1 = x + w; if (y + h > y1) y1 = y + h; }
+    }
+    if (x1 < x0) x0 = y0 = x1 = y1 = 0;
+    put_f32(q, A(0), x0); put_f32(q, A(0) + 4, y0); put_f32(q, A(0) + 8, x1 - x0); put_f32(q, A(0) + 12, y1 - y0);
+}
+
 const qd_export_t qd_text[] = {
+    X(CGFontSetShouldUseMulticache), X(ATSFontNotificationSubscribe), X(ATSFontNotificationUnsubscribe), X(CTFontCopyGraphicsFont), X(CGFontGetGlyphsForUnichars), X(CGFontGetGlyphAdvancesForStyle), X(CGFontGetLeading),
+    X(CGFontGetXHeight), X(CGFontGetCapHeight), X(CGFontGetItalicAngle), X(CGFontGetFontBBox), X(CGFontCopyTableForTag),
+    X(CTFontGetBoundingRectsForGlyphs),
     X(CGFontCreateWithPlatformFont), X(CGFontCreateWithFontName), X(CGFontRetain), X(CGFontRelease), X(CGFontGetUnitsPerEm),
     X(CGFontGetNumberOfGlyphs), X(CGFontGetGlyphAdvances), X(CGFontGetAscent), X(CGFontGetDescent),
     X(CGContextShowGlyphs), X(CGContextShowGlyphsAtPoint), X(CGContextShowGlyphsWithAdvances),
@@ -1299,7 +1482,7 @@ const qd_export_t qd_text[] = {
     X(CGContextSelectFont), X(CGContextShowText), X(CGContextShowTextAtPoint),
     X(ATSFontIteratorCreate), X(ATSFontIteratorNext), X(ATSFontIteratorRelease), X(ATSFontFamilyIteratorCreate),
     X(ATSFontFamilyIteratorNext), { "_ATSFontFamilyIteratorRelease", f_ATSFontIteratorRelease },
-    X(ATSFontGetName), X(ATSFontGetPostScriptName), X(ATSFontFamilyGetName), X(ATSFontFindFromName),
+    X(ATSFontGetName), X(ATSFontGetPostScriptName), X(ATSFontFamilyGetName), X(ATSFontFindFromName), { "_ATSFontFindFromPostScriptName", f_ATSFontFindFromName },
     X(ATSFontFamilyFindFromName), X(ATSFontFamilyFindFromQuickDrawName), X(ATSFontGetTable),
     X(ATSFontActivateFromMemory), X(ATSFontFindFromContainer), X(ATSFontDeactivate),
     X(FMGetATSFontFamilyRefFromFontFamily), X(FMGetFontFamilyFromATSFontFamilyRef), X(FMGetFontFromATSFontRef),

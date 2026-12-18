@@ -13,6 +13,16 @@ if [ -z "${QRX_LLVM:-}" ] && [ -x "$QRX_OPT/ec64-llvm-22.1.2/bin/clang" ]; then
   export QRX_LLVM="$QRX_OPT/ec64-llvm-22.1.2" QRX_CXXRT="${QRX_CXXRT:-$QRX_OPT/ec64-llvm-22.1.2}"
   export QRX_AROS64="${QRX_AROS64:-$QRX_OPT/native-m68k64}" QRX_HOSTTOOLS="${QRX_HOSTTOOLS:-$QRX_OPT/linux-x86_64/tools}"
 fi
+# collect-aros runs ld.lld, llvm-nm, llvm-strip and llvm-objdump from the directory it was built with
+# (/opt/qrx-os-one/aros64/tc/bin, /opt/qrx-build/work/tc/bin of prebuilt-toolchains 5684e57, ...): read it
+# from the binary and link it to our LLVM when it is missing (as tools/vlc/env.sh does)
+if [ -n "${QRX_LLVM:-}" ] && [ -x "${QRX_HOSTTOOLS:-}/collect-aros" ]; then
+  qrx_ldir=$(grep -ao '/[^[:space:][:cntrl:]]*/tc/bin//*ld\.lld' "$QRX_HOSTTOOLS/collect-aros" | head -1 | sed 's,//*ld\.lld$,,')
+  if [ -n "$qrx_ldir" ] && [ ! -e "$qrx_ldir/ld.lld" ]; then
+    mkdir -p "$(dirname "$qrx_ldir")" && ln -sfn "$QRX_LLVM/bin" "$qrx_ldir"
+  fi
+  unset qrx_ldir
+fi
 # The app's name and App Store id: one place. PawSlic3 (c) 2026 by Pascal Papara, based on PrusaSlicer
 PS_APP_ID="${PS_APP_ID:-pawslic3}"
 PS_APP_NAME="${PS_APP_NAME:-PawSlic3}"

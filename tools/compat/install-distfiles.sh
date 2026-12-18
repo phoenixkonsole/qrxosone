@@ -92,7 +92,9 @@ tail -n +2 "$M" | while IFS='	' read -r id app ver typ runner orig lic wg file s
         [ -f "$l" ] && cp "$l" "$dst/" || true
     done
     if [ -n "$adir" ]; then
-        cmd=$(printf '%s' "$start" | sed "s|%D|$adir|g")
+        # (\, | and & are special in sed's replacement: "Blackflow - Oil & Industry")
+        rep=$(printf '%s' "$adir" | sed 's/[\\|&]/\\&/g')
+        cmd=$(printf '%s' "$start" | sed "s|%D|$rep|g")
         printf '%s\t%s\t%s\t%s\n' "$plat" "$app" "$cmd" "$adir" >> "$L"
         echo "distfiles: $id -> $adir"
     else

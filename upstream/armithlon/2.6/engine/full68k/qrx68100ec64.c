@@ -223,7 +223,7 @@ static void wr(ctx *x, uint64_t a, unsigned n, uint64_t v)
             for (unsigned i = 0; i < n; i++) p[i] = (uint8_t)(v >> ((n - 1 - i) * 8));
             break;
     }
-    if (__builtin_expect(x->c->amiga_chips, 0) && a + n > 0xDFF058u && a < 0xDFF1C0u)
+    if (__builtin_expect(x->c->amiga_chips, 0) && ((a + n > 0xDFF058u && a < 0xDFF1C0u) || (a + n > 0xBFE001u && a <= 0xBFE201u)))
         qrx_amiga_chips_written(x->c->ram, x->c->ram_size, a, n);   /* blitter, palette */
     if (__builtin_expect(watch_word != 0, 0)) watch_after(x, a, n);
 }

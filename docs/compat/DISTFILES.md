@@ -81,5 +81,17 @@ look at `/tmp/x/Apps/<platform>/<App>` and `/tmp/x/S/QRXApps.tsv`.
 each `weitergabe=ja` entry is checked against its sha256, unpacked to its drawer and gets its
 licence file next to it; `SYS:S/QRXApps.tsv` lists the programs for the start menu. `QRX_DISTFILES=-` builds without them.
 
+## Our own ports
+
+The App Store ports (ThunderCat, ThunderRaven, GIMP, PawOffice, PawCAD, PawSlic3, PawCast, PawHub,
+KittyPlay, ARES AV, QRXCode; Blender for the 32-bit system) ship installed in advance: their
+packages lie in `dist/appstore/` (a package over 95 MB as `NAME.part00`, `NAME.part01`, ...), each
+must have its SHA-256 in the App Store catalog (`tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv`).
+`tools/armithlon/appstore/preinstall.py` (called by build-qrxos64.sh, `QRX_PORTS=-` leaves them
+out) installs them to `SYS:Apps/<id>` with `.qrx-store` as the App Store does and lists them first
+in "All Apps", under **QRX OS One**. On the Pi, respin.py moves them to the user's Apps64, where the
+App Store updates them.
+
+![Start menu, All Apps: our ports under QRX OS One](screenshots/startmenu-ports-qrxdesktop.png)
 ![Start menu, All Apps: AmigaOS 3](screenshots/startmenu-all-apps-qrxdesktop.png)
 ![Start menu, All Apps scrolled: AmigaOS 4, MorphOS, Mac OS Classic](screenshots/startmenu-all-apps-scrolled-qrxdesktop.png)

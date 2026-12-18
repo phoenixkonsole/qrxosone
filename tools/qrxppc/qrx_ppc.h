@@ -34,6 +34,9 @@ typedef struct {
     uint32_t srr1;
     uint32_t fpscr;
     uint64_t fpr[32];   /* P1.3 FPRs, raw IEEE double bits */
+    uint8_t vr[32][16]; /* AltiVec registers, bytes in big-endian order (a subset: loads, stores, logic) */
+    uint32_t vrsave;
+    uint32_t vscr;
 } qrx_ppc_state_t;
 
 typedef struct {

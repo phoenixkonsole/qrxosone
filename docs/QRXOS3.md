@@ -953,3 +953,34 @@ LumiSMB still stops with a bus error in the first list display after these chang
 - **Image2PDF 2.12 (RapaGUI):** Ein `MUIA_Cycle_Entries`, das an den Dispatcher einer Gast-Unterklasse geht (`OM_NEW`), ist jetzt wieder ein Array von Gast-Strings.
   - Vorher bekam der Dispatcher den Zeiger auf das Host-Array. Sein `DoSuperNew` las ihn als leeres Array, und die Cycles hatten keine Beschriftung.
   - MUILOG zeigt String-Arrays jetzt mit ihren ersten Einträgen.
+
+## Picasso96-Bildschirme mit 8 Bit: Blackflow, FireFront (2026-12-16)
+
+Bisher beantwortete QRXOS3 `p96OpenScreenTagList` und `p96BestModeIDTagList` mit 0. Programme,
+die einen eigenen RTG-Bildschirm brauchen, gaben deshalb auf. Die QRXOS3-Brücke
+(`qrx_os3_bridge.c`, `os3_p96`) behandelt diese Aufrufe jetzt selbst; QRXOS4 behält seine Fenster
+auf der Workbench.
+
+- **p96BestModeIDTagList:** fragt cybergraphics' `BestCModeIDTagList` nach Breite, Höhe und
+  Tiefe. Ein Bildschirm auf diesem Modus wird damit ein Chunky-Bildschirm.
+- **p96OpenScreenTagList:** öffnet einen intuition-Bildschirm. Die P96SA_-Tags werden als SA_-Tags
+  weitergegeben; bis `P96SA_DClip` haben beide dieselbe Reihenfolge, die übrigen werden einzeln
+  zugeordnet, `P96SA_RGBFormat` entfällt. `p96CloseScreen` ruft `CloseScreen`.
+- **p96GetModeIDAttr / p96GetBitMapAttr:** melden für diesen Modus und die BitMaps von
+  8-Bit-Bildschirmen 8 Bit mit Farbtabelle (`RGBFB_CLUT`).
+- **p96AllocBitMap (bis 8 Bit, NONE oder CLUT):** wird zu graphics' `AllocBitMap`. Damit arbeiten
+  `BltBitMap`, `WritePixel` und RastPorts darauf wie auf jeder anderen BitMap.
+  `p96LockBitMap` liefert für diese BitMaps 0, die Programme zeichnen dann über graphics.
+
+Ergebnis:
+
+- **Blackflow – Oil & Industry (Demo 0.9.3):** läuft mit 40–45 Bildern/s. Getestet bis zur
+  Sprachauswahl und Firmenauswahl.
+- **FireFront Final:** öffnet seinen 800x600-Bildschirm und lädt Ton und Grafik. Zuerst schrieb
+  es seine Bilder Punkt für Punkt mit `WritePixel` (etwa 3 ms pro Aufruf), nach 3 Minuten war
+  noch kein Titelbild zu sehen. Mit den Änderungen der Aminet/QRXMorphOS-Session (a11fb351:
+  CLUT-P96-Bitmaps über WriteChunkyPixels) steht das Titelbild nach 0,3 s; Sprachauswahl und
+  Ladebalken laufen. Die Ladephase ist magenta (Palettenindex 0).
+
+Beide Spiele melden „AmigaOS 4 erkannt“, weil exec Version 51 meldet, und fragen dann nach der
+Auflösung.

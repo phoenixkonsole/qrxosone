@@ -94,6 +94,12 @@ static qd_t *snd_q;              /* for the mixer: it starts queued buffers itse
 static void step_queue(qd_t *q, chan_t *ch, int mixer);
 static void snd_free(snd_t *s);
 
+/* the ring that CoreAudio output units feed (qd_coreaudio.c): 16-bit stereo at OUT_RATE */
+#define RING 16384
+static int16_t ring[RING * 2];
+static volatile uint32_t ring_w, ring_r;      /* frames written / mixed, ever */
+static int audio_open(void);
+
 static int trace(void) { static int t = -1; if (t < 0) t = getenv("QRX_DARWIN_TRACE_SOUND") != NULL; return t; }
 
 static void mix(void *ud, Uint8 *stream, int len)
@@ -158,6 +164,12 @@ static void mix(void *ud, Uint8 *stream, int len)
         }
         st->pos = f;
         if (st->done && f >= ready) st->playing = 0;
+    }
+    uint32_t avail = ring_w - ring_r;
+    for (int i = 0; i < n && avail; i++, avail--, ring_r++) {
+        uint32_t f = ring_r % RING;
+        acc[2 * i] += ring[2 * f];
+        acc[2 * i + 1] += ring[2 * f + 1];
     }
     for (int i = 0; i < 2 * n; i++) {
         int32_t v = acc[i];
@@ -708,6 +720,25 @@ void qd_stream_close(int id)
     SDL_LockAudioDevice(dev);
     free(st->pcm);
     st->pcm = NULL;
+    SDL_UnlockAudioDevice(dev);
+}
+
+/* the CoreAudio ring: frames free (-1 without an audio device), and writing frames */
+int qd_sound_ring_room(void)
+{
+    if (!audio_open()) return -1;
+    return RING - (int)(ring_w - ring_r);
+}
+void qd_sound_ring_write(const int16_t *s, int frames)
+{
+    if (!dev) return;
+    for (int i = 0; i < frames; i++) {
+        uint32_t f = (ring_w + (uint32_t)i) % RING;
+        ring[2 * f] = s[2 * i];
+        ring[2 * f + 1] = s[2 * i + 1];
+    }
+    SDL_LockAudioDevice(dev);
+    ring_w += (uint32_t)frames;
     SDL_UnlockAudioDevice(dev);
 }
 
