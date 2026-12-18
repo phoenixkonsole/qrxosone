@@ -293,6 +293,7 @@ static uint32_t spr_get(const qrx_ppc_t *p, uint32_t spr)
     case 9:   return p->cpu.ctr;
     case 26:  return p->cpu.srr0;
     case 27:  return p->cpu.srr1;
+    case 256: return p->cpu.vrsave;
     case 287: return 0; /* PVR: no claim of a specific G4 stepping */
     default:  return 0;
     }
@@ -306,6 +307,7 @@ static void spr_set(qrx_ppc_t *p, uint32_t spr, uint32_t v)
     case 9:  p->cpu.ctr = v; break;
     case 26: p->cpu.srr0 = v; break;
     case 27: p->cpu.srr1 = v; break;
+    case 256: p->cpu.vrsave = v; break;
     default: break;
     }
 }
@@ -378,6 +380,89 @@ static qrx_ppc_status_t fail_at(qrx_ppc_t *p, qrx_ppc_status_t status,
     p->status = status;
     p->cpu.pc = pc;
     return status;
+}
+
+/* ---- AltiVec: the part G4 builds of Mac OS X libraries use without asking (vector loads and stores of
+ * saved registers and of zeroed structures, logic, permutes, splats). Anything else is illegal. ---- */
+static qrx_ppc_status_t vec_ldst(qrx_ppc_t *p, uint32_t insn, unsigned xo, uint32_t pc0)
+{
+    unsigned vt = (insn >> 21) & 31u, ra = (insn >> 16) & 31u, rb = (insn >> 11) & 31u;
+    uint32_t ea = (ra ? p->cpu.gpr[ra] : 0u) + p->cpu.gpr[rb];
+    uint8_t *v = p->cpu.vr[vt];
+    switch (xo) {
+    case 6: case 38: {   /* lvsl, lvsr: the permute control for an unaligned address */
+        unsigned sh = ea & 15u;
+        for (unsigned i = 0; i < 16; i++) v[i] = (uint8_t)(xo == 6 ? sh + i : 16u - sh + i);
+        return QRX_PPC_OK;
+    }
+    case 103: case 359:  /* lvx, lvxl */
+        ea &= ~15u;
+        if (!mem_allowed(p, ea, 16, QRX_PPC_ACCESS_READ)) return fail_at(p, QRX_PPC_FAULT, pc0);
+        memcpy(v, p->mem.data + ea, 16);
+        return QRX_PPC_OK;
+    case 231: case 487:  /* stvx, stvxl */
+        ea &= ~15u;
+        if (!mem_allowed(p, ea, 16, QRX_PPC_ACCESS_WRITE)) return fail_at(p, QRX_PPC_FAULT, pc0);
+        memcpy(p->mem.data + ea, v, 16);
+        return QRX_PPC_OK;
+    case 7: case 39: case 71: {      /* lvebx, lvehx, lvewx: one element at its place in the register */
+        unsigned n = xo == 7 ? 1u : xo == 39 ? 2u : 4u;
+        ea &= ~(n - 1u);
+        if (!mem_allowed(p, ea, n, QRX_PPC_ACCESS_READ)) return fail_at(p, QRX_PPC_FAULT, pc0);
+        memcpy(v + (ea & 15u), p->mem.data + ea, n);
+        return QRX_PPC_OK;
+    }
+    case 135: case 167: case 199: {  /* stvebx, stvehx, stvewx */
+        unsigned n = xo == 135 ? 1u : xo == 167 ? 2u : 4u;
+        ea &= ~(n - 1u);
+        if (!mem_allowed(p, ea, n, QRX_PPC_ACCESS_WRITE)) return fail_at(p, QRX_PPC_FAULT, pc0);
+        memcpy(p->mem.data + ea, v + (ea & 15u), n);
+        return QRX_PPC_OK;
+    }
+    }
+    return fail_at(p, QRX_PPC_ILLEGAL, pc0);
+}
+
+static qrx_ppc_status_t vec_op(qrx_ppc_t *p, uint32_t insn, uint32_t pc0)
+{
+    unsigned vd = (insn >> 21) & 31u, va = (insn >> 16) & 31u, vb = (insn >> 11) & 31u, vc = (insn >> 6) & 31u;
+    uint8_t r[16], *a = p->cpu.vr[va], *b = p->cpu.vr[vb], *c = p->cpu.vr[vc];
+    unsigned i;
+    switch (insn & 0x3Fu) {   /* VA forms */
+    case 42: for (i = 0; i < 16; i++) r[i] = (uint8_t)((a[i] & ~c[i]) | (b[i] & c[i])); goto done;   /* vsel */
+    case 43: for (i = 0; i < 16; i++) { unsigned k = c[i] & 31u; r[i] = k < 16 ? a[k] : b[k - 16]; } goto done; /* vperm */
+    case 44: {                                                                                        /* vsldoi */
+        unsigned sh = (insn >> 6) & 15u;
+        for (i = 0; i < 16; i++)
+            r[i] = i + sh < 16 ? a[i + sh] : b[i + sh - 16];
+        goto done;
+    }
+    }
+    switch (insn & 0x7FFu) {  /* VX forms */
+    case 1028: for (i = 0; i < 16; i++) r[i] = a[i] & b[i]; break;           /* vand */
+    case 1092: for (i = 0; i < 16; i++) r[i] = a[i] & (uint8_t)~b[i]; break; /* vandc */
+    case 1156: for (i = 0; i < 16; i++) r[i] = a[i] | b[i]; break;           /* vor */
+    case 1220: for (i = 0; i < 16; i++) r[i] = a[i] ^ b[i]; break;           /* vxor */
+    case 1284: for (i = 0; i < 16; i++) r[i] = (uint8_t)~(a[i] | b[i]); break; /* vnor */
+    case 524: for (i = 0; i < 16; i++) r[i] = b[va & 15u]; break;            /* vspltb */
+    case 588: for (i = 0; i < 16; i++) r[i] = b[(va & 7u) * 2 + (i & 1u)]; break;   /* vsplth */
+    case 652: for (i = 0; i < 16; i++) r[i] = b[(va & 3u) * 4 + (i & 3u)]; break;   /* vspltw */
+    case 780: case 844: case 908: {                                          /* vspltisb, vspltish, vspltisw */
+        int32_t s = (int32_t)(va << 27) >> 27;
+        unsigned n = (insn & 0x7FFu) == 780 ? 1u : (insn & 0x7FFu) == 844 ? 2u : 4u;
+        for (i = 0; i < 16; i++)
+            r[i] = (uint8_t)((uint32_t)s >> (8u * (n - 1u - (i % n))));
+        break;
+    }
+    case 1540: memset(r, 0, 12); r[12] = (uint8_t)(p->cpu.vscr >> 24); r[13] = (uint8_t)(p->cpu.vscr >> 16);  /* mfvscr */
+               r[14] = (uint8_t)(p->cpu.vscr >> 8); r[15] = (uint8_t)p->cpu.vscr; break;
+    case 1604: p->cpu.vscr = (uint32_t)b[12] << 24 | (uint32_t)b[13] << 16 | (uint32_t)b[14] << 8 | b[15];   /* mtvscr */
+               return QRX_PPC_OK;
+    default: return fail_at(p, QRX_PPC_ILLEGAL, pc0);
+    }
+done:
+    memcpy(p->cpu.vr[vd], r, 16);
+    return QRX_PPC_OK;
 }
 
 /* ------------------------------------------------------------------------
@@ -699,21 +784,12 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
     op = insn >> 26;
 
     switch (op) {
+    case 4:   /* AltiVec */
+        return vec_op(p, insn, pc0) == QRX_PPC_OK ? (p->status = QRX_PPC_OK) : p->status;
     /* twi */
     case 3: {
         unsigned to = (insn >> 21) & 0x1Fu;
         if (trap_condition(to, p->cpu.gpr[RA], (uint32_t)SIMM)) {
-            p->cpu.srr0 = pc0;
-            p->cpu.srr1 = p->cpu.msr;
-            p->status = QRX_PPC_TRAP;
-            return QRX_PPC_TRAP;
-        }
-        break;
-    }
-    /* tw */
-    case 4: {
-        unsigned to = (insn >> 21) & 0x1Fu;
-        if (trap_condition(to, p->cpu.gpr[RA], p->cpu.gpr[RB])) {
             p->cpu.srr0 = pc0;
             p->cpu.srr1 = p->cpu.msr;
             p->status = QRX_PPC_TRAP;
@@ -1018,6 +1094,14 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         uint32_t s = p->cpu.gpr[RS];  /* source of logical/shift forms */
         uint32_t r = 0;
 
+        /* isel rD,rA,rB,crb (A-form, extended opcode 15 in bits 26-30; Book E and Power ISA 2.03:
+         * the e5500 of the X5000 and the PA6T have it, and AmigaOS 4 programs built for them use it,
+         * V-MPlayer among them): rD = CR[crb] ? (rA|0) : rB */
+        if (((insn >> 1) & 0x1Fu) == 15u) {
+            unsigned crb = (insn >> 6) & 0x1Fu;
+            p->cpu.gpr[RT] = (p->cpu.cr >> (31u - crb)) & 1u ? (RA ? a : 0u) : b;
+            break;
+        }
         /* XO-form arithmetic with OE=1 (addo, subfo, mullwo, ...): bit 10
          * is part of the 10-bit X-form field; the cases test OE themselves */
         if (xo & 0x200u) {
@@ -1339,6 +1423,12 @@ qrx_ppc_status_t qrx_ppc_step(qrx_ppc_t *p)
         case 982: /* icbi */
         case 306: /* tlbie */
         case 566: /* tlbsync */
+            break;      /* no caches or TLB to keep */
+        case 6: case 38: case 7: case 39: case 71: case 103: case 359:   /* AltiVec loads */
+        case 135: case 167: case 199: case 231: case 487:              /* and stores */
+            if (vec_ldst(p, insn, xo, pc0) != QRX_PPC_OK)
+                return p->status;
+            break;
         case 342: /* dst (AltiVec stream hint) */
         case 374: /* dstst */
         case 822: /* dss */

@@ -76,19 +76,131 @@ static void apply_relocs(qwin *w, uint32_t base, uint32_t rva, uint32_t size, ui
 /* A program that brings its own MSVCRT.DLL runs on that one: the built-in table covers only a
  * part of it, and heap and exceptions cannot be split between the two. */
 static int g_native_crt;
+/* OLE Automation (oleaut32, olepro32) from ReactOS, whole, instead of the built-in one: for Visual
+   Basic 5/6 programs, whose runtime needs all of it (typelibs, IFont, IPicture, DispCallFunc,
+   variants), when QRX_REACTOS_DIR names the ReactOS DLLs. QRX_NATIVE_OLEAUT=1 or 0 decides it for
+   any program. */
+static int g_native_oleaut = -1;
+int qw_native_oleaut(void)
+{
+    const char *e = getenv("QRX_NATIVE_OLEAUT");
+    if (e && *e) return *e == '1';
+    return g_native_oleaut > 0;
+}
+static void native_oleaut_for(const uint8_t *b, size_t n)
+{
+    size_t i;
+    const char *ros = getenv("QRX_REACTOS_DIR");
+#ifdef __AROS__
+    if (!ros) ros = "SYS:WINDOWS/ReactOS";
+#endif
+    g_native_oleaut = 0;
+    if (!ros || !*ros) return;
+    for (i = 0; i + 12 <= n; i++)
+        if ((b[i] == 'M' || b[i] == 'm') && !strncasecmp((const char *)b + i, "msvbvm", 6) && (b[i + 6] == '5' || b[i + 6] == '6') && b[i + 7] == '0' && !strncasecmp((const char *)b + i + 8, ".dll", 4)) { g_native_oleaut = 1; return; }
+}
 
 int qw_is_hle_dll(const char *dll)
 {
     static const char *hle[] = { "lz32", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll",
-                                 "ddraw", "dsound", "dinput", "ole32", "oleaut32", "version", "imm32", "comdlg32", "msvcrt40", "crtdll", "dsetup", NULL };
+                                 "ddraw", "dsound", "dinput", "ole32", "oleaut32", "version", "imm32", "comdlg32", "msvcrt40", "crtdll", "dsetup", "advpack", "winspool", "rpcrt4", "shfolder", "wininet", "advapi32_vista", "kernel32_vista", "dbghelp", "urlmon", "apphelp", NULL };
     char n[64];
     size_t k;
     int i;
     for (k = 0; dll[k] && dll[k] != '.' && k < 63; k++) n[k] = (char)tolower((unsigned char)dll[k]);
     n[k] = 0;
     if (g_native_crt && !strcmp(n, "msvcrt")) return 0;
+    if ((!strcmp(n, "oleaut32") || !strcmp(n, "olepro32")) && qw_native_oleaut()) return 0;
     for (i = 0; hle[i]; i++) if (!strcmp(n, hle[i])) return 1;
     return 0;
+}
+
+/* ---- Functions of a loaded DLL that pass through QRX first and then go on to the DLL itself.
+   D3DXCompileShader (D3DX from Wine or Microsoft): the HLSL source loses its sampler_state
+   initializers, which only the effect framework reads; compiling one function ignores them, but
+   Wine's compiler stops at some of them (MinFilter = point: "point" is a keyword). */
+static struct { uint32_t thunk, target; } g_wrap[16];
+static int g_nwrap;
+extern uint32_t qw_cur_thunk;
+void qw_api_jump(void);
+static uint32_t wrap_target(void)
+{
+    int i;
+    for (i = 0; i < g_nwrap; i++) if (g_wrap[i].thunk == QW_THUNK_BASE + qw_cur_thunk) return g_wrap[i].target;
+    return 0;
+}
+/* the source without "= sampler_state { ... }" (comments inside are skipped along) */
+static size_t strip_sampler_state(char *s, size_t n)
+{
+    size_t i = 0, o = 0;
+    while (i < n) {
+        if (s[i] == '=') {
+            size_t j = i + 1;
+            while (j < n && (s[j] == ' ' || s[j] == '\t' || s[j] == '\r' || s[j] == '\n')) j++;
+            if (j + 13 <= n && !strncmp(s + j, "sampler_state", 13)) {
+                j += 13;
+                while (j < n && s[j] != '{') j++;
+                while (j < n && s[j] != '}') j++;
+                if (j < n) { i = j + 1; continue; }
+            }
+        }
+        s[o++] = s[i++];
+    }
+    return o;
+}
+static uint32_t wr_D3DXCompileShader(qwin *w, uint32_t *a)
+{
+    x86cpu *c = &w->cpu;
+    uint32_t to = wrap_target(), n = a[1];
+    if (w->verbose) {
+        char fn[64] = "", prof[16] = "";
+        if (a[4]) qw_rd_str(w, a[4], fn, sizeof(fn));
+        if (a[5]) qw_rd_str(w, a[5], prof, sizeof(prof));
+        qw_log(w, "D3DXCompileShader %s %s (%u bytes) defines %08x include %08x flags %08x thread %u", fn, prof, n, a[2], a[3], a[6], qw_thread_current_id());
+    }
+    if (a[0] && n && n < (16u << 20)) {
+        char *src = (char *)malloc(n + 1);
+        if (src) {
+            size_t m;
+            x86_read_mem(c, a[0], src, n);
+            m = strip_sampler_state(src, n);
+            {   /* QRX_SHADER_DUMP=dir: the sources as compiled, numbered */
+                const char *dd = getenv("QRX_SHADER_DUMP");
+                static unsigned nd;
+                if (dd) { char p[600]; FILE *f; snprintf(p, sizeof(p), "%s/shader%03u.hlsl", dd, nd++); if ((f = fopen(p, "wb"))) { fwrite(src, 1, m, f); fclose(f); } }
+            }
+            if (m != n) {
+                uint32_t g = qw_alloc(w, (uint32_t)m + 1u);
+                if (g) {
+                    src[m] = 0;
+                    x86_write_mem(c, g, src, (uint32_t)m + 1u);
+                    x86_wr32(c, c->r[X86_ESP] + 4, g);
+                    x86_wr32(c, c->r[X86_ESP] + 8, (uint32_t)m);
+                }
+            }
+            free(src);
+        }
+    }
+    c->eip = to;
+    qw_api_jump();
+    return 0;
+}
+static const qhle g_wrap_fns[] = { { "d3dx9", "D3DXCompileShader", 10, wr_D3DXCompileShader } };
+static uint32_t wrap_import(qwin *w, const char *dll, const char *fn, uint32_t addr)
+{
+    size_t i;
+    extern uint32_t qw_thunk_dyn(qwin *w, const qhle *e, const char *name);
+    if (!addr || g_nwrap >= 16) return addr;
+    for (i = 0; i < sizeof(g_wrap_fns) / sizeof(g_wrap_fns[0]); i++) {
+        uint32_t th;
+        int k;
+        if (strncasecmp(dll, g_wrap_fns[i].dll, strlen(g_wrap_fns[i].dll)) || strcmp(fn, g_wrap_fns[i].name)) continue;
+        for (k = 0; k < g_nwrap; k++) if (g_wrap[k].target == addr) return g_wrap[k].thunk;
+        if (!(th = qw_thunk_dyn(w, &g_wrap_fns[i], fn))) return addr;
+        g_wrap[g_nwrap].thunk = th; g_wrap[g_nwrap++].target = addr;
+        return th;
+    }
+    return addr;
 }
 
 uint32_t pe_export(qwin *w, qmod *m, const char *name, uint32_t ordinal)
@@ -125,11 +237,11 @@ uint32_t pe_export(qwin *w, qmod *m, const char *name, uint32_t ordinal)
 /* locate NAME next to the program (case-insensitive, AmigaDOS-style file systems keep case) */
 static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
 {
-    char dir[1024], want[64];
+    char dir[1024], appdir[1024], want[64];
     const char *sl = strrchr(w->exe_path, '/');
     DIR *d;
     struct dirent *e;
-    int searched_cwd = 0;
+    int searched_cwd = 0, searched_asm = 0, sys_stage = 0;
     lower_base(want, name, sizeof(want));
     /* A full path such as C:\WINDOWS\is-XXXX.tmp\_shfoldr.dll (Inno Setup) is where the file
        manager maps it, as for CreateFile. */
@@ -137,6 +249,26 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
         FILE *f;
         qw_fs_map(w, name, out, max);
         if ((f = fopen(out, "rb"))) { fclose(f); return 1; }
+        {   /* the folder as mapped, the name in any case (ZDATAI51.DLL is ZDataI51.dll on disk:
+               the InstallShield 5 engine) */
+            char fdir[1024];
+            const char *bs = strrchr(out, '/');
+            if (bs && (size_t)(bs - out) < sizeof(fdir)) {
+                DIR *fd;
+                memcpy(fdir, out, (size_t)(bs - out)); fdir[bs - out] = 0;
+                if ((fd = opendir(fdir)) != NULL) {
+                    struct dirent *fe;
+                    while ((fe = readdir(fd)) != NULL) {
+                        char low[256];
+                        size_t k;
+                        for (k = 0; fe->d_name[k] && k < 255; k++) low[k] = (char)tolower((unsigned char)fe->d_name[k]);
+                        low[k] = 0;
+                        if (!strcmp(low, want)) { snprintf(out, max, "%s/%s", fdir, fe->d_name); closedir(fd); return 1; }
+                    }
+                    closedir(fd);
+                }
+            }
+        }
     }
     if (sl) { size_t L = (size_t)(sl - w->exe_path); if (L >= sizeof(dir)) return 0; memcpy(dir, w->exe_path, L); dir[L] = 0; }
     else {
@@ -151,12 +283,27 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
         if (p[0] && p[1] == ':') p += 2;
         while (*p == '\\' || *p == '/' || (p[0] == '.' && (p[1] == '\\' || p[1] == '/'))) p += p[0] == '.' ? 2 : 1;
         for (q = p; *q; q++) if (*q == '\\' || *q == '/') end = q;
-        if (end && L + 1 + (size_t)(end - p) + 1 < sizeof(dir)) {
+        /* Each folder in any case: Road Rash asks for ./Text/dDEU.dll, the folder is text. */
+        while (end && p < end) {
+            char comp[256];
+            size_t n = 0;
+            DIR *cd;
+            while (p < end && *p != '\\' && *p != '/' && n < sizeof(comp) - 1) comp[n++] = *p++;
+            comp[n] = 0;
+            while (p < end && (*p == '\\' || *p == '/')) p++;
+            if (!n || (n == 1 && comp[0] == '.')) continue;
+            if ((cd = opendir(dir)) != NULL) {
+                struct dirent *ce;
+                while ((ce = readdir(cd)) != NULL) if (!strcasecmp(ce->d_name, comp)) { snprintf(comp, sizeof(comp), "%s", ce->d_name); break; }
+                closedir(cd);
+            }
+            if (L + 1 + strlen(comp) + 1 >= sizeof(dir)) break;
             if (L && dir[L - 1] != ':' && dir[L - 1] != '/') dir[L++] = '/';
-            for (q = p; q < end; q++) dir[L++] = *q == '\\' ? '/' : *q;
-            dir[L] = 0;
+            memcpy(dir + L, comp, strlen(comp) + 1);
+            L += strlen(comp);
         }
     }
+    snprintf(appdir, sizeof(appdir), "%s", dir);
     for (;;) {
     d = opendir(dir);
     if (!d && w->verbose) qw_log(w, "cannot list %s for %s", dir, want);
@@ -175,18 +322,72 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
     }
     closedir(d);
     }
+    /* Then a private side-by-side assembly below the program, as its manifest names it:
+       Microsoft.VC90.CRT\msvcr90.dll (Kaptain Brawe ships the C runtime that way). */
+    if (!searched_asm) {
+        DIR *ad = opendir(appdir);
+        int hit = 0;
+        searched_asm = 1;
+        if (ad) {
+            struct dirent *ae;
+            while (!hit && (ae = readdir(ad)) != NULL) {
+                size_t L = strlen(appdir);
+                DIR *sd;
+                struct dirent *se;
+                char sub[1200];
+                if (strncasecmp(ae->d_name, "Microsoft.VC", 12)) continue;
+                snprintf(sub, sizeof(sub), "%s%s%s", appdir, (L && appdir[L - 1] != '/' && appdir[L - 1] != ':') ? "/" : "", ae->d_name);
+                if (!(sd = opendir(sub))) continue;
+                while ((se = readdir(sd)) != NULL) if (!strcasecmp(se->d_name, want)) { snprintf(out, max, "%s/%s", sub, se->d_name); hit = 1; break; }
+                closedir(sd);
+            }
+            closedir(ad);
+        }
+        if (hit) return 1;
+    }
     /* Then the current directory, as Windows does: Max Payne changes into its driver folder. */
     if (!searched_cwd) {
         extern int qw_fs_cwd_host(qwin *w, char *out, size_t max);
         searched_cwd = 1;
         if (qw_fs_cwd_host(w, dir, sizeof(dir))) continue;
     }
+    /* Then C:\WINDOWS\SYSTEM as the program's files see it: what its installer put there
+       (Lugaru's setup: DevIL, ILU, ILUT, FMOD). On AROS that is SYS:WINDOWS/SYSTEM. */
+    if (sys_stage == 0) { sys_stage = 1; qw_fs_map(w, "C:\\WINDOWS\\SYSTEM", dir, sizeof(dir)); continue; }
     /* Then where tools/armithlon/install-directx.sh puts Microsoft's helper DLLs. */
-    if (!strcmp(dir, "APPS:windows_system")) return 0;
-    if (strcmp(dir, "SYS:WINDOWS/SYSTEM")) strcpy(dir, "SYS:WINDOWS/SYSTEM");      /* what installers put there */
-    else strcpy(dir, "APPS:windows_system");
+    if (sys_stage == 1) { sys_stage = 2; strcpy(dir, "SYS:WINDOWS/SYSTEM"); continue; }   /* what installers put there */
+    if (sys_stage == 2) { sys_stage = 3; strcpy(dir, "APPS:windows_system"); continue; }
+    /* Then Wine's D3DX 9 and shader compiler (d3dx9_*, d3dcompiler_*, with wined3d.dll that holds
+       vkd3d-shader), for programs that compile HLSL at run time and expect the DirectX runtime
+       installed: tools/armithlon/install-wine-d3dx.sh puts them in QRX_WINE_DIR. Before ReactOS,
+       whose d3dx9_43 and d3dcompiler_43 come from an older Wine and reject parts of today's HLSL
+       (Limbo: "unexpected KW_TEXTURE"). */
+    if (sys_stage == 3) {
+        const char *wd = getenv("QRX_WINE_DIR");
+        sys_stage = 4;
+#ifdef __AROS__
+        if (!wd) wd = "SYS:WINDOWS/Wine";
+#endif
+        if (wd && *wd && !qw_is_hle_dll(want)) { snprintf(dir, sizeof(dir), "%s", wd); continue; }
+    }
+    /* Last, the ReactOS system DLLs QRX runs as they are where it has no HLE of its own
+       (msi.dll and cabinet.dll for Windows Installer packages) */
+    if (sys_stage == 4) {
+        const char *ros = getenv("QRX_REACTOS_DIR");
+        sys_stage = 5;
+#ifdef __AROS__
+        if (!ros) ros = "SYS:WINDOWS/ReactOS";
+#endif
+        extern int qw_known_dll(const char *dll);
+        if (ros && *ros && !qw_is_hle_dll(want) && (!qw_known_dll(want) || ((!strncasecmp(want, "oleaut32", 8) || !strncasecmp(want, "olepro32", 8)) && qw_native_oleaut()))) { snprintf(dir, sizeof(dir), "%s", ros); continue; }
+    }
+    return 0;
     }
 }
+
+/* Exposed for SearchPath: resolve a bare name through the loader's own search
+   (program dir, cwd, C:\WINDOWS\SYSTEM32, QRX_REACTOS_DIR, ...). */
+int qw_find_dll_file(qwin *w, const char *name, char *out, size_t max) { return find_dll_file(w, name, out, max); }
 
 qmod *pe_load_dll(qwin *w, const char *name)
 {
@@ -218,6 +419,16 @@ qmod *pe_load_dll(qwin *w, const char *name)
     fclose(f);
     m = pe_map(w, b, (size_t)n, low, 1);
     free(b);
+    if (m) qw_file_hold(path);                                     /* in use while loaded */
+    if (m) {                                                       /* the path it was asked by, else next to the program */
+        if (strchr(name, '\\') || strchr(name, ':')) snprintf(m->win, sizeof(m->win), "%s", name);
+        else {
+            const char *d = w->exe_win[0] ? w->exe_win : "C:\\", *e = strrchr(d, '\\');
+            int k = e ? (int)(e - d) + 1 : 0;
+            snprintf(m->win, sizeof(m->win), "%.*s%s", k, d, name);
+            if (!k) snprintf(m->win, sizeof(m->win), "C:\\%s", name);
+        }
+    }
     if (m && w->verbose) qw_log(w, "loaded %s at %08x (%u bytes)", m->name, m->base, m->size);
     if (m && w->started) pe_init_dlls(w);
     return m;
@@ -244,12 +455,17 @@ void pe_init_dlls(qwin *w)
             uint32_t r = qw_call(w, m->base + m->entry, 3, m->base, 1 /* DLL_PROCESS_ATTACH */, 0, 0);
             if (w->verbose) qw_log(w, "DllMain(%s, PROCESS_ATTACH) = %u", m->name, r);
         }
+        {   /* WIC from ReactOS/Wine finds its codecs in the registry: they register once
+               (D3DX loads it directly, not through CoCreateInstance) */
+            extern void qw_ros_register_loaded(qwin *w, const char *dll);
+            if (!strcasecmp(m->name, "windowscodecs.dll")) qw_ros_register_loaded(w, m->name);
+        }
     }
 }
 
 /* Static TLS (__declspec(thread), Delphi threadvars): every thread gets a copy of the image's
- * template, found through fs:[2C][index]. That array is also what TlsAlloc hands out, from the
- * bottom, so these indices come from the top. */
+ * template, found through fs:[2C][index]: an array at TEB+0x1100, apart from the TlsAlloc
+ * slots at TEB+0x1000, so the program's index is 0 as on Windows. */
 #define PE_TLS_MAX 16
 static struct { uint32_t start, size, zero, index; } g_tls[PE_TLS_MAX];
 static int g_ntls;
@@ -260,7 +476,7 @@ static void pe_tls_block(qwin *w, int i, uint32_t teb)
     if (!mem) return;
     for (k = 0; k < g_tls[i].size; k++) x86_wr8(c, mem + k, x86_rd8(c, g_tls[i].start + k));
     for (k = 0; k < g_tls[i].zero; k++) x86_wr8(c, mem + g_tls[i].size + k, 0);
-    x86_wr32(c, teb + 0x1000u + g_tls[i].index * 4u, mem);
+    x86_wr32(c, teb + 0x1100u + g_tls[i].index * 4u, mem);
 }
 void qw_tls_new_thread(qwin *w, uint32_t teb)
 {
@@ -274,7 +490,7 @@ static void pe_tls_add(qwin *w, uint32_t dir, const char *name)
     uint32_t start = x86_rd32(c, dir), end = x86_rd32(c, dir + 4), at = x86_rd32(c, dir + 8), cb = x86_rd32(c, dir + 12);
     if (g_ntls >= PE_TLS_MAX || end < start) { qw_log(w, "%s: too much static TLS", name); return; }
     g_tls[g_ntls].start = start; g_tls[g_ntls].size = end - start; g_tls[g_ntls].zero = x86_rd32(c, dir + 16);
-    g_tls[g_ntls].index = 63u - (uint32_t)g_ntls;
+    g_tls[g_ntls].index = (uint32_t)g_ntls;          /* the program's own TLS is index 0, as on Windows (UPX relies on it) */
     if (at) x86_wr32(c, at, g_tls[g_ntls].index);
     if (w->started) pe_tls_block(w, g_ntls, qw_thread_current_teb());   /* before that: qw_load, once the TEB exists */
     g_ntls++;
@@ -306,7 +522,9 @@ static qmod *pe_map(qwin *w, const uint8_t *b, size_t n, const char *name, int i
     base = pref;
     if (!is_dll) {
         /* program: preferred base; relocate only if it collides with our fixed areas */
-        if (base < 0x00400000u || (uint64_t)base + size > QW_HEAP_BASE) {
+        extern uint32_t qw_hole_lo, qw_hole_hi;
+        int in_hole = qw_hole_hi && base >= qw_hole_lo && (uint64_t)base + size <= qw_hole_hi;
+        if (!in_hole && (base < 0x00400000u || (uint64_t)base + size > QW_HEAP_BASE)) {
             if (!rel_size) { qw_log(w, "image base %08x unusable and no relocations", base); return NULL; }
             base = QW_DLL_BASE;
             while (!range_free(w, base, size) && base < QW_DLL_LIMIT) base += 0x00100000u;
@@ -323,7 +541,13 @@ static qmod *pe_map(qwin *w, const uint8_t *b, size_t n, const char *name, int i
     for (i = 0; i < nsec; i++) {
         const uint8_t *s = b + opt + optsz + i * 40;
         uint32_t vsz = le32(s + 8), va = le32(s + 12), rsz = le32(s + 16), rp = le32(s + 20);
-        if (rsz > vsz && vsz) rsz = vsz;
+        /* Windows loads the raw data up to the section's size rounded up to SectionAlignment:
+           bytes past VirtualSize but inside that page are there (Mad Tracks starts in them) */
+        {
+            uint32_t al = le32(b + opt + 32), lim = vsz;
+            if (al >= 0x200 && !(al & (al - 1))) lim = (vsz + al - 1) & ~(al - 1);
+            if (rsz > lim && vsz) rsz = lim;
+        }
         if ((uint64_t)rp + rsz > n) rsz = rp < n ? (uint32_t)(n - rp) : 0;
         /* Raw pointer 0 means uninitialised data, whatever the size field says
          * (Watcom-linked programs such as Doom95 fill it in for .bss). */
@@ -370,6 +594,7 @@ static qmod *pe_map(qwin *w, const uint8_t *b, size_t n, const char *name, int i
                 if (e & 0x80000000u) snprintf(fn, sizeof(fn), "#%u", e & 0xFFFF);
                 else qw_rd_str(w, base + e + 2, fn, sizeof(fn));
                 if (dm) addr = pe_export(w, dm, (e & 0x80000000u) ? NULL : fn, e & 0xFFFF);
+                if (dm && !(e & 0x80000000u)) addr = wrap_import(w, dll, fn, addr);
                 if (!addr) addr = qw_thunk(w, dll, fn);
                 x86_wr32(c, base + iat + k * 4, addr);
             }
@@ -418,6 +643,7 @@ int pe_load(qwin *w, const uint8_t *b, size_t n)
             }
         }
         if (g_native_crt) qw_log(w, "running on the program's own MSVCRT.DLL");
+        if (g_native_oleaut < 0) { native_oleaut_for(b, (size_t)n); if (g_native_oleaut > 0) qw_log(w, "Visual Basic program: OLE Automation from ReactOS"); }
     }
     m = pe_map(w, b, n, name, 0);
     if (!m) return 0;
@@ -499,6 +725,39 @@ int res_find_in(qwin *w, uint32_t hmod, uint32_t type, uint32_t name, uint32_t *
     *data = mbase + x86_rd32(c, pick);
     *size = x86_rd32(c, pick + 4);
     return 1;
+}
+
+/* EnumResourceNames(module, type, callback, lparam): the callback gets each name of the type, an
+   ID or a string (wide or ANSI copy, as the caller asked); it stops when the callback returns 0.
+   The type is an ID, "#nnn", or a wide string (an ANSI caller converts first). Wine's DLL
+   registration finds its "WINE_REGISTRY" scripts this way. */
+uint32_t qw_enum_res_names(qwin *w, uint32_t hmod, uint32_t type, uint32_t cb_type, uint32_t proc, uint32_t lp, int wide)
+{
+    x86cpu *c = &w->cpu;
+    uint32_t root, t, dir, nn, i, mbase = w->image_base, mres = w->res_rva, n = 0;
+    qmod *m = hmod ? pe_find_module(w, hmod) : NULL;
+    if (m) { mbase = m->base; mres = m->res_rva; }
+    if (!mres || !proc) return 0;
+    root = mbase + mres;
+    t = find_entry(w, root, root, type);
+    if (t == 0xFFFFFFFFu || !(t & 0x80000000u)) return 0;
+    dir = root + (t & 0x7FFFFFFFu);
+    nn = (uint32_t)x86_rd16(c, dir + 12) + x86_rd16(c, dir + 14);
+    for (i = 0; i < nn; i++) {
+        uint32_t id = x86_rd32(c, dir + 16 + i * 8), name = id & 0xFFFF, buf = 0, r;
+        if (id & 0x80000000u) {
+            uint32_t sp = root + (id & 0x7FFFFFFFu), len = x86_rd16(c, sp), k;
+            buf = qw_alloc(w, (len + 1) * 2);
+            for (k = 0; k < len; k++) { uint16_t ch = x86_rd16(c, sp + 2 + k * 2); if (wide) x86_wr16(c, buf + k * 2, ch); else x86_wr8(c, buf + k, (uint8_t)(ch < 256 ? ch : '?')); }
+            if (wide) x86_wr16(c, buf + len * 2, 0); else x86_wr8(c, buf + len, 0);
+            name = buf;
+        }
+        r = qw_call(w, proc, 4, hmod ? hmod : mbase, cb_type, name, lp);
+        if (buf) qw_free(w, buf);
+        n++;
+        if (!r) break;
+    }
+    return n ? 1 : 0;
 }
 
 int res_find_id(qwin *w, int type, int id, uint32_t *data, uint32_t *size)

@@ -1,0 +1,62 @@
+name: Colors
+description: Prints out a color table with all Console colors
+version: 1.0rc3
+date: 20160918-10.05
+author: Marko K. Seppänen
+submitter: Marko Seppänen
+url: http://www.m4rko.com/amiga/software/colors/
+category: utility/shell
+replaces: utility/shell/colors.lha
+requirements: AOS4
+license: Freeware
+minosversion: 4.1
+distribute: yes
+fileid: 9993
+hend:
+
+
+Colors 1.0 RC 3
+===============
+
+Prints out a color table consisting of all colors on its own row and column.
+Each row and column is also labeled with its foreground or background color
+pen index. Use CODES to label with the color codes instead. Use the switch
+ALL to print out all attributes in the table.
+
+
+USAGE: colors [switch]
+
+Switches:
+ ALL   - Prints out the color table with all attributes.
+ CODES - Labels rows and columns with their color code.
+ HELP  - Prints out the help text.
+
+
+Changes
+-------
+1.0rc3: (2016-09-18)
+  - Some minor changes to the introduction in the doc and readme file.
+  - Internal clean-up and additions in the code.
+1.0rc2: (2016-03-20)
+  - Got rid of all (4) compiler warnings.
+  - Some changes to the HELP output.
+  - Changed BG and FG to capital letters.
+1.0: (2016-02-17)
+  - First public release.
+
+
+Requirements
+------------
+AmigaOS 4.1 (Update 8) FE
+
+
+Author
+------
+Marko K. Seppänen
+
+
+Homepage
+--------
+http://m4rko.com/amiga
+
+

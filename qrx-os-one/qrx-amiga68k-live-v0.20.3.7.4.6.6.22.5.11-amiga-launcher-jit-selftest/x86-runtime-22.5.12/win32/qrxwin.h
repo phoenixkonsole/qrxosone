@@ -12,6 +12,8 @@
  * unimplemented import is reported by name the moment it is called. */
 #ifndef QRXWIN_H
 #define QRXWIN_H
+#include "../../../../tools/qrxlocale/qrx_syslocale.h"   /* the system's language and region */
+extern qrx_syslocale_t qw_sysloc;
 #include <stdint.h>
 #include <stdio.h>
 #include "../core/qrx86core.h"
@@ -27,6 +29,8 @@ typedef uint16_t wchar16;
 #define QW_STACK_SIZE   0x00100000u
 #define QW_HEAP_BASE    0x10000000u
 #define QW_HEAP_LIMIT   0x30000000u
+#define QW_VID_BASE     0x80000000u   /* big DirectDraw surfaces (qw_alloc_video), as Win9x's shared arena */
+#define QW_VID_LIMIT    0xC0000000u
 #define QW_FB_BASE      0x30000000u   /* DirectDraw surfaces mapped onto display buffers (RTG direct) */
 #define QW_FB_STRIDE    0x01000000u
 #define QW_TEB          0x7FFDE000u
@@ -64,6 +68,7 @@ typedef struct qdc {
     int bkmode, rop2, ta;             /* bkmode 1 TRANSPARENT 2 OPAQUE */
     int px, py;                       /* current position */
     int vox, voy;                     /* SetViewportOrgEx */
+    int wox, woy;                     /* SetWindowOrgEx (MM_TEXT: device = logical - window org + viewport org) */
     int bx0, by0, bx1, by1;           /* clip without IntersectClipRect/SelectClipRgn (surface coords) */
     int nex, ex[QW_MAXEXCL][4];       /* ExcludeClipRect rectangles (surface coords) */
     int brx, bry;                     /* SetBrushOrgEx */
@@ -93,6 +98,8 @@ typedef struct qclass {
     wchar16 menuname[64];
     uint32_t menuid;
     int builtin;                      /* 1 BUTTON 2 STATIC 3 EDIT 4 DIALOG 5 LISTBOX 6 SCROLLBAR */
+    int ansi;                         /* registered with RegisterClass(Ex)A: its procedure takes ANSI text */
+    uint32_t extra[32];               /* the class's extra bytes (cbClsExtra, up to 128) */
 } qclass;
 
 /* Window text: long enough for a licence in an EDIT control or a dialog's paragraphs (was 256,
@@ -103,12 +110,15 @@ typedef struct qwnd {
     uint32_t h;                       /* handle */
     qclass *cls;
     uint32_t parent, owner, style, exstyle, id, menu, wndproc, userdata, hinst;
+    uint32_t tid;                     /* the thread that made it: SendMessage from others runs there */
+    uint32_t zseq;                    /* top-level windows: higher = shown or activated later (snapshot order) */
     int x, y, cw, ch;                 /* client rect: x/y relative to parent client (screen for top-level) */
     int nl, nt, nr, nb;               /* non-client margins (frame/caption/menu), top-level only */
     wchar16 text[QW_WTEXT];           /* window text; an EDIT's whole contents */
     uint8_t *extra;                   /* cbWndExtra bytes */
     int nextra;
     int visible, enabled, destroyed;
+    int need_size;                  /* overlapped window not shown yet: WM_SIZE/WM_MOVE come with the first ShowWindow */
     int app_activated;                /* got its WM_ACTIVATEAPP */
     int dirty, erase;                 /* needs WM_PAINT / WM_ERASEBKGND */
     int ux0, uy0, ux1, uy1;           /* update region bounds (client coords) */
@@ -128,13 +138,14 @@ typedef struct qwnd {
     int caret;
     int escroll;                      /* multiline EDIT: first visible line */
     uint32_t tme;                     /* TrackMouseEvent flags */
+    int ansi;                         /* the window procedure (class or SetWindowLongA) takes ANSI text */
     uint32_t icon;
     int fs_w, fs_h, fs_bpp;           /* DirectDraw exclusive mode: show on an own screen (backend permitting) */
     int force_frame;                  /* fullscreen program kept in a normal window */
     int frame_direct;                 /* DirectDraw frames reach the window directly: surf holds no image */
 } qwnd;
 
-typedef struct qmsg { uint32_t hwnd, msg, wp, lp, time; int x, y; } qmsg;
+typedef struct qmsg { uint32_t hwnd, msg, wp, lp, time; int x, y; uint32_t tid; /* PostThreadMessage: only this thread */ } qmsg;
 
 typedef struct qtimer { int used; uint32_t hwnd, id, ms, proc; uint64_t next; } qtimer;
 
@@ -183,7 +194,7 @@ typedef struct qbackend {
 /* ------------------------------------------------------------------ instance */
 #define QW_MAXWND 512
 #define QW_MAXOBJ 2048
-#define QW_MAXCLS 64
+#define QW_MAXCLS 256                 /* Delphi programs register a class per control type */
 #define QW_MAXMENU 64
 #define QW_MAXQ 512
 #define QW_MAXTIMER 32
@@ -200,6 +211,7 @@ typedef struct qhle {
 #define QW_DLL_LIMIT 0x7C000000u
 typedef struct qmod {
     char name[64];                    /* lower-case file name, e.g. "cards.dll" */
+    char win[300];                    /* its Windows path (GetModuleFileName) */
     uint32_t base, size, entry, res_rva, exp_rva, exp_size;
     int is_dll, inited;
     /* A DLL from LoadLibrary can really go away; another module's import keeps it. */
@@ -221,6 +233,7 @@ typedef struct qwin {
     /* image */
     uint32_t image_base, image_size, entry, res_rva, res_size;
     char exe_path[1024];
+    char exe_host[1024];              /* absolute host path of the running image (for a self-reading installer) */
     char exe_win[600];                /* Windows path of a program started by another one */
     char log_path[512];
     qmod mod[QW_MAXMOD];
@@ -259,6 +272,7 @@ typedef struct qwin {
     qtimer timer[QW_MAXTIMER];
     uint32_t focus, capture, active, main_wnd;
     int quit_posted, quit_code;
+    uint32_t quit_tid;                /* PostQuitMessage: that thread's loop ends (0: every loop) */
     int mouse_x, mouse_y;             /* last mouse position, screen coords */
     uint8_t keystate[256];
     uint32_t clip_fmt, clip_data;     /* clipboard */
@@ -287,7 +301,7 @@ typedef struct qwin {
 } qwin;
 
 /* hle.c */
-int  qw_load(qwin *w, const char *path, int argc, char **argv);
+int  qw_load(qwin *w, const char *path, int argc, char **argv);   /* 0 failed, 1 loaded, 2 a DOS self-extractor unpacked itself (nothing to run) */
 int  qw_run(qwin *w);
 uint32_t qw_thunk(qwin *w, const char *dll, const char *name);
 /* Functions the host implements through the ARMithlon door (3D APIs). */
@@ -305,6 +319,7 @@ int qw_host_bind(qwin *w, uint32_t idx);
 int qw_host_has(qwin *w, const char *name);
 int qw_host_gpu(qwin *w);
 uint32_t qw_alloc(qwin *w, uint32_t n);
+uint32_t qw_alloc_video(qwin *w, uint32_t n);
 void qw_free(qwin *w, uint32_t a);
 uint32_t qw_size(qwin *w, uint32_t a);
 int qw_sync_poll(qwin *w, uint32_t h, uint32_t tid, int consume);
@@ -320,10 +335,12 @@ int  qw_wr_wstr(qwin *w, uint32_t a, const wchar16 *s, int max);   /* returns ch
 int  wlen16(const wchar16 *s);
 void wcpy16(wchar16 *d, const wchar16 *s, int max);
 void a2w(wchar16 *d, const char *s, int max);
+uint8_t qw_to1252(uint16_t ch);
 void w2a(char *d, const wchar16 *s, int max);
 int  wicmp16(const wchar16 *a, const wchar16 *b);
 uint32_t qw_call(qwin *w, uint32_t fn, int n, uint32_t a0, uint32_t a1, uint32_t a2, uint32_t a3);
 const qhle *qw_find_hle(const char *dll, const char *name);
+const char *qw_hle_module_name(qwin *w, uint32_t h);
 
 /* pe.c */
 int  pe_load(qwin *w, const uint8_t *b, size_t n);
@@ -331,6 +348,7 @@ int  pe_load(qwin *w, const uint8_t *b, size_t n);
 qmod *pe_find_module(qwin *w, uint32_t hmod);            /* by handle (= base) */
 qmod *pe_module_by_name(qwin *w, const char *name);
 qmod *pe_load_dll(qwin *w, const char *name);            /* load or return loaded; NULL if absent */
+int qw_find_dll_file(qwin *w, const char *name, char *out, size_t max);   /* SearchPath: loader search order */
 uint32_t pe_export(qwin *w, qmod *m, const char *name, uint32_t ordinal);   /* 0 if missing */
 void pe_free_dll(qwin *w, qmod *m);                      /* FreeLibrary: DllMain(PROCESS_DETACH) at the last reference */
 void pe_init_dlls(qwin *w);                              /* DllMain(PROCESS_ATTACH) of pending DLLs */
@@ -346,6 +364,7 @@ void user_init(qwin *w);
 qwnd *W(qwin *w, uint32_t h);
 uint32_t win_send(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp);
 void win_post(qwin *w, uint32_t h, uint32_t msg, uint32_t wp, uint32_t lp);
+extern int qw_reg_ansi;                /* ansi.c: RegisterClass(Ex)A in progress */
 void win_invalidate(qwin *w, qwnd *x, int erase);
 void win_abs_origin(qwin *w, qwnd *x, int *ax, int *ay);
 qwnd *win_top(qwin *w, qwnd *x);
@@ -381,14 +400,28 @@ extern const qhle qw_kernel32[];
 int qw_format(qwin *w, uint32_t dst, int max, int dwide, uint32_t fmt, int fwide, uint32_t ap);
 uint32_t qw_data_import(qwin *w, const char *dll, const char *name);
 uint32_t user_message_box(qwin *w, uint32_t owner, const wchar16 *text, const wchar16 *title, uint32_t type);
+/* The host GPU's pixels drawn so far (set when the host 3D APIs run in-process), or NULL. */
+extern uint64_t (*qw_gpu_pixels)(void);
+extern uint64_t (*qw_gpu_frames)(void);       /* the host GPU's presented frames, or NULL */
+uint64_t qw_real_us(void);
+uint64_t qw_wall_ft(qwin *w);
+void qw_file_hold(const char *host);
+int qw_file_in_use(const char *host);
+void qw_ft_to_st(qwin *w, uint64_t ft, uint32_t p);
+int qw_st_to_ft(qwin *w, uint32_t p, uint64_t *ft);                    /* a monotonic real-time clock in microseconds */
 extern const qhle qw_misc[];
 extern const qhle qw_ansi[];   /* ansi.c */
 extern const qhle qw_files[];  /* files.c */
+extern const qhle qw_crypt[];  /* crypt.c: CryptoAPI hashes and RSA signature checks */
 extern const qhle qw_modern[]; /* modern.c */
+extern const qhle qw_storage_hle[]; /* storage.c */
+extern const qhle qw_wbridge[];     /* wbridge.c */
 const char *qw_file_host(uint32_t h);
+int qw_in_file_view(uint32_t addr);         /* inside a MapViewOfFile view of a file */
 int qw_file_rename(uint32_t h, const char *host, int replace);
 int qw_file_delete_on_close(uint32_t h, int on);
 void qw_fs_map(qwin *w, const char *win, char *host, size_t max);
+int qw_lnk_read(const char *host, char *target, char *args, char *workdir, size_t sz);
 extern const qhle qw_dx[];     /* dx.c: DirectDraw/DirectSound/DirectInput */
 extern const qhle qw_extra[];  /* extra.c */
 extern const qhle qw_compat[]; /* compat.c */
@@ -410,6 +443,8 @@ uint32_t qw_thread_current_id(void);
 uint32_t qw_thread_current_teb(void);
 int  qw_thread_handle_index(uint32_t h);
 int  qw_thread_finished(int idx);
+int  qw_thread_guest_alive(uint32_t id);       /* a program thread with this id, not ended */
+int  qw_sent_dispatch(qwin *w);               /* user.c: run messages other threads sent to this one */
 /* compat.c: child processes */
 int  qw_proc_signalled(qwin *w, uint32_t h);     /* -1 not a process handle, else 1 when it has ended */
 int  qw_proc_close(uint32_t h);
@@ -431,10 +466,12 @@ int qw_dinput_ready(qwin *w, uint32_t handles, uint32_t n);   /* dx.c */
 void user_input_event(qwin *w, qevent *ev);       /* feed one backend event into the window system */
 void qw_dib_register(qwin *w, uint32_t hbm, uint32_t mem, uint32_t bmi, int bw, int bh, int bpp, uint32_t stride);
 uint32_t qw_dib_colortable(qwin *w, uint32_t hdc, uint32_t start, uint32_t n, uint32_t rgbq);
+uint32_t qw_dib_getcolortable(qwin *w, uint32_t hdc, uint32_t start, uint32_t n, uint32_t rgbq);
 int qw_user_has_window(qwin *w, const char *title);   /* test scripts: waitfor */
 int qw_reg_get_str(const char *key, const char *name, char *out, size_t max);   /* test scripts: waitfor */
 uint32_t qw_dx_cocreate(qwin *w, uint32_t *a);   /* CoCreateInstance of DirectDraw, DirectSound */
 const qhle *qw_find_dx(const char *name);   /* COM method thunks "IDirectDraw::CreateSurface" */
+const char *qw_locale_str(qwin *w, uint32_t type);   /* kernel.c: GetLocaleInfo values */
 FILE *qw_stream_host(qwin *w, uint32_t gfile);    /* host FILE of a guest fopen() stream, NULL otherwise */
 int  qw_file_close(qwin *w, uint32_t h);          /* CloseHandle for file/find handles */
 

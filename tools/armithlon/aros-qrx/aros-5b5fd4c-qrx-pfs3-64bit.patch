@@ -1,0 +1,269 @@
+diff -ruN a/rom/filesys/pfs3/fs/boot.c b/rom/filesys/pfs3/fs/boot.c
+--- a/rom/filesys/pfs3/fs/boot.c	2026-12-02 13:46:43.081072374 +0000
++++ b/rom/filesys/pfs3/fs/boot.c	2026-12-02 14:27:06.253843505 +0000
+@@ -219,6 +219,10 @@
+ /*                                MAIN                                */
+ /**********************************************************************/
+ 
++#ifdef __AROS__
++struct ExecBase *pfs3_SysBase;
++#endif
++
+ void __saveds EntryPoint (void)
+ {
+ 	/* globals */
+@@ -234,7 +238,12 @@
+ #undef SysBase
+ 	struct ExecBase *SysBase;
+ 
++#ifdef __AROS__
++	/* QRX OS One 64: ExecBase is not at address 4 on every AROS port; AROSEntryPoint keeps it */
++	SysBase = pfs3_SysBase;
++#else
+ 	SysBase =  *((struct ExecBase **)4);
++#endif
+ 
+ 	/* init globaldata */
+ 	g = AllocMem(sizeof(struct globaldata), MEMF_CLEAR);
+@@ -716,7 +725,10 @@
+ #ifdef __AROS__
+ LONG AROSEntryPoint(struct ExecBase *SysBase)
+ {
+-    return (LONG)EntryPoint;
++    pfs3_SysBase = SysBase;
++    /* (returned EntryPoint's address before, instead of running it) */
++    EntryPoint();
++    return 0;
+ }
+ #else
+ LONG __saveds __startup Main(void)
+diff -ruN a/rom/filesys/pfs3/fs/dd_funcs.c b/rom/filesys/pfs3/fs/dd_funcs.c
+--- a/rom/filesys/pfs3/fs/dd_funcs.c	2026-12-02 13:46:43.081363707 +0000
++++ b/rom/filesys/pfs3/fs/dd_funcs.c	2026-12-02 14:27:06.253876057 +0000
+@@ -179,12 +179,12 @@
+ 	if (!pkt->dp_Arg1)
+ 	{
+ 		if (g->currentvolume)
+-			return MKBADDR(g->currentvolume->devlist);
++			return (SIPTR)MKBADDR(g->currentvolume->devlist);
+ 		else
+ 			return 0;
+ 	}
+ 	else
+-		return MKBADDR(((fileentry_t *) pkt->dp_Arg1)->le.volume->devlist);
++		return (SIPTR)MKBADDR(((fileentry_t *) pkt->dp_Arg1)->le.volume->devlist);
+ }
+ 
+ 
+@@ -270,7 +270,7 @@
+ 
+ 	DB(Trace(1, "Lock", "adres: %lx\n", filefe));
+ 	pkt->dp_Res2 = 0;
+-	return MKBADDR(&filefe->lock);
++	return (SIPTR)MKBADDR(&filefe->lock);
+ }
+ 
+ static SIPTR dd_Unlock(struct DosPacket *pkt, globaldata * g)
+@@ -363,7 +363,7 @@
+ 	}
+ 
+ 	DB(Trace(1, "DupLock", "of %lx adres: %lx\n", srcfe, dstfe));
+-	return MKBADDR(&dstfe->le.lock);
++	return (SIPTR)MKBADDR(&dstfe->le.lock);
+ }
+ 
+ static SIPTR dd_CreateDir(struct DosPacket *pkt, globaldata * g)
+@@ -413,7 +413,7 @@
+ 	if (newdirle)
+ 	{
+ 		PFSDoNotify(&newdirle->le.info.file, TRUE, g);
+-		return MKBADDR(&newdirle->le.lock);
++		return (SIPTR)MKBADDR(&newdirle->le.lock);
+ 	}
+ 	else
+ 		return DOSFALSE;
+@@ -477,7 +477,7 @@
+ 		return (0);
+ 	}
+ 
+-	return MKBADDR(&parentfe->lock);
++	return (SIPTR)MKBADDR(&parentfe->lock);
+ }
+ 
+ 
+@@ -1721,7 +1721,7 @@
+ 	{
+ 		/* try to locate object */
+ 		found = FindObject (&oi, no->objectname+1, &filefi, &pkt->dp_Res2, g);
+-		if (found && (IsVolume(filefi) || (ULONG)filefi.file.direntry > 2))
++		if (found && (IsVolume(filefi) || (IPTR)filefi.file.direntry > 2))
+ 		{
+ 			no->anodenr = IsVolume(filefi) ? ANODE_ROOTDIR : filefi.file.direntry->anode;
+ 		}
+diff -ruN a/rom/filesys/pfs3/fs/diskchange.c b/rom/filesys/pfs3/fs/diskchange.c
+--- a/rom/filesys/pfs3/fs/diskchange.c	2026-12-02 13:46:43.082217429 +0000
++++ b/rom/filesys/pfs3/fs/diskchange.c	2026-12-02 14:27:06.254076867 +0000
+@@ -30,16 +30,16 @@
+ 
+ #undef SysBase
+ 
+-AROS_UFH2(ULONG, DiskChangeHandler,
+-	AROS_UFHA(struct globaldata *, g, A1),
+-	AROS_UFHA(struct ExecBase *, SysBase, A6))
+-{ 
+-	AROS_USERFUNC_INIT
++/* QRX OS One 64: the interrupt handler convention (init.c declares AROS_INTP); with AROS_UFH2 the
++ * second argument, SysBase, was the interrupt mask on CPUs that pass arguments in order */
++AROS_INTH1(DiskChangeHandler, struct globaldata *, g)
++{
++	AROS_INTFUNC_INIT
+ 
+ 	Signal(&g->myproc->pr_Task, g->diskchangesignal);
+ 	return 0;
+ 
+-	AROS_USERFUNC_EXIT
++	AROS_INTFUNC_EXIT
+ }
+ 
+ #elif __GNUC__
+diff -ruN a/rom/filesys/pfs3/fs/format.c b/rom/filesys/pfs3/fs/format.c
+--- a/rom/filesys/pfs3/fs/format.c	2026-12-02 13:46:43.083644688 +0000
++++ b/rom/filesys/pfs3/fs/format.c	2026-12-02 14:27:06.254805766 +0000
+@@ -252,7 +252,7 @@
+   };
+ 
+   ULONG iflags = IDCMP_INACTIVEWINDOW | IDCMP_MOUSEBUTTONS | IDCMP_INTUITICKS;
+-  ULONG regnr = 0;
++  IPTR regnr = 0;   /* QRX OS One 64: the argument array is IPTRs */
+   struct Window	*window;
+   ULONG rec_idcmp, retval, tick;
+ 
+@@ -265,7 +265,7 @@
+ 	 * Show  copyright message
+ 	 */
+ 	tick = 0;
+-	window = BuildEasyRequestArgs (NULL, &req, iflags, &regnr);
++	window = BuildEasyRequestArgs (NULL, &req, iflags, (RAWARG)&regnr);
+ 	while ( (retval = SysReqHandler (window, &rec_idcmp, TRUE )) != 0 )
+ 	{
+ 		if (retval == -1)
+@@ -366,7 +366,9 @@
+ 	rbl->reserved_blksize = resblocksize;
+ 	rescluster = resblocksize/g->geom->dg_SectorSize;
+ 
+-#if LARGE_FILE_SIZE
++#if LARGE_FILE_SIZE && !defined(__AROS__)
++	/* QRX OS One 64: formats a classic PFS\3 disk that every Amiga's PFS3 reads (the handler still
++	 * reads large-file disks); this mode asked with a requester and made an experimental PFS\2 */
+ 	rbl->options |= MODE_LARGEFILE;
+ 	rbl->disktype = ID_PFS2_DISK;
+ 	NormalErrorMsg(AFS_WARNING_EXPERIMENTAL_FILE, NULL, 1);
+diff -ruN a/rom/filesys/pfs3/fs/fsresource.c b/rom/filesys/pfs3/fs/fsresource.c
+--- a/rom/filesys/pfs3/fs/fsresource.c	2026-12-02 13:46:43.083813750 +0000
++++ b/rom/filesys/pfs3/fs/fsresource.c	2026-12-02 14:27:06.254833049 +0000
+@@ -61,7 +61,7 @@
+ 			fse->fse_Version = ((LONG)VERNUM) << 16 | REVNUM;
+ 			fse->fse_PatchFlags = 0x180; // SegList and GlobalVec
+ 			fse->fse_SegList = seglist;
+-			fse->fse_GlobalVec = -1;
++			fse->fse_GlobalVec = (BPTR)-1;
+ 
+ 			AddHead(&FileSysResBase->fsr_FileSysEntries,&fse->fse_Node);
+ 		}
+@@ -76,7 +76,12 @@
+ static const ULONG fsids[] = { 0x50465301, 0x50445301, 0x50465303, 0x50445303, 0 };
+ void ResidentAddToFSResource(void)
+ {
++#ifdef __AROS__
++	extern struct ExecBase *pfs3_SysBase;
++	struct ExecBase *eb = pfs3_SysBase;
++#else
+ 	struct ExecBase *eb =  *((struct ExecBase **)4);
++#endif
+ 	for (int i = 0; fsids[i]; i++) {
+ 		AddToFSResource(fsids[i], MKBADDR(entrypoint) - 2, eb);
+ 	}
+diff -ruN a/rom/filesys/pfs3/fs/init.c b/rom/filesys/pfs3/fs/init.c
+--- a/rom/filesys/pfs3/fs/init.c	2026-12-02 13:46:43.084147657 +0000
++++ b/rom/filesys/pfs3/fs/init.c	2026-12-02 14:27:06.254766181 +0000
+@@ -599,7 +599,7 @@
+ 			sema->ss.ss_Link.ln_Type = NT_SIGNALSEM;
+ 			// Pre-2.x AddSemaphore() is broken.
+ 			if (g->g_SysBase->LibNode.lib_Version < 36) {
+-				Enqueue(&g->g_SysBase->SemaphoreList, &sema->ss);
++				Enqueue(&g->g_SysBase->SemaphoreList, &sema->ss.ss_Link);
+ 			}  else {
+ 				AddSemaphore(&sema->ss);
+ 			}
+diff -ruN a/rom/filesys/pfs3/fs/mmakefile.src b/rom/filesys/pfs3/fs/mmakefile.src
+--- a/rom/filesys/pfs3/fs/mmakefile.src	2026-12-02 13:46:43.085015002 +0000
++++ b/rom/filesys/pfs3/fs/mmakefile.src	2026-12-02 14:27:06.254517379 +0000
+@@ -67,7 +67,8 @@
+     -DAROS_KERNEL $(PFS3_CFLAGS) -DMIN_LIB_VERSION=36 \
+ 	-DREVDATE="\"$(shell date '+%d.%m.%Y')\""
+ 
+-USER_LDFLAGS += -noclibs -nosysbase -Wl,--defsym -Wl,SysBase=0x4
++# QRX OS One 64: no SysBase at address 4 (AROSEntryPoint keeps it); the C functions from stdc.static
++USER_LDFLAGS += -noclibs -nosysbase -lstdc.static
+ 
+ %build_module mmake=kernel-fs-pfs3 \
+     modname=pfs3 modtype=handler \
+diff -ruN a/rom/filesys/pfs3/fs/struct.h b/rom/filesys/pfs3/fs/struct.h
+--- a/rom/filesys/pfs3/fs/struct.h	2026-12-02 13:46:43.085904905 +0000
++++ b/rom/filesys/pfs3/fs/struct.h	2026-12-02 14:27:06.254655136 +0000
+@@ -817,7 +817,9 @@
+ 
+ #if LARGE_FILE_SIZE
+ /* >4G file size support */
++#ifndef __AROS__   /* QRX OS One 64: exec/types.h has QUAD (a long on 64-bit AROS) */
+ typedef signed long long QUAD;
++#endif
+ typedef signed long long FSIZE;
+ typedef signed long long SFSIZE;
+ /* Limit to useful sane size, not real max for now */
+@@ -846,20 +848,21 @@
+ 
+ struct volumeinfo
+ {
+-	ULONG   root;                   // 0 =>it's a volumeinfo; <>0 => it's a fileinfo
++	IPTR    root;                   // 0 =>it's a volumeinfo; <>0 => it's a fileinfo
++	                                // (QRX OS One 64: IPTR, it overlays fileinfo's direntry pointer)
+ 	struct volumedata *volume;
+ };
+ 
+ #if DELDIR
+ struct deldirinfo
+ {
+-	ULONG special;                  // 0 => volumeinfo; 1 => deldirinfo; 2 => delfile; >2 => fileinfo
++	IPTR special;                   // 0 => volumeinfo; 1 => deldirinfo; 2 => delfile; >2 => fileinfo
+ 	struct volumedata *volume;
+ };
+ 
+ struct delfileinfo
+ {
+-	ULONG special;					// 2
++	IPTR special;					// 2
+ 	ULONG slotnr;					// het slotnr voor deze deldirentry
+ };
+ 
+diff -ruN a/rom/filesys/pfs3/fs/volume.c b/rom/filesys/pfs3/fs/volume.c
+--- a/rom/filesys/pfs3/fs/volume.c	2026-12-02 13:46:43.086288310 +0000
++++ b/rom/filesys/pfs3/fs/volume.c	2026-12-02 14:27:06.254784831 +0000
+@@ -353,7 +353,7 @@
+ 	if(g->trackdisk)
+ 	{
+ 		g->request->iotd_Req.io_Command = CMD_CLEAR;
+-		DoIO(g->request);
++		DoIO((struct IORequest *)g->request);
+ 	}
+ #endif
+ 
+@@ -986,7 +986,7 @@
+ 		if (g->trackdisk)
+ 		{
+ 			g->request->iotd_Req.io_Command = CMD_CLEAR;
+-			DoIO(g->request);
++			DoIO((struct IORequest *)g->request);
+ 		}
+ #endif
+ 

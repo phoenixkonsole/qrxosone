@@ -1,0 +1,23 @@
+#!/bin/sh
+# qrx-sshd: dropbear on port 22 with keys only (no passwords at all), for developer mode and,
+# while QRX OS One runs, for a Mac to watch, steer, test and update the Pi (tools/armithlon/pi/
+# remote/qrx-pi). Started by rcS at every boot once a key is there (ssh=0 in /boot/qrx.txt: never).
+#   keys       /boot/authorized_keys (QRXBOOT, writable on any computer) are added once each to
+#              /root/.ssh/authorized_keys
+#   host key   made once in /etc/dropbear (ed25519)
+export PATH=/usr/sbin:/usr/bin HOME=/root
+mkdir -p /root/.ssh /etc/dropbear
+chmod 700 /root /root/.ssh
+if [ -s /boot/authorized_keys ]; then
+    touch /root/.ssh/authorized_keys
+    tr -d '\r' < /boot/authorized_keys | while IFS= read -r k; do
+        [ -n "$k" ] && ! grep -qxF "$k" /root/.ssh/authorized_keys && echo "$k" >> /root/.ssh/authorized_keys
+    done
+fi
+[ -f /root/.ssh/authorized_keys ] && chmod 600 /root/.ssh/authorized_keys
+[ "$1" = keys ] && exit 0
+[ -s /etc/dropbear/dropbear_ed25519_host_key ] || dropbearkey -t ed25519 -f /etc/dropbear/dropbear_ed25519_host_key >/dev/null 2>&1
+# -s: no password logins, -E: messages to stderr (the log)
+if ! [ -s /run/dropbear.pid ] || ! kill -0 "$(cat /run/dropbear.pid)" 2>/dev/null; then
+    dropbear -s -E -P /run/dropbear.pid -r /etc/dropbear/dropbear_ed25519_host_key 2>>/run/dropbear.log
+fi

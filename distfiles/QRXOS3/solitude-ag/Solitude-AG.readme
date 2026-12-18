@@ -1,0 +1,63 @@
+Short:        Solitaire card games for the Workbench
+Author:       André Gewert <agewert@ubergeek.de>
+Uploader:     André Gewert <agewert ubergeek de>
+Type:         game/wb
+Version:      1.0
+Requires:     AmigaOS 3.2
+Architecture: m68k-amigaos >= 3.2.0
+Distribution: Aminet
+
+Solitaire games for the Workbench of AmigaOS 3.2, in a resizable window
+on any public screen (RTG included). Every variant is a small text file in
+Rules/, so new ones need no new code. Four card sets come along, from
+640x256 to big RTG screens. Optional sound effects. English and German.
+
+Variants:
+ - Baker's Dozen, Beleaguered Castle, Canfield, Double Klondike
+ - Eight Off, FreeCell (also Baker's Game)
+ - Forty Thieves (also Streets and Josephine), Gaps (Montana), Golf
+ - Klondike (one or three cards), Pyramid, Scorpion, Seahaven Towers
+ - Spider and Spiderette (one, two or four suits), Streets and Alleys
+ - Yukon (also Russian Solitaire and Alaska)
+
+Solitude runs from its drawer; the AmigaGuide Solitude.guide (Help key)
+tells more.
+
+(In theory Solitude should run on OS 3.5 or 3.9 too; so far it has been tested
+on OS 3.2.3 only.)
+
+History
+-------
+1.0 (29.11.2026)
+ - first release
+
+License
+-------
+MIT License, see LICENSE. The card set Classic is made from the public
+domain playing cards by Byron Knoll.
+
+Deutsch
+-------
+Patiencen für die Workbench von AmigaOS 3.2, in einem Fenster beliebiger
+Größe auf jedem Public Screen (auch RTG). Jede Variante ist eine kleine
+Textdatei in Rules/, neue Varianten brauchen keinen neuen Code. Vier
+Kartensätze liegen bei, von 640x256 bis zu großen RTG-Bildschirmen.
+Auf Wunsch mit Klängen. Deutsch und Englisch.
+
+Varianten: Baker's Dozen, Beleaguered Castle, Canfield, Doppel-Klondike,
+Eight Off, FreeCell (auch Baker's Game), Gaps (Montana), Golf, Klondike
+(eine oder drei Karten), Pyramide, Scorpion, Seahaven Towers, Spider und
+Spiderette (eine, zwei oder vier Farben), Streets and Alleys, Vierzig
+Räuber (auch Streets und Josephine), Yukon (auch Russian Solitaire und
+Alaska).
+
+Solitude läuft aus seiner Schublade; mehr in der AmigaGuide-Anleitung
+Solitude.guide (Help-Taste).
+
+(Solitude sollte theoretisch auch auf OS 3.5 oder 3.9 funktionieren;
+getestet wurde bisher nur OS 3.2.3.)
+
+Versionsgeschichte
+------------------
+1.0 (29.11.2026)
+ - erste Veröffentlichung

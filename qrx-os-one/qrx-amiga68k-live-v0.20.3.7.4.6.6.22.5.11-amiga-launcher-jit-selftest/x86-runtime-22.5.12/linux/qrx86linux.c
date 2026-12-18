@@ -13,8 +13,14 @@
 #include <sys/stat.h>
 #include <sys/types.h>
 #include <sys/time.h>
+#ifndef __AROS__
+#include <poll.h>
+#else
+#include <proto/dos.h>
+#endif
 #include "qrx86linux.h"
 #include "qrx_x11.h"
+#include "qrx_dsp.h"
 
 /* ---------------------------------------------------------------- Linux ABI constants */
 #define L_EPERM 1
@@ -53,7 +59,7 @@
 #define LX_EXEC_BIAS  0x56555000u    /* ET_DYN main program */
 #define LX_INTERP_BIAS 0xB7E00000u   /* program interpreter (ld-linux.so.2) */
 
-enum { F_HOST = 1, F_DIR, F_PIPE_R, F_PIPE_W, F_NULL, F_X11 };
+enum { F_HOST = 1, F_DIR, F_PIPE_R, F_PIPE_W, F_NULL, F_X11, F_DSP };
 
 typedef struct lxpipe { uint8_t *buf; size_t len, cap, rpos; int readers, writers; } lxpipe;
 
@@ -63,6 +69,7 @@ typedef struct lxfile {
     char *path;              /* host path for directories */
     lxpipe *pipe;
     qxx *x11;
+    qdsp *dsp;               /* F_DSP: OSS /dev/dsp (qrx_dsp.c) */
     int connected;
     struct dirent *pend;     /* readdir entry that did not fit into the last getdents buffer */
     uint32_t dpos;
@@ -250,6 +257,7 @@ static void fput(lxfile *f)
     if (f->kind == F_PIPE_W && f->pipe) f->pipe->writers--;
     if (f->pipe && f->pipe->readers <= 0 && f->pipe->writers <= 0) { free(f->pipe->buf); free(f->pipe); }
     if (f->x11) qxx_free(f->x11);
+    if (f->dsp) qdsp_close(f->dsp);
     free(f->path);
     free(f);
 }
@@ -512,6 +520,14 @@ static uint32_t do_open(lxproc *p, const char *g, uint32_t fl, uint32_t mode)
         fd = falloc(p, 0, f); if (fd < 0) { fput(f); return NEG(L_EMFILE); }
         return (uint32_t)fd;
     }
+    if (!strcmp(ab, "/dev/dsp") || !strcmp(ab, "/dev/audio")) {          /* OSS: MPlayer -ao oss */
+        if ((fl & 3) == 0) return NEG(L_EACCES);
+        f = fnew(F_DSP); if (!f) return NEG(L_ENOMEM);
+        if (!(f->dsp = qdsp_open())) { fput(f); return NEG(L_ENOMEM); }
+        f->flags = (int)(fl & 04000u);
+        fd = falloc(p, 0, f); if (fd < 0) { fput(f); return NEG(L_EMFILE); }
+        return (uint32_t)fd;
+    }
     if (!strcmp(ab, "/dev/tty") || !strcmp(ab, "/dev/stdout") || !strcmp(ab, "/dev/stderr") || !strcmp(ab, "/dev/stdin")) {
         int h = !strcmp(ab, "/dev/stdin") ? 0 : !strcmp(ab, "/dev/stderr") ? 2 : 1;
         f = fnew(F_HOST); if (!f) return NEG(L_ENOMEM);
@@ -582,6 +598,42 @@ static uint32_t do_getdents(lxproc *p, lxfile *f, uint32_t buf, uint32_t cnt, in
 
 static void proc_exit(struct lxproc *p, int status);
 
+/* ---------------------------------------------------------------- OSS /dev/dsp */
+static uint32_t dsp_ioctl(lxproc *p, lxfile *f, uint32_t req, uint32_t arg)
+{
+    x86cpu *c = &p->cpu;
+    qdsp *d = f->dsp;
+    uint32_t v = 0, cap = qdsp_capacity(d), frag = 4096;
+    if ((req >> 30) & 1u) v = x86_rd32(c, arg);              /* _IOW / _IOWR: value in */
+    switch (req) {
+    case 0x5000u: case 0x5001u: case 0x5008u:               /* RESET, SYNC, POST */
+        if (req == 0x5000u) qdsp_reset(d);
+        return 0;
+    case 0x500Eu: f->flags |= 04000; return 0;              /* NONBLOCK */
+    case 0x5016u: return NEG(L_EINVAL);                     /* SETDUPLEX: playback only */
+    case 0xC0045002u: v = qdsp_set_rate(d, v); break;       /* SPEED */
+    case 0xC0045003u: v = qdsp_set_chans(d, v ? 2u : 1u) - 1u; break;   /* STEREO */
+    case 0xC0045006u: v = qdsp_set_chans(d, v); break;      /* CHANNELS */
+    case 0xC0045005u: v = qdsp_set_fmt(d, v); break;        /* SETFMT */
+    case 0xC0045004u: case 0x80045004u: v = frag; break;    /* GETBLKSIZE */
+    case 0xC004500Au: v = (cap / frag) << 16 | 12u; break;  /* SETFRAGMENT: what it gets */
+    case 0x8004500Bu: v = qdsp_formats(); break;            /* GETFMTS */
+    case 0x8004500Fu: v = 0x100u | 0x1000u; break;          /* GETCAPS: REVISION 1, TRIGGER */
+    case 0x40045010u: return 0;                             /* SETTRIGGER */
+    case 0x80045017u: v = qdsp_delay(d); break;             /* GETODELAY */
+    case 0x8010500Cu: {                                     /* GETOSPACE: audio_buf_info */
+        uint32_t sp = qdsp_space(d);
+        if (!x86_wr32(c, arg, sp / frag) || !x86_wr32(c, arg + 4, cap / frag) || !x86_wr32(c, arg + 8, frag) || !x86_wr32(c, arg + 12, sp)) return NEG(L_EFAULT);
+        return 0; }
+    case 0x800C5012u: {                                     /* GETOPTR: count_info */
+        uint32_t dl = qdsp_delay(d);
+        if (!x86_wr32(c, arg, 0) || !x86_wr32(c, arg + 4, 0) || !x86_wr32(c, arg + 8, dl)) return NEG(L_EFAULT);
+        return 0; }
+    default: return NEG(L_EINVAL);
+    }
+    return x86_wr32(c, arg, v) ? 0 : NEG(L_EFAULT);
+}
+
 /* ---------------------------------------------------------------- read/write */
 static uint32_t do_read(lxproc *p, lxfile *f, uint32_t buf, uint32_t n)
 {
@@ -646,6 +698,19 @@ static uint32_t do_write(lxproc *p, lxfile *f, uint32_t buf, uint32_t n)
         }return done;
     }
     if (f->kind == F_NULL) return n;
+    if (f->kind == F_DSP) {               /* takes what the half-second buffer has room for */
+        uint8_t data[8192];
+        while (done < n) {
+            uint32_t k = n - done, w;
+            if (k > sizeof(data)) k = sizeof(data);
+            if (!x86_read_mem(&p->cpu, buf + done, data, k)) return done ? done : NEG(L_EFAULT);
+            w = qdsp_write(f->dsp, data, k);
+            done += w;
+            if (w < k) break;
+        }
+        if (!done && n) { if (f->flags & 04000u) return NEG(L_EAGAIN); p->blocked = 1; p->xwait = 1; return 0; }
+        return done;
+    }
     if (f->kind == F_PIPE_W) {
         lxpipe *pp = f->pipe;
         if (pp->readers <= 0) { proc_exit(p, 13); return NEG(L_EPIPE); }      /* SIGPIPE */
@@ -702,6 +767,26 @@ static uint32_t do_xconnect(lxproc *p,uint32_t fd,uint32_t addr,uint32_t len) {
     if(used>sizeof(name)-1 && sa[off+sizeof(name)-1])return NEG(111);
     f->connected=1;return 0;
 }
+/* A host descriptor's readiness for select/poll: a regular file always; a terminal, pipe or
+ * socket only with something to read (MPlayer polls stdin for keys, then read() blocked the
+ * whole emulator after its first frame). AROS: its console by WaitForChar, others ready. */
+static int host_ready(lxfile *f, int write)
+{
+#ifndef __AROS__
+    struct stat st;
+    struct pollfd pf;
+    if (f->hfd < 0 || (fstat(f->hfd, &st) == 0 && S_ISREG(st.st_mode)))
+        return 1;
+    pf.fd = f->hfd; pf.events = write ? POLLOUT : POLLIN; pf.revents = 0;
+    if (poll(&pf, 1, 0) < 0)
+        return 1;
+    return (pf.revents & (write ? (POLLOUT | POLLERR | POLLHUP) : (POLLIN | POLLERR | POLLHUP))) != 0;
+#else
+    if (!write && f->hfd == 0 && isatty(0))
+        return WaitForChar(Input(), 0) != 0;
+    return 1;
+#endif
+}
 static uint32_t do_xpoll(lxproc *p,uint32_t addr,uint32_t count,int32_t timeout) {
     uint32_t i,ready=0;int has_x=0;struct timeval tv;uint64_t now;
     if(count>LX_MAXFD)return NEG(L_EINVAL);
@@ -715,6 +800,8 @@ static uint32_t do_xpoll(lxproc *p,uint32_t addr,uint32_t count,int32_t timeout)
         else if(f->kind==F_X11){int n=qxx_ready(f->x11);has_x=1;if(n<0)revents=8;else {if(n>0)revents|=events&1;if(f->connected)revents|=events&4;}}
         else if(f->kind==F_PIPE_R)revents=(f->pipe->len>f->pipe->rpos?events&1:0)|(f->pipe->writers?0:16);
         else if(f->kind==F_PIPE_W)revents=f->pipe->readers?(events&4):8;
+        else if(f->kind==F_DSP){has_x=1;revents=(uint16_t)(events&4&&qdsp_space(f->dsp)?4:0);}
+        else if(f->kind==F_HOST)revents=(uint16_t)(((events&1)&&host_ready(f,0)?1:0)|((events&4)&&host_ready(f,1)?4:0));
         else revents=events&5;
         if(!x86_wr16(&p->cpu,addr+8*i+6,revents))return NEG(L_EFAULT);
         if(revents)ready++;
@@ -725,20 +812,23 @@ static uint32_t do_xpoll(lxproc *p,uint32_t addr,uint32_t count,int32_t timeout)
         else if(now>=p->xdeadline){p->xdeadline=0;return 0;}}
     p->blocked=1;p->xwait=1;return 0;
 }
-static uint32_t do_xselect(lxproc *p,uint32_t nfds,uint32_t rd,uint32_t wr,uint32_t ex,uint32_t tvaddr) {
+/* select (timeval) and pselect6 (nsec: timespec) */
+static uint32_t do_xselect(lxproc *p,uint32_t nfds,uint32_t rd,uint32_t wr,uint32_t ex,uint32_t tvaddr,int nsec) {
     unsigned char sets[3][32]={{0}},out[3][32]={{0}};uint32_t ptrs[3]={rd,wr,ex},i,j,ready=0,bytes;int has_x=0,finite=0;uint64_t timeout=0,now;struct timeval tv;
     if(nfds>LX_MAXFD)return NEG(L_EINVAL);
     bytes=((nfds+31)/32)*4;
     for(j=0;j<3;j++)if(ptrs[j]&&!x86_read_mem(&p->cpu,ptrs[j],sets[j],bytes))return NEG(L_EFAULT);
     if(tvaddr){unsigned char t[8];uint32_t sec,usec;if(!x86_read_mem(&p->cpu,tvaddr,t,8))return NEG(L_EFAULT);
-        sec=x86_rd32(&p->cpu,tvaddr);usec=x86_rd32(&p->cpu,tvaddr+4);if(sec>0x7fffffff||usec>=1000000)return NEG(L_EINVAL);timeout=(uint64_t)sec*1000+(usec+999)/1000;finite=1;}
+        sec=x86_rd32(&p->cpu,tvaddr);usec=x86_rd32(&p->cpu,tvaddr+4);if(nsec)usec/=1000u;if(sec>0x7fffffff||usec>=1000000)return NEG(L_EINVAL);timeout=(uint64_t)sec*1000+(usec+999)/1000;finite=1;}
     for(i=0;i<nfds;i++){
         unsigned bit=1u<<(i%8);lxfile *f;int readable=0,writable=0;
         if(!((sets[0][i/8]|sets[1][i/8]|sets[2][i/8])&bit))continue;
         f=fget(p,i);if(!f)return NEG(L_EBADF);
         if(f->kind==F_X11){int n=qxx_ready(f->x11);has_x=1;readable=n!=0;writable=f->connected;}
+        else if(f->kind==F_DSP){has_x=1;readable=0;writable=(sets[1][i/8]&bit)&&qdsp_space(f->dsp);}
         else if(f->kind==F_PIPE_R)readable=f->pipe->len>f->pipe->rpos||!f->pipe->writers;
         else if(f->kind==F_PIPE_W)writable=1;
+        else if(f->kind==F_HOST){readable=(sets[0][i/8]&bit)&&host_ready(f,0);writable=(sets[1][i/8]&bit)&&host_ready(f,1);}
         else readable=writable=1;
         if(readable&&(sets[0][i/8]&bit)){out[0][i/8]|=(unsigned char)bit;ready++;}
         if(writable&&(sets[1][i/8]&bit)){out[1][i/8]|=(unsigned char)bit;ready++;}
@@ -1084,8 +1174,9 @@ static uint32_t syscall_dispatch(lxproc *p, uint32_t nr, uint32_t a1, uint32_t a
         f = fget(p, a1);
         if (!f) return NEG(L_EBADF);
         if (f->kind==F_X11 && a2==0x541bu) {int n=qxx_ready(f->x11);if(n<0)return NEG(L_EIO);return x86_wr32(c,a3,(uint32_t)n)?0:NEG(L_EFAULT);}
+        if (f->kind == F_DSP) return dsp_ioctl(p, f, a2, a3);
         if (f->kind != F_HOST || !isatty(f->hfd)) return NEG(L_ENOTTY);
-        if (a2 == 0x5401u) { uint32_t i; for (i = 0; i < 60; i++) x86_wr8(c, a3 + i, 0); x86_wr32(c, a3 + 12, 0x8A3Bu); x86_wr32(c, a3 + 8, 0xBFu); x86_wr32(c, a3 + 4, 0x5u); x86_wr32(c, a3, 0x500u); return 0; }
+        if (a2 == 0x5401u) { uint32_t i; for (i = 0; i < 36; i++) x86_wr8(c, a3 + i, 0);   /* kernel termios: 4 flags, c_line, c_cc[19] */ x86_wr32(c, a3 + 12, 0x8A3Bu); x86_wr32(c, a3 + 8, 0xBFu); x86_wr32(c, a3 + 4, 0x5u); x86_wr32(c, a3, 0x500u); return 0; }
         if (a2 == 0x5413u) { x86_wr16(c, a3, 24); x86_wr16(c, a3 + 2, 80); x86_wr16(c, a3 + 4, 0); x86_wr16(c, a3 + 6, 0); return 0; }
         if (a2 == 0x5402u || a2 == 0x5403u || a2 == 0x5404u) return 0;
         if (a2 == 0x540Fu) { x86_wr32(c, a3, (uint32_t)p->pid); return 0; }
@@ -1097,7 +1188,7 @@ static uint32_t syscall_dispatch(lxproc *p, uint32_t nr, uint32_t a1, uint32_t a
         case 1: return p->cloexec[a1];
         case 2: p->cloexec[a1] = (unsigned char)(a3 & 1); return 0;
         case 3: if(f->kind==F_X11)return (uint32_t)(2|f->flags); return f->kind == F_PIPE_W ? 1u : f->kind == F_PIPE_R ? 0u : (uint32_t)(f->kind == F_HOST && f->hfd == 1 ? 1 : 2);
-        case 4: if(f->kind==F_X11)f->flags=(int)(a3&04000u);return 0;
+        case 4: if(f->kind==F_X11||f->kind==F_DSP)f->flags=(int)(a3&04000u);return 0;
         default: return NEG(L_EINVAL);
         }
     case 60: { uint32_t o = p->umask_v; p->umask_v = a1 & 0777u; return o; }
@@ -1185,7 +1276,7 @@ static uint32_t syscall_dispatch(lxproc *p, uint32_t nr, uint32_t a1, uint32_t a
             } else {
                 char ab[1024];
                 normalize(ab, sizeof(ab), p->cwd, path);
-                if (!strcmp(ab, "/dev/null") || !strcmp(ab, "/dev/tty")) { memset(&st, 0, sizeof(st)); st.st_mode = S_IFCHR | 0666; r = 0; }
+                if (!strcmp(ab, "/dev/null") || !strcmp(ab, "/dev/tty") || !strcmp(ab, "/dev/dsp")) { memset(&st, 0, sizeof(st)); st.st_mode = S_IFCHR | 0666; r = 0; }
                 else {
                     hostpath(p, path, hp, sizeof(hp));
                     r = (nr == 107 || nr == 196 || (flg & 0x100u)) ? lstat(hp, &st) : stat(hp, &st);
@@ -1208,10 +1299,12 @@ static uint32_t syscall_dispatch(lxproc *p, uint32_t nr, uint32_t a1, uint32_t a
     case 141: return do_getdents(p, fget(p, a1), a2, a3, 0);
     case 220: return do_getdents(p, fget(p, a1), a2, a3, 1);
     case 168: return do_xpoll(p,a1,a2,(int32_t)a3);
-    case 142: return do_xselect(p,a1,a2,a3,a4,a5);
-    case 308: case 309: {                   /* select/poll: everything ready */
-        if (nr == 168 || nr == 309) { uint32_t i; for (i = 0; i < a2; i++) { uint16_t ev = x86_rd16(c, a1 + i * 8 + 4); x86_wr16(c, a1 + i * 8 + 6, (uint16_t)(ev & 5u)); } return a2; }
-        return a1; }
+    case 142: return do_xselect(p,a1,a2,a3,a4,a5,0);
+    case 308: return do_xselect(p,a1,a2,a3,a4,a5,1);   /* pselect6: the signal mask is not used */
+    case 309: {                             /* ppoll */
+        int32_t ms = -1;
+        if (a3) { uint32_t sec = x86_rd32(c, a3), ns = x86_rd32(c, a3 + 4); ms = sec > 2000000u ? 0x7fffffff : (int32_t)(sec * 1000u + (ns + 999999u) / 1000000u); }
+        return do_xpoll(p, a1, a2, ms); }
     case 145: case 146: {
         uint32_t i, tot = 0, r;
         f = fget(p, a1);

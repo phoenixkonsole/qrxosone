@@ -1,0 +1,13 @@
+--- a/rom/filesys/ram/mmakefile.src	2026-12-02 14:39:46.440832081 +0000
++++ b/rom/filesys/ram/mmakefile.src	2026-12-02 14:39:46.442779100 +0000
+@@ -3,6 +3,10 @@
+ FILES := handler commands filesystem notification support
+ 
+ USER_CPPFLAGS := -DADATE="\"$(shell date '+%d.%m.%Y')\""
++# QRX OS One 64: clang 22 turns StrSize()'s loop into a strlen() call, which comes from an
++# auto-opened stdlib.library that is not there when the handler starts: it never answered its
++# startup packet, and Mount (or the first use of RAM:) waited for ever
++USER_CFLAGS := -fno-builtin
+ 
+ %build_module mmake=kernel-fs-ram \
+     modname=ram modtype=handler \

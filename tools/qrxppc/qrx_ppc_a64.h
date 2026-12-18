@@ -20,7 +20,7 @@ extern "C" {
 typedef struct qrx_a64 qrx_a64_t;
 
 typedef struct {
-    uint64_t blocks, translated, runs, jit_insns, interp_insns, flushes;
+    uint64_t blocks, translated, runs, jit_insns, interp_insns, flushes, links;
 } qrx_a64_stats_t;
 
 /* NULL where there is no AArch64 or no executable memory */

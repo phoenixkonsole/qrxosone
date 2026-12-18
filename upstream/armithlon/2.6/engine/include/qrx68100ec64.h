@@ -89,6 +89,33 @@ struct qec64_cpu {
      * FPCR (rounding mode in bits 5-4), FPSR (condition codes in bits 27-24: N Z I NAN), FPIAR. */
     double fp[8];
     uint32_t fpcr, fpsr, fpiar;
+    /* The 32-bit mode with a 68881/68882 (QRXOS3, AmigaOS 3.x programs): off by default. On, the
+     * F-line also runs in 32-bit mode, with the 68881's extended (.X) and packed (.P) formats,
+     * FMOVEM.X, FMOVECR, the transcendental operations, FDBcc and FSAVE/FRESTORE (null frames).
+     * Values are kept as doubles. Long mode is unchanged either way. */
+    bool fpu68881;
+    /* The Apollo 68080's AMMX in the 32-bit mode (QRXOS3, Vampire programs): off by default. On,
+     * line $FE00 (coprocessor id 7) runs the AMMX instructions on 32 64-bit registers: D0-D7 (their
+     * upper halves in dhi[], which the 32-bit integer instructions leave alone) and E0-E23; the
+     * <vea> modes with the A bit address through B0-B7. Condition codes are never changed. */
+    bool ac68080;
+    uint32_t dhi[8];
+    uint64_t e[24];
+    uint32_t b[8];
+    /* The Amiga's custom chips in the 32-bit mode (QRXOS3): off by default. On, a write of BLTSIZE
+     * ($DFF058) or BLTSIZH ($DFF05E) runs the blit at once on the program's memory, and writes of
+     * COLOR00-31 ($DFF180) go with BPLCON3's bank (AGA) into a 256-entry palette at $DFD000
+     * (00RRGGBB words), see qrx_amiga_chips.h. */
+    bool amiga_chips;
+    /* With amiga_chips: the time in microseconds of the chips' beam (0 at the start of a frame
+     * 50 times a second): VPOSR and VHPOSR ($DFF004-$DFF007) are read from it. NULL: from RAM. */
+    uint64_t (*amiga_clock)(qec64_cpu *self);
+    /* Data reads past the RAM below 4 GB (not instruction fetches, not writes) give 0 instead of
+     * a bus fault, as unmapped addresses on an Amiga (QRXOS3; off by default). open_bus_reads
+     * counts them, open_bus_first is the first address. */
+    bool open_bus;
+    uint64_t open_bus_reads;
+    uint64_t open_bus_first;
 };
 #define QEC64_CODE_SHIFT 8
 /* code_gen[0] is the generation. After it (in uint32 units): at QEC64_GEN_HEAD a 64-bit count of the

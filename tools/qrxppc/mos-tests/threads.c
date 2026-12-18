@@ -1,5 +1,7 @@
 /* Multitasking: four processes share a counter under a semaphore, sleep,
- * and report to the main task through a message port. */
+ * and report to the main task through a message port.  Then a Wait and a
+ * WaitPort inside a hook (a call from the system into the program), for
+ * another process's answer: the other tasks have to run meanwhile. */
 #include "mos.h"
 
 #define WORKERS 4
@@ -55,6 +57,65 @@ static const struct EmulLibEntry worker_gate = {
     TRAP_LIBNR, 0, worker
 };
 
+/* the nested wait: the hook wakes the helper and waits for its signal, then its message */
+#define SIGF_E (1UL << 14)
+#define SIGF_F (1UL << 15)
+#define SIGF_C (1UL << 12)
+static APTR main_task, helper_task;
+static struct result_msg helper_msg;
+
+static void helper(void)
+{
+    helper_task = FindTask(0);
+    Wait(SIGF_F);
+    Signal(main_task, SIGF_E);
+    Delay(2);
+    helper_msg.worker = 99;
+    PutMsg(main_port, &helper_msg);
+}
+static const struct EmulLibEntry helper_gate = { TRAP_LIBNR, 0, helper };
+
+static ULONG hook_func(void)
+{
+    ULONG got;
+    struct result_msg *r;
+    Signal(helper_task, SIGF_F);
+    got = Wait(SIGF_E | SIGF_C);
+    WaitPort(main_port);
+    r = GetMsg(main_port);
+    return (got & SIGF_E) && r == &helper_msg && r->worker == 99;
+}
+static const struct EmulLibEntry hook_gate = { TRAP_LIB, 0, (void (*)(void))hook_func };
+
+/* a semaphore another process holds, taken inside a hook */
+static struct SignalSemaphore sem2;
+static APTR holder_task;
+static volatile ULONG holder_released;
+
+static void holder(void)
+{
+    holder_task = FindTask(0);
+    Wait(SIGF_F);
+    ObtainSemaphore(&sem2);
+    Signal(main_task, SIGF_E);
+    Delay(3);
+    holder_released = 1;
+    ReleaseSemaphore(&sem2);
+}
+static const struct EmulLibEntry holder_gate = { TRAP_LIBNR, 0, holder };
+
+static ULONG hook2_func(void)
+{
+    ULONG ok;
+    Signal(holder_task, SIGF_F);
+    Wait(SIGF_E);
+    ObtainSemaphore(&sem2);
+    ok = holder_released;
+    ReleaseSemaphore(&sem2);
+    return ok;
+}
+static const struct EmulLibEntry hook2_gate = { TRAP_LIB, 0, (void (*)(void))hook2_func };
+
 int main(char *args, ULONG len)
 {
     static char names[WORKERS][10];
@@ -89,6 +150,48 @@ int main(char *args, ULONG len)
            (ULONG)(seen ? "yes" : "no"));
     if (counter != WORKERS * ROUNDS || max_active != 1 || !seen)
         fails++;
+    {
+        struct TagItem tags[] = {
+            { NP_Entry, (ULONG)&helper_gate }, { NP_Name, (ULONG)"helper" },
+            { NP_StackSize, 32768 }, { TAG_DONE, 0 }
+        };
+        struct Hook h;
+        ULONG ok;
+        memset(&h, 0, sizeof(h));
+        h.h_Entry = (APTR)&hook_gate;
+        main_task = FindTask(0);
+        if (!CreateNewProc(tags)) {
+            fails++;
+        } else {
+            while (!helper_task)
+                Delay(1);
+            ok = CallHookPkt(&h, 0, 0);
+            Printf("nested wait in a hook: %s\n", (ULONG)(ok ? "signal and message arrived" : "FAILED"));
+            if (!ok)
+                fails++;
+        }
+    }
+    {
+        struct TagItem tags[] = {
+            { NP_Entry, (ULONG)&holder_gate }, { NP_Name, (ULONG)"holder" },
+            { NP_StackSize, 32768 }, { TAG_DONE, 0 }
+        };
+        struct Hook h;
+        ULONG ok;
+        memset(&h, 0, sizeof(h));
+        h.h_Entry = (APTR)&hook2_gate;
+        InitSemaphore(&sem2);
+        if (!CreateNewProc(tags)) {
+            fails++;
+        } else {
+            while (!holder_task)
+                Delay(1);
+            ok = CallHookPkt(&h, 0, 0);
+            Printf("semaphore in a hook: %s\n", (ULONG)(ok ? "waited for its holder" : "FAILED"));
+            if (!ok)
+                fails++;
+        }
+    }
     Printf("threads: %ld failure(s)\n", fails);
     DeleteMsgPort(main_port);
     return fails ? 10 : 0;

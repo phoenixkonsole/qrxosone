@@ -1,0 +1,34 @@
+#!/bin/sh
+# Linux VT works during first boot, before the graphical session owns DRM.
+message=$1
+detail=${2:-}
+percent=${3:-}
+tty=/dev/tty1
+# Place the panel in the middle on HDMI, with a compact layout on small consoles.
+set -- $(stty size < "$tty" 2>/dev/null)
+rows=${1:-25}
+cols=${2:-80}
+top=$((rows > 16 ? (rows - 12) / 2 : 1))
+left=$((cols > 74 ? (cols - 70) / 2 : 2))
+line() { printf '\033[%s;%sH%s' "$1" "$left" "$2"; }
+{
+    printf '\033[0m\033[2J\033[1;36m'
+    line "$top" '    /\       ARMithlon'
+    line "$((top + 1))" '   /__\      QRX OS One'
+    line "$((top + 2))" '  /    \'
+    printf '\033[0m\033[1m'
+    line "$((top + 5))" "$message"
+    printf '\033[0m'
+    case "$percent" in
+        ''|*[!0-9]*) ;;
+        *)
+            [ "$percent" -le 100 ] || percent=100
+            filled=$((percent / 5))
+            line "$((top + 7))" ''
+            printf '\033[36m[%.*s%.*s]\033[0m  %s %%' "$filled" '####################' \
+                "$((20 - filled))" '--------------------' "$percent"
+            ;;
+    esac
+    line "$((top + 9))" "$detail"
+    printf '\033[0m\n'
+} > "$tty"

@@ -5,6 +5,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <ctype.h>
 #include <time.h>
 #include "../core/qrx_bigstack.h"
 #include "qrxwin.h"
@@ -16,9 +17,11 @@
 
 static qwin g_w;
 
+#include <unistd.h>
+#include <ctype.h>
 static void usage(void)
 {
-    fprintf(stderr, "usage: qrx-win32 [-s SCRIPT] [-o OUTDIR] [-l LANGID] [-L LOGFILE] [-e VAR=VALUE] [-G FILE N] [-v] [-T] PROGRAM.EXE [ARGS...]\n"
+    fprintf(stderr, "usage: qrx-win32 [-s SCRIPT] [-o OUTDIR] [-l LANGID] [-L LOGFILE] [-e VAR=VALUE] [-G FILE N] [-v] [-T] (--lnk FILE.lnk | PROGRAM.EXE) [ARGS...]\n"
                     "  Runs a 32-bit Windows GUI program with the QRX Win32 HLE subsystem.\n"
                     "  No Windows/ReactOS DLLs are used; x86 code runs in the qrx86core interpreter.\n");
 }
@@ -58,12 +61,16 @@ static int run_main(int argc, char **argv)
     int i = 1, rc, chdir_exe = 0;
     uint64_t t0;
     char *child_argv[2] = { NULL, NULL };
+    const char *lnk_path = NULL;
+    static char lnk_argv[64 + 1][600];
+    char *lnk_av[66];
     memset(w, 0, sizeof(*w));
     /* As on Windows: a program that asks for the display gets it. Alt+Enter toggles at any
      * time; SetEnv QRX_WIN_MODE window starts in a window. */
     w->windowed = getenv("QRX_WIN_MODE") && !strcmp(getenv("QRX_WIN_MODE"), "window");
     w->no_vsync = getenv("QRX_WIN_NOVSYNC") != NULL;
-    w->lang = 0x0407;
+    qrx_syslocale_get(&qw_sysloc);   /* the language and region of QRX Settings (Sys/locale.prefs) */
+    w->lang = getenv("QRX_LANG") ? (uint16_t)strtoul(getenv("QRX_LANG"), NULL, 0) : qw_sysloc.lcid;   /* -l, for started programs too */
     w->log = stderr;
     snprintf(w->outdir, sizeof(w->outdir), ".");
     while (i < argc && argv[i][0] == '-') {
@@ -75,12 +82,14 @@ static int run_main(int argc, char **argv)
         else if (!strcmp(argv[i], "-L") && i + 1 < argc) { FILE *lf = fopen(argv[++i], "w"); if (lf) { w->log = lf; snprintf(w->log_path, sizeof(w->log_path), "%s", argv[i]); } }
         else if (!strcmp(argv[i], "-P") && i + 1 < argc) {
             if (!read_child_file(w, argv[i + 1], child_argv)) return 2;
+            if (getenv("QRX_CHILD_TRACE")) w->trace = 1;        /* -T for started programs */
             argv = child_argv; argc = 1; i = -1;
             break;
         }
         else if (!strcmp(argv[i], "-e") && i + 1 < argc) { char kv[300], *eq; snprintf(kv, sizeof(kv), "%s", argv[++i]); eq = strchr(kv, '='); if (eq) { *eq = 0; qw_env_set(kv, eq + 1); } }
         else if (!strcmp(argv[i], "-G") && i + 2 < argc) { snprintf(w->grab_path, sizeof(w->grab_path), "%s", argv[i + 1]); w->grab_at = atoi(argv[i + 2]); i += 2; }
         else if (!strcmp(argv[i], "-T")) w->trace = 1;
+        else if (!strcmp(argv[i], "--lnk") && i + 1 < argc) { lnk_path = argv[++i]; }
         else if (!strcmp(argv[i], "--chdir")) chdir_exe = 1;
         else if (!strcmp(argv[i], "--fullscreen")) w->windowed = 0;
         else if (!strcmp(argv[i], "--window")) w->windowed = 1;
@@ -88,7 +97,67 @@ static int run_main(int argc, char **argv)
         i++;
     }
     if (i < 0) i = 0;
+    if (lnk_path) {
+        /* start the program a .lnk points at: its target (a C:\\ path), arguments and working folder.
+         * C: is the install tree in QRX_WIN_DRIVE_C; a PE32+ target is handed to qrx-win64. */
+        char target[600] = "", args[600] = "", wdir[600] = "", host[1200];
+        const char *cdir = getenv("QRX_WIN_DRIVE_C");
+        FILE *pf; unsigned char mz[2]; long pe; unsigned short magic = 0; int n, q;
+        char *p; size_t hl; const char *self = argv[0];
+        if (!qw_lnk_read(lnk_path, target, args, wdir, sizeof(target))) { fprintf(stderr, "qrx-win32: cannot read link %s\n", lnk_path); return 2; }
+#if defined(__AROS__) || defined(__m68k64__)
+        /* QRX OS One: drive C: of installed programs is SYS:Home/Windows (the QRX start menu's
+           "Windows Software" lists its Start Menu folders); the rest of qrx-win32 sees it too */
+        if (!cdir || !*cdir) { cdir = "SYS:Home/Windows"; setenv("QRX_WIN_DRIVE_C", cdir, 1); }
+#endif
+        if (!cdir || !*cdir) { fprintf(stderr, "qrx-win32: --lnk needs QRX_WIN_DRIVE_C (drive C:)\n"); return 2; }
+        /* C:\a\b\x.exe -> <cdir>/a/b/x.exe */
+        { const char *t = target; if ((t[0] && t[1] == ':')) t += 2; while (*t == '\\' || *t == '/') t++;
+          hl = (size_t)snprintf(host, sizeof host, "%s/%s", cdir, t);
+          for (p = host; *p; p++) if (*p == '\\') *p = '/'; (void)hl; }
+        pf = fopen(host, "rb");
+        if (pf) { if (fread(mz, 1, 2, pf) == 2 && mz[0] == 'M' && mz[1] == 'Z') { fseek(pf, 0x3C, SEEK_SET);
+            { unsigned char b4[4]; if (fread(b4, 1, 4, pf) == 4) { pe = b4[0] | (b4[1] << 8) | (b4[2] << 16) | ((long)b4[3] << 24);
+              fseek(pf, pe + 24, SEEK_SET); { unsigned char m2[2]; if (fread(m2, 1, 2, pf) == 2) magic = (unsigned short)(m2[0] | (m2[1] << 8)); } } } }
+          fclose(pf); }
+        else { fprintf(stderr, "qrx-win32: link target not found: %s (%s)\n", target, host); return 2; }
+        /* build argv: host target, then the arguments split on spaces (double quotes group) */
+        snprintf(lnk_argv[0], sizeof lnk_argv[0], "%s", host); lnk_av[0] = lnk_argv[0]; n = 1;
+        { const char *a = args; while (*a && n < 65) { char *o = lnk_argv[n]; size_t k = 0; int inq = 0;
+            while (*a == ' ' || *a == '\t') a++; if (!*a) break;
+            while (*a && (inq || (*a != ' ' && *a != '\t'))) { if (*a == '"') { inq = !inq; a++; continue; } if (k + 1 < 600) o[k++] = *a; a++; }
+            o[k] = 0; lnk_av[n] = o; n++; } }
+        lnk_av[n] = NULL; argv = lnk_av; argc = n; i = 0;
+        if (wdir[0]) { const char *t = wdir; char hd[1200], *pp; if (t[0] && t[1] == ':') t += 2; while (*t == '\\' || *t == '/') t++;
+            snprintf(hd, sizeof hd, "%s/%s", cdir, t); for (pp = hd; *pp; pp++) if (*pp == '\\') *pp = '/'; chdir(hd); }
+        if (magic == 0x20B) {                       /* PE32+: qrx-win64 PROGRAM ARGS (the resolved target) */
+            static char sib[1200]; static char *ev[68]; char *w32; int e;
+            snprintf(sib, sizeof sib, "%s", self);
+            if ((w32 = strstr(sib, "win32"))) memcpy(w32, "win64", 5);
+            else snprintf(sib, sizeof sib, "qrx-win64");
+            ev[0] = sib; for (e = 0; e < n && e < 66; e++) ev[e + 1] = lnk_av[e]; ev[e + 1] = NULL;
+            execvp(sib, ev); ev[0] = (char *)"qrx-win64"; execvp("qrx-win64", ev);
+            fprintf(stderr, "qrx-win32: cannot run qrx-win64 for %s\n", target); return 2;
+        }
+        (void)q;
+    }
     if (i >= argc) { usage(); return 2; }
+#if defined(__AROS__) || defined(__m68k64__)
+    /* An installer started from anywhere (a download folder, a CD) installs into QRX OS One's
+       drive C:, SYS:Home/Windows, whose Start Menu folders the QRX start menu lists. A program
+       below a C:-like layout or a portable one keeps its own folder as before. */
+    if (!getenv("QRX_WIN_DRIVE_C") || !*getenv("QRX_WIN_DRIVE_C")) {
+        const char *b = argv[i], *q;
+        char low[256]; size_t k;
+        for (q = b; *q; q++) if (*q == '/' || *q == ':' || *q == '\\') b = q + 1;
+        for (k = 0; b[k] && k < sizeof low - 1; k++) low[k] = (char)tolower((unsigned char)b[k]);
+        low[k] = 0;
+        if (k > 4 && !strcmp(low + k - 4, ".exe") &&
+            (!strncmp(low, "setup", 5) || !strncmp(low, "install", 7) || strstr(low, "setup.exe") || strstr(low, "install")) &&
+            !strstr(low, "uninst"))
+            setenv("QRX_WIN_DRIVE_C", "SYS:Home/Windows", 1);
+    }
+#endif
 #ifdef __AROS__
     /* Started from a file manager: a Windows program's current directory is its own. */
     if (chdir_exe) {
@@ -119,9 +188,39 @@ static int run_main(int argc, char **argv)
         strcmp(getenv("QRX86_JIT"), "experimental")) {
         fprintf(stderr,"qrx-win32: QRX86_JIT must be off or experimental\n");return 2;
     }
+    /* A program started by another one (-P) has no script of its own, and the headless backend
+     * ends at its first wait without one: the InstallShield engine an installer starts quit at
+     * once. QRX_CHILD_SCRIPT gives it one: "path" for every started program, or
+     * "part=path[;part=path]" for those whose file name holds that part (any case). */
+    {
+        static char cs[512];
+        const char *e = getenv("QRX_CHILD_SCRIPT");
+        if (child_argv[0] && !script && e && *e) {
+            char list[1024], *tok, *save = NULL;
+            snprintf(list, sizeof(list), "%s", e);
+            for (tok = strtok_r(list, ";", &save); tok; tok = strtok_r(NULL, ";", &save)) {
+                char *eq = strchr(tok, '=');
+                if (!eq) { snprintf(cs, sizeof(cs), "%s", tok); script = cs; break; }
+                *eq = 0;
+                {   char lo[512], part[128]; size_t k;
+                    snprintf(lo, sizeof(lo), "%s", argv[i]); snprintf(part, sizeof(part), "%s", tok);
+                    for (k = 0; lo[k]; k++) lo[k] = (char)tolower((unsigned char)lo[k]);
+                    for (k = 0; part[k]; k++) part[k] = (char)tolower((unsigned char)part[k]);
+                    if (strstr(lo, part)) { snprintf(cs, sizeof(cs), "%s", eq + 1); script = cs; break; }
+                }
+            }
+        }
+    }
     if (script && !headless_set_script(w, script)) { fprintf(stderr, "qrx-win32: cannot open script %s\n", script); return 2; }
     if (!w->be->init(w)) { fprintf(stderr, "qrx-win32: backend %s unavailable\n", w->be->name); return 20; }
-    if (!qw_load(w, argv[i], argc - i, argv + i)) return 127;
+    {   /* 2: a DOS self-extractor that has unpacked itself, nothing more to run */
+        extern const char *qw_cmdline_override;
+        int r;
+        qw_cmdline_override = g_cmdline;
+        r = qw_load(w, argv[i], argc - i, argv + i);
+        if (!r) return 127;
+        if (r == 2) return 0;
+    }
     if (g_cmdline[0]) a2w(w->cmdline, g_cmdline, 512);
     if (getenv("QRX_WIN_BUDGET")) w->cpu.budget = strtoull(getenv("QRX_WIN_BUDGET"), NULL, 0);   /* profiling: stop after N instructions */
     if (getenv("QRX86_JIT") && strcmp(getenv("QRX86_JIT"), "off")) {

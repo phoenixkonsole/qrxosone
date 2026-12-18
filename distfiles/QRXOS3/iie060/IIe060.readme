@@ -1,0 +1,126 @@
+Short:        Apple II emulator for Amiga 68060
+Author:       Estrayk
+Uploader:     estrayk33.gmail.com
+Type:         misc/emu
+Version:      0.4
+Requires:     AmigaOS 3.x, 68060, Apple IIe Enhanced system ROM
+Architecture: m68k-amigaos
+
+IIe060 0.4 by Estrayk
+=====================
+
+IIe060 emulates an Apple IIe Enhanced with 128 KB of RAM on a classic
+Amiga. Its 65C02 core is written in 68k assembly. The emulator targets
+the 68060 and requires neither an FPU nor an MMU.
+
+Start with Total Replay
+-----------------------
+
+Total Replay is the recommended first disk image. It is a bootable
+Apple II game collection with a searchable launcher. Total Replay 6.1
+was tested on a real Amiga 68060 with IIe060. Download the .hdv image
+from the project page:
+
+  https://archive.org/details/TotalReplay
+
+Start IIe060, click Load..., choose the extracted .hdv file, then click
+Run. You can boot straight from the image.
+
+What IIe060 supports
+--------------------
+
+* Read-only raw ProDOS hard disk images (.hdv).
+* Read-only Disk II nibble images (.nib), 232960 bytes per image.
+  Mount one side or two sides in the same emulated drive.
+* Native AGA PAL 320x256 with four bitplanes and Kalms' C2P converter.
+* Full-screen 320x240, 8-bit RTG via P96.
+* Workbench windows at 320x240 or 640x480. The larger window doubles
+  each pixel. For a 68060, try 320x240 first if 640x480 is too slow.
+  Supports indexed 8-bit and P96 15/16/24/32-bit RGB desktops.
+  In indexed modes the available shared pens affect color matching.
+* Four RGB palettes: IIe060, NTSC //e, Apple IIgs and AppleWin.
+  Apple II composite artifact colors are approximated.
+* Apple II speaker audio through direct Paula DMA or AHI Direct.
+* Keyboard input and a digital joystick or compatible gamepad in
+  Amiga port 2. Arrow keys and the two Alt keys also act as joystick
+  directions and buttons.
+* CPU and display FPS counters and a green disk activity LED.
+  AGA uses hardware sprites for the indicators when available.
+
+ROM setup
+---------
+
+Supply your own Apple IIe Enhanced system ROM. The GUI looks for
+APPLE2E.ROM next to IIe060. Use a 16 KB Enhanced ROM or a 32 KB
+combined ROM with the Enhanced firmware in its second half.
+
+APPLE2E.ROM is the only external ROM required. The video character ROM
+and Disk II firmware are built into the executable.
+
+
+Interface
+---------
+
+Launch IIe060 from Workbench or run it with no arguments from the Shell.
+The interface uses the system font configured in AmigaOS.
+
+  Load...       Choose a .hdv or .nib image.
+  Side B...     Optionally select the second .nib image.
+  Video         AGA, RTG, Window 320x240 or Window 640x480.
+  Audio         Paula or AHI.
+  Display HUD   On or Off.
+  Palette       IIe060, NTSC //e, Apple IIgs or AppleWin.
+  Run           Start the emulator with the selected settings.
+
+Use Project > Save Prefs or Right Amiga + S to save the settings and
+disk paths to IIe060.prefs next to the executable. The interface reloads
+these settings the next time it opens.
+
+In a Workbench window, use the right mouse button to open the Emulation
+menu. It offers Change Side, Reset Apple IIe and Quit. Change Side is
+available when both NIB sides are mounted.
+
+Shell usage
+-----------
+
+Hard disk image:
+  IIe060 [options] APPLE2E.ROM image.hdv [frames]
+
+Disk II floppy image:
+  IIe060 [options] APPLE2E.ROM --nib sideA.nib [sideB.nib] [--frames n]
+
+Enter each command on a single line. Options go before APPLE2E.ROM:
+
+  --aga        Use the native PAL AGA screen.
+  --window     Open a 320x240 Workbench window.
+  --window2x   Open a 640x480 Workbench window.
+  --ahi        Use AHI Direct for speaker audio.
+  --no-hud     Hide the CPU and FPS counters and disk activity LED.
+
+A direct Shell launch defaults to full-screen RTG, Paula and HUD on.
+It uses the command-line options independently of the GUI preferences.
+The optional frame limit runs a benchmark and exits with diagnostics.
+Use IIe060 --version or Version IIe060 FILE to check the version.
+
+Examples:
+  IIe060 APPLE2E.ROM TotalReplayv6.1.hdv
+  IIe060 --aga --ahi APPLE2E.ROM TotalReplayv6.1.hdv
+
+RTG requires P96. AHI requires ahi.device v4 or later and
+uses the mode and mixing rate configured for Unit 0 in AHI Preferences.
+If Unit 0 is absent, it uses the Music Unit defaults.
+
+Keys during emulation
+---------------------
+
+  F7   Cycle the display palettes.
+  F8   Swap sides when both NIB images are mounted.
+  F9   Reset the Apple IIe.
+  F10  Exit the emulator.
+
+Credits
+-------
+
+The 68k assembly 6502 core is adapted from the Atari800 Falcon and
+Amiga ports and is licensed under the GNU GPL v2 or later. See COPYING.
+Thanks to the Total Replay team for the amazing Apple II collection.

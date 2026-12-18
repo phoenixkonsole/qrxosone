@@ -1,0 +1,366 @@
+Short:        Atari ST emulator for 68060 Amigas
+Author:       Estrayk
+Uploader:     estrayk33 gmail com
+Type:         misc/emu
+Version:      0.74
+Requires:     68060 with MMU, TOS 1.04 ROM image
+Architecture: m68k-amigaos >= 3.x
+
+ST060 - Atari ST emulator for 68060 Amigas
+==========================================
+
+ST060 turns a 68060 Amiga into an Atari 1040ST (or a 520ST, or an ST
+with 4 MB). It is written entirely in 68060 assembly and does not
+interpret the 68000: the Atari program runs directly on your 68060.
+The MMU traps every access the ST makes to its hardware
+($FF8000-$FFFFFF), and ST060 emulates the chip behind it: video
+shifter, MFP 68901, WD1772 floppy controller with DMA, YM2149 sound,
+keyboard/mouse/joystick (IKBD), cartridge port, ACSI hard disk, MIDI
+and so on.
+
+Requirements
+------------
+
+- A Motorola 68060 or 68LC060 (both have an MMU). The 68EC060 has no
+  MMU and will not work.
+- AmigaOS 3.x.
+- 32-bit Fast RAM. Chip RAM and Zorro II Fast RAM are not suitable.
+- A TOS 1.04 ROM image (192 KB, 196608 bytes). It is NOT included:
+  you must provide your own. Name it "tos104.img" and put it in the
+  same drawer as ST060. These TOS 1.04 language versions are
+  recognised: UK, US, German, French, Spanish, Italian, Swedish, Dutch
+  and Russian. Another dump is reported as unknown and the GEM desktop
+  may fail on the 68060.
+
+WARNING: while it runs, ST060 takes over the whole machine (AmigaOS is
+suspended). Save your work before starting it. When you quit, AmigaOS
+continues where it was.
+
+Archive contents
+----------------
+
+  ST060              the emulator (Shell program)
+  ST060Launcher      graphical launcher
+  ST060Launcher.info its icon
+  ST060.readme       this file
+
+Quick start
+-----------
+
+1. Copy ST060 and ST060Launcher to a drawer of your choice.
+2. Put your TOS 1.04 image there as tos104.img.
+3. Double-click ST060Launcher, press "Load..." to choose a disk image,
+   set the options and press "Run ST060".
+
+   Or from the Shell:
+
+     ST060 game.msa
+
+4. To quit the emulator, press BOTH mouse buttons at the same time.
+
+Without a disk image, TOS boots to the GEM desktop.
+
+The launcher
+------------
+
+ST060Launcher lets you choose the disk images and the main options
+without typing. Each gadget corresponds to one of the Shell options
+described below:
+
+  Load DD...   up to nine disk images (.st, .msa or .stx); the first
+               one goes into drive A
+  Load HD...   ACSI hard disk image (see HD=)
+  Folder (DIR=)...  an Amiga folder as the ST hard disk C: (see DIR=).
+               It can be used together with Load HD...
+  Load Cartridge...  cartridge image (.stc, see CART=)
+  Monitor      COLOR, MONO 15Khz (MONO) or MONO 31Khz (MONO31)
+  Memory       1 MB (1040ST), 512 KB (520ST) or 4 MB
+  Sound        YM2149 sound through Paula, or no sound
+  Cache        Off, ICACHE or CFLUSH (see ICACHE)
+  NO FPS       hide the speed display
+  NO TRACK     hide the floppy track display (and the hard disk LED)
+  FLOPPY SND   floppy drive noises
+  MIDI         ST MIDI port on the Amiga serial port
+  PROTECT DD   write-protect the disks
+  Drive vol    volume of the floppy drive noises (0-100)
+
+Shell usage
+-----------
+
+  ST060 [tos.img] [disk1 ... disk9] [options]
+
+ST060 looks for tos104.img in its own drawer. A file name ending in
+.st, .msa or .stx is taken as a disk image, and one ending in .stc as
+a cartridge. Up to nine disks can be
+given (for multi-disk games): the first one goes into drive A, and you
+change between them with hotkeys (see below). Files are searched in
+the ST060 drawer first and then in the current directory.
+
+Video:
+  MONO          SM124 monochrome monitor: TOS boots in high resolution
+                (640x400). On AGA it is shown in interlace.
+  MONO31        Like MONO, but the high resolution is shown at 31 kHz
+                without flicker (640x400 inside a 640x480 picture at
+                about 59 Hz, like the Productivity mode). Needs AGA and
+                a monitor that accepts 31 kHz (VGA). The FPS and TRACK
+                display and the floppy drive sounds are always off in
+                this mode, even if they are selected.
+
+Machine:
+  MEM=512       520ST with 512 KB instead of a 1040ST with 1 MB (some
+                old games need it).
+  MEM=4096      4 MB of RAM (like a Mega ST4 or an upgraded STFM).
+                Needs 4 MB of free fast RAM in one block. Some old
+                games do not work with 4 MB: 1 MB is the default.
+  ICACHE        Use the 68060 instruction cache for ST RAM. Faster, but
+                many games write code and run it (decrunchers,
+                self-modifying code) and will crash with it. Off by
+                default; try it game by game.
+  CFLUSH        Like ICACHE, but the cache is emptied every time the
+                emulator returns to the ST. Safer than ICACHE.
+
+Cartridge:
+  CART=file     Insert a cartridge image (.stc, or a raw ROM image of up
+                to 128 KB). A file name ending in .stc on the command
+                line works too:  ST060 game.stc
+
+Hard disk:
+  HD=file       Use a hard disk image (raw ACSI image, partitioned
+                with AHDI, ICD or HDDriver). It is loaded completely
+                into fast RAM before ST060 starts, so there must be
+                enough free fast RAM for it (plus 2 MB); if not, ST060
+                tells you and runs without the hard disk. The ST boots
+                its hard disk driver from the image, as a real ST does.
+                The image file is never changed: the ST writes to the
+                copy in memory. If it has written something, ST060 asks
+                when you quit whether to save a copy with the changes to
+                RAM: (same file name). RAM: is lost when you reboot, so
+                copy the file wherever you want to keep it. While the
+                hard disk is used, an activity LED (like the one on the
+                1040STF) is shown at the top left: grey when idle, green
+                when reading, red when writing (not with NOTRACK, RTG
+                or MONO31).
+                Without HD= the emulator works as before.
+
+Folder as a hard disk:
+  DIR=folder    Give the ST an Amiga folder (with its subfolders) as a
+                GEMDOS hard disk, for games and programs that come as
+                loose files instead of disk images. Before it starts,
+                ST060 builds a FAT16 disk in fast RAM with every file of
+                the folder (up to about 15 MB; .info files are left out,
+                long names are cut to 8.3). The emulator itself is the
+                hard disk driver: no driver or disk image is needed.
+                The drive is C:. Together with HD= it is the next free
+                drive (usually D:) and the ST boots from the hard disk
+                image; to get a D: icon, use Install Disk Drive and
+                Save Desktop on the ST desktop, then keep the copy of
+                the hard disk image offered on exit. With DIR= and no
+                disk or HD=, the ST boots from the folder: the desktop
+                comes up at once (no waiting for an empty drive
+                A), C:\AUTO programs are run and C:\DESKTOP.INF is used
+                if the folder has them; otherwise the desktop shows its
+                usual C: HARD DISK icon. The ST can write to the drive
+                (about 512 KB free), but the changes are lost when you
+                quit: the Amiga files are never changed.
+                  ST060 DIR=Games:ST/RickDangerous
+
+Disks:
+  PROTECT       Write-protect all disks. Without it, the ST can write
+                to the disk in drive A (saves, high scores, formatting).
+                Changes are kept in memory and written to the image
+                file when you quit (.st as is, .msa recompressed).
+                .stx files are never changed.
+
+Sound:
+  NOSOUND       No sound at all.
+  DRIVENOSOUND  No floppy drive noises (motor, head steps, seeks).
+  DRIVEVOL=n    Volume of the floppy drive noises, 0-100 (default 25).
+  WAV=file      Also record up to 60 seconds of sound as a WAV file.
+
+Other:
+  MIDI          Connect the ST MIDI port to the Amiga serial port
+                (31250 baud, for an Amiga MIDI interface). Do not use
+                the serial port for anything else while it is on.
+  NOFPS         Hide the speed display.
+  NOTRACK       Hide the floppy track display.
+
+Debugging (useful for bug reports):
+  DEBUG         Record traces and stop on unexpected ST exceptions.
+                Slower. The exit report shows what happened.
+  NOSTOP        With DEBUG: keep the traces but do not stop.
+  SECS=n        Quit automatically after n seconds.
+  DUMP=file     Save the ST RAM to a file when quitting.
+
+Keys
+----
+
+  Both mouse buttons    quit ST060
+  Left Amiga + 1..9     insert disk 1..9 (as given on the command line)
+  Left Amiga + 0        eject the disk
+  Left Amiga + <- / ->  previous / next disk
+  Left Amiga + S        swap the joystick ports (SWAP ON/OFF)
+  Left Amiga + Z / X    less / more speed: 100, 75, 50, 35, 25, 15, 10,
+                        5 % (shown as SPEED n%). For games that run too
+                        fast on a 68060. 100 % (no limit) is the default.
+  Left Amiga + R        reset the ST (warm reset)
+  Left Amiga            Undo
+  Right Amiga           Clr/Home
+  Help                  Help
+  Numeric keypad        ST numeric keypad
+
+Joystick and mouse: the Amiga mouse in port 1 is the ST mouse, and the
+joystick in port 2 is the ST joystick. Left Amiga + S swaps them for
+games that use the joystick in the mouse port. As on a real ST, the
+right mouse button and the joystick fire button share one input.
+
+Screen displays
+---------------
+
+On the upper right corner ST060 shows two numbers once per second: the
+ST frames per second (full speed is 50 in PAL, 60 with the US TOS and
+71 on the monochrome monitor) and the percentage of
+the 68060 time used by the emulator itself. "TRACK nn" shows where
+the floppy head is while loading.
+
+When you quit, ST060 prints a short report in the Shell (frames, average
+and minimum FPS, peak load, and the disks that were saved).
+
+What is emulated
+----------------
+
+- 1040ST (1 MB), 520ST (512 KB) or 4 MB of RAM, TOS 1.04.
+- Cartridge port: .stc cartridge images (games and utilities that
+  start from the cartridge). Cartridges with extra hardware
+  (samplers, dongles) are not supported.
+- Video: low (320x200, 16 colours) and medium (640x200, 4 colours)
+  resolution, palette changes on any line (rasters done with Timer B
+  or HBL), high resolution (640x400) on the SM124 monitor.
+- MFP 68901: the four timers, Timer B event count, interrupt
+  priorities.
+- WD1772 floppy controller with DMA: reading and writing .ST and .MSA
+  images, and Pasti .STX images of original, copy-protected disks
+  (sector timing, CRC errors, fuzzy bits, Read Track/Read Address).
+  Rob Northen's Copylock works.
+- Disk change for multi-disk games.
+- ACSI hard disk (unit 0) from an image file, with the commands used
+  by the AHDI, ICD and HDDriver drivers (tested with ICD).
+- YM2149 sound synthesized in software (tones, noise, envelope),
+  played through Paula at 15.6 kHz, plus floppy drive noises.
+  Digitized sound played through the YM works.
+- IKBD: mouse, joystick, keyboard, clock.
+- MIDI through the Amiga serial port.
+
+Known problems
+--------------
+
+- Programs that depend on the exact timing of the 68000 (demos that
+  open the borders, sync scrolling, cycle-timed effects) do not work.
+- Games that play digitized sound through the YM (Gods, Speedball 2,
+  The Chaos Engine...) use thousands of interrupts per second and
+  load the emulator a lot. They run, but may slow down at times.
+- Some games crash with ICACHE: leave it off unless a game runs well
+  with it.
+- Only drive A is emulated.
+- Changes to the hard disk can only be saved as a copy in RAM:.
+- What the ST writes to a DIR= folder is lost when you quit.
+
+History
+-------
+
+ST060 by Claude (Anthropic), directed and tested by Estrayk on a real
+A1200 with a 68060. ST060Launcher by Codex (OpenAI).
+
+0.74
+  - DIR=folder: an Amiga folder as a GEMDOS hard disk (C:) for games
+    and programs that come as loose files. Without disks, the ST boots
+    from it and the desktop comes up at once. Together with HD= the
+    folder is the next free drive (usually D:).
+  - ST060Launcher 1.3 with the new Folder (DIR=) option.
+
+0.73
+  - No drive B icon on the GEM desktop (only drive A is emulated). The
+    ST still has drive B: TOS asks you to swap the disk in drive A, as
+    on an ST with one floppy drive.
+
+0.72
+  - When an ST program switches to 60 Hz (like the 50/60 Hz option of
+    Populous), an AGA Amiga in PAL really switches to NTSC: all 60
+    pictures per second are shown, in step with the Amiga display as
+    at 50 Hz. Back to PAL at 50 Hz and when quitting. Not in MONO,
+    MONO31 or on OCS/ECS.
+  - Sound and floppy drive noises stay clean at 60 Hz.
+
+0.71
+  - Hard disk images with the ICD driver boot every time (about one
+    boot in two hung on a white screen, mostly in MONO). The driver
+    looked for a Falcon IDE port at $F00000; ST060 now answers there
+    with a bus error, as a real ST does.
+  - The ICD driver no longer switches off the 68060 caches (it slowed
+    the emulator down to a few FPS while booting).
+  - TOS 1.04 in other languages: UK, US, German, French, Spanish,
+    Italian, Swedish, Dutch and Russian are recognised.
+
+0.70
+  - Fixed: the copper list copy overwrote 128 KB of Chip RAM after the
+    hard disk LED was added (yellow "memory list" alert, flickering ICD
+    logo, slow boots with HD=).
+  - Fixed: in MONO, part of the screen was repeated lower down when the
+    ST ran slowly (interlace field pointer written too late).
+  - NOTRACK also hides the hard disk LED.
+
+0.69
+  - Hard disk activity LED in the style of the 1040STF: grey when
+    idle, green when reading, red when writing.
+
+0.68
+  - Speed limit while the emulator runs: Left Amiga + Z / X, from
+    100 % down to 5 %, shown on screen.
+  - MONO31: no FPS/TRACK display and no floppy drive noises.
+
+0.67
+  - MONO31: high resolution at 31 kHz without flicker (AGA, VGA
+    monitor).
+  - More games: subroutines that save SR and return with RTE.
+
+0.62 - 0.66
+  - Cartridge images (.stc, CART=) and 4 MB of RAM (MEM=4096).
+  - ACSI hard disk images (HD=), loaded into Fast RAM; on exit ST060
+    offers to save a copy with the changes to RAM:.
+  - FPS/TRACK display inside the picture on OCS/ECS.
+  - Another World: exact 68000 RTE for TOS calls and Super().
+
+0.57 - 0.61
+  - Disk changes seen by TOS; MMU check at start.
+  - IK+ (low memory page no longer write protected).
+  - MONO at 70 Hz; sound without gaps.
+  - Cadaver; faster digitized sound through the YM.
+  - 0.61 was the first version on Aminet, with ST060Launcher 1.0.
+
+0.47 - 0.55
+  - YM2149 sound through Paula (NOSOUND, WAV=).
+  - Writing to .ST and .MSA disks (PROTECT).
+  - Speedball 2, The Chaos Engine, MIDI on the serial port, swap of
+    the joystick ports and ST reset keys.
+  - Floppy drive noises (DRIVENOSOUND, DRIVEVOL=).
+  - Pasti .STX images; Rob Northen's Copylock works (Lemmings, Gods).
+  - Joystick fire fixes.
+
+0.39 - 0.46
+  - First version that works on a real A1200 with a 68060.
+  - .MSA disks, 1040ST (1 MB) by default (MEM=512 for a 520ST).
+  - FPS and TRACK displays, rasters through the Copper.
+  - WD1772 floppy timing of a real ST.
+  - Several disks with hotkeys to change them.
+
+0.1 - 0.37
+  - First versions: TOS 1.04 reaches the GEM desktop; IKBD mouse,
+    keyboard and joystick; AGA display.
+
+ST060Launcher
+  1.3  HD= and DIR= can be chosen together.
+  1.2  Folder (DIR=) button with a drawer requester; HD=
+       and DIR= cannot be chosen together.
+  1.1  Up to nine disks, hard disk and cartridge images,
+       4 MB, MONO 31Khz, Cache Off/ICACHE/CFLUSH, ST060
+       version in the window title.
+  1.0  First version, on Aminet with ST060 0.61.

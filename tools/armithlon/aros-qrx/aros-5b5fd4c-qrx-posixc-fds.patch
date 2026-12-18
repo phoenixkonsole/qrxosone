@@ -1,0 +1,27 @@
+diff --git a/compiler/crt/__crt_init.c b/compiler/crt/__crt_init.c
+index 2eb7b8aad8..2b3def8b79 100644
+--- a/compiler/crt/__crt_init.c
++++ b/compiler/crt/__crt_init.c
+@@ -72,7 +72,8 @@ int __crtext_open(struct CrtIntBase *CrtBase)
+     CrtBase->StdCBase->lib.mb_cur_max = 1;
+     CrtBase->PosixCBase  = AllocMem(sizeof(struct PosixCIntBase), MEMF_PUBLIC | MEMF_CLEAR);
+     CrtBase->PosixCBase->internalpool = CreatePool(MEMF_PUBLIC|MEMF_CLEAR|MEMF_SEM_PROTECTED, 256, 256);
+-    CrtBase->PosixCBase->fd_array = AllocPooled(CrtBase->PosixCBase->internalpool, 16 * sizeof(APTR));
++    /* QRX OS One 64: up to 4096 descriptors (512 blocks of 8); programs such as Chromium keep hundreds open */
++    CrtBase->PosixCBase->fd_array = AllocPooled(CrtBase->PosixCBase->internalpool, 512 * sizeof(APTR));
+     InitSemaphore(&CrtBase->PosixCBase->fd_sem);
+     CrtBase->fakevforkbase = NULL;
+ 
+diff --git a/compiler/crt/posixc/__fdesc.c b/compiler/crt/posixc/__fdesc.c
+index 908ebeb2fa..4bd5e30d7e 100644
+--- a/compiler/crt/posixc/__fdesc.c
++++ b/compiler/crt/posixc/__fdesc.c
+@@ -111,7 +111,7 @@ int __getfdslot(int wanted_fd)
+ 
+     if (wanted_fd>=PosixCBase->fd_slots)
+     {
+-        if (wanted_fd >= 16 * 8) return -1; /* 16 blocks of 8 fdescs */
++        if (wanted_fd >= 512 * 8) { errno = EMFILE; return -1; } /* 512 blocks of 8 fdescs (QRX OS One 64) */
+ 
+         int blocks = ((wanted_fd - PosixCBase->fd_slots) >> 3) + 1;
+ 

@@ -1,0 +1,43 @@
+diff --git a/include/syn68k_public.h b/include/syn68k_public.h
+index 5373f83..eff58ae 100644
+--- a/include/syn68k_public.h
++++ b/include/syn68k_public.h
+@@ -40,7 +40,7 @@ extern "C"
+ #if !defined (QUADALIGN)
+ # if defined(sparc) || /* defined(__alpha) || */ defined (i860) || defined(mips)
+ #  define QUADALIGN
+-# elif !defined(m68k) && !defined(mc68000) && !defined(i386) \
++# elif !defined(m68k) && !defined(mc68000) && !defined(__m68k64__) && !defined(i386) \
+        && !defined(vax) && !defined(__alpha) && !defined(powerpc) \
+        && !defined (__ppc__) && !defined(__x86_64) \
+        && !defined(__x86_64) && !defined(__x86_64__) \
+@@ -241,7 +241,9 @@ extern int emulation_depth;
+ 
+ #if !defined(SIZEOF_CHAR_P)
+ 
+-#if !defined(__x86_64) && !defined(_M_X64) && !defined(__alpha) && !defined(__aarch64__)
++#if defined(__SIZEOF_POINTER__)
++# define SIZEOF_CHAR_P __SIZEOF_POINTER__
++#elif !defined(__x86_64) && !defined(_M_X64) && !defined(__alpha) && !defined(__aarch64__)
+ # define SIZEOF_CHAR_P 4
+ #else
+ # define SIZEOF_CHAR_P 8
+diff --git a/syngen/CMakeLists.txt b/syngen/CMakeLists.txt
+index 9ebc57a..6c7e02e 100644
+--- a/syngen/CMakeLists.txt
++++ b/syngen/CMakeLists.txt
+@@ -1,4 +1,4 @@
+-add_executable(syngen
++executor_host_tool(syngen syn68k/syngen/syngen
+     main.c token.c hash.c parse.c list.c reduce.c macro.c
+     boolean.c error.c defopcode.c bitstring.c generatecode.c
+     uniquestring.c 	byteorder.c
+@@ -8,6 +8,8 @@ add_executable(syngen
+     include/macro.h include/generatecode.h include/list.h include/token.h
+     include/defopcode.h)
+ 
++if(NOT EXECUTOR_HOST_TOOLS)
+ target_include_directories(syngen PUBLIC include)
+ target_compile_definitions(syngen PRIVATE SYNGEN ${SYN68K_CONFIG_FLAGS})
+ target_link_libraries(syngen syn68k-common)
++endif()

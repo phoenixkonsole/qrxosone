@@ -402,8 +402,13 @@ static void qrx_pointer_apply(void) {
 }
 
 /* ---- QRXDesktopPrefs talks to the running desktop through this port */
-struct QRXDesktopLook { struct Message msg; char wallpaper[64]; LONG pointer; };
+/* look: 0 QRX, 1 WIN, 2 MAC, 3 AMI, -1 unchanged; theme: a drawer of SYS:Themes for the window
+ * frames, "" follows the look. Older senders end before look or theme (mn_Length). */
+struct QRXDesktopLookV1 { struct Message msg; char wallpaper[64]; LONG pointer; };
+struct QRXDesktopLookV2 { struct Message msg; char wallpaper[64]; LONG pointer; LONG look; };
+struct QRXDesktopLook { struct Message msg; char wallpaper[64]; LONG pointer; LONG look; char theme[32]; };
 static struct MsgPort *g_look_port;
+static int g_look_request = -1;
 static void qrx_look_port_open(void) {
     g_look_port = CreateMsgPort();
     if (!g_look_port) return;
@@ -417,19 +422,28 @@ static void qrx_look_port_close(void) {
     DeleteMsgPort(g_look_port);
     g_look_port = NULL;
 }
-/* Returns 1 when the look changed and the desktop must be drawn again. */
-static int qrx_look_port_handle(void) {
+/* The sender waits before drawing into the preferences window. Keep it
+ * waiting until Intuition has rebound the window frames and we have saved
+ * the new settings. Process every queued request before waiting again. */
+static struct Message *qrx_look_port_handle(void) {
     struct QRXDesktopLook *m;
-    int changed = 0;
-    if (!g_look_port) return 0;
+    if (!g_look_port) return NULL;
     while ((m = (struct QRXDesktopLook *)GetMsg(g_look_port)) != NULL) {
+        if (m->msg.mn_Length < sizeof(struct QRXDesktopLookV1)) {
+            ReplyMsg(&m->msg);
+            continue;
+        }
         strncpy(g_wallpaper, m->wallpaper, sizeof(g_wallpaper) - 1);
         g_wallpaper[sizeof(g_wallpaper) - 1] = 0;
         g_pointer = (int)m->pointer;
-        ReplyMsg(&m->msg);
+        if (m->msg.mn_Length >= sizeof(struct QRXDesktopLookV2)) g_look_request = (int)m->look;
+        if (m->msg.mn_Length >= sizeof(struct QRXDesktopLook)) {
+            strncpy(g_theme, m->theme, sizeof(g_theme) - 1);
+            g_theme[sizeof(g_theme) - 1] = 0;
+        }
         qrx_wallpaper_forget();
         qrx_pointer_apply();
-        changed = 1;
+        return &m->msg;
     }
-    return changed;
+    return NULL;
 }

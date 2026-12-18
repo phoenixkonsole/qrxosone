@@ -221,3 +221,42 @@ Was Spotify in qrx-x64 aufgedeckt hat (behoben):
   Kommandozeile.
 
 Host-Testsuite danach: 42 bestanden, 0 fehlgeschlagen (3 übersprungen: BusyBox/ReactOS nicht angegeben).
+
+## Spotify für Linux: Login-Seite, eigener X-Server und QRX OS One 64 (Stand 2026-12-02)
+
+![Spotify für Linux auf qrx-x64: die Login-Seite](qrx-x64-spotify-linux-login.png)
+
+Spotify für Linux erreicht seine Login-Seite vollständig (QR-Code vom Server, keine Fehlermeldung), aus einem
+eigenen Wurzelverzeichnis, ohne Xvfb und ohne D-Bus-Daemon des Hosts:
+
+```
+QRX64_X11=1 QRX64_DBUS=1 QRX64_LOOPBACK=1 qrx-x64 -r ROOT -e DISPLAY=:0 -e HOME=/home/qrx \
+    -e XDG_RUNTIME_DIR=/home/qrx -e DBUS_SESSION_BUS_ADDRESS=unix:path=/tmp/qrx-dbus-session \
+    /usr/share/spotify/spotify --no-sandbox --show-console --no-zygote --single-process \
+    --disable-gpu-rasterization --disable-gpu-compositing --use-gl=angle --use-angle=swiftshader \
+    --enable-unsafe-swiftshader
+```
+
+* `QRX64_X11=1`: der X-Server im Prozess (`linux64/qrx_xsrv.c`); unter AROS ist jedes Top-Level-Fenster ein
+  Intuition-Fenster im QRXDesktop (`qrx_xsrv_aros.h`). `QRX_XSRV_SNAP=datei.ppm` schreibt ein Bild.
+* `QRX64_DBUS=1`: ein Session-Bus im Prozess (`qrx_dbus.c`); Spotify kommt ohne Bus nicht über `cef_context_init`.
+* `QRX64_LOOPBACK=1`: Pipes und Unix-Sockets im Emulator (`loop.inc`): socketpair, bind/connect/accept,
+  SCM_RIGHTS, SO_PASSCRED/SCM_CREDENTIALS (Chromiums Zygote), poll/epoll. Unter AROS immer an.
+* TLS: Chromium vertraut zusätzlich den Zertifikaten der NSS-Datenbank `~/.pki/nssdb` des Gasts
+  (`certutil -N -d sql:… --empty-password`, dann `certutil -A -t "C,,"` je CA).
+
+Was dafür in qrx-x64 behoben wurde: MAP_SHARED-Dateiseiten waren eine Momentaufnahme (SQLite las
+veraltete Seiten über seine Abbildung, hielt History/Cookies für kaputt: "Something went wrong when opening
+your profile"); `poll(-1)` lieferte bei Pipes im Emulator 0; `fstat` auf Pipes/Sockets im Emulator; TCGETS
+schrieb 60 statt 36 Bytes; `open(O_DIRECTORY)` meldete ENOTDIR statt ENOENT.
+
+Unter **QRX OS One 64** (AROS, QRXDesktop) kommen dazu: Symlinks als kleine Dateien (AROS-hostfs hat keine,
+Chromiums Einzelinstanz-Sperre braucht einen), offene gelöschte Dateien bleiben bis zum letzten `close`
+(AROS macht ihre Deskriptoren sonst ungültig), ein eigenes `mkstemp`, keine DOS-Requester, 4096 statt 128
+Dateien je Programm (AROS-Patch `aros-5b5fd4c-qrx-posixc-fds.patch`). Mit `-L DATEI` gehen qrx-x64s
+Meldungen in eine Datei, `QRX64_WATCH=Sekunden` schreibt so oft die Thread-Tabelle (AROS hat kein SIGUSR1).
+
+Zeiten auf dem Host (x86-64, Interpreter, Start bis Login-Seite mit grünem Knopf): Spotify für Windows
+(qrx-win64, `QRX_W64_TIME_SCALE=0.1`) 42–52 s, ohne Zeitskalierung 64–69 s; Spotify für Linux (qrx-x64)
+76–82 s, mit `QRX64_TIME_SCALE` 2/3/10 nicht schneller (76/80/101 s). Unter QRX OS One 64 auf dem
+68100EC64 läuft beides etwa 70-mal langsamer als auf dem Host.

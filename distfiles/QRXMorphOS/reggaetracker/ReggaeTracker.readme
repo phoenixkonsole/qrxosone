@@ -1,0 +1,158 @@
+Short:        DigiBooster-style MorphOS music tracker
+Author:       Michal Zukowski
+Uploader:     rzookol poczta onet pl
+Type:         mus/edit
+Version:      1.49
+Requires:     MorphOS 3.20
+Architecture: ppc-morphos
+
+ReggaeTracker 1.49
+==================
+
+ReggaeTracker is a native music tracker for MorphOS, inspired by
+DigiBooster. Compose with patterns, PCM samples and synthesized sounds,
+use a MIDI keyboard, and mix projects with native DSP and automation.
+The working format is extended DBM0.
+
+Highlights
+----------
+- Import DBM, DIGI, MOD, XM, IT, S3M, MED, AHX, HVL and other classic
+  module formats, Standard MIDI Files and Renoise XRNS projects.
+- Load XRNI instruments, work with stereo samples, key/velocity mapping,
+  non-destructive slices, envelopes, and native synth instruments.
+- AHI audio recording; sample processing and WAV/AIFF/IFF/raw export.
+- Arrangement, advanced pattern editing, song merging and optimization.
+- Track and master DSP, 16 insert slots, four sends per track, EQ,
+  dynamics, filters, delay, modulation effects and stereo reverb.
+- Mixer Console, graphical automation, live automation recording,
+  LFO and Signal Follower modulation, stereo spectrum and DSP monitor.
+- Browse and download modules directly from modules.pl.
+- Save extended DBM and export WAVE or compatible MOD/XM modules.
+
+Installation
+------------
+Extract the program into a drawer and launch it from Ambient. Keep the
+supplied resources together. Configure audio and MIDI as needed. AHI
+recording requires a suitable driver; MIDI input needs camd.library.
+ZIP and Renoise import use xadmaster.library; XPK needs suitable system
+libraries. Audio format availability depends on installed Reggae codecs.
+
+Documentation: Docs/ReggaeTracker.guide.
+
+Compatibility
+-------------
+Use DBM as the master format. The extra chunks are ReggaeTracker-specific;
+older DBM players/editors may ignore them or lose them during save. Legacy
+format conversion and Renoise import are not exact emulation. Some
+features are approximated or unsupported; check the import report.
+MIDI imports use generated samples rather than a General MIDI sound bank.
+Original Amiga hardware filter commands are not yet emulated.
+
+Development changes in 1.49
+---------------------------
+Import and exchange
+- Renoise XRNS project and XRNI instrument import, including selected
+  native DSP, routing, sample maps, automation and modulators.
+- Broader classic module compatibility, improved IT/S3M effect history,
+  IT note actions, pitch, envelopes and sustain behavior.
+- Detailed import reports for unsupported or approximated conversions.
+- Online modules.pl catalogue, search, format filters and downloads;
+  ZIP module loading and support for XRNS in outer ZIP archives.
+- MOD/XM conversion and WAVE rendering; source interpolation preferences.
+
+Sampler and instruments
+- Native stereo PCM, stereo sample import, editing and AHI recording.
+- Sample processing, tempo fitting, render-to-sample, non-destructive
+  slices and shared samples, multisample key/velocity mapping.
+- Expanded envelopes, vibrato, release/fade and instrument modulators;
+  instrument/sample FX chains and additional editing histories.
+
+Composition and mixing
+- Arrangement view, additional pattern effect columns, effect tools,
+  repeat/mix paste, row transformations and selection rendering.
+- Mixer Console, pre/post gain and pan, master/track DSP with 16 slots,
+  four configurable sends per track and insert tap routing.
+- EQ, dynamics, filtering, distortion, delay, modulation effects and
+  advanced stereo/high-quality reverb; graphical device editors.
+- Pattern automation with graphical curves, live recording and dedicated
+  undo/redo; track LFO and Signal Follower editors.
+
+Playback and performance
+- Improved Renoise conversion fidelity for legacy timing, pitch, gain,
+  retrigger, delays, modulation, filters, dynamics and spatial effects.
+- Resampling and DSP quality options, stereo monitoring and performance
+  diagnostics, parameter smoothing and reduced rendering overhead.
+- PowerPC/G5-oriented cache, voice, routing and PCM copy optimizations.
+- Extended DBM serialization preserves native data across save/reload.
+
+RC2 - public release changelog
+------------------------------
+MIDI Import
+- Added MIDI file import (.mid, .midi), supporting Type 0 and Type 1.
+- Automatic conversion of notes, chords, instruments, velocity, panning
+  and tempo.
+- Automatic generation of instrument samples.
+- Intelligent track allocation and reuse of tracks within the same
+  instrument.
+- Optional harmonic reduction of chords containing six or more notes.
+- Automatic selection of optimal pattern length (32-128 rows).
+
+Module Loading
+- Added drag & drop support for loading modules from Ambient.
+- Fixed PowerPacker (PP20) decompression and XPK support.
+- Improved compatibility with DigiBooster 1.x and ProTracker modules.
+- Added Latest modules submenu with eight recently opened modules,
+  automatically saved in preferences.
+- Removed unnecessary file extensions from imported module names.
+
+Song & Pattern Management
+- Added Song > Insert song > After current song / Join song.
+- Automatic instrument renumbering and merging of identical samples
+  when joining songs.
+- Added Optimize Patterns... with lossless and optional lossy optimization.
+- Automatic reuse of identical or similar patterns while preserving the
+  number of song positions.
+
+Editing & Playback
+- Redesigned Edit panel with Block, Track and Pattern Edit modes.
+- Improved layout of Clear, Cut, Copy, Paste, Insert Row and Delete Row
+  buttons.
+- Added automatic vertical scrolling during block selection.
+- Compact Tracks menu option now displays its current state using a
+  checkmark.
+- Improved synchronization between Fxx commands, playback tempo and the
+  Tempo field.
+- Manual tempo changes remain active until the next BPM-changing command.
+
+Spectrum Analyzer
+- Adaptive spectrum resolution from 40 to 64 frequency bands.
+- Improved layout, bar sizing and frequency label positioning.
+- Optimized incremental rendering, reducing unnecessary redraws,
+  flickering and CPU usage.
+
+Bug Fixes
+- Fixed handling of several DigiBooster 1.x effects, including 
+  E40, A00 and 600.
+- Improved reporting of unsupported effects.
+- Improved module importer stability and compatibility.
+- Fixed redundant tempo commands during MIDI import.
+
+Known Limitations
+- Amiga hardware audio filter commands are not yet emulated.
+- MIDI import uses generated instruments instead of a General MIDI
+  sound bank.
+- XPK decompression requires appropriate system libraries.
+
+RC1 - first public prerelease
+-----------------------------
+- Initial MorphOS tracker with DBM and classic module import/editing.
+- Sample and synth instruments, MIDI keyboard input, pattern/sample/
+  envelope editors, and recording through AHI.
+
+Project and bug reports
+-----------------------
+https://github.com/rzookol/ReggaeTracker
+https://github.com/rzookol/ReggaeTracker/issues
+
+ReggaeTracker by Michal Zukowski. See the distributed source notices for
+third-party credits and licensing.

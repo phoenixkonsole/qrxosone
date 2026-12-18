@@ -164,6 +164,7 @@ llvmpipe (Software-GPU auf denselben 4 Host-Kernen wie der Emulator), Bildschirm
 | dasselbe, 2 Kerne mit `QRX_EC64_SMP_SPREAD=0` | 3:00 min sauber beendet: 3596 Bilder; 1,9 % wegen Encoding übersprungen, 33,5 % Render-Verzug |
 | dasselbe, 2 Kerne mit Task-Verteilung, AROS mit den SMP-Fixes (30.11.2026) | 4 von 4 Läufen sauber beendet: 3598–3602 Bilder, 2,2–2,3 % Render-Verzug |
 | dasselbe, neu gelinkt mit libpthread mit einmal initialisierten statischen Mutexen (01.12.2026) | 2 von 2 Läufen sauber beendet: 3597–3598 Bilder, 3,1–3,7 % Render-Verzug |
+| dasselbe mit dem schnelleren Long-Mode-JIT der Engine und AROS 64 aus `prebuilt-toolchains` 5684e57 (02.12.2026) | 2 von 2 Läufen sauber: 3595–3599 Bilder, 0,4–0,6 % Render-Verzug (alte Engine, gleiches AROS: 2,8 %); Start bis Aufnahmebeginn 16 s statt 32 s, Aufnahmeende 181 s statt 225 s nach dem Start der Aufnahme (vorbereitetes Profil) |
 | Aufnahme, x264 im Gast, 2 Kerne | etwa 0,3 Bilder/s – nicht echtzeitfähig (x264 allein: 2,1 Bilder/s auf 1 Kern, 3,6 auf 2) |
 | Profil während der Aufnahme mit x264 im Gast | 95 % x264 (davon 30 % `quant_4x4x4` vor der verzweigungsfreien Fassung); Rendern und GL-Tür unter 1 % |
 

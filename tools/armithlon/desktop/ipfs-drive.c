@@ -10,6 +10,16 @@
 
 #include <dos/var.h>
 #include <stdlib.h>
+#include "qrx_syslocale.h"   /* English, or German with a German system locale (build-desktop.py copies it) */
+
+/* English texts, German ones when the system locale is German (Locale settings, see docs/QRX_LOCALE.md) */
+static int qrx_ipfs_de(void)
+{
+    static int de = -1;
+    if (de < 0) { qrx_syslocale_t l; qrx_syslocale_get(&l); de = !strcmp(l.iso, "de"); }
+    return de;
+}
+#define QRX_TR(en, de) (qrx_ipfs_de() ? (de) : (en))
 
 #define QRX_IPFS_BTN_W      70
 #define QRX_IPFS_MENU_W    236
@@ -162,12 +172,12 @@ static void qrx_ipfs_draw_status(struct RastPort *rp)
     if (online) {
         qrx_ipfs_draw_dot(rp, 14, 103, PEN_GREEN);
         snprintf(msg, sizeof(msg),
-                 "IPFS BEREIT | P2P: %d | INTERNET ERFORDERLICH", peers);
+                 QRX_TR("IPFS READY | P2P: %d | INTERNET REQUIRED", "IPFS BEREIT | P2P: %d | INTERNET ERFORDERLICH"), peers);
         text_at(rp, PEN_TEXT, 26, 110, msg);
     } else {
         qrx_ipfs_draw_dot(rp, 14, 103, PEN_RED);
         text_at(rp, PEN_RED, 26, 110,
-                "IPFS OFFLINE | P2P-KNOTEN ODER INTERNET PRUEFEN");
+                QRX_TR("IPFS OFFLINE | CHECK P2P NODES OR INTERNET", "IPFS OFFLINE | P2P-KNOTEN ODER INTERNET PRUEFEN"));
     }
 }
 
@@ -221,7 +231,7 @@ static int qrx_ipfs_start_cmd(const char *cmd, const char *okmsg)
         qrx_set_status(okmsg);
         return 1;
     }
-    qrx_set_status("IPFS: Start von QRXIPFSPub fehlgeschlagen.");
+    qrx_set_status(QRX_TR("IPFS: QRXIPFSPub could not be started.", "IPFS: Start von QRXIPFSPub fehlgeschlagen."));
     return 0;
 }
 
@@ -231,13 +241,13 @@ static void qrx_ipfs_launch_publish(const char *path)
     char msg[220];
 
     if (!path || !*path) {
-        qrx_set_status("IPFS: Kein Objekt ausgewaehlt.");
+        qrx_set_status(QRX_TR("IPFS: No object selected.", "IPFS: Kein Objekt ausgewaehlt."));
         return;
     }
     snprintf(cmd, sizeof(cmd),
              "C:QRXIPFSPub ADD \"%s\" >T:QRX-IPFS-last.txt", path);
     snprintf(msg, sizeof(msg),
-             "IPFS: %s wird oeffentlich gemacht - Meldung in T:QRX-IPFS-last.txt",
+             QRX_TR("IPFS: publishing %s - report in T:QRX-IPFS-last.txt", "IPFS: %s wird oeffentlich gemacht - Meldung in T:QRX-IPFS-last.txt"),
              path);
     qrx_ipfs_start_cmd(cmd, msg);
 }
@@ -249,9 +259,9 @@ static void qrx_ipfs_launch_volume(void)
     qrx_ipfs_selected_path(path, sizeof(path), 0);
     SetVar((CONST_STRPTR)"QRX_VOL_SOURCE", (CONST_STRPTR)path, -1, GVF_GLOBAL_ONLY);
     if (SystemTags((CONST_STRPTR)"C:QRXVolImage", SYS_Asynch, TRUE, TAG_DONE) == -1)
-        qrx_set_status("IPFS: QRXVolImage nicht startbar.");
+        qrx_set_status(QRX_TR("IPFS: QRXVolImage cannot be started.", "IPFS: QRXVolImage nicht startbar."));
     else
-        qrx_set_status("Volume Image: Benutzer und Passwort im Fenster setzen.");
+        qrx_set_status(QRX_TR("Volume Image: set user and password in its window.", "Volume Image: Benutzer und Passwort im Fenster setzen."));
 }
 
 static void qrx_ipfs_begin_hash(void)
@@ -261,7 +271,7 @@ static void qrx_ipfs_begin_hash(void)
     g_qrx_ipfs_hash_active = 1;
     g_qrx_ipfs_hash[0] = 0;
     g_qrx_ipfs_hash_len = 0;
-    qrx_set_status("IPFS: CID eingeben, Enter laedt in den aktuellen Ordner.");
+    qrx_set_status(QRX_TR("IPFS: enter a CID, Enter loads it into the current folder.", "IPFS: CID eingeben, Enter laedt in den aktuellen Ordner."));
 }
 
 static int qrx_ipfs_hash_valid(const char *hash)
@@ -284,7 +294,7 @@ static void qrx_ipfs_start_download(void)
     int i;
 
     if (!qrx_ipfs_hash_valid(g_qrx_ipfs_hash)) {
-        qrx_set_status("IPFS: Gueltigen CID eingeben (8-95 Zeichen).");
+        qrx_set_status(QRX_TR("IPFS: enter a valid CID (8-95 characters).", "IPFS: Gueltigen CID eingeben (8-95 Zeichen)."));
         return;
     }
     snprintf(name, sizeof(name), "%s", g_qrx_ipfs_hash);
@@ -294,14 +304,14 @@ static void qrx_ipfs_start_download(void)
         snprintf(name, sizeof(name), "%s-%d", g_qrx_ipfs_hash, i);
     }
     if (qrx_path_exists(target)) {
-        qrx_set_status("IPFS: Kein freier Zielname im aktuellen Ordner.");
+        qrx_set_status(QRX_TR("IPFS: no free target name in the current folder.", "IPFS: Kein freier Zielname im aktuellen Ordner."));
         return;
     }
     snprintf(cmd, sizeof(cmd),
              "C:QRXIPFSPub GETPIN \"%s\" \"%s\" >T:QRX-IPFS-get.txt",
              g_qrx_ipfs_hash, target);
     g_qrx_ipfs_hash_active = 0;
-    snprintf(msg, sizeof(msg), "IPFS: %s wird geladen und gepinnt.",
+    snprintf(msg, sizeof(msg), QRX_TR("IPFS: loading and pinning %s.", "IPFS: %s wird geladen und gepinnt."),
              g_qrx_ipfs_hash);
     qrx_ipfs_start_cmd(cmd, msg);
 }
@@ -318,7 +328,7 @@ static void qrx_ipfs_text_key(int code)
         qrx_ipfs_start_download();
     } else if (code == 27) {
         g_qrx_ipfs_hash_active = 0;
-        qrx_set_status("IPFS: CID-Eingabe abgebrochen.");
+        qrx_set_status(QRX_TR("IPFS: CID entry cancelled.", "IPFS: CID-Eingabe abgebrochen."));
     } else if (code == 8 || code == 127) {
         if (g_qrx_ipfs_hash_len > 0)
             g_qrx_ipfs_hash[--g_qrx_ipfs_hash_len] = 0;
@@ -338,24 +348,24 @@ static void qrx_ipfs_pin_selected(void)
     char msg[220];
 
     if (g_file_selected < 0 || g_file_selected >= g_file_count) {
-        qrx_set_status("IPFS: Objekt zum Pinnen auswaehlen.");
+        qrx_set_status(QRX_TR("IPFS: select an object to pin.", "IPFS: Objekt zum Pinnen auswaehlen."));
         return;
     }
     e = &g_file_entries[g_file_selected];
     qrx_join_path(path, sizeof(path), g_files_path, e->name);
     if (e->ipfs_pinned) {
-        qrx_set_status("IPFS: Objekt ist bereits gepinnt.");
+        qrx_set_status(QRX_TR("IPFS: the object is already pinned.", "IPFS: Objekt ist bereits gepinnt."));
         return;
     }
     if (e->ipfs_cid[0]) {
         snprintf(cmd, sizeof(cmd),
                  "C:QRXIPFSPub PINCID \"%s\" \"%s\" >T:QRX-IPFS-pin.txt",
                  e->ipfs_cid, path);
-        snprintf(msg, sizeof(msg), "IPFS: Pin fuer %s wird gesetzt.", e->name);
+        snprintf(msg, sizeof(msg), QRX_TR("IPFS: pinning %s.", "IPFS: Pin fuer %s wird gesetzt."), e->name);
     } else {
         snprintf(cmd, sizeof(cmd),
                  "C:QRXIPFSPub PINPATH \"%s\" >T:QRX-IPFS-pin.txt", path);
-        snprintf(msg, sizeof(msg), "IPFS: %s wird veroeffentlicht und gepinnt.",
+        snprintf(msg, sizeof(msg), QRX_TR("IPFS: publishing and pinning %s.", "IPFS: %s wird veroeffentlicht und gepinnt."),
                  e->name);
     }
     qrx_ipfs_start_cmd(cmd, msg);
@@ -369,18 +379,18 @@ static void qrx_ipfs_unpin_selected(void)
     char msg[220];
 
     if (g_file_selected < 0 || g_file_selected >= g_file_count) {
-        qrx_set_status("IPFS: Objekt zum Unpinnen auswaehlen.");
+        qrx_set_status(QRX_TR("IPFS: select an object to unpin.", "IPFS: Objekt zum Unpinnen auswaehlen."));
         return;
     }
     e = &g_file_entries[g_file_selected];
     if (!e->ipfs_pinned) {
-        qrx_set_status("IPFS: Objekt ist nicht gepinnt.");
+        qrx_set_status(QRX_TR("IPFS: the object is not pinned.", "IPFS: Objekt ist nicht gepinnt."));
         return;
     }
     qrx_join_path(path, sizeof(path), g_files_path, e->name);
     snprintf(cmd, sizeof(cmd),
              "C:QRXIPFSPub UNPINPATH \"%s\" >T:QRX-IPFS-pin.txt", path);
-    snprintf(msg, sizeof(msg), "IPFS: Pin fuer %s wird entfernt.", e->name);
+    snprintf(msg, sizeof(msg), QRX_TR("IPFS: removing the pin of %s.", "IPFS: Pin fuer %s wird entfernt."), e->name);
     qrx_ipfs_start_cmd(cmd, msg);
 }
 
@@ -388,9 +398,9 @@ static void qrx_ipfs_open_settings(void)
 {
     if (SystemTags((CONST_STRPTR)"SYS:QRX/C/QRXIPFSPrefs",
                    SYS_Asynch, TRUE, TAG_DONE) == -1)
-        qrx_set_status("IPFS: QRXIPFSPrefs nicht startbar.");
+        qrx_set_status(QRX_TR("IPFS: QRXIPFSPrefs cannot be started.", "IPFS: QRXIPFSPrefs nicht startbar."));
     else
-        qrx_set_status("IPFS-Einstellungen geoeffnet.");
+        qrx_set_status(QRX_TR("IPFS settings opened.", "IPFS-Einstellungen geoeffnet."));
 }
 
 static void qrx_ipfs_execute(int item)
@@ -423,7 +433,7 @@ static void qrx_ipfs_execute(int item)
         break;
     default:
         if (SystemTags((CONST_STRPTR)"C:QRXIPFS", SYS_Asynch, TRUE, TAG_DONE) == -1)
-            qrx_set_status("IPFS: QRXIPFS nicht startbar.");
+            qrx_set_status(QRX_TR("IPFS: QRXIPFS cannot be started.", "IPFS: QRXIPFS nicht startbar."));
         break;
     }
 }
@@ -431,13 +441,13 @@ static void qrx_ipfs_execute(int item)
 static const char *qrx_ipfs_menu_label(int row)
 {
     switch (row) {
-    case 0: return "In IPFS veroeffentlichen";
-    case 1: return "Als Webseite veroeffentlichen";
-    case 2: return "Verschluesseltes Volume...";
-    case 3: return "IPFS Anwendung oeffnen";
-    case 4: return "Datei per CID laden...";
-    case 5: return "Objekt pinnen";
-    case 6: return "Pin entfernen";
+    case 0: return QRX_TR("Publish to IPFS", "In IPFS veroeffentlichen");
+    case 1: return QRX_TR("Publish as a web page", "Als Webseite veroeffentlichen");
+    case 2: return QRX_TR("Encrypted volume...", "Verschluesseltes Volume...");
+    case 3: return QRX_TR("Open the IPFS application", "IPFS Anwendung oeffnen");
+    case 4: return QRX_TR("Load a file by CID...", "Datei per CID laden...");
+    case 5: return QRX_TR("Pin the object", "Objekt pinnen");
+    case 6: return QRX_TR("Remove the pin", "Pin entfernen");
     default: return "IPFS-Einstellungen...";
     }
 }
@@ -465,9 +475,9 @@ static void qrx_ipfs_draw_hash_dialog(struct RastPort *rp)
     qrx_ipfs_dialog_box(&cx, &cy, &dw);
     fill(rp, PEN_PANEL, cx, cy, cx + dw, cy + 150);
     outline(rp, PEN_ACCENT, cx, cy, cx + dw, cy + 150);
-    text_at(rp, PEN_ACCENT, cx + 14, cy + 20, "DATEI PER IPFS-CID LADEN");
+    text_at(rp, PEN_ACCENT, cx + 14, cy + 20, QRX_TR("LOAD A FILE BY IPFS CID", "DATEI PER IPFS-CID LADEN"));
     text_at(rp, PEN_TEXT, cx + 14, cy + 40,
-            "Ziel ist der aktuelle IPFS-Ordner. Internetverbindung erforderlich.");
+            QRX_TR("The target is the current IPFS folder. Internet connection required.", "Ziel ist der aktuelle IPFS-Ordner. Internetverbindung erforderlich."));
     fill(rp, PEN_PANEL_2, cx + 14, cy + 54, cx + dw - 14, cy + 78);
     outline(rp, PEN_EDGE, cx + 14, cy + 54, cx + dw - 14, cy + 78);
     maxchars = (dw - 48) / 8;
@@ -504,7 +514,7 @@ static void qrx_ipfs_drive_draw(struct RastPort *rp)
         qrx_ipfs_status_read(&online, &peers);
         fill(rp, PEN_RED, 8, 87, w - 10, 99);
         text_at(rp, PEN_WHITE, 14, 96,
-                "PUBLIC: Alles hier wird im Interplanetary File System veroeffentlicht.");
+                QRX_TR("PUBLIC: everything here is published in the InterPlanetary File System.", "PUBLIC: Alles hier wird im Interplanetary File System veroeffentlicht."));
         qrx_ipfs_draw_status(rp);
         qrx_ipfs_draw_dot(rp, bx + 54, by + 6,
                           online ? PEN_GREEN : PEN_RED);
@@ -543,12 +553,12 @@ static void qrx_ipfs_drive_draw(struct RastPort *rp)
         if (cy < 34) cy = 34;
         fill(rp, PEN_PANEL, cx, cy, cx + 470, cy + 150);
         outline(rp, PEN_RED, cx, cy, cx + 470, cy + 150);
-        text_at(rp, PEN_RED, cx + 14, cy + 20, "DATEI IM INTERPLANETARY FILE SYSTEM VEROEFFENTLICHEN?");
-        text_at(rp, PEN_TEXT, cx + 14, cy + 42, "Die Datei ist danach weltweit abrufbar und behaelt einen");
-        text_at(rp, PEN_TEXT, cx + 14, cy + 56, "unveraenderlichen CID. Loeschen im lokalen Ordner nimmt");
-        text_at(rp, PEN_TEXT, cx + 14, cy + 70, "fruehere Kopien nicht zurueck. Keine privaten Daten!");
+        text_at(rp, PEN_RED, cx + 14, cy + 20, QRX_TR("PUBLISH THE FILE IN THE INTERPLANETARY FILE SYSTEM?", "DATEI IM INTERPLANETARY FILE SYSTEM VEROEFFENTLICHEN?"));
+        text_at(rp, PEN_TEXT, cx + 14, cy + 42, QRX_TR("The file can then be fetched worldwide and keeps an", "Die Datei ist danach weltweit abrufbar und behaelt einen"));
+        text_at(rp, PEN_TEXT, cx + 14, cy + 56, QRX_TR("unchangeable CID. Deleting it in the local folder does", "unveraenderlichen CID. Loeschen im lokalen Ordner nimmt"));
+        text_at(rp, PEN_TEXT, cx + 14, cy + 70, QRX_TR("not take back earlier copies. No private data!", "fruehere Kopien nicht zurueck. Keine privaten Daten!"));
         fill(rp, PEN_ACCENT, cx + 18, cy + 108, cx + 218, cy + 132);
-        text_at(rp, PEN_BLACK, cx + 30, cy + 124, "JA, VEROEFFENTLICHEN");
+        text_at(rp, PEN_BLACK, cx + 30, cy + 124, QRX_TR("YES, PUBLISH", "JA, VEROEFFENTLICHEN"));
         fill(rp, PEN_BUTTON, cx + 234, cy + 108, cx + 334, cy + 132);
         text_at(rp, PEN_TEXT, cx + 258, cy + 124, "ABBRECHEN");
     }
@@ -567,7 +577,7 @@ static int qrx_ipfs_drive_click(WORD x, WORD y)
         } else if (y >= cy + 104 && y <= cy + 128 &&
                    x >= cx + 166 && x <= cx + 306) {
             g_qrx_ipfs_hash_active = 0;
-            qrx_set_status("IPFS: CID-Eingabe abgebrochen.");
+            qrx_set_status(QRX_TR("IPFS: CID entry cancelled.", "IPFS: CID-Eingabe abgebrochen."));
         }
         redraw_filemanager();
         return 1;
@@ -584,7 +594,7 @@ static int qrx_ipfs_drive_click(WORD x, WORD y)
         } else if (y >= cy + 108 && y <= cy + 132 &&
                    x >= cx + 234 && x <= cx + 334) {
             g_qrx_ipfs_confirm = 0;
-            qrx_set_status("IPFS: Veroeffentlichung abgebrochen.");
+            qrx_set_status(QRX_TR("IPFS: publishing cancelled.", "IPFS: Veroeffentlichung abgebrochen."));
         }
         redraw_filemanager();
         return 1;

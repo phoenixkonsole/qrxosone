@@ -2,6 +2,7 @@
  * QRXOS4: the AmigaOS 4 loader and interface dispatch (see qrx_os4.h).
  */
 #include "qrx_os4.h"
+#include "qrx_mos_fast.h"
 
 #include <stdarg.h>
 #include <stdio.h>
@@ -25,6 +26,8 @@
 #define QRX_OS4_DEF_EXECPRIVATE (-2)
 #define QRX_OS4_DEF_BOOPSI (-3)        /* h_Entry of the system BOOPSI classes */
 #define QRX_OS4_DEF_MUI (-4)
+#define QRX_OS4_DEF_MESA (-11)             /* mesa.library on the GL door (qrx_os4_mesa.c) */
+#define QRX_OS4_DEF_MINIGL (-12)           /* minigl.library: opens, every call answers 0 */
 #define QRX_OS4_DEF_PTHREADS (-9)            /* pthreads.library "main" (qrx_os4_pthreads.c) */
 #define QRX_OS4_DEF_PTSCHED (-10)            /* its "ptsched" */
 #define QRX_OS4_DEF_AHI (-8)               /* ahi.device's IAHI (no XML in the SDK) */
@@ -67,7 +70,7 @@ static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_
 
 /* Every image load_image loaded (the program, LoadSeg'ed programs, libraries from files): its
  * code is PowerPC code for exec's IsNative (AmiSSL emulates the callbacks it thinks are 68k). */
-static struct { uint32_t lo, hi; } images[64];
+static struct { uint32_t lo, hi; } images[256];
 static unsigned nimages;
 
 static int in_image(uint32_t a)
@@ -79,11 +82,18 @@ static int in_image(uint32_t a)
     return 0;
 }
 
+int qrx_os4_in_image(uint32_t a)
+{
+    return in_image(a);
+}
+
 /* Loads an AmigaOS 4 ELF image (program or library) into one block of guest memory and applies
  * its relocations. */
+static void near_reserve(qrx_mos_t *m, uint32_t image_size);
 static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size, os4img_t *img)
 {
     uint32_t phoff, phnum, phentsize, shoff, shnum, shentsize, i, lo = 0xFFFFFFFFu, hi = 0, raw;
+    int nosyms = 0;
 
     memset(img, 0, sizeof(*img));
     if (!qrx_os4_is_os4(d, size))
@@ -109,23 +119,38 @@ static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size
     }
     if (hi <= lo)
         return fail(m, QRX_MOS_ERR_FORMAT, "no loadable segment");
-    raw = qrx_mos_alloc(m, hi - lo + 64u, MEMF_CLEAR);
+    /* A program stripped after linking with -q keeps its relocations but loses the symbol
+     * table they name (sh_link 0). Its sections hold the final values for the link address,
+     * so moving it by a multiple of 64 KiB only adds the distance to the absolute words and
+     * high halves; the low halves stay. */
+    for (i = 0; i < shnum; i++) {
+        const uint8_t *sh = d + shoff + i * shentsize;
+        uint32_t ln = be32(sh + 24), ti = be32(sh + 28);
+        if (be32(sh + 4) != 4 /* SHT_RELA */ || ti >= shnum || !(be32(d + shoff + ti * shentsize + 8) & 2u))
+            continue;
+        if (ln == 0 || ln >= shnum || be32(d + shoff + ln * shentsize + 4) != 2 /* SHT_SYMTAB */)
+            nosyms = 1;
+    }
+    raw = qrx_mos_alloc(m, hi - lo + (nosyms ? 0x20000u : 64u), MEMF_CLEAR);
     if (!raw)
         return fail(m, QRX_MOS_ERR_MEMORY, "no memory for the %u-byte image", hi - lo);
-    img->image = (raw + 31u) & ~31u;
+    img->image = nosyms ? ((raw + 0xFFFFu) & ~0xFFFFu) + (lo & 0xFFFFu) : (raw + 31u) & ~31u;
     img->image_size = hi - lo;
-    if (nimages < 64) {
+    if (nimages < 256) {
         images[nimages].lo = img->image;
         images[nimages].hi = img->image + img->image_size;
         nimages++;
     }
     img->delta = img->image - lo;
+    if (qrx_mos_env_on("QRX_OS4_LOADLOG"))      /* where an ELF lands: its link address + delta */
+        qrx_mos_log(m, "ELF image 0x%08x..0x%08x, link 0x%08x, delta 0x%08x", img->image,
+                    img->image + img->image_size, lo, img->delta);
     for (i = 0; i < phnum; i++) {
         const uint8_t *ph = d + phoff + i * phentsize;
         uint32_t off = be32(ph + 4), va = be32(ph + 8), fsz = be32(ph + 16);
         if (be32(ph) != 1)
             continue;
-        if ((uint64_t)off + fsz > size)
+        if (fsz && (uint64_t)off + fsz > size)      /* a bss-only segment may name any offset */
             return fail(m, QRX_MOS_ERR_FORMAT, "segment outside the file");
         qrx_mos_put(m, va + img->delta, d + off, fsz);
         if ((be32(ph + 24) & 2u) && !img->data_lo) {                 /* PF_W */
@@ -176,7 +201,24 @@ static qrx_mos_status_t load_image(qrx_mos_t *m, const uint8_t *d, uint32_t size
             continue;
         symsh = d + shoff + be32(sh + 24) * shentsize;
         n = be32(sh + 20) / 12;
-        for (k = 0; k < n; k++) {
+        for (k = 0; k < n && nosyms; k++) {        /* no symbol table: see above */
+            const uint8_t *r = d + be32(sh + 16) + k * 12;
+            uint32_t where = be32(r) + img->delta, type = be32(r + 4) & 0xFF;
+            if (!qrx_mos_valid(m, where, 4))
+                return fail(m, QRX_MOS_ERR_RELOC, "relocation outside the image at 0x%08x", where);
+            switch (type) {
+            case 1:  /* ADDR32 */
+            case 24: qrx_mos_wr32(m, where, qrx_mos_rd32(m, where) + img->delta); break;  /* UADDR32 */
+            case 5:  /* ADDR16_HI */
+            case 6:  qrx_mos_wr16(m, where, (uint16_t)(qrx_mos_rd16(m, where) + (img->delta >> 16))); break;
+            case 2: case 7: case 8: case 9:     /* absolute branches */
+                return fail(m, QRX_MOS_ERR_RELOC, "relocation type %u without a symbol table", type);
+            default:
+                break;  /* relative ones and low halves stay */
+            }
+            m->relocs++;
+        }
+        for (k = 0; k < n && !nosyms; k++) {
             const uint8_t *r = d + be32(sh + 16) + k * 12;
             uint32_t where = be32(r) + img->delta, info = be32(r + 4), add = be32(r + 8);
             uint32_t type = info & 0xFF, symi = info >> 8;
@@ -254,6 +296,7 @@ qrx_mos_status_t qrx_os4_load(qrx_mos_t *m, qrx_os4_t *o, const uint8_t *d, uint
     st = load_image(m, d, size, &img);
     if (st != QRX_MOS_OK)
         return st;
+    near_reserve(m, img.image_size);
     o->image = img.image;
     o->image_size = img.image_size;
     o->delta = img.delta;
@@ -346,6 +389,28 @@ static uint32_t newlib_nslots(void)
         if (qrx_os4_newlib_names[i].offset > max)
             max = qrx_os4_newlib_names[i].offset;
     return (max - QRX_OS4_IFACE_DATA) / 4u + 1u;
+}
+
+/* newlib.library's function at a slot offset, from a table made at the first call (a search
+ * of all 907 names in each call was a good part of a C library call's time) */
+static const char *newlib_name(uint32_t off)
+{
+    static const char **by_slot;
+    static uint32_t n;
+    uint32_t i, s;
+    if (!by_slot) {
+        n = newlib_nslots();
+        by_slot = (const char **)calloc(n, sizeof(*by_slot));
+        if (!by_slot)
+            return NULL;
+        for (i = 0; i < QRX_OS4_NNEWLIB; i++) {
+            s = (qrx_os4_newlib_names[i].offset - QRX_OS4_IFACE_DATA) / 4u;
+            if (s < n && !by_slot[s])
+                by_slot[s] = qrx_os4_newlib_names[i].name;
+        }
+    }
+    s = (off - QRX_OS4_IFACE_DATA) / 4u;
+    return off >= QRX_OS4_IFACE_DATA && s < n ? by_slot[s] : NULL;
 }
 
 /* A library base for libraries QRXMorphOS does not have (newlib.library, others with an SDK
@@ -557,6 +622,89 @@ static uint32_t make_os4_library(qrx_mos_t *m, uint32_t init, uint32_t res, cons
 }
 
 /* Loads name (as given, from PROGDIR:, then LIBS:) and opens it: the library base, 0 none. */
+
+/* ELF images elf.library opened from memory or a file (Hollywood's plugins inside a program):
+ * loaded like a library image; a handle is 'ELFM', index */
+typedef struct {
+    uint8_t *file;        /* a copy of the ELF file */
+    uint32_t size;
+    os4img_t img;
+} elfmem_t;
+#define MAX_ELFMEM 64
+static elfmem_t elfmem[MAX_ELFMEM];
+
+static uint32_t elf_file_size(qrx_mos_t *m, uint32_t a)
+{
+    /* the end of the headers and of every section in the file */
+    uint32_t shoff, shnum, shent, end, i;
+    if (!qrx_mos_valid(m, a, 52))
+        return 0;
+    shoff = qrx_mos_rd32(m, a + 32);
+    shent = qrx_mos_rd16(m, a + 46);
+    shnum = qrx_mos_rd16(m, a + 48);
+    end = shoff + shnum * shent;
+    if (!qrx_mos_valid(m, a + shoff, shnum * shent))
+        return 0;
+    for (i = 0; i < shnum; i++) {
+        uint32_t sh = a + shoff + i * shent;
+        if (qrx_mos_rd32(m, sh + 4) != 8 /* SHT_NOBITS */ &&
+            qrx_mos_rd32(m, sh + 16) + qrx_mos_rd32(m, sh + 20) > end)
+            end = qrx_mos_rd32(m, sh + 16) + qrx_mos_rd32(m, sh + 20);
+    }
+    return qrx_mos_valid(m, a, end) ? end : 0;
+}
+
+static uint32_t elf_open_mem(qrx_mos_t *m, const uint8_t *d, uint32_t size)
+{
+    unsigned i;
+    uint32_t h;
+    for (i = 0; i < MAX_ELFMEM && elfmem[i].file; i++)
+        ;
+    if (i == MAX_ELFMEM || !(elfmem[i].file = (uint8_t *)malloc(size)))
+        return 0;
+    memcpy(elfmem[i].file, d, size);
+    elfmem[i].size = size;
+    if (load_image(m, elfmem[i].file, size, &elfmem[i].img) != QRX_MOS_OK) {
+        qrx_mos_log(m, "elf.library: OpenElf of a %u-byte image: %s", size, m->error);
+        free(elfmem[i].file);
+        elfmem[i].file = NULL;
+        return 0;
+    }
+    if (!(h = qrx_mos_perm(m, 16, 4)))
+        return 0;
+    qrx_mos_wr32(m, h, 0x454C464Du);          /* 'ELFM' */
+    qrx_mos_wr32(m, h + 4, i);
+    if (m->trace)
+        qrx_mos_log(m, "elf.library: image of %u bytes at 0x%08x (handle %08x)", size, elfmem[i].img.image, h);
+    return h;
+}
+
+/* a symbol's loaded value by name, 0 when not there */
+static int elf_symbol(elfmem_t *e, const char *name, uint32_t *value, uint8_t sym[16])
+{
+    const uint8_t *d = e->file;
+    uint32_t shoff = be32(d + 32), shent = be16(d + 46), shnum = be16(d + 48), i, k;
+    for (i = 0; i < shnum; i++) {
+        const uint8_t *sh = d + shoff + i * shent, *strsh;
+        uint32_t n;
+        if (be32(sh + 4) != 2 && be32(sh + 4) != 11)          /* SYMTAB, DYNSYM */
+            continue;
+        strsh = d + shoff + be32(sh + 24) * shent;
+        n = be32(sh + 20) / 16;
+        for (k = 0; k < n; k++) {
+            const uint8_t *sy = d + be32(sh + 16) + k * 16;
+            uint32_t nm = be32(strsh + 16) + be32(sy);
+            if (nm < e->size && be16(sy + 14) != 0 && !strcmp((const char *)d + nm, name)) {
+                uint16_t shndx = be16(sy + 14);
+                *value = be32(sy + 4) + (shndx == 0xFFF1 ? 0u : e->img.delta);
+                memcpy(sym, sy, 16);
+                return 1;
+            }
+        }
+    }
+    return 0;
+}
+
 static uint32_t load_os4_library(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32_t version,
                                  const char *full)
 {
@@ -892,6 +1040,29 @@ static uint32_t lib_by_name(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32
             mui = fake_library(m, "muimaster.library", 21);
         return mui;
     }
+    if (!strcmp(want, "mesa.library") && m->trace == 0 && qrx_mos_env_on("QRX_OS4_MESADEBUG"))
+        qrx_mos_log(m, "mesa.library: the board's GL door is %s", qrx_os4_mesa_available() ? "there" : "not there");
+    if (!strcmp(want, "mesa.library") && qrx_os4_mesa_available()) {
+        /* QRX OS One 64 with the board's GL door: QRXOS4's own mesa.library (the real one needs a
+         * Radeon with Warp3D Nova); version 1.2 as the programs ask */
+        static uint32_t mesa;
+        if (!mesa) {
+            mesa = fake_library(m, "mesa.library", 1);
+            qrx_mos_wr16(m, mesa + 22, 2);
+        }
+        return mesa;
+    }
+    if (!strcmp(want, "minigl.library")) {
+        /* MiniGL (OpenGL 1.x on Warp3D) is not there; programs that link it with libauto (SDL's
+         * OpenGL renderer: Freeciv) abort when it does not open, though they draw without it.
+         * It opens and every call answers 0, so mglCreateContext fails and SDL draws otherwise */
+        static uint32_t mgl;
+        if (!mgl) {
+            mgl = fake_library(m, "minigl.library", 2);
+            qrx_mos_log(m, "minigl.library: not there, a library whose calls answer 0");
+        }
+        return mgl;
+    }
     if (!strcmp(want, "pthreads.library")) {
         static uint32_t pt;
         if (!pt)
@@ -953,6 +1124,18 @@ static uint32_t get_interface(qrx_mos_t *m, qrx_os4_t *o, uint32_t base, const c
             return 0;
     {
         uint32_t g = make_iface(m, o, -1, base, (uint16_t)newlib_nslots(), "newlib.main"), i, k;
+        /* the simple functions the door's host answers itself (qrx_mos_fast.h): the interface's call
+         * window and their slots; QRX_OS4_NOFASTNL leaves them all to the guest */
+        if (g && !getenv("QRX_OS4_NOFASTNL")) {
+            static const char *const fastnl[QRX_MOS_FAST_NL] = QRX_MOS_FAST_NL_NAMES;
+            m->fast_nl_pc = QRX_OS4_MAGIC(o->nifaces - 1u, 0) & 0xFFFF0000u;
+            for (k = 0; k < QRX_MOS_FAST_NL; k++) {
+                m->fast_nl_slot[k] = 0xFFFFu;
+                for (i = 0; i < QRX_OS4_NNEWLIB; i++)
+                    if (!strcmp(qrx_os4_newlib_names[i].name, fastnl[k]))
+                        m->fast_nl_slot[k] = (uint16_t)((qrx_os4_newlib_names[i].offset - QRX_OS4_IFACE_DATA) / 4u);
+            }
+        }
         /* fgetc/getc/feof: a PowerPC fast path reading the FILE's buffer (newlib's _p at 0, _r at 4,
          * filled by the call itself, qrx_os4_newlib.c); only an empty buffer leaves the
          * program (in QRX OS One 64 every call leaves the PowerPC door: programs reading a
@@ -997,13 +1180,35 @@ static uint32_t get_interface(qrx_mos_t *m, qrx_os4_t *o, uint32_t base, const c
     }
     if (!strcmp(lname, "ahi.device"))
         return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_AHI, base, 40, "ahi.main");
+    if (!strcmp(lname, "minigl.library"))
+        return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_MINIGL, base, 600, "minigl.main");
     if (!strcmp(lname, "muimaster.library"))
         return strcmp(iname, "main") ? 0 : make_iface(m, o, QRX_OS4_DEF_MUI, base, 64, "muimaster.main");
+    if (!strcmp(lname, "mesa.library") && qrx_os4_mesa_nslots()) {
+        uint32_t g;
+        if (strcmp(iname, "main"))
+            return 0;
+        g = make_iface(m, o, QRX_OS4_DEF_MESA, base, (uint16_t)qrx_os4_mesa_nslots(), "mesa.main");
+        if (g)      /* the GL calls the door's host puts into the stream itself (the last interface) */
+            qrx_os4_mesa_fast_setup(m, QRX_OS4_MAGIC(o->nifaces - 1u, 0) & 0xFFFF0000u);
+        return g;
+    }
     def = find_def(lname, iname);
     if (def < 0 && !strcmp(iname, "main") && qrx_os4_reaction_known(lname))
         def = find_def("gadgets/slider.gadget", "main");     /* (gradientslider: a ..._GetClass at 4) */
     if (def < 0) {
-        qrx_mos_log(m, "GetInterface(%s, \"%s\"): unknown interface", lname, iname);
+        /* once per name: LuaJIT asks for exec's "mmu" at each trace it compiles */
+        static char said[16][64];
+        char key[64];
+        unsigned k;
+        snprintf(key, sizeof(key), "%s/%s", lname, iname);
+        for (k = 0; k < 16 && said[k][0] && strcmp(said[k], key); k++)
+            ;
+        if (k == 16 || !said[k][0]) {
+            if (k < 16)
+                snprintf(said[k], sizeof(said[k]), "%s", key);
+            qrx_mos_log(m, "GetInterface(%s, \"%s\"): unknown interface", lname, iname);
+        }
         return 0;
     }
     {
@@ -1030,6 +1235,18 @@ static void setup_interfaces(qrx_mos_t *m, qrx_os4_t *o)
     /* IExecPrivate of the interfaces made below points to IExec: write a 0 first, then IExec */
     qrx_mos_wr32(m, m->sysbase + QRX_OS4_EXEC_MAININTERFACE, 0);
     iexec = make_iface(m, o, def, m->sysbase, qrx_os4_ifacedefs[def].nmethods, "exec.main");
+    if (iexec && !getenv("QRX_OS4_NOFASTEXEC")) {
+        /* FindTask(NULL) and the uncontended semaphores: the door's host (qrx_mos_fast.h) */
+        static const char *const fastex[QRX_MOS_FAST_EX] = QRX_MOS_FAST_EX_NAMES;
+        unsigned k, i;
+        m->fast_ex_pc = QRX_OS4_MAGIC(o->nifaces - 1u, 0) & 0xFFFF0000u;
+        for (k = 0; k < QRX_MOS_FAST_EX; k++) {
+            m->fast_ex_slot[k] = 0xFFFFu;
+            for (i = 0; i < qrx_os4_ifacedefs[def].nmethods; i++)
+                if (!strcmp(qrx_os4_ifacedefs[def].m[i].name, fastex[k]))
+                    m->fast_ex_slot[k] = (uint16_t)i;
+        }
+    }
     qrx_mos_wr32(m, m->sysbase + QRX_OS4_EXEC_MAININTERFACE, iexec);
     qrx_mos_wr32(m, iexec + IFD_IEXEC, iexec);
     {
@@ -1057,6 +1274,18 @@ static void setup_interfaces(qrx_mos_t *m, qrx_os4_t *o)
         for (i = 0; i < m->nlibs; i++)
             if (qrx_mos_rd16(m, m->libs[i].base + 20) < 54)
                 qrx_mos_wr16(m, m->libs[i].base + 20, 54);
+        /* dos.library 54.120: PuTTY 1.0 asks for it ("the child-exit wait fix": the death signal of
+         * NP_NotifyOnDeathSigTask comes after the child's last instruction, as os4_newproc's does) */
+        for (i = 0; i < m->nlibs; i++)
+            if (m->libs[i].def && !strcmp(m->libs[i].def->name, "dos.library") &&
+                qrx_mos_rd16(m, m->libs[i].base + 22) < 120)
+                qrx_mos_wr16(m, m->libs[i].base + 22, 120);
+        /* graphics.library 54.100: WritePixelArray, ReadPixelArray, CompositeTagList, LockBitMapTagList
+         * of the graphics interface (qrx_os4_gfx.c); V-MPlayer's video outputs ask for it */
+        for (i = 0; i < m->nlibs; i++)
+            if (m->libs[i].def && !strcmp(m->libs[i].def->name, "graphics.library") &&
+                qrx_mos_rd16(m, m->libs[i].base + 22) < 100)
+                qrx_mos_wr16(m, m->libs[i].base + 22, 100);
     }
     qrx_os4_newlib_init(m, o);
 }
@@ -1112,6 +1341,57 @@ uint32_t qrx_os4_tag_value(qrx_mos_t *m, uint32_t list, uint32_t tag, uint32_t d
             return qrx_mos_rd32(m, list + i * 8u + 4u);
     }
     return def;
+}
+
+/* Code memory near the program's own. A JIT on the PowerPC branches between its machine code and
+ * its VM with 26-bit relative branches: LuaJIT (Pragtical) wants its code within about 14 MB of
+ * lj_vm_exit_handler and probes, through clib4's mmap, for such memory: AllocVecTags, a look at the
+ * address, FreeVec, again. The heap has long moved on by then. A pool of 8 MB right behind the
+ * program's image serves a block of the same size asked for again right after it was freed. */
+#define NEAR_SIZE (8u << 20)
+#define NEAR_PAGE 4096u
+static uint32_t near_pool;
+static uint8_t near_used[NEAR_SIZE / NEAR_PAGE];
+static uint32_t near_len[NEAR_SIZE / NEAR_PAGE];     /* pages of the block that starts here */
+static uint32_t near_last_size, near_last_addr;
+static int near_last_freed;
+
+static void near_reserve(qrx_mos_t *m, uint32_t image_size)
+{
+    uint32_t raw;
+    if (near_pool || image_size < (1u << 20) || getenv("QRX_OS4_NONEAR"))
+        return;
+    raw = qrx_mos_alloc(m, NEAR_SIZE + NEAR_PAGE, 0);
+    if (raw)
+        near_pool = (raw + NEAR_PAGE - 1u) & ~(NEAR_PAGE - 1u);
+}
+static uint32_t near_alloc(uint32_t size)
+{
+    uint32_t n = (size + NEAR_PAGE - 1u) / NEAR_PAGE, i, k;
+    if (!near_pool)
+        return 0;
+    for (i = 0; i + n <= NEAR_SIZE / NEAR_PAGE; i++) {
+        for (k = 0; k < n && !near_used[i + k]; k++)
+            ;
+        if (k == n) {
+            memset(near_used + i, 1, n);
+            near_len[i] = n;
+            return near_pool + i * NEAR_PAGE;
+        }
+        i += k;
+    }
+    return 0;
+}
+static int near_free(uint32_t p)
+{
+    uint32_t i;
+    if (!near_pool || p < near_pool || p >= near_pool + NEAR_SIZE || (p - near_pool) % NEAR_PAGE)
+        return 0;
+    i = (p - near_pool) / NEAR_PAGE;
+    if (near_len[i])
+        memset(near_used + i, 0, near_len[i]);
+    near_len[i] = 0;
+    return 1;
 }
 
 #define AVT_Type 0x80000064u   /* tags of AllocVecTags (exec/exectags.h) */
@@ -1287,7 +1567,20 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         *r = 0;
         return 1;
     }
+    if (name[0] == 'A' && !strcmp(name, "AllocTaskMemEntry") && !strcmp(lib, "exec")) {
+        /* (memList): AllocEntry's new MemList, NULL when it failed (AllocEntry gives the failing
+         * requirements with bit 31 then). The entries stay until the program ends, as QRXMorphOS
+         * frees no task's tc_MemEntry. Wesnoth's threads use it. */
+        uint32_t d[8] = { 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu,
+                          0xFFFFFFFFu };
+        uint32_t a[6] = { qrx_os4_arg(m, 1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        uint32_t ml = qrx_os4_mos_call(m, "exec.library", -222, d, a);
+        *r = ml & 0x80000000u ? 0 : ml;
+        return 1;
+    }
     if (qrx_os4_gfx_method(m, o, lib, name, r))
+        return 1;
+    if (!strcmp(lib, "diskfont") && qrx_os4_font_method(m, name, r))
         return 1;
     if (qrx_os4_reaction_method(m, o, lib, name, r))
         return 1;
@@ -1493,11 +1786,134 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         os4lib_t *E = h && qrx_mos_valid(m, h, 8) && qrx_mos_rd32(m, h) == 0x454C4648u &&
                       qrx_mos_rd32(m, h + 4u) < nos4libs ? &os4libs[qrx_mos_rd32(m, h + 4u)] : NULL;
         *r = 0;
+        elfmem_t *M = h && qrx_mos_valid(m, h, 8) && qrx_mos_rd32(m, h) == 0x454C464Du &&
+                      qrx_mos_rd32(m, h + 4u) < MAX_ELFMEM && elfmem[qrx_mos_rd32(m, h + 4u)].file ?
+                      &elfmem[qrx_mos_rd32(m, h + 4u)] : NULL;
         if (!strcmp(name, "OpenElf") || !strcmp(name, "OpenElfTags")) {
             uint32_t tags = !strcmp(name, "OpenElfTags") ? qrx_os4_tags(m, 1) : qrx_os4_arg(m, 1);
+            uint32_t mem = qrx_os4_tag_value(m, tags, 0x80000003u, 0);       /* OET_MemoryAddr */
+            uint32_t fn = qrx_os4_tag_value(m, tags, 0x80000001u, 0);        /* OET_Filename */
             *r = qrx_os4_tag_value(m, tags, 0x80000004u, 0);                 /* OET_ElfHandle */
+            if (!*r && mem) {
+                uint32_t size = elf_file_size(m, mem);
+                *r = size ? elf_open_mem(m, m->mem + mem, size) : 0;
+            } else if (!*r && fn) {
+                char gp[512], hp[1024];
+                FILE *f;
+                qrx_mos_str(m, fn, gp, sizeof(gp));
+                if (qrx_mos_host_path(m, gp, hp, sizeof(hp)) && (f = fopen(hp, "rb")) != NULL) {
+                    long n;
+                    uint8_t *buf;
+                    fseek(f, 0, SEEK_END);
+                    n = ftell(f);
+                    fseek(f, 0, SEEK_SET);
+                    if (n > 0 && (buf = (uint8_t *)malloc((size_t)n)) != NULL) {
+                        if (fread(buf, 1, (size_t)n, f) == (size_t)n)
+                            *r = elf_open_mem(m, buf, (uint32_t)n);
+                        free(buf);
+                    }
+                    fclose(f);
+                }
+            }
             if (!strcmp(name, "OpenElfTags") && tags)
                 qrx_mos_dealloc(m, tags);
+        } else if (M && !strcmp(name, "SymbolQuery")) {
+            /* (handle, n, queries): Elf32_SymbolQuery is Flags, Name, NameLength, Value, Found (16
+             * bits), pad, Elf32_Sym */
+            uint32_t n = qrx_os4_arg(m, 2), q = qrx_os4_arg(m, 3), k, found = 0;
+            for (k = 0; k < n && q && qrx_mos_valid(m, q + 36u * k, 36); k++) {
+                uint32_t e = q + 36u * k, v = 0;
+                uint8_t sym[16];
+                char nm[256] = "";
+                qrx_mos_str(m, qrx_mos_rd32(m, e + 4), nm, sizeof(nm));
+                if ((qrx_mos_rd32(m, e) & 1u) && elf_symbol(M, nm, &v, sym)) {
+                    qrx_mos_wr32(m, e + 12, v);
+                    qrx_mos_wr16(m, e + 16, 1);
+                    qrx_mos_put(m, e + 20, sym, 16);
+                    found++;
+                } else {
+                    qrx_mos_wr16(m, e + 16, 0);
+                }
+                if (m->trace)
+                    qrx_mos_log(m, "elf.library SymbolQuery %s -> %08x", nm, v);
+            }
+            *r = found;
+        } else if (M && (!strcmp(name, "GetSection") || !strcmp(name, "GetSectionTags") ||
+                         !strcmp(name, "GetSectionHeader") || !strcmp(name, "GetSectionHeaderTags"))) {
+            /* GST_SectionIndex or GST_SectionName: the loaded section (or its header) */
+            uint32_t tags = name[strlen(name) - 1] == 's' ? qrx_os4_tags(m, 2) : qrx_os4_arg(m, 2);
+            uint32_t idx = qrx_os4_tag_value(m, tags, 0x80000001u, 0xFFFFFFFFu);
+            uint32_t sn = qrx_os4_tag_value(m, tags, 0x80000002u, 0);
+            const uint8_t *d = M->file;
+            uint32_t shoff = be32(d + 32), shent = be16(d + 46), shnum = be16(d + 48), i;
+            char want[128] = "";
+            if (sn)
+                qrx_mos_str(m, sn, want, sizeof(want));
+            for (i = 0; i < shnum; i++) {
+                const uint8_t *sh = d + shoff + i * shent, *strsh = d + shoff + be16(d + 50) * shent;
+                uint32_t nm = be32(strsh + 16) + be32(sh);
+                if (i == idx || (sn && nm < M->size && !strcmp((const char *)d + nm, want))) {
+                    if (strstr(name, "Header")) {
+                        uint32_t g = qrx_mos_perm(m, 40, 4);
+                        if (g) {
+                            qrx_mos_put(m, g, sh, 40);
+                            if (be32(sh + 8) & 2u)
+                                qrx_mos_wr32(m, g + 12, be32(sh + 12) + M->img.delta);
+                        }
+                        *r = g;
+                    } else {
+                        *r = (be32(sh + 8) & 2u) ? be32(sh + 12) + M->img.delta : 0;
+                    }
+                    break;
+                }
+            }
+            if (name[strlen(name) - 1] == 's' && tags)
+                qrx_mos_dealloc(m, tags);
+        } else if (M && (!strcmp(name, "ElfLoadSeg") || !strcmp(name, "ElfLoadSegTags"))) {
+            /* the image is loaded and relocated already; ELS_ProgramEntry: where its entry is */
+            uint32_t tags = name[strlen(name) - 1] == 's' ? qrx_os4_tags(m, 2) : qrx_os4_arg(m, 2), t;
+            for (t = tags; t && qrx_mos_valid(m, t, 8) && qrx_mos_rd32(m, t) != 0; t += 8) {
+                if (m->trace)
+                    qrx_mos_log(m, "elf.library ElfLoadSeg tag %08x = %08x", qrx_mos_rd32(m, t), qrx_mos_rd32(m, t + 4));
+                if (qrx_mos_rd32(m, t) == 0x80000003u && qrx_mos_valid(m, qrx_mos_rd32(m, t + 4), 4))
+                    qrx_mos_wr32(m, qrx_mos_rd32(m, t + 4), be32(M->file + 24) + M->img.delta);
+            }
+            if (name[strlen(name) - 1] == 's' && tags)
+                qrx_mos_dealloc(m, tags);
+            *r = 0;                                /* ELF32_NO_ERROR */
+        } else if (M && (!strcmp(name, "GetElfAttrs") || !strcmp(name, "GetElfAttrsTags"))) {
+            /* EAT_NumSections, EAT_ElfHeader, EAT_SectionStringTable, EAT_FileName: into ULONGs */
+            uint32_t tags = name[strlen(name) - 1] == 's' ? qrx_os4_tags(m, 2) : qrx_os4_arg(m, 2), t, n = 0;
+            for (t = tags; t && qrx_mos_valid(m, t, 8) && qrx_mos_rd32(m, t) != 0; t += 8) {
+                uint32_t tg = qrx_mos_rd32(m, t), p = qrx_mos_rd32(m, t + 4), v = 0;
+                if (m->trace)
+                    qrx_mos_log(m, "elf.library GetElfAttrs tag %08x -> %08x", tg, p);
+                if (tg == 0x80000001u)
+                    v = be16(M->file + 48);
+                else if (tg == 0x80000005u)
+                    v = be16(M->file + 50);
+                else if (tg == 0x80000004u) {
+                    if (p && qrx_mos_valid(m, p, 52))
+                        qrx_mos_put(m, p, M->file, 52);
+                    n++;
+                    continue;
+                } else
+                    continue;
+                if (p && qrx_mos_valid(m, p, 4))
+                    qrx_mos_wr32(m, p, v);
+                n++;
+            }
+            if (name[strlen(name) - 1] == 's' && tags)
+                qrx_mos_dealloc(m, tags);
+            *r = n;
+        } else if (M && (!strcmp(name, "RelocateSection") || !strcmp(name, "RelocateSectionTags"))) {
+            *r = 1;                                /* the image was relocated when it was opened */
+        } else if (M && (!strcmp(name, "CloseElf") || !strcmp(name, "CloseElfTags"))) {
+            /* the code stays loaded (a plugin's functions may still be referenced); the
+             * handle and the file copy go */
+            free(M->file);
+            M->file = NULL;
+            qrx_mos_wr32(m, h, 0);
         } else if (!strcmp(name, "CopyDataSegment") && E) {
             uint32_t size = E->data_hi - E->data_lo, cp = qrx_mos_alloc(m, size, MEMF_CLEAR);
             if (cp) {
@@ -1519,6 +1935,47 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         uint32_t tags = !strcmp(name, "CreateLibraryTags") ? qrx_os4_tags(m, 1) : qrx_os4_arg(m, 1);
         *r = tags ? make_os4_library(m, tags, 0, "(CreateLibrary)", qrx_os4_tag_value(m, tags, 0x8000000Bu, 0),
                                       m->ppc.cpu.gpr[2], 0, 0) : 0;
+        return 1;
+    }
+    if (!strcmp(lib, "exec") && (!strcmp(name, "GetHead") || !strcmp(name, "GetTail") ||
+                                 !strcmp(name, "GetSucc") || !strcmp(name, "GetPred"))) {
+        /* list walking without the end markers: 0 at the end */
+        uint32_t a = qrx_os4_arg(m, 1), n = 0;
+        if (a && qrx_mos_valid(m, a, 12)) {
+            if (!strcmp(name, "GetHead"))
+                n = qrx_mos_rd32(m, a);
+            else if (!strcmp(name, "GetTail"))
+                n = qrx_mos_rd32(m, a + 8);
+            else if (!strcmp(name, "GetSucc"))
+                n = qrx_mos_rd32(m, a);
+            else
+                n = qrx_mos_rd32(m, a + 4);
+            /* the list's own head and tail nodes have no successor or predecessor */
+            if (n && (!qrx_mos_valid(m, n, 8) || !qrx_mos_rd32(m, n + (!strcmp(name, "GetPred") ||
+                                                                     !strcmp(name, "GetTail") ? 4u : 0u))))
+                n = 0;
+        }
+        *r = n;
+        return 1;
+    }
+    if (!strcmp(lib, "exec") && !strcmp(name, "DeletePort")) {
+        /* amiga.lib's DeletePort as an exec method: DeleteMsgPort */
+        uint32_t a[6] = { qrx_os4_arg(m, 1), 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        if (a[0])
+            qrx_os4_mos_call(m, "exec.library", -672, NULL, a);
+        *r = 0;
+        return 1;
+    }
+    if (!strcmp(lib, "intuition") && !strcmp(name, "GetDefaultPubScreen")) {
+        /* (name buffer): the default public screen is Workbench, its name into the buffer */
+        uint32_t buf = qrx_os4_arg(m, 1), a[6] = { 0, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+        if (buf && qrx_mos_valid(m, buf, 10))
+            qrx_mos_put(m, buf, "Workbench", 10);
+        *r = qrx_os4_mos_call(m, "intuition.library", -510, NULL, a);     /* LockPubScreen(NULL) */
+        if (*r) {
+            uint32_t u[6] = { 0, *r, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu, 0xFFFFFFFFu };
+            qrx_os4_mos_call(m, "intuition.library", -516, NULL, u);     /* UnlockPubScreen */
+        }
         return 1;
     }
     if (!strcmp(lib, "exec") && !strcmp(name, "SetMethod")) {
@@ -1636,23 +2093,53 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         return 1;
     }
     if (!strcmp(name, "AllocVecTags") || !strcmp(name, "AllocVecTagList")) {
+        uint32_t size0 = qrx_os4_arg(m, 1);
+        if (size0 >= 0x8000u && size0 == near_last_size && near_last_freed) {
+            /* the same size again right after its block was freed: a JIT probing for code memory
+             * near its own (below) */
+            uint32_t q = near_alloc(size0);
+            if (q) {
+                if (!strcmp(name, "AllocVecTags") && qrx_os4_tags(m, 2))
+                    qrx_mos_dealloc(m, qrx_os4_tags(m, 2));
+                memset(m->mem + q, 0, size0);
+                near_last_freed = 0;
+                *r = q;
+                return 1;
+            }
+        }
+    }
+    if (!strcmp(name, "AllocVecTags") || !strcmp(name, "AllocVecTagList")) {
         uint32_t tags = !strcmp(name, "AllocVecTags") ? qrx_os4_tags(m, 2) : qrx_os4_arg(m, 2);
         uint32_t size = qrx_os4_arg(m, 1), fill = qrx_os4_tag_value(m, tags, AVT_ClearWithValue, 0x100u);
         uint32_t align = qrx_os4_tag_value(m, tags, AVT_Alignment, 0);
         uint32_t p;
         if (!strcmp(name, "AllocVecTags") && tags)
             qrx_mos_dealloc(m, tags);
-        p = qrx_mos_alloc(m, size + (align > 8 ? align : 0), fill == 0 ? MEMF_CLEAR : 0);
+        /* 0 bytes: NULL, as exec's AllocVec (programs grow arrays from 0 and take NULL as "none
+         * yet"; a small block there was cleared past its end: LumiGram) */
+        p = size ? qrx_mos_alloc(m, size + (align > 8 ? align : 0), fill == 0 ? MEMF_CLEAR : 0) : 0;
         if (p && fill < 0x100u && fill)
             memset(m->mem + p, (int)fill, size);
         if (p && align > 8) {
             /* aligned blocks are not freed again (FreeVec of an inner pointer would fail) */
             p = (p + align - 1u) & ~(align - 1u);
         }
+        if (size >= 0x8000u) {
+            near_last_size = size;
+            near_last_addr = p;
+            near_last_freed = 0;
+        }
         *r = p;
         return 1;
     }
     if (!strcmp(name, "FreeVec")) {
+        uint32_t f = qrx_os4_arg(m, 1);
+        if (f && f == near_last_addr)
+            near_last_freed = 1;
+        if (near_free(f)) {
+            *r = 0;
+            return 1;
+        }
         if (qrx_os4_arg(m, 1) && qrx_mos_alloc_size(m, qrx_os4_arg(m, 1)))
             qrx_mos_dealloc(m, qrx_os4_arg(m, 1));
         *r = 0;
@@ -1815,6 +2302,94 @@ static uint32_t exec_private(qrx_mos_t *m, qrx_os4_t *o, uint32_t slot)
                                 dosdst, idosdst, mainfn, o->ctors, o->dtors);
 }
 
+/* QRX_OS4_CALLSTAT: the most frequent interface calls, every 2 million calls (to the log) */
+/* QRX_OS4_CALLRING: the last library calls (Delay left out); once a task has called Delay 200
+ * times in a row (a program polling at its end: its threads did not end), they go to the log */
+static void callring(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
+{
+    enum { N = 1500 };
+    static struct { uint32_t idx, slot, lr, a1, a2, task; } ring[N];
+    static unsigned pos, delays, dumped;
+    const char *iname = idx < o->nifaces ? o->ifaces[idx].name : "?", *mname = "?";
+    int def = idx < o->nifaces ? o->ifaces[idx].def : -1;
+    unsigned k;
+    if (def >= 0 && slot < qrx_os4_ifacedefs[def].nmethods)
+        mname = qrx_os4_ifacedefs[def].m[slot].name;
+    if (!strcmp(iname, "dos.main") && !strcmp(mname, "Delay")) {
+        if (++delays == 200 && dumped++ < 2) {
+            qrx_mos_log(m, "callring: task %d polls with Delay; its last %u calls before:", m->cur, N);
+            for (k = 0; k < N; k++) {
+                unsigned i = (pos + k) % N, d;
+                const char *in, *mn = "?";
+                if (!ring[i].lr)
+                    continue;
+                in = ring[i].idx < o->nifaces ? o->ifaces[ring[i].idx].name : "?";
+                d = ring[i].idx < o->nifaces && o->ifaces[ring[i].idx].def >= 0 ? (unsigned)o->ifaces[ring[i].idx].def : ~0u;
+                if (d != ~0u && ring[i].slot < qrx_os4_ifacedefs[d].nmethods)
+                    mn = qrx_os4_ifacedefs[d].m[ring[i].slot].name;
+                qrx_mos_log(m, "callring: [%u] %s->%s (slot %u)(%08x, %08x) lr %08x", ring[i].task, in, mn,
+                            ring[i].slot, ring[i].a1, ring[i].a2, ring[i].lr);
+            }
+        }
+        return;
+    }
+    delays = 0;
+    if (!strcmp(iname, "dos.main") && !strcmp(mname, "Write") && qrx_mos_valid(m, qrx_os4_arg(m, 2), 9) &&
+        !memcmp(m->mem + qrx_os4_arg(m, 2), "Abnormal ", 9)) {
+        qrx_mos_log(m, "callring: abort() (lr %08x), the tasks:", m->ppc.cpu.lr);
+        qrx_mos_dump_tasks(m);          /* who called abort: the current task's return chain */
+    }
+    if (!strncmp(mname, "Mutex", 5) || !strcmp(mname, "SetMem") || !strcmp(mname, "CopyMem") ||
+        !strcmp(mname, "AllocVec") || !strcmp(mname, "FreeVec") || !strcmp(mname, "GetSysTime") ||
+        !strcmp(mname, "GetTimezoneAttrs") || !strcmp(mname, "IDoSuperMethodA") || !strcmp(mname, "MoveMem"))
+        return;                     /* (the C library's malloc: hides the rest) */
+    ring[pos].idx = idx;
+    ring[pos].slot = slot;
+    ring[pos].lr = m->ppc.cpu.lr;
+    ring[pos].a1 = qrx_os4_arg(m, 1);
+    ring[pos].a2 = qrx_os4_arg(m, 2);
+    ring[pos].task = (uint32_t)m->cur;
+    pos = (pos + 1) % N;
+}
+
+static void callstat(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
+{
+    enum { N = 4096 };
+    static struct { uint32_t key, n; } t[N];
+    static unsigned long total;
+    uint32_t key = idx << 16 | slot, h = (key * 2654435761u) % N, k;
+    for (k = 0; k < N; k++, h = (h + 1) % N)
+        if (t[h].key == key || !t[h].n) {
+            t[h].key = key;
+            t[h].n++;
+            break;
+        }
+    if (++total % 2000000u)
+        return;
+    qrx_mos_log(m, "callstat: %lu calls", total);
+    for (k = 0; k < 15; k++) {
+        uint32_t b = 0, i, bi, bs, off;
+        const char *name = NULL;
+        for (i = 0; i < N; i++)
+            if (t[i].n > t[b].n)
+                b = i;
+        if (!t[b].n)
+            break;
+        bi = t[b].key >> 16;
+        bs = t[b].key & 0xFFFFu;
+        off = QRX_OS4_IFACE_DATA + bs * 4u;
+        if (bi < o->nifaces && o->ifaces[bi].def < 0)
+            for (i = 0; i < QRX_OS4_NNEWLIB; i++)
+                if (qrx_os4_newlib_names[i].offset == off)
+                    name = qrx_os4_newlib_names[i].name;
+        qrx_mos_log(m, "callstat: %9u %s slot %u %s", t[b].n, bi < o->nifaces ? o->ifaces[bi].name : "?", bs,
+                    name ? name : "");
+        t[b].n = 0;
+        t[b].key = 0xFFFFFFFFu;
+    }
+    memset(t, 0, sizeof(t));
+}
+
 static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
 {
     qrx_os4_t *o = (qrx_os4_t *)m->ext;
@@ -1822,6 +2397,20 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
     qrx_os4_iface_t *f;
 
     o->calls++;
+    {
+        static int stat_on = -1;
+        if (stat_on < 0)
+            stat_on = qrx_mos_env_on("QRX_OS4_CALLSTAT");
+        if (stat_on)
+            callstat(m, o, idx, slot);
+    }
+    {
+        static int ring_on = -1;
+        if (ring_on < 0)
+            ring_on = qrx_mos_env_on("QRX_OS4_CALLRING");
+        if (ring_on)
+            callring(m, o, idx, slot);
+    }
     if (idx >= o->nifaces) {
         qrx_mos_stop(m, "jump into the interface window 0x%08x (lr 0x%08x)", pc, m->ppc.cpu.lr);
         return 0;
@@ -1835,6 +2424,15 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         return qrx_os4_newlib_after_main(m, o);
     if (f->def == QRX_OS4_DEF_MATH)
         return math_call(m, slot);
+    if (f->def == QRX_OS4_DEF_MINIGL) {
+        static uint8_t said[600];
+        uint32_t r = 0;
+        if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
+            return r;
+        if (slot < sizeof(said) && !said[slot]++)
+            qrx_mos_log(m, "minigl.main slot %u called (lr 0x%08x): answers 0", slot, m->ppc.cpu.lr);
+        return 0;
+    }
     if (f->def == QRX_OS4_DEF_DYNSTART) {
         /* the libraries' init functions, then the program's _start(args, len, SysBase) with
          * the return to the exit service: a stub "lr = exit; ctr = entry; bctr" */
@@ -1865,6 +2463,11 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
             return r;
         return ahi_method(m, slot);
     }
+    if (f->def == QRX_OS4_DEF_MESA) {
+        if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
+            return r;
+        return qrx_os4_mesa_method(m, f->guest, slot);
+    }
     if (f->def == QRX_OS4_DEF_MUI) {
         if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
             return r;
@@ -1875,12 +2478,9 @@ static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
         return qrx_os4_mui_method(m, o, slot);
     }
     if (f->def < 0) {                           /* newlib.library: the C library */
-        uint32_t off = QRX_OS4_IFACE_DATA + slot * 4u, i;
-        const char *name = NULL;
+        uint32_t off = QRX_OS4_IFACE_DATA + slot * 4u;
+        const char *name = newlib_name(off);
         int handled = 0;
-        for (i = 0; i < QRX_OS4_NNEWLIB; i++)
-            if (qrx_os4_newlib_names[i].offset == off)
-                name = qrx_os4_newlib_names[i].name;
         if (slot < 4 && own_method(m, o, f, slot == 0 ? "Obtain" : slot == 1 ? "Release" : "Expunge", &r))
             return r;
         r = qrx_os4_newlib_call(m, o, off, name ? name : "?", &handled);
@@ -2060,6 +2660,31 @@ static int classic_vector(const char *openname, const char *name, int32_t *lvo, 
     return 0;
 }
 
+/* a bsdsocket function by name with its arguments in the order of the C call (newlib's socket
+ * functions); *found 0 when the name is not one */
+uint32_t qrx_os4_bsd_call(qrx_mos_t *m, const char *name, const uint32_t *args, int *found)
+{
+    uint32_t d[8], a[6];
+    unsigned i, k;
+    *found = 0;
+    for (i = 0; i < sizeof(bsd_vecs) / sizeof(bsd_vecs[0]); i++)
+        if (!strcmp(bsd_vecs[i].name, name))
+            break;
+    if (i == sizeof(bsd_vecs) / sizeof(bsd_vecs[0]) || mos_lib_index(m, "bsdsocket.library") < 0)
+        return 0xFFFFFFFFu;
+    *found = 1;
+    for (k = 0; k < 8; k++) d[k] = 0xFFFFFFFFu;
+    for (k = 0; k < 6; k++) a[k] = 0xFFFFFFFFu;
+    for (k = 0; k < bsd_vecs[i].n; k++) {
+        uint8_t r = bsd_vecs[i].regs[k];
+        if (r < 8)
+            d[r] = args[k];
+        else
+            a[r - 8] = args[k];
+    }
+    return qrx_os4_mos_call(m, "bsdsocket.library", bsd_vecs[i].lvo, d, a);
+}
+
 static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_t slot)
 {
     const qrx_os4_method_t *me = &qrx_os4_ifacedefs[f->def].m[slot];
@@ -2094,6 +2719,11 @@ static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, uint32_
                     qrx_mos_setreg(m, QRX_MOS_EH_A(regs[i] - 8), qrx_os4_arg(m, 1 + i));
             }
             qrx_mos_setreg(m, QRX_MOS_EH_A(6), m->libs[f->mos_lib].base);
+            if (m->trace && !strcmp(me->name, "connect") && qrx_mos_valid(m, qrx_os4_arg(m, 2), 8)) {
+                uint32_t sa = qrx_os4_arg(m, 2);       /* sockaddr_in: len, family, port, address */
+                qrx_mos_log(m, "connect to %u.%u.%u.%u port %u", qrx_mos_rd8(m, sa + 4), qrx_mos_rd8(m, sa + 5),
+                            qrx_mos_rd8(m, sa + 6), qrx_mos_rd8(m, sa + 7), qrx_mos_rd16(m, sa + 2));
+            }
             return qrx_mos_lib_call(m, (uint32_t)f->mos_lib, lvo);
         }
     }

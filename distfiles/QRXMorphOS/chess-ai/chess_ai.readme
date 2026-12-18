@@ -1,0 +1,175 @@
+Short:        Chess for every Amiga, with Stockfish 11
+Author:       Benedykt Dziubaltowski with Claude AI
+Uploader:     benedykt netc fr (Benedykt Dziubaltowski)
+Type:         game/think
+Version:      2.0
+Requires:     68000+, 1 MB Chip RAM; optional: AGA, RTG, WarpOS, MorphOS
+Architecture: m68k-amigaos >= 2.0.4; ppc-warpos; ppc-morphos
+Distribution: Aminet
+
+Video:
+https://youtu.be/zpzDk20F_s0
+
+History:
+    2.0  - One game for all Amigas: a single source and a single
+           archive for 68000, 68020, 68040/68060, RTG and WarpOS PPC.
+           (December 2026)
+           - Stockfish 11 ported to the 68040/68060 (Level menu)
+           - Cfish 2020 (Stockfish in C) on WarpOS PPC - about 14x
+             faster than Stockfish 11 on a 68060
+           - The game's own engine on the PowerPC - levels 9 and 10
+           - Engine menu: 68k / PPC
+           - AGA mode: 256 colours, smooth pieces, wooden board
+           - Native hi-res lace mode, automatic PAL/NTSC
+           - Time limit "Set..." (any number of seconds)
+           - Benchmark in the Help menu, Stockfish_Bench icon
+           - Move history with a scroll bar, CPU= parameter
+           - Documentation in English, Polish and Hungarian
+           - First EXPERIMENTAL MorphOS version (Chess_RTG_MOS),
+             without Stockfish/Cfish for now
+    1.10 - Native AmigaOS 4.1 version (separate archive,
+           game/think/chess_ai_os4.lha) (July 2026)
+    1.06 - RTG: CyberGraphX next to Picasso96, Workbench window
+           (July 2026)
+    1.0-1.05 - First 68000/68020/68040-060 and RTG versions
+           (April - May 2026)
+
+--- ENGLISH -------------------------------------------------------
+
+A complete chess game for every classic Amiga - from the A500 to an
+A4000 with a 68060, a graphics card and a PowerPC accelerator. One
+archive, one documentation, the game picks its features from your
+hardware.
+
+Which file to run:
+    Chess_AI_000     68000/68010 (A500, A600, A2000, A1000)
+    Chess_AI_020     68020/68030 (A1200, A3000) - also AGA mode
+    Chess_AI_040060  68040/68060, native screen - AGA, PPC, Stockfish
+    Chess_RTG        68040/68060 with Picasso96 or CyberGraphX
+    Chess_RTG_MOS    MorphOS, native PPC - EXPERIMENTAL (see below)
+
+Optional programs (just keep them next to the game):
+    Chess_Engine_PPC  the game's engine on WarpOS PPC (levels 9-10)
+    Stockfish11       Stockfish 11 for 68040/68060 (needs 22 MB Fast)
+    Cfish_PPC         Cfish 2020 for WarpOS PPC (needs 22 MB Fast)
+
+Features:
+- Own engine: negamax alpha-beta, iterative deepening, quiescence,
+  null-move, LMR, futility, razoring, full SEE, killer moves,
+  history heuristic, transposition table, opening book (14 lines)
+- 10 levels named after Amiga models, A1000 Pioneer ... A4000T
+  Ultimate; available levels depend on the CPU
+- Play against the real Stockfish 11 (68040/68060) or Cfish 2020
+  (PowerPC), with progress bar and Skip button
+- Native screen: low res or hi-res lace, PAL/NTSC, 16 colours (ECS)
+  or 256 colours (AGA)
+- RTG: 16-bit screen or Workbench window up to 1024x768
+- Four piece sets: Crystal, Classic, Amber, Marble
+- Player vs AI, Player vs Player, AI vs AI
+- PGN save/load with date and result, Undo/Redo, hint (H key)
+- Time limit per move: none, 30/60/90 s or your own
+- Built-in benchmark (Morphy's Opera Game)
+- Settings saved to PROGDIR:Chess.prefs
+
+Tested on: A4000 BFG9060 (68060/100, Picasso IV), A4000T with
+Ragnarok PPC (G3 800 MHz, WarpOS), A1200 Blizzard PPC, A600, A500,
+CD32 with SX1. MorphOS version: PowerMac G5 2.5 GHz, MorphOS 3.21.
+
+MorphOS: Chess_RTG_MOS is the first experimental MorphOS version and
+the first program the author has compiled for MorphOS. Stockfish and
+Cfish are not available on MorphOS yet. Please use the regular
+manual and read README-MorphOS.txt. Feedback is very welcome.
+
+The game is Public Domain. Stockfish 11 and Cfish are separate
+programs under the GNU GPL v3 - their sources with the Amiga changes
+are in the GPL/ directory.
+
+--- POLSKI --------------------------------------------------------
+
+Kompletna gra w szachy dla kazdej klasycznej Amigi - od A500 do A4000
+z 68060, karta graficzna i karta PowerPC. Jedno archiwum, jedna
+dokumentacja, gra sama dobiera funkcje do sprzetu.
+
+Ktory plik uruchomic:
+    Chess_AI_000     68000/68010 (A500, A600, A2000, A1000)
+    Chess_AI_020     68020/68030 (A1200, A3000) - takze tryb AGA
+    Chess_AI_040060  68040/68060, ekran natywny - AGA, PPC, Stockfish
+    Chess_RTG        68040/68060 z Picasso96 albo CyberGraphX
+    Chess_RTG_MOS    MorphOS, natywne PPC - EKSPERYMENTALNA (ponizej)
+
+Programy opcjonalne (wystarczy, ze leza obok gry):
+    Chess_Engine_PPC  silnik gry na WarpOS PPC (poziomy 9-10)
+    Stockfish11       Stockfish 11 dla 68040/68060 (22 MB Fast)
+    Cfish_PPC         Cfish 2020 dla WarpOS PPC (22 MB Fast)
+
+Najwazniejsze:
+- Wlasny silnik: negamax alpha-beta z wieloma ulepszeniami, tablica
+  transpozycji, ksiazka debiutow (14 wariantow)
+- 10 poziomow nazwanych od modeli Amigi; dostepne zaleza od procesora
+- Gra przeciw prawdziwemu Stockfishowi 11 (68040/68060) albo Cfishowi
+  2020 (PowerPC), z paskiem postepu i przyciskiem Skip
+- Ekran natywny: low res albo hi-res lace, PAL/NTSC, 16 kolorow (ECS)
+  albo 256 kolorow (AGA)
+- RTG: ekran 16-bit albo okno na Workbenchu do 1024x768
+- Cztery zestawy figur, PGN, Undo/Redo, podpowiedz (H), benchmark
+- Ustawienia w PROGDIR:Chess.prefs
+
+MorphOS: Chess_RTG_MOS to pierwsza eksperymentalna wersja dla MorphOS
+i pierwszy program, ktory autor skompilowal pod MorphOS. Stockfish i
+Cfish nie sa jeszcze dostepne na MorphOS. Korzystaj ze zwyklej
+instrukcji i przeczytaj README-MorphOS.txt. Uwagi mile widziane.
+
+Gra jest Public Domain. Stockfish 11 i Cfish to osobne programy na
+licencji GNU GPL v3 - ich zrodla ze zmianami dla Amigi sa w katalogu
+GPL/.
+
+--- MAGYAR --------------------------------------------------------
+
+Teljes erteku sakkjatek minden klasszikus Amigara - az A500-tol a
+68060-as, grafikus kartyas es PowerPC gyorsitos A4000-ig. Egy
+archivum, egy dokumentacio; a jatek a hardverhez igazitja funkcioit.
+
+Melyik fajlt inditsuk:
+    Chess_AI_000     68000/68010 (A500, A600, A2000, A1000)
+    Chess_AI_020     68020/68030 (A1200, A3000) - AGA mod is
+    Chess_AI_040060  68040/68060, nativ kepernyo - AGA, PPC, Stockfish
+    Chess_RTG        68040/68060 Picasso96 vagy CyberGraphX mellett
+    Chess_RTG_MOS    MorphOS, nativ PPC - KISERLETI (lasd lent)
+
+Opcionalis programok (eleg, ha a jatek mellett vannak):
+    Chess_Engine_PPC  a jatek motorja WarpOS PPC-n (9-10. szint)
+    Stockfish11       Stockfish 11 68040/68060-ra (22 MB Fast)
+    Cfish_PPC         Cfish 2020 WarpOS PPC-re (22 MB Fast)
+
+Fobb jellemzok:
+- Sajat motor: negamax alpha-beta szamos kiegeszitessel,
+  transzpozicios tabla, megnyitasi konyv (14 valtozat)
+- 10 Amiga modellekrol elnevezett szint; az elerhetok a
+  processzortol fuggnek
+- Jatek a valodi Stockfish 11 (68040/68060) vagy a Cfish 2020
+  (PowerPC) ellen, folyamatjelzovel es Skip gombbal
+- Nativ kepernyo: low res vagy hi-res lace, PAL/NTSC, 16 szin (ECS)
+  vagy 256 szin (AGA)
+- RTG: 16 bites kepernyo vagy Workbench ablak 1024x768-ig
+- Negy babukeszlet, PGN, Undo/Redo, tanacs (H), teljesitmenyteszt
+- Beallitasok: PROGDIR:Chess.prefs
+
+MorphOS: a Chess_RTG_MOS az elso kiserleti MorphOS valtozat, es az
+elso program, amelyet a szerzo MorphOS-re forditott. A Stockfish es a
+Cfish meg nem erheto el MorphOS-en. Hasznald a szokasos
+dokumentaciot, es olvasd el a README-MorphOS.txt fajlt. Minden
+visszajelzest szivesen fogadunk.
+
+A jatek Public Domain. A Stockfish 11 es a Cfish kulonallo programok
+a GNU GPL v3 alatt - forraskodjuk az Amiga-modositasokkal a GPL/
+konyvtarban talalhato.
+
+--- CREDITS -------------------------------------------------------
+
+- Rafal "Mufa" Chyla - beta testing
+- Domenico Lattanzi - finding the castling bug (king and rook)
+- Rzokol - advice on stack and memory management
+- Marcel van Kervinck - author of MSCP, the engine's inspiration
+- The Stockfish team and Ronald de Man - Stockfish and Cfish
+- Anthropic / Claude AI - collaboration on the implementation
+- The Amiga community - for keeping the platform alive for decades

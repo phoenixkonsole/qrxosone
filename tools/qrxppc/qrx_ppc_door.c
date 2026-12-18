@@ -5,6 +5,7 @@
  */
 #include "qrx_ppc_door.h"
 #include "qrx_ppc.h"
+#include "qrx_mos_fast.h"
 
 #include <stdlib.h>
 #include <string.h>
@@ -21,6 +22,15 @@ static uint32_t flush_gen;                      /* translations on the host are 
 static uint32_t inval[QRX_PPCD_MAXINVAL][2];    /* ranges of changed code, for the next call */
 static unsigned ninval;
 static uint8_t req[QRX_PPCD_SIZE] __attribute__((aligned(8)));
+static qrx_mos_fast_t *fast;                    /* the next call's fast-call fields, or NULL */
+
+/* 128 bytes of registers, as 16 64-bit moves in line: memcpy was a call into AROS' stdlib.library,
+ * twice per door call, and (with the JIT behind the door) a tenth of QRXMorphOS's time */
+#define COPY128(dst, src) do { \
+        uint64_t *d_ = (uint64_t *)(void *)(dst); const uint64_t *s_ = (const uint64_t *)(const void *)(src); \
+        d_[0] = s_[0]; d_[1] = s_[1]; d_[2] = s_[2]; d_[3] = s_[3]; d_[4] = s_[4]; d_[5] = s_[5]; \
+        d_[6] = s_[6]; d_[7] = s_[7]; d_[8] = s_[8]; d_[9] = s_[9]; d_[10] = s_[10]; d_[11] = s_[11]; \
+        d_[12] = s_[12]; d_[13] = s_[13]; d_[14] = s_[14]; d_[15] = s_[15]; } while (0)
 
 /* The guest is big-endian: the block's words are plain stores. */
 #define W(off) (*(uint32_t *)(req + (off)))
@@ -37,6 +47,8 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
 {
     unsigned i;
     uint64_t mem = (uint64_t)(uintptr_t)p->mem.data;
+    qrx_mos_fast_t *ff = fast;
+    fast = NULL;
     if (!door_there())
         return qrx_ppc_run(p, max_insns);
     W(QRX_PPCD_SERVICE) = QRX_PPC_DOOR_SERVICE;
@@ -53,12 +65,38 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
         W(QRX_PPCD_INVAL + 8 * i) = inval[i][0];
         W(QRX_PPCD_INVAL + 8 * i + 4) = inval[i][1];
     }
+    if (ff) {
+        W(QRX_PPCD_HLE) = ff->nl_pc || ff->gl_pc || ff->ex_pc ? QRX_MOS_FAST_MAGIC2 : QRX_MOS_FAST_MAGIC;
+        if (ff->nl_pc || ff->gl_pc || ff->ex_pc) {   /* QRXOS4's newlib.library: two slots a word */
+            W(QRX_PPCD_EXPC) = ff->ex_pc;       /* its exec interface */
+            for (i = 0; i < QRX_MOS_FAST_EX; i += 2)
+                W(QRX_PPCD_EXSLOT + 2 * i) = (uint32_t)ff->ex_slot[i] << 16 | ff->ex_slot[i + 1];
+            W(QRX_PPCD_NLPC) = ff->nl_pc;
+            for (i = 0; i < QRX_MOS_FAST_NL; i += 2)
+                W(QRX_PPCD_NLSLOT + 2 * i) = (uint32_t)ff->nl_slot[i] << 16 | ff->nl_slot[i + 1];
+            W(QRX_PPCD_GLPC) = ff->gl_pc;       /* and its mesa.library */
+            W(QRX_PPCD_GLN) = ff->gl_n;
+            W(QRX_PPCD_GLTAB) = (uint32_t)(ff->gl_tab >> 32);
+            W(QRX_PPCD_GLTAB + 4) = (uint32_t)ff->gl_tab;
+            W(QRX_PPCD_GLCUR) = (uint32_t)(ff->gl_cur >> 32);
+            W(QRX_PPCD_GLCUR + 4) = (uint32_t)ff->gl_cur;
+            W(QRX_PPCD_GLLIM) = (uint32_t)(ff->gl_lim >> 32);
+            W(QRX_PPCD_GLLIM + 4) = (uint32_t)ff->gl_lim;
+        }
+        W(QRX_PPCD_EXECBASE) = ff->execbase;
+        W(QRX_PPCD_EMUL) = ff->emul;
+        W(QRX_PPCD_PROCESS) = ff->process;
+        W(QRX_PPCD_FORBID) = ff->forbid;
+        W(QRX_PPCD_SEMWAIT) = ff->semwait;
+        W(QRX_PPCD_FASTN) = 0;
+    } else
+        W(QRX_PPCD_HLE) = 0;
     W(QRX_PPCD_REALHW) = (uint32_t)p->real_hw;
     W(QRX_PPCD_TB) = (uint32_t)(p->tb >> 32);
     W(QRX_PPCD_TB + 4) = (uint32_t)p->tb;
     W(QRX_PPCD_RESV) = p->resv_addr;
     W(QRX_PPCD_RESV + 4) = (uint32_t)p->resv_valid;
-    memcpy(req + QRX_PPCD_GPR, p->cpu.gpr, 128);
+    COPY128(req + QRX_PPCD_GPR, p->cpu.gpr);
     W(QRX_PPCD_PC) = p->cpu.pc;
     W(QRX_PPCD_LR) = p->cpu.lr;
     W(QRX_PPCD_CTR) = p->cpu.ctr;
@@ -80,7 +118,7 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
         return qrx_ppc_run(p, max_insns);
     }
     ninval = 0;                                 /* (the host has applied them) */
-    memcpy(p->cpu.gpr, req + QRX_PPCD_GPR, 128);
+    COPY128(p->cpu.gpr, req + QRX_PPCD_GPR);
     p->cpu.pc = W(QRX_PPCD_PC);
     p->cpu.lr = W(QRX_PPCD_LR);
     p->cpu.ctr = W(QRX_PPCD_CTR);
@@ -98,7 +136,25 @@ qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
     p->fault_addr = W(QRX_PPCD_FAULT);
     p->insns = W(QRX_PPCD_EXECUTED);
     p->status = (qrx_ppc_status_t)W(QRX_PPCD_STATUS);
+    if (ff) {
+        ff->forbid = W(QRX_PPCD_FORBID);
+        ff->calls = W(QRX_PPCD_FASTN);
+    }
+    /* below the floor the host only knows "fault"; the access policy may allow it (QRXMorphOS
+     * reads page zero as MorphOS does): that one instruction here, then on */
+    if (p->status == QRX_PPC_FAULT && p->access && p->access_floor && p->fault_addr < p->access_floor) {
+        uint32_t n = p->insns;
+        if (qrx_ppc_run(p, 1) == QRX_PPC_OK) {
+            p->insns = n + 1u;
+            p->status = QRX_PPC_OK;
+        }
+    }
     return p->status;
+}
+
+void qrx_ppc_door_fast(qrx_mos_fast_t *f)
+{
+    fast = f;
 }
 
 int qrx_ppc_door_active(void)
@@ -126,6 +182,11 @@ void qrx_ppc_door_invalidate(uint32_t addr, uint32_t len)
 qrx_ppc_status_t qrx_ppc_run_door(qrx_ppc_t *p, uint32_t max_insns)
 {
     return qrx_ppc_run(p, max_insns);
+}
+
+void qrx_ppc_door_fast(qrx_mos_fast_t *f)
+{
+    (void)f;
 }
 
 int qrx_ppc_door_active(void)

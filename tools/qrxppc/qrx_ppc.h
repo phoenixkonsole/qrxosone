@@ -34,6 +34,9 @@ typedef struct {
     uint32_t srr1;
     uint32_t fpscr;
     uint64_t fpr[32];   /* P1.3 FPRs, raw IEEE double bits */
+    uint8_t vr[32][16]; /* AltiVec registers, bytes in big-endian order (a subset: loads, stores, logic) */
+    uint32_t vrsave;
+    uint32_t vscr;
 } qrx_ppc_state_t;
 
 typedef struct {
@@ -69,6 +72,9 @@ typedef struct {
      * allowed without calling it (0: always call).  QRXMorphOS sets its low
      * page boundary, saving a call per instruction fetch and data access. */
     uint32_t access_floor;
+    /* the x86-64 JIT (qrx_ppc_x64.h): what is left of the instruction budget while chained
+     * blocks run; each block exit takes its instructions off */
+    int32_t jit_left;
 } qrx_ppc_t;
 
 void qrx_ppc_init(qrx_ppc_t *ppc, uint8_t *mem, uint32_t size);

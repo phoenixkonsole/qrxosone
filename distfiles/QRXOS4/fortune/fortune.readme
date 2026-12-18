@@ -1,0 +1,58 @@
+name: Fortune
+description: write random sentences in the shell like on Unix
+version: 1.0
+date: 20141111-06.22
+author: Guillaume 'zzd10h' Boesel
+submitter: Guillaume 'zzd10h' Boesel
+email: guillaume/boesel fr
+category: utility/shell
+license: GPL
+minosversion: 4.1
+distribute: no
+fileid: 9048
+hend:
+
+
+Fortune for AmigaOS4 (EN + FR + IT sentences files)
+
+Fortune is a simple program to write a random sentence in the shell.
+It's a well know old Unix program.
+ 
+Fortune for AmigaOS4 is just a little program that opens a catalog file to write a random quote in the CLI.
+Sources included
+
+By adding it in your S:Shell-Startup you will have a new quote at each CLI opening.
+
+Installation :
+	Double-click on Install.rexx to copy Fortune in C: and the Fortune_Catalogs drawer in S:
+
+Catalogs : 
+	Included Catalogs are standard Fortune catalogs where each quote is separated by a "%"
+	
+	-By default, english Fortune.txt from http://fortunes.cat-v.org/openbsd/	
+
+	-Fortune_France.txt  from Marc RIESS ( riess()multimania.com )
+
+ 		http://ftp.ibiblio.org/pub/linux/games/amusements/fortune/fortune-fr.1585.tar.gz
+
+	-Fortune_Italia.txt from Andrea `Zuse' Balestrero ( fortune-it()fortune-it.net )
+
+	 	http://ftp.ibiblio.org/pub/linux/games/amusements/fortune/fortune-it-1.99.tar.gz
+
+Usage : 
+"Fortune FILENAME/A"
+
+By default, Fortune will open the S:Fortune catalogs/Fortune.txt
+
+Specify a FileName to open another Fortune catalog, for example, to open french catalog, issue :
+"Fortune S:Fortune_Catalogs/Fortune_France.txt"
+
+Add this command to your S:Shell-startup to have Fortune started at each CLI opening.
+
+14/11/10 1.0 :
+	-initial release
+
+Guillaume 'zzd10h' Boesel
+
+
+

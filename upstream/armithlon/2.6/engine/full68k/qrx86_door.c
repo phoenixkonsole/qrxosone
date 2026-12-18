@@ -206,7 +206,7 @@ static int door_hle_hook(x86cpu *h,uint32_t index){
     uint32_t sp=h->r[X86_ESP],a[16];
     uint32_t ret=x86_rd32(h,sp);
     for(unsigned i=0;i<16;i++)a[i]=x86_rd32(h,sp+4u+i*4u);
-    uint32_t result=f->fn(h,a);
+    uint32_t result=qrx_hostapi_call(f,h,a);
     /* QRX_D3D_LOG=1: the Direct3D methods a game wants and the host lacks. */
     {extern uint32_t qrx_d3d_unimpl(x86cpu*,const uint32_t*);static int log_on=-1;
      if(log_on<0)log_on=getenv("QRX_D3D_LOG")!=NULL;
@@ -466,10 +466,11 @@ static void service_call(QRXFullCPU *c,uint32_t block){
     if(svc==QRX_HOSTCTL_SERVICE){qrx_hostctl_call(c->ram_owned,c->vm.ram.size,q);return;}
     /* Users and their encrypted home volumes. */
     if(svc==QRX_VAULT_SERVICE){
-        uint32_t a[13];
+        uint32_t a[14];
         for(unsigned i=0;i<13;i++)a[i]=rd32(q+16+i*4u);
+        a[13]=0;
         qrx_vault_call(rd32(q+12),a,c->ram_owned,c->vm.ram.size);
-        for(unsigned i=8;i<13;i++)wr32(q+16+i*4u,a[i]);
+        for(unsigned i=8;i<14;i++)wr32(q+16+i*4u,a[i]);
         return;
     }
     shadow_sync(c,rd32(q+8),rd32(q+4));

@@ -113,7 +113,7 @@ static void wait_sig(qrx_mos_t *m, uint64_t until)
 
 static uint32_t main_call(qrx_mos_t *m, qrx_os4_t *o, const char *fn)
 {
-#define IS(x) (!strcmp(fn, x))
+#define IS(x) (fn[0] == (x)[0] && fn[1] == (x)[1] && !strcmp(fn, x))   /* (two characters first: cheap) */
     (void)o;
     if (IS("pthread_create")) {
         /* (thread *, attr, start, arg) */
@@ -187,9 +187,11 @@ static uint32_t main_call(qrx_mos_t *m, qrx_os4_t *o, const char *fn)
         return 0;
     }
     if (IS("pthread_once")) {
-        /* (once_control *, init): the control word is 0 before */
-        if (ARG(1) && !RD32(ARG(1))) {
-            WR32(ARG(1), 1);
+        /* (once_control *, init): pthreads.library's pthread_once_t is { Initialized, Run } and
+         * PTHREAD_ONCE_INIT {1, 0}; init runs while Run is 0. (The first word was taken for the flag:
+         * it is 1 from the start, so no init ever ran: V-MPlayer's libavcodec had no VLC tables.) */
+        if (ARG(1) && !RD32(ARG(1) + 4)) {
+            WR32(ARG(1) + 4, 1);
             qrx_mos_call_ppc(m, ARG(2), NULL, 0);
         }
         return P_OK;

@@ -34,6 +34,7 @@ static void test_memory(void)
     check("AllocMem MEMF_CLEAR", a && zero && ((ULONG)a & 15) == 0);
     b = AllocVec(64, 0);
     check("AllocVec", b && b != a);
+    check("AllocVec(0) and AllocMem(0) give NULL", !AllocVec(0, 0x10000) && !AllocMem(0, 0));
     a[0] = 0x12345678;
     FreeMem(a, 1000);
     FreeVec(b);
@@ -184,6 +185,16 @@ static void test_dos(void)
         if (t)
             UnLock(t);
     }
+    /* sqlite: a journal's size right after its header is written (still in
+     * the stdio buffer), its name, and record locks the way SFS has them */
+    f = Open("journal", MODE_NEWFILE);
+    check("ExamineFH size of unflushed data", f != 0 && Write(f, text, 9) == 9 &&
+          ExamineFH(f, fib) && fib->fib_Size == 9 && strcmp(fib->fib_FileName, "journal") == 0);
+    check("NameFromFH", NameFromFH(f, name, sizeof(name)) &&
+          strcmp(name, "T:qrxmos-test/journal") == 0);
+    check("LockRecord: action not known", !LockRecord(f, 0x40000000, 1, 1, 0) && IoErr() == 209);
+    Close(f);
+    DeleteFile("journal");
     CurrentDir(old);
     UnLock(l);
     check("DeleteFile dir", DeleteFile("T:qrxmos-test"));

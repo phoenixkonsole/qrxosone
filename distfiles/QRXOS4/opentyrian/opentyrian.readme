@@ -1,0 +1,56 @@
+description: Open-source reimplementation of DOS game Tyrian
+version: #671
+date: 20080102-20.17
+author: mindless2112, syntaxglitch, AmigaOS 4.0 compile by Varthall / PFP
+submitter: Varthall / Up Rough
+email: varti02/hotpop com
+url: http://code.google.com/p/opentyrian/
+category: game/shmup
+filename: opentyrian.lha
+replaces: game/action/pfp-tyrn.lha
+license: GPL
+minosversion: 4.0
+distribute: yes
+fileid: 3314
+hend:
+
+
+O    O                        O      O
+                   o           o                  o             o
+
+                  o             .               .                o
+ 
+                    .                  .____.        _______   .
+ ._______________________.___________  |    |__   .__\__.   \  ____.___________.
+ |     __     /   ___    |    __    /__|___ __/___|__ _ |  \ \|    |     __    |
+ |    |_/    /    \_|    |    |/   /   ___/ |     __//  |___\      |    |_/    |
+ |    ______/|___________|____|\_______|__________|_____|    \_____|_____      |
+ |____|                                                              /_________|
+                                      F O R                 .____.
+       .________________________ _____________._____________|    |__
+       |     __     /   __     /_\     __     |    ____/____)    __/______
+       |    |_/    /    |/    /   \    \_|    |    __/ |    |    |_/     /
+   .   |    ______/_____|\_________\__________|    |   |____|___________/    .
+       |____|                                 |____|
+  o                       .                              .                    o
+            
+   o                    o         P R E S E N T S          o                 o
+                     
+         O        O               OPEN TYRIAN [OS4]             O       O
+
+
+
+                            PORTED BY ........ VARTHALL
+                            SUPPLIED BY ......... AMITV
+                            TYPE ................. GAME
+
+ There are three exes available: tyrian is a faithful clone of the original PC
+ version, tyrian_2x has 2x scaled graphics in windowed mode, while
+ tyrian_enhanced has some gameplay tweaks and it runs only in 1x scaled mode.
+ Beware that the fullscreen mode has some known bugs, sometimes causing the
+ game to freeze! The "save" directory contains the saved games for the enhanced
+ version, while the saved games for the classic version are saved in the
+ executable dir. 
+
+
+

@@ -1,0 +1,87 @@
+name: VideoVortex
+description: A frontend for YT to search/view YouTube videos
+version: 2.0
+date: 20261124-13.18
+author: Thomas Kölsch
+submitter: Thomas Kölsch
+email: guardianoftheblind/t-online de
+url: https://os4welt.de/viewtopic.php?t=2850&sid=aaadf0ce4263202
+donateurl: https://www.paypal.com/donate/?hosted_button_id=VNYYMBPL5HRM2
+category: video/play
+replaces: video/play/videovortex.lha
+requirements: YT,FFMPEG,AmiSSL
+license: Other
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14325
+hend:
+
+
+Video Vortex is a frontend GUI for YT.rexx to search and view YouTube Videos.
+
+Changes in v2.0:
+- added: built-in native video player "Intern" (Data/playerintern) with embedded FFmpeg,
+         VA-API hardware acceleration (va.library), automatic software fallback, AHI audio,
+         and auto-hiding ReAction control bar (Play/Pause, Stop, Seek slider, -10s/+10s, Volume, Fullscreen)
+- changed: direct YouTube InnerTube search without Invidious/Anubis dependency
+- fixed: date/sort search filters, multi-page browsing (Next/Previous), thumbnail size switching, and placeholder layout
+- improved: faster loading using HTTP keep-alive and RAM page/thumbnail cache (t:videovortex/)
+
+Quickfix for 1.6: 
+Bugfix for Installer. The Hollywood Plugins were not linked in the programm.
+
+Changes in v1.7:
+- added showing status for searching instances
+- change network timeout for searching instances
+- change appdir: check for media tools. Thanks primax for reporting
+
+Changes in v1.6:
+- added: Rewrite Installer in Hollywood
+- changed: Rewrite download function (thanks M.Bachmann for reporting)
+- changed: default pcclient is now VISIONOS
+- changed: default resolution set to high. You can change it in the yt.rexx menu
+- updated for new yt.lha
+
+Changes in v1.5:
+- added: select invidous instances from https://api.invidious.io/?sort_by=health
+
+
+Requirements:
+YT(.rexx)
+AmiSSL
+FFMPEG (FFPLAY)
+
+
+Please note: Emotion player has limitations. Seeking is not available or when use without Dualplay
+             not functioning properly. Pausing not recommended. Close Emotion player before watching another video
+
+
+Features:
+Load/Save Playlists for your videos and searchs. Thanks Skynet for the input.
+
+Credits:
+Big Thanks to Michael Trebilcock for YT without Video Vortex would not be possible.
+
+OS4Welt members who have contributed and tested many ideas:
+Maijestro, McFly,imagodespira, root, HelmutH,Skynet,samo79,amiguy
+
+M.Bachmann for reporting many bugs. Thanks.
+
+The translators:
+amiguy,samo79,skynet
+
+
+
+
+
+
+
+
+
+
+
+
+
+
+

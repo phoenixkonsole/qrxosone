@@ -2908,7 +2908,744 @@ static void q3_glVertexAttribP4ui(unsigned int index, unsigned int type, unsigne
     *_q++ = (uint32_t)value;
 }
 static void q3_glVertexAttribP4uiv(unsigned int index, unsigned int type, unsigned char normalized, const unsigned int * value) { qgl3_unsupported("glVertexAttribP4uiv"); }
+static void q3_glDrawArraysIndirect(unsigned int mode, const void * indirect) {
+    unsigned _nw = 3;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)361 << 20) | _nw;
+    *_q++ = (uint32_t)mode;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)indirect);
+}
+static void q3_glDrawElementsIndirect(unsigned int mode, unsigned int type, const void * indirect) {
+    unsigned _nw = 4;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)362 << 20) | _nw;
+    *_q++ = (uint32_t)mode;
+    *_q++ = (uint32_t)type;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)indirect);
+}
+static void q3_glBindTransformFeedback(unsigned int target, unsigned int id) {
+    unsigned _nw = 2;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)363 << 20) | _nw;
+    *_q++ = (uint32_t)target;
+    *_q++ = (uint32_t)id;
+}
+static void q3_glDeleteTransformFeedbacks(int n, const unsigned int * ids) {
+    unsigned _b0 = ids ? (unsigned)(n) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 3 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)364 << 20) | _nw;
+    *_q++ = (uint32_t)n;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)ids);
+    _q = qgl3_inline(_q, ids, _b0);
+}
+static void q3_glGenTransformFeedbacks(int n, unsigned int * ids) {
+    unsigned _nw = 3;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)365 << 20) | _nw;
+    *_q++ = (uint32_t)n;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)ids);
+    qgl3_sync();
+}
+static unsigned char q3_glIsTransformFeedback(unsigned int id) {
+    unsigned _nw = 1;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)366 << 20) | _nw;
+    *_q++ = (uint32_t)id;
+    return (unsigned char)qgl3_sync();
+}
+static void q3_glPauseTransformFeedback(void) {
+    unsigned _nw = 0;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)367 << 20) | _nw;
+}
+static void q3_glResumeTransformFeedback(void) {
+    unsigned _nw = 0;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)368 << 20) | _nw;
+}
+static void q3_glReleaseShaderCompiler(void) {
+    unsigned _nw = 0;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)369 << 20) | _nw;
+}
+static void q3_glGetShaderPrecisionFormat(unsigned int shadertype, unsigned int precisiontype, int * range, int * precision) {
+    unsigned _nw = 6;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)370 << 20) | _nw;
+    *_q++ = (uint32_t)shadertype;
+    *_q++ = (uint32_t)precisiontype;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)range);
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)precision);
+    qgl3_sync();
+}
+static void q3_glDepthRangef(float n, float f) {
+    unsigned _nw = 2;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)371 << 20) | _nw;
+    *_q++ = qgl3_f2u(n);
+    *_q++ = qgl3_f2u(f);
+}
+static void q3_glClearDepthf(float d) {
+    unsigned _nw = 1;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)372 << 20) | _nw;
+    *_q++ = qgl3_f2u(d);
+}
+static void q3_glProgramParameteri(unsigned int program, unsigned int pname, int value) {
+    unsigned _nw = 3;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)373 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)pname;
+    *_q++ = (uint32_t)value;
+}
+static void q3_glUseProgramStages(unsigned int pipeline, unsigned int stages, unsigned int program) {
+    unsigned _nw = 3;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)374 << 20) | _nw;
+    *_q++ = (uint32_t)pipeline;
+    *_q++ = (uint32_t)stages;
+    *_q++ = (uint32_t)program;
+}
+static void q3_glActiveShaderProgram(unsigned int pipeline, unsigned int program) {
+    unsigned _nw = 2;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)375 << 20) | _nw;
+    *_q++ = (uint32_t)pipeline;
+    *_q++ = (uint32_t)program;
+}
+static void q3_glBindProgramPipeline(unsigned int pipeline) {
+    unsigned _nw = 1;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)376 << 20) | _nw;
+    *_q++ = (uint32_t)pipeline;
+}
+static void q3_glDeleteProgramPipelines(int n, const unsigned int * pipelines) {
+    unsigned _b0 = pipelines ? (unsigned)(n) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 3 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)377 << 20) | _nw;
+    *_q++ = (uint32_t)n;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)pipelines);
+    _q = qgl3_inline(_q, pipelines, _b0);
+}
+static void q3_glGenProgramPipelines(int n, unsigned int * pipelines) {
+    unsigned _nw = 3;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)378 << 20) | _nw;
+    *_q++ = (uint32_t)n;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)pipelines);
+    qgl3_sync();
+}
+static unsigned char q3_glIsProgramPipeline(unsigned int pipeline) {
+    unsigned _nw = 1;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)379 << 20) | _nw;
+    *_q++ = (uint32_t)pipeline;
+    return (unsigned char)qgl3_sync();
+}
+static void q3_glGetProgramPipelineiv(unsigned int pipeline, unsigned int pname, int * params) {
+    unsigned _nw = 4;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)380 << 20) | _nw;
+    *_q++ = (uint32_t)pipeline;
+    *_q++ = (uint32_t)pname;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)params);
+    qgl3_sync();
+}
+static void q3_glProgramUniform1i(unsigned int program, int location, int v0) {
+    unsigned _nw = 3;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)381 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)v0;
+}
+static void q3_glProgramUniform1iv(unsigned int program, int location, int count, const int * value) {
+    unsigned _b0 = value ? (unsigned)(count * 1) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 5 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)382 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniform1f(unsigned int program, int location, float v0) {
+    unsigned _nw = 3;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)383 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = qgl3_f2u(v0);
+}
+static void q3_glProgramUniform1fv(unsigned int program, int location, int count, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 1) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 5 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)384 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniform1ui(unsigned int program, int location, unsigned int v0) {
+    unsigned _nw = 3;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)385 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)v0;
+}
+static void q3_glProgramUniform1uiv(unsigned int program, int location, int count, const unsigned int * value) {
+    unsigned _b0 = value ? (unsigned)(count * 1) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 5 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)386 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniform2i(unsigned int program, int location, int v0, int v1) {
+    unsigned _nw = 4;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)387 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)v0;
+    *_q++ = (uint32_t)v1;
+}
+static void q3_glProgramUniform2iv(unsigned int program, int location, int count, const int * value) {
+    unsigned _b0 = value ? (unsigned)(count * 2) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 5 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)388 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniform2f(unsigned int program, int location, float v0, float v1) {
+    unsigned _nw = 4;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)389 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = qgl3_f2u(v0);
+    *_q++ = qgl3_f2u(v1);
+}
+static void q3_glProgramUniform2fv(unsigned int program, int location, int count, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 2) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 5 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)390 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniform2ui(unsigned int program, int location, unsigned int v0, unsigned int v1) {
+    unsigned _nw = 4;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)391 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)v0;
+    *_q++ = (uint32_t)v1;
+}
+static void q3_glProgramUniform2uiv(unsigned int program, int location, int count, const unsigned int * value) {
+    unsigned _b0 = value ? (unsigned)(count * 2) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 5 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)392 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniform3i(unsigned int program, int location, int v0, int v1, int v2) {
+    unsigned _nw = 5;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)393 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)v0;
+    *_q++ = (uint32_t)v1;
+    *_q++ = (uint32_t)v2;
+}
+static void q3_glProgramUniform3iv(unsigned int program, int location, int count, const int * value) {
+    unsigned _b0 = value ? (unsigned)(count * 3) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 5 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)394 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniform3f(unsigned int program, int location, float v0, float v1, float v2) {
+    unsigned _nw = 5;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)395 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = qgl3_f2u(v0);
+    *_q++ = qgl3_f2u(v1);
+    *_q++ = qgl3_f2u(v2);
+}
+static void q3_glProgramUniform3fv(unsigned int program, int location, int count, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 3) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 5 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)396 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniform3ui(unsigned int program, int location, unsigned int v0, unsigned int v1, unsigned int v2) {
+    unsigned _nw = 5;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)397 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)v0;
+    *_q++ = (uint32_t)v1;
+    *_q++ = (uint32_t)v2;
+}
+static void q3_glProgramUniform3uiv(unsigned int program, int location, int count, const unsigned int * value) {
+    unsigned _b0 = value ? (unsigned)(count * 3) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 5 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)398 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniform4i(unsigned int program, int location, int v0, int v1, int v2, int v3) {
+    unsigned _nw = 6;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)399 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)v0;
+    *_q++ = (uint32_t)v1;
+    *_q++ = (uint32_t)v2;
+    *_q++ = (uint32_t)v3;
+}
+static void q3_glProgramUniform4iv(unsigned int program, int location, int count, const int * value) {
+    unsigned _b0 = value ? (unsigned)(count * 4) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 5 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)400 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniform4f(unsigned int program, int location, float v0, float v1, float v2, float v3) {
+    unsigned _nw = 6;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)401 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = qgl3_f2u(v0);
+    *_q++ = qgl3_f2u(v1);
+    *_q++ = qgl3_f2u(v2);
+    *_q++ = qgl3_f2u(v3);
+}
+static void q3_glProgramUniform4fv(unsigned int program, int location, int count, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 4) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 5 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)402 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniform4ui(unsigned int program, int location, unsigned int v0, unsigned int v1, unsigned int v2, unsigned int v3) {
+    unsigned _nw = 6;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)403 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)v0;
+    *_q++ = (uint32_t)v1;
+    *_q++ = (uint32_t)v2;
+    *_q++ = (uint32_t)v3;
+}
+static void q3_glProgramUniform4uiv(unsigned int program, int location, int count, const unsigned int * value) {
+    unsigned _b0 = value ? (unsigned)(count * 4) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 5 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)404 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniformMatrix2fv(unsigned int program, int location, int count, unsigned char transpose, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 4) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 6 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)405 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    *_q++ = (uint32_t)transpose;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniformMatrix3fv(unsigned int program, int location, int count, unsigned char transpose, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 9) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 6 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)406 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    *_q++ = (uint32_t)transpose;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniformMatrix4fv(unsigned int program, int location, int count, unsigned char transpose, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 16) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 6 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)407 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    *_q++ = (uint32_t)transpose;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniformMatrix2x3fv(unsigned int program, int location, int count, unsigned char transpose, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 6) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 6 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)408 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    *_q++ = (uint32_t)transpose;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniformMatrix3x2fv(unsigned int program, int location, int count, unsigned char transpose, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 6) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 6 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)409 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    *_q++ = (uint32_t)transpose;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniformMatrix2x4fv(unsigned int program, int location, int count, unsigned char transpose, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 8) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 6 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)410 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    *_q++ = (uint32_t)transpose;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniformMatrix4x2fv(unsigned int program, int location, int count, unsigned char transpose, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 8) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 6 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)411 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    *_q++ = (uint32_t)transpose;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniformMatrix3x4fv(unsigned int program, int location, int count, unsigned char transpose, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 12) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 6 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)412 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    *_q++ = (uint32_t)transpose;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glProgramUniformMatrix4x3fv(unsigned int program, int location, int count, unsigned char transpose, const float * value) {
+    unsigned _b0 = value ? (unsigned)(count * 12) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 6 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)413 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)location;
+    *_q++ = (uint32_t)count;
+    *_q++ = (uint32_t)transpose;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)value);
+    _q = qgl3_inline(_q, value, _b0);
+}
+static void q3_glValidateProgramPipeline(unsigned int pipeline) {
+    unsigned _nw = 1;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)414 << 20) | _nw;
+    *_q++ = (uint32_t)pipeline;
+}
+static void q3_glGetProgramPipelineInfoLog(unsigned int pipeline, int bufSize, int * length, char * infoLog) {
+    unsigned _nw = 6;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)415 << 20) | _nw;
+    *_q++ = (uint32_t)pipeline;
+    *_q++ = (uint32_t)bufSize;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)length);
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)infoLog);
+    qgl3_sync();
+}
+static void q3_glGetInternalformativ(unsigned int target, unsigned int internalformat, unsigned int pname, int count, int * params) {
+    unsigned _nw = 6;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)416 << 20) | _nw;
+    *_q++ = (uint32_t)target;
+    *_q++ = (uint32_t)internalformat;
+    *_q++ = (uint32_t)pname;
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)params);
+    qgl3_sync();
+}
+static void q3_glBindImageTexture(unsigned int unit, unsigned int texture, int level, unsigned char layered, int layer, unsigned int access, unsigned int format) {
+    unsigned _nw = 7;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)417 << 20) | _nw;
+    *_q++ = (uint32_t)unit;
+    *_q++ = (uint32_t)texture;
+    *_q++ = (uint32_t)level;
+    *_q++ = (uint32_t)layered;
+    *_q++ = (uint32_t)layer;
+    *_q++ = (uint32_t)access;
+    *_q++ = (uint32_t)format;
+}
+static void q3_glMemoryBarrier(unsigned int barriers) {
+    unsigned _nw = 1;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)418 << 20) | _nw;
+    *_q++ = (uint32_t)barriers;
+}
+static void q3_glTexStorage2D(unsigned int target, int levels, unsigned int internalformat, int width, int height) {
+    unsigned _nw = 5;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)419 << 20) | _nw;
+    *_q++ = (uint32_t)target;
+    *_q++ = (uint32_t)levels;
+    *_q++ = (uint32_t)internalformat;
+    *_q++ = (uint32_t)width;
+    *_q++ = (uint32_t)height;
+}
+static void q3_glTexStorage3D(unsigned int target, int levels, unsigned int internalformat, int width, int height, int depth) {
+    unsigned _nw = 6;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)420 << 20) | _nw;
+    *_q++ = (uint32_t)target;
+    *_q++ = (uint32_t)levels;
+    *_q++ = (uint32_t)internalformat;
+    *_q++ = (uint32_t)width;
+    *_q++ = (uint32_t)height;
+    *_q++ = (uint32_t)depth;
+}
+static void q3_glDispatchCompute(unsigned int num_groups_x, unsigned int num_groups_y, unsigned int num_groups_z) {
+    unsigned _nw = 3;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)421 << 20) | _nw;
+    *_q++ = (uint32_t)num_groups_x;
+    *_q++ = (uint32_t)num_groups_y;
+    *_q++ = (uint32_t)num_groups_z;
+}
+static void q3_glDispatchComputeIndirect(long indirect) {
+    unsigned _nw = 2;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)422 << 20) | _nw;
+    _q = qgl3_64(_q, (unsigned long long)indirect);
+}
+static void q3_glFramebufferParameteri(unsigned int target, unsigned int pname, int param) {
+    unsigned _nw = 3;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)423 << 20) | _nw;
+    *_q++ = (uint32_t)target;
+    *_q++ = (uint32_t)pname;
+    *_q++ = (uint32_t)param;
+}
+static void q3_glGetFramebufferParameteriv(unsigned int target, unsigned int pname, int * params) {
+    unsigned _nw = 4;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)424 << 20) | _nw;
+    *_q++ = (uint32_t)target;
+    *_q++ = (uint32_t)pname;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)params);
+    qgl3_sync();
+}
+static void q3_glInvalidateFramebuffer(unsigned int target, int numAttachments, const unsigned int * attachments) {
+    unsigned _b0 = attachments ? (unsigned)(numAttachments) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 4 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)425 << 20) | _nw;
+    *_q++ = (uint32_t)target;
+    *_q++ = (uint32_t)numAttachments;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)attachments);
+    _q = qgl3_inline(_q, attachments, _b0);
+}
+static void q3_glInvalidateSubFramebuffer(unsigned int target, int numAttachments, const unsigned int * attachments, int x, int y, int width, int height) {
+    unsigned _b0 = attachments ? (unsigned)(numAttachments) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 8 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)426 << 20) | _nw;
+    *_q++ = (uint32_t)target;
+    *_q++ = (uint32_t)numAttachments;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)attachments);
+    *_q++ = (uint32_t)x;
+    *_q++ = (uint32_t)y;
+    *_q++ = (uint32_t)width;
+    *_q++ = (uint32_t)height;
+    _q = qgl3_inline(_q, attachments, _b0);
+}
+static void q3_glGetProgramInterfaceiv(unsigned int program, unsigned int programInterface, unsigned int pname, int * params) {
+    unsigned _nw = 5;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)427 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)programInterface;
+    *_q++ = (uint32_t)pname;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)params);
+    qgl3_sync();
+}
+static unsigned int q3_glGetProgramResourceIndex(unsigned int program, unsigned int programInterface, const char * name) {
+    unsigned _nw = 4;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)428 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)programInterface;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)name);
+    return (unsigned int)qgl3_sync();
+}
+static void q3_glGetProgramResourceName(unsigned int program, unsigned int programInterface, unsigned int index, int bufSize, int * length, char * name) {
+    unsigned _nw = 8;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)429 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)programInterface;
+    *_q++ = (uint32_t)index;
+    *_q++ = (uint32_t)bufSize;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)length);
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)name);
+    qgl3_sync();
+}
+static void q3_glGetProgramResourceiv(unsigned int program, unsigned int programInterface, unsigned int index, int propCount, const unsigned int * props, int count, int * length, int * params) {
+    unsigned _b0 = props ? (unsigned)(propCount) * 4u : 0xFFFFFFFFu;
+    unsigned _nw = 11 + 1 + QGL3_W(_b0);
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)430 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)programInterface;
+    *_q++ = (uint32_t)index;
+    *_q++ = (uint32_t)propCount;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)props);
+    *_q++ = (uint32_t)count;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)length);
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)params);
+    _q = qgl3_inline(_q, props, _b0);
+    qgl3_sync();
+}
+static int q3_glGetProgramResourceLocation(unsigned int program, unsigned int programInterface, const char * name) {
+    unsigned _nw = 4;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)431 << 20) | _nw;
+    *_q++ = (uint32_t)program;
+    *_q++ = (uint32_t)programInterface;
+    _q = qgl3_64(_q, (unsigned long long)(unsigned long)name);
+    return (int)qgl3_sync();
+}
+static void q3_glTexStorage2DMultisample(unsigned int target, int samples, unsigned int internalformat, int width, int height, unsigned char fixedsamplelocations) {
+    unsigned _nw = 6;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)432 << 20) | _nw;
+    *_q++ = (uint32_t)target;
+    *_q++ = (uint32_t)samples;
+    *_q++ = (uint32_t)internalformat;
+    *_q++ = (uint32_t)width;
+    *_q++ = (uint32_t)height;
+    *_q++ = (uint32_t)fixedsamplelocations;
+}
+static void q3_glBindVertexBuffer(unsigned int bindingindex, unsigned int buffer, long offset, int stride) {
+    unsigned _nw = 5;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)433 << 20) | _nw;
+    *_q++ = (uint32_t)bindingindex;
+    *_q++ = (uint32_t)buffer;
+    _q = qgl3_64(_q, (unsigned long long)offset);
+    *_q++ = (uint32_t)stride;
+}
+static void q3_glVertexAttribFormat(unsigned int attribindex, int size, unsigned int type, unsigned char normalized, unsigned int relativeoffset) {
+    unsigned _nw = 5;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)434 << 20) | _nw;
+    *_q++ = (uint32_t)attribindex;
+    *_q++ = (uint32_t)size;
+    *_q++ = (uint32_t)type;
+    *_q++ = (uint32_t)normalized;
+    *_q++ = (uint32_t)relativeoffset;
+}
+static void q3_glVertexAttribIFormat(unsigned int attribindex, int size, unsigned int type, unsigned int relativeoffset) {
+    unsigned _nw = 4;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)435 << 20) | _nw;
+    *_q++ = (uint32_t)attribindex;
+    *_q++ = (uint32_t)size;
+    *_q++ = (uint32_t)type;
+    *_q++ = (uint32_t)relativeoffset;
+}
+static void q3_glVertexAttribBinding(unsigned int attribindex, unsigned int bindingindex) {
+    unsigned _nw = 2;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)436 << 20) | _nw;
+    *_q++ = (uint32_t)attribindex;
+    *_q++ = (uint32_t)bindingindex;
+}
+static void q3_glVertexBindingDivisor(unsigned int bindingindex, unsigned int divisor) {
+    unsigned _nw = 2;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)437 << 20) | _nw;
+    *_q++ = (uint32_t)bindingindex;
+    *_q++ = (uint32_t)divisor;
+}
+static void q3_glMemoryBarrierByRegion(unsigned int barriers) {
+    unsigned _nw = 1;
+    uint32_t *_q = qgl3_put(_nw + 1);
+    *_q++ = ((uint32_t)438 << 20) | _nw;
+    *_q++ = (uint32_t)barriers;
+}
 const struct qgl3_name qgl3_names[] = {
+    {"glActiveShaderProgram", (void *)q3_glActiveShaderProgram},
     {"glActiveTexture", (void *)q3_glActiveTexture},
     {"glAttachShader", (void *)q3_glAttachShader},
     {"glBeginConditionalRender", (void *)q3_glBeginConditionalRender},
@@ -2921,10 +3658,14 @@ const struct qgl3_name qgl3_names[] = {
     {"glBindFragDataLocation", (void *)q3_glBindFragDataLocation},
     {"glBindFragDataLocationIndexed", (void *)q3_glBindFragDataLocationIndexed},
     {"glBindFramebuffer", (void *)q3_glBindFramebuffer},
+    {"glBindImageTexture", (void *)q3_glBindImageTexture},
+    {"glBindProgramPipeline", (void *)q3_glBindProgramPipeline},
     {"glBindRenderbuffer", (void *)q3_glBindRenderbuffer},
     {"glBindSampler", (void *)q3_glBindSampler},
     {"glBindTexture", (void *)q3_glBindTexture},
+    {"glBindTransformFeedback", (void *)q3_glBindTransformFeedback},
     {"glBindVertexArray", (void *)q3_glBindVertexArray},
+    {"glBindVertexBuffer", (void *)q3_glBindVertexBuffer},
     {"glBlendColor", (void *)q3_glBlendColor},
     {"glBlendEquation", (void *)q3_glBlendEquation},
     {"glBlendEquationSeparate", (void *)q3_glBlendEquationSeparate},
@@ -2942,6 +3683,7 @@ const struct qgl3_name qgl3_names[] = {
     {"glClearBufferuiv", (void *)q3_glClearBufferuiv},
     {"glClearColor", (void *)q3_glClearColor},
     {"glClearDepth", (void *)q3_glClearDepth},
+    {"glClearDepthf", (void *)q3_glClearDepthf},
     {"glClearStencil", (void *)q3_glClearStencil},
     {"glClientWaitSync", (void *)q3_glClientWaitSync},
     {"glColorMask", (void *)q3_glColorMask},
@@ -2965,26 +3707,33 @@ const struct qgl3_name qgl3_names[] = {
     {"glDeleteBuffers", (void *)q3_glDeleteBuffers},
     {"glDeleteFramebuffers", (void *)q3_glDeleteFramebuffers},
     {"glDeleteProgram", (void *)q3_glDeleteProgram},
+    {"glDeleteProgramPipelines", (void *)q3_glDeleteProgramPipelines},
     {"glDeleteQueries", (void *)q3_glDeleteQueries},
     {"glDeleteRenderbuffers", (void *)q3_glDeleteRenderbuffers},
     {"glDeleteSamplers", (void *)q3_glDeleteSamplers},
     {"glDeleteShader", (void *)q3_glDeleteShader},
     {"glDeleteSync", (void *)q3_glDeleteSync},
     {"glDeleteTextures", (void *)q3_glDeleteTextures},
+    {"glDeleteTransformFeedbacks", (void *)q3_glDeleteTransformFeedbacks},
     {"glDeleteVertexArrays", (void *)q3_glDeleteVertexArrays},
     {"glDepthFunc", (void *)q3_glDepthFunc},
     {"glDepthMask", (void *)q3_glDepthMask},
     {"glDepthRange", (void *)q3_glDepthRange},
+    {"glDepthRangef", (void *)q3_glDepthRangef},
     {"glDetachShader", (void *)q3_glDetachShader},
     {"glDisable", (void *)q3_glDisable},
     {"glDisableVertexAttribArray", (void *)q3_glDisableVertexAttribArray},
     {"glDisablei", (void *)q3_glDisablei},
+    {"glDispatchCompute", (void *)q3_glDispatchCompute},
+    {"glDispatchComputeIndirect", (void *)q3_glDispatchComputeIndirect},
     {"glDrawArrays", (void *)q3_glDrawArrays},
+    {"glDrawArraysIndirect", (void *)q3_glDrawArraysIndirect},
     {"glDrawArraysInstanced", (void *)q3_glDrawArraysInstanced},
     {"glDrawBuffer", (void *)q3_glDrawBuffer},
     {"glDrawBuffers", (void *)q3_glDrawBuffers},
     {"glDrawElements", (void *)q3_glDrawElements},
     {"glDrawElementsBaseVertex", (void *)q3_glDrawElementsBaseVertex},
+    {"glDrawElementsIndirect", (void *)q3_glDrawElementsIndirect},
     {"glDrawElementsInstanced", (void *)q3_glDrawElementsInstanced},
     {"glDrawElementsInstancedBaseVertex", (void *)q3_glDrawElementsInstancedBaseVertex},
     {"glDrawRangeElements", (void *)q3_glDrawRangeElements},
@@ -2999,6 +3748,7 @@ const struct qgl3_name qgl3_names[] = {
     {"glFinish", (void *)q3_glFinish},
     {"glFlush", (void *)q3_glFlush},
     {"glFlushMappedBufferRange", (void *)q3_glFlushMappedBufferRange},
+    {"glFramebufferParameteri", (void *)q3_glFramebufferParameteri},
     {"glFramebufferRenderbuffer", (void *)q3_glFramebufferRenderbuffer},
     {"glFramebufferTexture", (void *)q3_glFramebufferTexture},
     {"glFramebufferTexture1D", (void *)q3_glFramebufferTexture1D},
@@ -3008,10 +3758,12 @@ const struct qgl3_name qgl3_names[] = {
     {"glFrontFace", (void *)q3_glFrontFace},
     {"glGenBuffers", (void *)q3_glGenBuffers},
     {"glGenFramebuffers", (void *)q3_glGenFramebuffers},
+    {"glGenProgramPipelines", (void *)q3_glGenProgramPipelines},
     {"glGenQueries", (void *)q3_glGenQueries},
     {"glGenRenderbuffers", (void *)q3_glGenRenderbuffers},
     {"glGenSamplers", (void *)q3_glGenSamplers},
     {"glGenTextures", (void *)q3_glGenTextures},
+    {"glGenTransformFeedbacks", (void *)q3_glGenTransformFeedbacks},
     {"glGenVertexArrays", (void *)q3_glGenVertexArrays},
     {"glGenerateMipmap", (void *)q3_glGenerateMipmap},
     {"glGetActiveAttrib", (void *)q3_glGetActiveAttrib},
@@ -3035,13 +3787,22 @@ const struct qgl3_name qgl3_names[] = {
     {"glGetFragDataIndex", (void *)q3_glGetFragDataIndex},
     {"glGetFragDataLocation", (void *)q3_glGetFragDataLocation},
     {"glGetFramebufferAttachmentParameteriv", (void *)q3_glGetFramebufferAttachmentParameteriv},
+    {"glGetFramebufferParameteriv", (void *)q3_glGetFramebufferParameteriv},
     {"glGetInteger64i_v", (void *)q3_glGetInteger64i_v},
     {"glGetInteger64v", (void *)q3_glGetInteger64v},
     {"glGetIntegeri_v", (void *)q3_glGetIntegeri_v},
     {"glGetIntegerv", (void *)q3_glGetIntegerv},
+    {"glGetInternalformativ", (void *)q3_glGetInternalformativ},
     {"glGetMultisamplefv", (void *)q3_glGetMultisamplefv},
     {"glGetPointerv", (void *)q3_glGetPointerv},
     {"glGetProgramInfoLog", (void *)q3_glGetProgramInfoLog},
+    {"glGetProgramInterfaceiv", (void *)q3_glGetProgramInterfaceiv},
+    {"glGetProgramPipelineInfoLog", (void *)q3_glGetProgramPipelineInfoLog},
+    {"glGetProgramPipelineiv", (void *)q3_glGetProgramPipelineiv},
+    {"glGetProgramResourceIndex", (void *)q3_glGetProgramResourceIndex},
+    {"glGetProgramResourceLocation", (void *)q3_glGetProgramResourceLocation},
+    {"glGetProgramResourceName", (void *)q3_glGetProgramResourceName},
+    {"glGetProgramResourceiv", (void *)q3_glGetProgramResourceiv},
     {"glGetProgramiv", (void *)q3_glGetProgramiv},
     {"glGetQueryObjecti64v", (void *)q3_glGetQueryObjecti64v},
     {"glGetQueryObjectiv", (void *)q3_glGetQueryObjectiv},
@@ -3054,6 +3815,7 @@ const struct qgl3_name qgl3_names[] = {
     {"glGetSamplerParameterfv", (void *)q3_glGetSamplerParameterfv},
     {"glGetSamplerParameteriv", (void *)q3_glGetSamplerParameteriv},
     {"glGetShaderInfoLog", (void *)q3_glGetShaderInfoLog},
+    {"glGetShaderPrecisionFormat", (void *)q3_glGetShaderPrecisionFormat},
     {"glGetShaderSource", (void *)q3_glGetShaderSource},
     {"glGetShaderiv", (void *)q3_glGetShaderiv},
     {"glGetString", (void *)q3_glGetString},
@@ -3080,26 +3842,33 @@ const struct qgl3_name qgl3_names[] = {
     {"glGetVertexAttribfv", (void *)q3_glGetVertexAttribfv},
     {"glGetVertexAttribiv", (void *)q3_glGetVertexAttribiv},
     {"glHint", (void *)q3_glHint},
+    {"glInvalidateFramebuffer", (void *)q3_glInvalidateFramebuffer},
+    {"glInvalidateSubFramebuffer", (void *)q3_glInvalidateSubFramebuffer},
     {"glIsBuffer", (void *)q3_glIsBuffer},
     {"glIsEnabled", (void *)q3_glIsEnabled},
     {"glIsEnabledi", (void *)q3_glIsEnabledi},
     {"glIsFramebuffer", (void *)q3_glIsFramebuffer},
     {"glIsProgram", (void *)q3_glIsProgram},
+    {"glIsProgramPipeline", (void *)q3_glIsProgramPipeline},
     {"glIsQuery", (void *)q3_glIsQuery},
     {"glIsRenderbuffer", (void *)q3_glIsRenderbuffer},
     {"glIsSampler", (void *)q3_glIsSampler},
     {"glIsShader", (void *)q3_glIsShader},
     {"glIsSync", (void *)q3_glIsSync},
     {"glIsTexture", (void *)q3_glIsTexture},
+    {"glIsTransformFeedback", (void *)q3_glIsTransformFeedback},
     {"glIsVertexArray", (void *)q3_glIsVertexArray},
     {"glLineWidth", (void *)q3_glLineWidth},
     {"glLinkProgram", (void *)q3_glLinkProgram},
     {"glLogicOp", (void *)q3_glLogicOp},
     {"glMapBuffer", (void *)q3_glMapBuffer},
     {"glMapBufferRange", (void *)q3_glMapBufferRange},
+    {"glMemoryBarrier", (void *)q3_glMemoryBarrier},
+    {"glMemoryBarrierByRegion", (void *)q3_glMemoryBarrierByRegion},
     {"glMultiDrawArrays", (void *)q3_glMultiDrawArrays},
     {"glMultiDrawElements", (void *)q3_glMultiDrawElements},
     {"glMultiDrawElementsBaseVertex", (void *)q3_glMultiDrawElementsBaseVertex},
+    {"glPauseTransformFeedback", (void *)q3_glPauseTransformFeedback},
     {"glPixelStoref", (void *)q3_glPixelStoref},
     {"glPixelStorei", (void *)q3_glPixelStorei},
     {"glPointParameterf", (void *)q3_glPointParameterf},
@@ -3110,12 +3879,48 @@ const struct qgl3_name qgl3_names[] = {
     {"glPolygonMode", (void *)q3_glPolygonMode},
     {"glPolygonOffset", (void *)q3_glPolygonOffset},
     {"glPrimitiveRestartIndex", (void *)q3_glPrimitiveRestartIndex},
+    {"glProgramParameteri", (void *)q3_glProgramParameteri},
+    {"glProgramUniform1f", (void *)q3_glProgramUniform1f},
+    {"glProgramUniform1fv", (void *)q3_glProgramUniform1fv},
+    {"glProgramUniform1i", (void *)q3_glProgramUniform1i},
+    {"glProgramUniform1iv", (void *)q3_glProgramUniform1iv},
+    {"glProgramUniform1ui", (void *)q3_glProgramUniform1ui},
+    {"glProgramUniform1uiv", (void *)q3_glProgramUniform1uiv},
+    {"glProgramUniform2f", (void *)q3_glProgramUniform2f},
+    {"glProgramUniform2fv", (void *)q3_glProgramUniform2fv},
+    {"glProgramUniform2i", (void *)q3_glProgramUniform2i},
+    {"glProgramUniform2iv", (void *)q3_glProgramUniform2iv},
+    {"glProgramUniform2ui", (void *)q3_glProgramUniform2ui},
+    {"glProgramUniform2uiv", (void *)q3_glProgramUniform2uiv},
+    {"glProgramUniform3f", (void *)q3_glProgramUniform3f},
+    {"glProgramUniform3fv", (void *)q3_glProgramUniform3fv},
+    {"glProgramUniform3i", (void *)q3_glProgramUniform3i},
+    {"glProgramUniform3iv", (void *)q3_glProgramUniform3iv},
+    {"glProgramUniform3ui", (void *)q3_glProgramUniform3ui},
+    {"glProgramUniform3uiv", (void *)q3_glProgramUniform3uiv},
+    {"glProgramUniform4f", (void *)q3_glProgramUniform4f},
+    {"glProgramUniform4fv", (void *)q3_glProgramUniform4fv},
+    {"glProgramUniform4i", (void *)q3_glProgramUniform4i},
+    {"glProgramUniform4iv", (void *)q3_glProgramUniform4iv},
+    {"glProgramUniform4ui", (void *)q3_glProgramUniform4ui},
+    {"glProgramUniform4uiv", (void *)q3_glProgramUniform4uiv},
+    {"glProgramUniformMatrix2fv", (void *)q3_glProgramUniformMatrix2fv},
+    {"glProgramUniformMatrix2x3fv", (void *)q3_glProgramUniformMatrix2x3fv},
+    {"glProgramUniformMatrix2x4fv", (void *)q3_glProgramUniformMatrix2x4fv},
+    {"glProgramUniformMatrix3fv", (void *)q3_glProgramUniformMatrix3fv},
+    {"glProgramUniformMatrix3x2fv", (void *)q3_glProgramUniformMatrix3x2fv},
+    {"glProgramUniformMatrix3x4fv", (void *)q3_glProgramUniformMatrix3x4fv},
+    {"glProgramUniformMatrix4fv", (void *)q3_glProgramUniformMatrix4fv},
+    {"glProgramUniformMatrix4x2fv", (void *)q3_glProgramUniformMatrix4x2fv},
+    {"glProgramUniformMatrix4x3fv", (void *)q3_glProgramUniformMatrix4x3fv},
     {"glProvokingVertex", (void *)q3_glProvokingVertex},
     {"glQueryCounter", (void *)q3_glQueryCounter},
     {"glReadBuffer", (void *)q3_glReadBuffer},
     {"glReadPixels", (void *)q3_glReadPixels},
+    {"glReleaseShaderCompiler", (void *)q3_glReleaseShaderCompiler},
     {"glRenderbufferStorage", (void *)q3_glRenderbufferStorage},
     {"glRenderbufferStorageMultisample", (void *)q3_glRenderbufferStorageMultisample},
+    {"glResumeTransformFeedback", (void *)q3_glResumeTransformFeedback},
     {"glSampleCoverage", (void *)q3_glSampleCoverage},
     {"glSampleMaski", (void *)q3_glSampleMaski},
     {"glSamplerParameterIiv", (void *)q3_glSamplerParameterIiv},
@@ -3144,6 +3949,9 @@ const struct qgl3_name qgl3_names[] = {
     {"glTexParameterfv", (void *)q3_glTexParameterfv},
     {"glTexParameteri", (void *)q3_glTexParameteri},
     {"glTexParameteriv", (void *)q3_glTexParameteriv},
+    {"glTexStorage2D", (void *)q3_glTexStorage2D},
+    {"glTexStorage2DMultisample", (void *)q3_glTexStorage2DMultisample},
+    {"glTexStorage3D", (void *)q3_glTexStorage3D},
     {"glTexSubImage1D", (void *)q3_glTexSubImage1D},
     {"glTexSubImage2D", (void *)q3_glTexSubImage2D},
     {"glTexSubImage3D", (void *)q3_glTexSubImage3D},
@@ -3184,7 +3992,9 @@ const struct qgl3_name qgl3_names[] = {
     {"glUniformMatrix4x3fv", (void *)q3_glUniformMatrix4x3fv},
     {"glUnmapBuffer", (void *)q3_glUnmapBuffer},
     {"glUseProgram", (void *)q3_glUseProgram},
+    {"glUseProgramStages", (void *)q3_glUseProgramStages},
     {"glValidateProgram", (void *)q3_glValidateProgram},
+    {"glValidateProgramPipeline", (void *)q3_glValidateProgramPipeline},
     {"glVertexAttrib1d", (void *)q3_glVertexAttrib1d},
     {"glVertexAttrib1dv", (void *)q3_glVertexAttrib1dv},
     {"glVertexAttrib1f", (void *)q3_glVertexAttrib1f},
@@ -3221,7 +4031,9 @@ const struct qgl3_name qgl3_names[] = {
     {"glVertexAttrib4ubv", (void *)q3_glVertexAttrib4ubv},
     {"glVertexAttrib4uiv", (void *)q3_glVertexAttrib4uiv},
     {"glVertexAttrib4usv", (void *)q3_glVertexAttrib4usv},
+    {"glVertexAttribBinding", (void *)q3_glVertexAttribBinding},
     {"glVertexAttribDivisor", (void *)q3_glVertexAttribDivisor},
+    {"glVertexAttribFormat", (void *)q3_glVertexAttribFormat},
     {"glVertexAttribI1i", (void *)q3_glVertexAttribI1i},
     {"glVertexAttribI1iv", (void *)q3_glVertexAttribI1iv},
     {"glVertexAttribI1ui", (void *)q3_glVertexAttribI1ui},
@@ -3242,6 +4054,7 @@ const struct qgl3_name qgl3_names[] = {
     {"glVertexAttribI4ui", (void *)q3_glVertexAttribI4ui},
     {"glVertexAttribI4uiv", (void *)q3_glVertexAttribI4uiv},
     {"glVertexAttribI4usv", (void *)q3_glVertexAttribI4usv},
+    {"glVertexAttribIFormat", (void *)q3_glVertexAttribIFormat},
     {"glVertexAttribIPointer", (void *)q3_glVertexAttribIPointer},
     {"glVertexAttribP1ui", (void *)q3_glVertexAttribP1ui},
     {"glVertexAttribP1uiv", (void *)q3_glVertexAttribP1uiv},
@@ -3252,7 +4065,8 @@ const struct qgl3_name qgl3_names[] = {
     {"glVertexAttribP4ui", (void *)q3_glVertexAttribP4ui},
     {"glVertexAttribP4uiv", (void *)q3_glVertexAttribP4uiv},
     {"glVertexAttribPointer", (void *)q3_glVertexAttribPointer},
+    {"glVertexBindingDivisor", (void *)q3_glVertexBindingDivisor},
     {"glViewport", (void *)q3_glViewport},
     {"glWaitSync", (void *)q3_glWaitSync},
 };
-const unsigned qgl3_nnames = 345;
+const unsigned qgl3_nnames = 423;

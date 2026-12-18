@@ -16,6 +16,7 @@
 #   mode dev|armithlon              the boot mode (developer mode: SSH, see qrx-dev), then restart
 #   reboot | poweroff
 #   store-catalog | store-get ID | store-status ID | store-remove ID   the App Store: /qrx/appstore/store
+#   audio-get | audio-set 0..100|up|down | audio-mute 0|1|toggle | audio-out auto|hdmi|jack|bluetooth   (qrx-audio)
 #   aura-catalog | aura-get ID | aura-status ID | aura-remove ID | aura-free   Aura's models: /qrx/aura/models
 #   ares-update | ares-status | ares-dir   ARES AV's signatures (ClamAV databases): /qrx/ares/signatures
 PATH=/usr/sbin:/usr/bin
@@ -29,7 +30,14 @@ wpa_text_ok() { case "$1" in *\"*|*\\*|"") return 1;; esac; [ "$(printf %s "$1" 
 net_id() { $W list_networks | awk -F'\t' -v s="$1" 'NR>1 && $2==s {print $1; exit}'; }
 
 case "$cmd" in
+display-get) cat /run/qrx-display/status ;;
+display-set)
+    case "$1" in scan|keep|revert|auto|save|save-current|[0-9]*x[0-9]*@[0-9]*.[0-9][0-9]) ;; *) exit 2 ;; esac
+    cd /run/qrx-display || exit 1
+    [ -s status ] || exit 1
+    echo "$1" > "request.$$" && mv "request.$$" request ;;
 store-*) exec "${0%/*}/appstore/store" "$cmd" "$@" ;;      # the App Store (C:QRXAppStore), see that script
+audio-*) exec /usr/sbin/qrx-audio "${cmd#audio-}" "$@" ;;    # the taskbar's mixer: audio-get, -set, -mute, -out
 aura-*) exec "${0%/*}/aura/models" "$cmd" "$@" ;;          # Aura's model downloads (SYS:Aura/Aura), tools/llama/host
 ares-*) exec "${0%/*}/ares/signatures" "$cmd" "$@" ;;      # ARES AV's signature downloads (SYS:ARES/ARESAV), tools/aresav/host
 status)
@@ -40,9 +48,14 @@ status)
     else printf 'wlan0\tnone\n'; fi
     printf 'bt\t%s\n' "$(bluetoothctl show 2>/dev/null | sed -n 's/^[[:space:]]*Powered: //p' | head -1)"
     ;;
-wifi-scan) $W scan >/dev/null && echo ok ;;
+wifi-scan)
+    case "$($W scan 2>/dev/null)" in
+        OK|FAIL-BUSY) echo ok ;;
+        *) echo "Wi-Fi scan unavailable"; exit 1 ;;
+    esac ;;
 wifi-list)
-    $W scan_results | awk -F'\t' 'NR>1 && $5!="" {
+    results=$($W scan_results) || exit 1
+    printf '%s\n' "$results" | awk -F'\t' 'NR>1 && $5!="" {
         sec = ($4 ~ /WPA|RSN|WEP/) ? "secured" : "open"
         if (!($5 in best) || $3 > best[$5]) { best[$5] = $3; s[$5] = sec } }
         END { for (n in best) printf "%s\t%s\t%s\n", best[n], s[n], n }' | sort -t"$(printf '\t')" -k1,1nr
@@ -95,8 +108,8 @@ bt-remove)
     bluetoothctl remove "$1" | tail -1 ;;
 system)
     case "$1" in 32|64) ;; *) echo "32 or 64"; exit 2 ;; esac
-    if [ "$1" = 64 ] && ! { [ -s /boot/qrx64/core.elf ] && [ -s /boot/QRXOS64.img ]; }; then
-        echo "QRX OS One 64 is not on the card (qrx64/ and QRXOS64.img on QRXBOOT)"; exit 1
+    if [ "$1" = 64 ] && ! { { [ -s /boot/qrx64/core.elf ] || [ -s "${QRX_SLOT:-/qrx}/qrx64/core.elf" ]; } && { [ -e /data/qrx64/AROS.boot ] || [ -e "${QRX_SLOT:-/qrx}/System64/AROS.boot" ] || [ -s /boot/QRXOS64.img ]; }; }; then
+        echo "QRX OS One 64 is not on the card (qrx64/ on QRXBOOT and /data/qrx64 or QRXOS64.img)"; exit 1
     fi
     touch /boot/qrx.txt
     if grep -q '^[[:space:]]*system[[:space:]]*=' /boot/qrx.txt; then

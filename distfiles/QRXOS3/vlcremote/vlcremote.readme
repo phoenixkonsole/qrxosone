@@ -1,0 +1,20 @@
+Short:        controls VLC player over http
+Author:       pezak@hotmail.com (Tomas Stenström)
+Uploader:     pezak hotmail com (Tomas Stenström)
+Type:         mus/play
+Version:      1.0
+Architecture: m68k-amigaos >= 3.0
+Distribution: Aminet
+
+Vlcremote is as the name say a small program that
+utilises the http interface of the Windows program VLC
+to control it remotely from the Amiga.
+
+Requirements
+------------
+
+- AmigaOS 3.0 or later
+- TCP/IP stack providing bsdsocket.library
+  (Roadshow, Miami, MiamiDX, AmiTCP, Genesis, etc.)
+- JPEG datatype installed
+- VLC Media Player with HTTP interface enabled

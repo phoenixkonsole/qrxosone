@@ -25,6 +25,8 @@ typedef struct {
 void qrx_hg_state_default(QRXHGState *s);
 bool qrx_hg_open(unsigned width, unsigned height);
 void qrx_hg_clear(bool color, bool depth, float r, float g, float b, float a, float z);
+/* the same within a rectangle of the target (x, y from its top left, as viewports are) */
+void qrx_hg_clear_rect(bool color, bool depth, float r, float g, float b, float a, float z, int x, int y, int w, int h);
 void qrx_hg_triangles(const QRXHGState *s, const QRXHGVertex *v, unsigned count);
 /* RGBA8 tightly packed. Replaces the whole texture; id 0 allocates a new one. */
 uint32_t qrx_hg_texture(uint32_t id, unsigned w, unsigned h, const void *rgba, bool linear, bool wrap_s, bool wrap_t);
@@ -33,6 +35,10 @@ void qrx_hg_texture_sampler(uint32_t id, bool linear, bool wrap_s, bool wrap_t);
 void qrx_hg_texture_free(uint32_t id);
 void qrx_hg_present(void);
 uint64_t qrx_hg_frames(void);
+/* Pixels drawn so far (triangle areas and clears; 0 where a backend does not count them). The
+ * headless backend charges them to its virtual clock at QRX_HG_MPIXELS, so programs see a GPU
+ * of finite speed. */
+uint64_t qrx_hg_pixels(void);
 /* Window side: the layer to show frames on, and whether frames are arriving. */
 void qrx_hg_set_layer(void *cametal_layer);
 bool qrx_hg_active(void);
@@ -45,5 +51,25 @@ bool qrx_hg_read_frame(void *rgba, unsigned *w, unsigned *h);
 /* The render target as drawn so far (no display gamma), for programs that lock it and read
  * or change pixels (Glide LFB, a Direct3D back buffer). rgba NULL: only the size. */
 bool qrx_hg_read_target(void *rgba, unsigned *w, unsigned *h);
+/* Draw into texture ID (0: the screen again). Optional: a backend without it does not define
+   it, and Direct3D then copies the picture aside and back as before. */
+bool qrx_hg_render_target(uint32_t id) __attribute__((weak));
+/* Programmable pixels: Direct3D 9 pixel shader tokens (ps_2_0 to ps_3_0, include/qrx_d3dsh.h).
+   Optional as above: Direct3D draws with the fixed function where a backend lacks them. A vertex
+   is x y z w in clip space, then nvary float4s: the program's inputs in its slot order. */
+enum { HG_SAMP_LINEAR = 1, HG_SAMP_WRAP_S = 2, HG_SAMP_WRAP_T = 4, HG_SAMP_MIRROR_S = 8, HG_SAMP_MIRROR_T = 16 };
+typedef struct {
+    QRXHGState s;                 /* blend, depth, cull, alpha test, viewport (texture, env, fog unused) */
+    uint32_t program;             /* from qrx_hg_program */
+    uint32_t tex[16];             /* per sampler, 0 none */
+    uint8_t samp[16];             /* HG_SAMP_* */
+    unsigned nvary;
+    float c[224][4];              /* constants */
+    int32_t ci[16][4];
+    uint32_t cb;
+} QRXHGProgState;
+uint32_t qrx_hg_program(const uint32_t *tokens, unsigned count) __attribute__((weak));
+void qrx_hg_program_free(uint32_t id) __attribute__((weak));
+void qrx_hg_triangles_prog(const QRXHGProgState *s, const float *v, unsigned count) __attribute__((weak));
 #endif
 #endif

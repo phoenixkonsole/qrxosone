@@ -1,0 +1,89 @@
+name: PhotoCraftOS4
+description: The Photoshop clone for OS4.
+version: 0.3
+date: 20261120-12.26
+author: kikems / AmigaWave
+submitter: kikems
+email: kikems/mac com
+donateurl: https://ko-fi.com/kikems
+category: graphics/edit
+replaces: graphics/edit/photocraft.lha
+requirements: mesa lib and Clib4
+license: APL
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14292
+hend:
+
+
+PhotoCraft is an open-source image editor: layers, masks, adjustment layers,
+layer styles, type, vectors, brushes, filters, and real Photoshop (PSD/PSB)
+files, plus PNG, JPEG, TIFF, WebP, GIF, BMP, Targa, OpenEXR, Amiga IFF and
+more. This is an unofficial port of PhotoCraft 0.16.0 to AmigaOS 4 (PPC). It
+is based on PhotoCraft by the ArtCraft team
+(https://github.com/storytold/photocraft) and is not made, endorsed or
+supported by the ArtCraft team. PhotoCraft is not affiliated with Adobe Inc.
+
+New in 0.3
+- File > Print prints through the printer.device (Prefs/Printer).
+- Shortcuts work with any keymap (Polish, Czech, Russian...).
+- No more redrawing while idle: less CPU use when nothing happens.
+- On slower machines (Sam460...) filters, opening and saving share the
+  processor with a busy interface instead of waiting for it.
+
+Requirements
+- AmigaOS 4.1 on a PowerPC G3 or newer (tested on an AmigaOne X5000)
+- clib4.library 2.4 or newer
+- mesa.library 1.2 or newer (Mesa 3D for AmigaOS 4 by kas1e)
+- A Radeon graphics card supported by Mesa, with A-EON's RadeonHD or
+  RadeonRX driver (tested with RadeonRX); Warp3D Nova is not used
+- About 1 GB of free RAM
+
+Installation
+Unpack the archive anywhere writable and double-click the PhotoCraft icon.
+
+Amiga integration
+- Files are opened and saved with ASL requesters; image files can be dragged
+  from Workbench onto the window (onto the canvas, they become a new layer).
+- Copy and paste images through the Amiga clipboard as IFF ILBM, to and from
+  other Amiga programs; text goes as FTXT.
+- Amiga IFF pictures open in 1-8 bitplanes, EHB, HAM6, HAM8, 24-bit ILBM and
+  PBM, and save in all of them but PBM (Amiga IFF Options): 24-bit,
+  2-256 colours, EHB, HAM6 or HAM8, with dithering.
+- Save As asks for the file format first (the ASL requester has no list).
+- The window remembers its position and size and can be zoomed and
+  iconified.
+- The interface follows the Locale language (English, Spanish, German,
+  French, Italian and more).
+- An ARexx port (PHOTOCRAFT) runs any menu command from scripts: open,
+  filter, save, batch processing (examples in the Rexx drawer).
+- View > Screen Mode: window, full screen (the whole interface on a screen
+  of its own) or presentation (the picture alone).
+- The pointer changes with the tool (magnifier, hand, crosshair, text...).
+- Project icons with PhotoCraft as their default tool open in it.
+- Large pictures appear at once at low resolution and sharpen in bands, so
+  the window keeps answering, also while a filter runs.
+- Typing, the clipboard and file names follow the Locale's character set
+  (Polish, Czech, Russian...), with AltGr letters.
+- File > Print prints through the printer.device (Prefs/Printer).
+- On slower machines (Sam460...) filters, opening and saving share the
+  processor with a busy interface instead of waiting for it.
+
+Notes
+- The canvas is composited by the CPU: heavy filters on large documents take
+  a while.
+- Full English and Spanish instructions are in ReadMe and LEEME; all
+  licenses are in the Licenses drawer.
+
+Built with the Rust compiler for AmigaOS 4 by AmigaLabs and clib4.
+Thanks to kas1e for Mesa on AmigaOS 4, and to Andrea Palmate (afxgroup)
+and the clib4 developers for clib4 (based on clib2 by Olaf Barthel).
+Thanks also to Javier Rivas (Javirulo) for testing and help.
+
+Source code: https://github.com/kikems-retro/PhotoCraft-amiga
+
+If you like PhotoCraft for AmigaOS 4, you can support the port with a
+donation: https://ko-fi.com/kikems
+
+

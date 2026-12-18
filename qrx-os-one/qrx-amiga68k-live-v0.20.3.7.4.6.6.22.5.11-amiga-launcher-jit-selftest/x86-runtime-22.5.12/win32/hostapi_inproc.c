@@ -27,6 +27,9 @@ const QRXHostApi qrx_api_vk_procs[] = { { NULL, 0, NULL } };
 int qw_inproc_api(qwin *w, uint32_t op, uint32_t idx, const char *name)
 {
     const QRXHostApi *f = qrx_hostapi_find(name);
+    extern uint64_t qrx_hg_pixels(void);
+    qw_gpu_pixels = qrx_hg_pixels;         /* the headless clock charges the GPU's work */
+    {   extern uint64_t qrx_hg_frames(void); qw_gpu_frames = qrx_hg_frames; }
     if (!g_scratch) g_scratch = qw_alloc(w, 4096);
     qrx_hostapi_context(NULL, &w->cpu, g_scratch);
     if (f && op == 1 && idx < INPROC_THUNKS) {
@@ -36,6 +39,9 @@ int qw_inproc_api(qwin *w, uint32_t op, uint32_t idx, const char *name)
     return f != NULL;
 }
 
+/* Called before each in-process host call with its name (DirectDraw puts back its pending copies
+   onto the Direct3D frame before the next Direct3D call) */
+extern void (*qw_inproc_pre)(qwin *w, const char *name);    /* dx.c */
 int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx)
 {
     static int log_on = -1;
@@ -48,13 +54,14 @@ int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx)
     sp = c->r[X86_ESP];
     ret = x86_rd32(c, sp);
     for (i = 0; i < 16; i++) a[i] = x86_rd32(c, sp + 4u + (uint32_t)i * 4u);
+    if (qw_inproc_pre && f->name) qw_inproc_pre(w, f->name);
     for (tries = 0; tries < 16; tries++) {
         uint32_t size;
-        r = f->fn(c, a);
+        r = qrx_hostapi_call(f, c, a);
         if (!qrx_hostapi_alloc_request) break;
         size = qrx_hostapi_alloc_request;
         qrx_hostapi_alloc_request = 0;
-        qrx_hostapi_alloc_result(qw_alloc(w, size), size);
+        qrx_hostapi_alloc_result(qw_alloc_video(w, size), size);   /* textures and buffers: video memory, outside the 512 MB heap */
     }
     if (log_on < 0) log_on = getenv("QRX_D3D_LOG") != NULL;
     if (log_on) {
@@ -67,6 +74,10 @@ int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx)
         if (pre == (const char *)1) pre = getenv("QRX_API_TRACE");
         if (pre && f->name && !strncmp(f->name, pre, strlen(pre)))
             qw_log(w, "host %s(%08x, %08x, %08x, %08x, %08x, %08x) = %08x ret=%08x", f->name, a[0], a[1], a[2], a[3], a[4], a[5], r, ret);
+    }
+    {   /* the Direct3D calls of the frames QRX_D3D8_TRACE names */
+        extern int qrx_d3d8_tracing(void);
+        if (qrx_d3d8_tracing()) fprintf(stderr, "[D3DC] %s(%08x, %08x, %08x, %08x, %08x) = %08x\n", f->name ? f->name : "?", a[0], a[1], a[2], a[3], a[4], r);
     }
     if (w->trace) qw_log(w, "host %s(%08x, %08x, %08x, %08x) = %08x", f->name ? f->name : "?", a[0], a[1], a[2], a[3], r);
     if (c->fault) return 1;

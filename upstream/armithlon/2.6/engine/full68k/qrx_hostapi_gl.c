@@ -1,5 +1,5 @@
 /* OpenGL 1.1 for x86 programs on the host GPU: fixed function, immediate mode and
- * client arrays, textures, the matrix stacks. Lighting, display lists, and anything
+ * client arrays, textures, the matrix stacks. Lighting and anything
  * newer are absent; calls to those stop the program with an "unimplemented" message. */
 #include <stdio.h>
 #include "qrx_hostapi.h"
@@ -165,7 +165,17 @@ GLF(gl_ColorMask){UNUSED_ARGS;ensure();st.color_write=(a[0]|a[1]|a[2]|a[3])&255u
 GLF(gl_ClearColor){UNUSED_ARGS;for(int i=0;i<4;i++)clear_rgba[i]=F(i);return 0;}
 GLF(gl_ClearDepth){UNUSED_ARGS;clear_z=(float)api_double(a);return 0;}
 GLF(gl_Clear){UNUSED_ARGS;ensure();qrx_hg_clear((a[0]&0x4000u)!=0,(a[0]&0x100u)!=0,clear_rgba[0],clear_rgba[1],clear_rgba[2],clear_rgba[3],clear_z);return 0;}
-GLF(gl_Viewport){UNUSED_ARGS;ensure();vp_x=(int)a[0];vp_y=(int)a[1];vp_w=(int)a[2];vp_h=(int)a[3];return 0;}
+GLF(gl_Viewport){
+    UNUSED_ARGS;ensure();
+    vp_x=(int)a[0];vp_y=(int)a[1];vp_w=(int)a[2];vp_h=(int)a[3];
+    /* The picture is as large as the window: a viewport over a larger window than the 640x480
+       start says so (Lugaru draws at 800x600), and the target grows to it. */
+    if(!vp_x&&!vp_y&&vp_w>=320&&vp_h>=200&&vp_w<=2048&&vp_h<=2048&&((unsigned)vp_w>win_w||(unsigned)vp_h>win_h)){
+        win_w=(unsigned)vp_w;win_h=(unsigned)vp_h;
+        qrx_hg_open(win_w,win_h);
+    }
+    return 0;
+}
 GLF(gl_MatrixMode){UNUSED_ARGS;matrix_mode=a[0]==0x1701?1:a[0]==0x1702?2:0;return 0;}
 GLF(gl_LoadIdentity){UNUSED_ARGS;*cur_matrix()=identity;return 0;}
 static void rd_matf(x86cpu *c,uint32_t p,Mat *m){for(unsigned i=0;i<16;i++)m->m[i]=rdf(c,p+i*4u);}
@@ -238,10 +248,56 @@ GLF(gl_BindTexture){
     if(!gltex[bound_tex].hg){gltex[bound_tex].wrap_s=gltex[bound_tex].wrap_t=true;gltex[bound_tex].linear=true;}
     return 0;
 }
+/* GL 1.2 packed pixel types: one 16- or 32-bit value a pixel, its components from the most
+ * significant end (the _REV types from the least), in the order the format names them. */
+static int packed_type(uint32_t type,int *bytes,int bits[4],int *rev){
+    static const struct{uint32_t t;int bytes,rev,b[4];}pk[]={
+        {0x8035,4,0,{8,8,8,8}},{0x8367,4,1,{8,8,8,8}},          /* UNSIGNED_INT_8_8_8_8(_REV) */
+        {0x8363,2,0,{5,6,5,0}},{0x8364,2,1,{5,6,5,0}},          /* UNSIGNED_SHORT_5_6_5(_REV) */
+        {0x8033,2,0,{4,4,4,4}},{0x8365,2,1,{4,4,4,4}},          /* UNSIGNED_SHORT_4_4_4_4(_REV) */
+        {0x8034,2,0,{5,5,5,1}},{0x8366,2,1,{1,5,5,5}},          /* 5_5_5_1, 1_5_5_5_REV */
+    };
+    for(unsigned i=0;i<sizeof(pk)/sizeof(pk[0]);i++)if(pk[i].t==type){
+        *bytes=pk[i].bytes;*rev=pk[i].rev;
+        if(pk[i].t==0x8366){bits[0]=5;bits[1]=5;bits[2]=5;bits[3]=1;}   /* stored A1 B5 G5 R5: components R,G,B,A from the low end */
+        else for(int k=0;k<4;k++)bits[k]=pk[i].b[k];
+        return 1;
+    }
+    return 0;
+}
+static uint8_t scale_bits(uint32_t v,int bits){return bits>=8?(uint8_t)v:bits<=0?255:(uint8_t)((v*255u+((1u<<bits)-1u)/2u)/((1u<<bits)-1u));}
 /* Any supported client format into RGBA8. Returns a malloc'd block. */
 static uint8_t *to_rgba(x86cpu *c,uint32_t src,int w,int h,uint32_t format,uint32_t type){
     unsigned comps=format==0x1908?4u:format==0x1907?3u:format==0x80E1?4u:format==0x80E0?3u:format==0x190A?2u:1u;
-    if(type!=0x1401){gl_error=GL_INVALID_ENUM;return NULL;}
+    int pbytes=0,pbits[4]={0,0,0,0},prev=0;
+    if(type!=0x1401&&!packed_type(type,&pbytes,pbits,&prev)){gl_error=GL_INVALID_ENUM;return NULL;}
+    if(pbytes){
+        size_t row=(size_t)w*(size_t)pbytes;
+        row=(row+(size_t)unpack_align-1u)&~((size_t)unpack_align-1u);
+        uint8_t *out=malloc((size_t)w*h*4u);
+        if(!out)return NULL;
+        int n=comps>=4?4:3;
+        for(int y=0;y<h;y++){
+            uint32_t p=src+(uint32_t)((size_t)y*row);
+            uint8_t *d=out+(size_t)y*w*4u;
+            for(int x=0;x<w;x++,d+=4,p+=(uint32_t)pbytes){
+                uint32_t v=pbytes==4?x86_rd32(c,p):x86_rd16(c,p);
+                uint8_t cc[4]={0,0,0,255};
+                if(prev){                                 /* first component in the low bits */
+                    int sh=0;
+                    for(int k=0;k<n;k++){cc[k]=scale_bits((v>>sh)&((1u<<pbits[k])-1u),pbits[k]);sh+=pbits[k];}
+                }else{
+                    int sh=pbytes*8;
+                    for(int k=0;k<n;k++){sh-=pbits[k];cc[k]=scale_bits((v>>sh)&((1u<<pbits[k])-1u),pbits[k]);}
+                }
+                if(n==3)cc[3]=255;
+                if(format==0x80E1||format==0x80E0){d[0]=cc[2];d[1]=cc[1];d[2]=cc[0];}
+                else{d[0]=cc[0];d[1]=cc[1];d[2]=cc[2];}
+                d[3]=cc[3];
+            }
+        }
+        return out;
+    }
     size_t row=(size_t)w*comps;
     row=(row+(size_t)unpack_align-1u)&~((size_t)unpack_align-1u);
     uint8_t *out=malloc((size_t)w*h*4u);
@@ -328,7 +384,9 @@ GLF(gl_GetString){
     switch(a[0]){
     case 0x1F00:return put_string(c,0,"QRX");
     case 0x1F01:return put_string(c,1,"ARMithlon host GPU");
-    case 0x1F02:return put_string(c,2,"1.1.0");
+    /* 1.2: BGRA and the packed pixel types are understood (Allegro 5 refuses less than 1.2);
+     * QRX_GL_VERSION overrides the string. */
+    case 0x1F02:return put_string(c,2,getenv("QRX_GL_VERSION")?getenv("QRX_GL_VERSION"):"1.2.0");
     case 0x1F03:return put_string(c,3,"");
     default:gl_error=GL_INVALID_ENUM;return 0;
     }
@@ -456,14 +514,134 @@ GLF(wgl_GetCurrent){UNUSED_ARGS;return imm?0x7C000001u:0;}
 GLF(gl_SwapBuffers){UNUSED_ARGS;ensure();qrx_hg_present();return 1;}
 GLF(gl_ChoosePixelFormat){UNUSED_ARGS;return 1;}
 GLF(gl_DescribePixelFormat){
-    /* PIXELFORMATDESCRIPTOR: double buffered RGBA, 32 color, 24 depth */
+    /* PIXELFORMATDESCRIPTOR: double buffered RGBA, 32 color (8 bits a channel, ARGB shifts),
+     * 24 depth, 8 stencil. Allegro 5 builds its pixel format from the channel bits. */
     if(a[3]){
         for(uint32_t i=0;i<a[2]&&i<40;i++)x86_wr8(c,a[3]+i,0);
         x86_wr16(c,a[3],40);x86_wr16(c,a[3]+2,1);x86_wr32(c,a[3]+4,0x25);
-        x86_wr8(c,a[3]+9,32);x86_wr8(c,a[3]+23,24);
+        x86_wr8(c,a[3]+9,32);
+        x86_wr8(c,a[3]+10,8);x86_wr8(c,a[3]+11,16);x86_wr8(c,a[3]+12,8);x86_wr8(c,a[3]+13,8);
+        x86_wr8(c,a[3]+14,8);x86_wr8(c,a[3]+15,0);x86_wr8(c,a[3]+16,8);x86_wr8(c,a[3]+17,24);
+        x86_wr8(c,a[3]+23,24);x86_wr8(c,a[3]+24,8);
     }
     return 1;
 }
+/* GLU 1.2, the parts games of the time call (Lugaru, Weird Worlds): glu32.dll is not on the
+ * guest, its functions bind here by name like OpenGL's. */
+GLF(glu_Perspective){
+    UNUSED_ARGS;
+    double fovy=api_double(a),aspect=api_double(a+2),n=api_double(a+4),f=api_double(a+6);
+    double ct=1.0/tan(fovy*M_PI/360.0);
+    Mat m;memset(&m,0,sizeof(m));
+    if(aspect==0||n==f)return 0;
+    m.m[0]=(float)(ct/aspect);m.m[5]=(float)ct;
+    m.m[10]=(float)((f+n)/(n-f));m.m[11]=-1;m.m[14]=(float)(2*f*n/(n-f));
+    apply_matrix(&m);
+    return 0;
+}
+/* Display lists: the calls between glNewList and glEndList, kept with their arguments and run
+   again by glCallList(s). Pointer arguments are read when the list runs. */
+typedef struct { const QRXHostApi *f; uint32_t a[16]; } GLListCall;
+typedef struct { GLListCall *c; unsigned n,cap; bool used; } GLList;
+#define GL_LIST_MAX 8192u
+static GLList gllist[GL_LIST_MAX];
+static uint32_t list_base,list_rec,list_next=1;
+static bool list_exec;
+int qrx_gl_list_active;
+static bool list_kept(const QRXHostApi *f){
+    extern const QRXHostApi qrx_api_gl[];
+    static const char *const now[]={"glNewList","glEndList","glGenLists","glDeleteLists","glIsList","glListBase","glGenTextures",
+        "glDeleteTextures","glIsTexture","glGetError","glGetString","glGetIntegerv","glGetFloatv","glGetBooleanv","glGetDoublev",
+        "glReadPixels","glVertexPointer","glColorPointer","glTexCoordPointer","glEnableClientState","glDisableClientState",
+        "glPixelStorei","glFinish","glFlush",NULL};
+    if(!f->name||f->name[0]!='g'||f->name[1]!='l'||(f->name[2]<'A'||f->name[2]>'Z'))return false;
+    static size_t nt;
+    if(!nt)while(qrx_api_gl[nt].name)nt++;
+    if(f<qrx_api_gl||f>=qrx_api_gl+nt)return false;   /* only the GL table proper */
+    for(int i=0;now[i];i++)if(!strcmp(f->name,now[i]))return false;
+    return true;
+}
+int qrx_gl_list_record(const QRXHostApi *f,const uint32_t *a){
+    if(!list_kept(f))return 0;
+    GLList *l=&gllist[list_rec];
+    if(l->n==l->cap){
+        unsigned nc=l->cap?l->cap*2u:64u;
+        GLListCall *p=realloc(l->c,nc*sizeof *p);
+        if(!p)return 0;
+        l->c=p;l->cap=nc;
+    }
+    l->c[l->n].f=f;memcpy(l->c[l->n].a,a,sizeof l->c[l->n].a);l->n++;
+    return list_exec?0:1;
+}
+GLF(gl_GenLists){
+    UNUSED_ARGS;
+    uint32_t n=a[0],first=list_next;
+    if(!n||first+n>GL_LIST_MAX)return 0;
+    for(uint32_t i=0;i<n;i++)gllist[first+i].used=true;
+    list_next+=n;
+    return first;
+}
+GLF(gl_DeleteLists){UNUSED_ARGS;for(uint32_t i=0;i<a[1];i++)if(a[0]+i<GL_LIST_MAX){gllist[a[0]+i].n=0;}return 0;}
+GLF(gl_IsList){UNUSED_ARGS;return a[0]<GL_LIST_MAX&&gllist[a[0]].used;}
+GLF(gl_NewList){
+    UNUSED_ARGS;
+    if(!a[0]||a[0]>=GL_LIST_MAX){gl_error=0x501;return 0;}
+    list_rec=a[0];gllist[list_rec].n=0;gllist[list_rec].used=true;
+    list_exec=a[1]==0x1301;
+    qrx_gl_list_active=1;
+    return 0;
+}
+GLF(gl_EndList){UNUSED_ARGS;qrx_gl_list_active=0;list_rec=0;return 0;}
+static uint32_t gl_CallList(x86cpu *c,const uint32_t *a);
+#define gl_CallList_fn gl_CallList
+static void call_list(x86cpu *c,uint32_t id,int depth){
+    if(id>=GL_LIST_MAX||depth>64)return;
+    GLList *l=&gllist[id];
+    for(unsigned i=0;i<l->n;i++){
+        const GLListCall *k=&l->c[i];
+        if(k->f->fn==gl_CallList_fn){call_list(c,k->a[0],depth+1);continue;}
+        k->f->fn(c,k->a);
+    }
+}
+GLF(gl_CallList){call_list(c,a[0],0);return 0;}
+GLF(gl_ListBase){UNUSED_ARGS;list_base=a[0];return 0;}
+GLF(gl_CallLists){
+    uint32_t n=a[0],type=a[1],p=a[2];
+    for(uint32_t i=0;i<n;i++){
+        uint32_t v;
+        switch(type){
+        case 0x1400:v=(uint32_t)(int32_t)(int8_t)(x86_rd32(c,p+i)&255u);break;
+        case 0x1401:v=x86_rd32(c,p+i)&255u;break;
+        case 0x1402:v=(uint32_t)(int32_t)(int16_t)(x86_rd32(c,p+i*2u)&0xFFFFu);break;
+        case 0x1403:v=x86_rd32(c,p+i*2u)&0xFFFFu;break;
+        case 0x1404:case 0x1405:v=x86_rd32(c,p+i*4u);break;
+        case 0x1406:v=(uint32_t)api_float(x86_rd32(c,p+i*4u));break;
+        default:gl_error=GL_INVALID_ENUM;return 0;
+        }
+        call_list(c,list_base+v,0);
+    }
+    return 0;
+}
+GLF(glu_Ortho2D){
+    /* glOrtho with near -1 and far 1 */
+    uint32_t b[12];
+    double one=1.0,mone=-1.0;
+    memcpy(b,a,8*sizeof(uint32_t));
+    memcpy(b+8,&mone,8);memcpy(b+10,&one,8);
+    return gl_Ortho(c,b);
+}
+GLF(glu_Build2DMipmaps){
+    /* target, components, w, h, format, type, data: the base level is all the renderer samples */
+    uint32_t b[9]={a[0],0,a[1],a[2],a[3],0,a[4],a[5],a[6]};
+    gl_TexImage2D(c,b);
+    return 0;
+}
+GLF(glu_ErrorString){
+    UNUSED_ARGS;
+    const char *s=a[0]==0?"no error":a[0]==0x500?"invalid enumerant":a[0]==0x501?"invalid value":a[0]==0x502?"invalid operation":a[0]==0x505?"out of memory":"unknown error";
+    return put_string(c,4,s);
+}
+GLF(glu_GetString){UNUSED_ARGS;return put_string(c,5,a[0]==100800?"1.2":"");}
 #define API(n,na,f) {n,na,f}
 const QRXHostApi qrx_api_gl[]={
     API("glBegin",1,gl_Begin),API("glEnd",0,gl_End),API("glVertex2f",2,gl_Vertex2f),API("glVertex3f",3,gl_Vertex3f),API("glVertex4f",4,gl_Vertex4f),
@@ -493,7 +671,11 @@ const QRXHostApi qrx_api_gl[]={
     API("wglCreateContext",1,wgl_CreateContext),API("wglMakeCurrent",2,wgl_true),API("wglDeleteContext",1,wgl_true),API("wglGetCurrentContext",0,wgl_GetCurrent),
     API("wglGetCurrentDC",0,wgl_GetCurrent),API("wglGetProcAddress",1,gl_noop),API("wglSwapBuffers",1,gl_SwapBuffers),API("SwapBuffers",1,gl_SwapBuffers),
     API("ChoosePixelFormat",2,gl_ChoosePixelFormat),API("SetPixelFormat",3,wgl_true),API("DescribePixelFormat",4,gl_DescribePixelFormat),API("GetPixelFormat",1,gl_ChoosePixelFormat),
+    API("gluPerspective",8,glu_Perspective),API("gluOrtho2D",8,glu_Ortho2D),API("gluBuild2DMipmaps",7,glu_Build2DMipmaps),
+    API("gluErrorString",1,glu_ErrorString),API("gluGetString",1,glu_GetString),
     API("glColor3ubv",1,gl_Color3ubv),API("glReadPixels",7,gl_ReadPixels),API("glGetBooleanv",2,gl_GetBooleanv),API("glGetDoublev",2,gl_GetDoublev),
+    API("glGenLists",1,gl_GenLists),API("glDeleteLists",2,gl_DeleteLists),API("glIsList",1,gl_IsList),API("glNewList",2,gl_NewList),
+    API("glEndList",0,gl_EndList),API("glCallList",1,gl_CallList),API("glCallLists",3,gl_CallLists),API("glListBase",1,gl_ListBase),
     {NULL,0,NULL}
 };
 /* Every other OpenGL 1.1 entry point (Quake II and III take the whole table with GetProcAddress, and a

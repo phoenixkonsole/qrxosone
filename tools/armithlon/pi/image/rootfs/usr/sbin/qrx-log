@@ -1,0 +1,60 @@
+#!/bin/sh
+# QRX ARMithlon Pi 4: diagnostics on the boot partition, readable with a card reader on any
+# computer (QRXBOOT/qrx-log/). Nothing personal goes there: no Wi-Fi names or keys, no serial number.
+#   qrx-log boot      once per boot (rcS): the board, the kernel, the card; the logs of the boot
+#                     before move to qrx-log/prev/
+#   qrx-log session   after QRX OS One ended or failed (/qrx/session): the engine's log, the display
+#                     connectors as the kernel sees them, the kernel log
+#   qrx-log note TEXT one line in qrx-log/session.txt
+# log=0 in qrx.txt turns it off.
+export PATH=/usr/sbin:/usr/bin
+L=/boot/qrx-log
+grep -q ' /boot ' /proc/mounts || exit 0
+[ "$(sed -n 's/^[[:space:]]*log[[:space:]]*=[[:space:]]*\([0-9]*\).*/\1/p' /boot/qrx.txt 2>/dev/null | tail -1)" = 0 ] && exit 0
+mkdir -p $L 2>/dev/null || exit 0
+stamp() { printf '[%s s] ' "$(cut -d' ' -f1 /proc/uptime)"; }
+
+display() {
+    for c in /sys/class/drm/card*-*; do
+        [ -e "$c/status" ] || continue
+        e=$(wc -c < "$c/edid" 2>/dev/null || echo 0)
+        printf '%s: %s, %s, EDID %s bytes, modes: %s\n' "${c##*/}" "$(cat $c/status)" "$(cat $c/enabled 2>/dev/null)" \
+            "$e" "$(head -6 $c/modes 2>/dev/null | tr '\n' ' ')"
+    done
+    ls /dev/dri 2>/dev/null | tr '\n' ' '; echo
+}
+
+case "$1" in
+boot)
+    if [ -e $L/boot.txt ]; then rm -rf $L/prev; mkdir -p $L/prev; mv $L/*.txt $L/*.log $L/prev/ 2>/dev/null; fi
+    {
+        echo "QRX ARMithlon Pi 4 - $(cat /etc/qrx/version 2>/dev/null)"
+        echo "boot $(cat /etc/qrx/boots 2>/dev/null), uptime $(cut -d' ' -f1 /proc/uptime) s"
+        echo "board: $(tr -d '\0' < /proc/device-tree/model 2>/dev/null), revision $(sed -n 's/^Revision[[:space:]]*: //p' /proc/cpuinfo)"
+        echo "kernel: $(uname -r) $(uname -v)"
+        echo "cmdline: $(cat /proc/cmdline)"
+        grep -E '^(MemTotal|MemAvailable|CmaTotal|CmaFree)' /proc/meminfo
+        echo "throttled: $(cat /sys/devices/platform/soc/soc:firmware/get_throttled 2>/dev/null || echo ?)"
+        echo "card: $(( $(cat /sys/class/block/mmcblk0/size 2>/dev/null || echo 0) / 2048 )) MiB, root partition $(( $(cat /sys/class/block/mmcblk0p2/size 2>/dev/null || echo 0) / 2048 )) MiB"
+        df -m / /boot 2>/dev/null
+        echo "--- qrx.txt"; grep -v '^[[:space:]]*#' /boot/qrx.txt 2>/dev/null | grep .
+        echo "--- display"; display
+        echo "--- input"; ls /dev/input 2>/dev/null | tr '\n' ' '; echo
+        echo "--- sound"; cat /proc/asound/cards 2>/dev/null
+    } > $L/boot.txt 2>&1
+    dmesg > $L/dmesg.txt 2>&1
+    ;;
+session)
+    {
+        stamp; echo "${2:-QRX OS One ended}"
+        echo "--- display"; display
+        for f in /run/armithlon-watchdog.log; do [ -s $f ] && { echo "--- $f"; tail -20 $f; }; done
+    } >> $L/session.txt 2>&1
+    [ -s /run/armithlon.log ] && tail -400 /run/armithlon.log > $L/engine32.log
+    [ -s /run/armithlon64.log ] && tail -400 /run/armithlon64.log > $L/engine64.log
+    dmesg > $L/dmesg.txt 2>&1
+    ;;
+note) shift; { stamp; echo "$*"; } >> $L/session.txt ;;
+*) echo "usage: qrx-log boot | session [TEXT] | note TEXT" >&2; exit 2 ;;
+esac
+sync

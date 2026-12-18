@@ -46,10 +46,12 @@ GF(grSstWinOpen){
     return qrx_hg_open(win_w,win_h)?1u:0u;
 }
 GF(grSstQueryHardware){
-    /* GrHwConfiguration: num_sst, then a Voodoo2-like SST: 12 MB frame, 2 TMUs */
+    /* GrHwConfiguration: num_sst, then a Voodoo-like SST with one TMU. The renderer binds one
+       texture per triangle (grTexCombine is not modelled), so with two TMUs Descent 3 drew wall
+       texture and lightmap in one pass and got a mix of both; with one it draws two passes. */
     for(uint32_t i=0;i<64;i+=4)x86_wr32(c,a[0]+i,0);
     x86_wr32(c,a[0],1);x86_wr32(c,a[0]+4,1);
-    x86_wr32(c,a[0]+8,4);x86_wr32(c,a[0]+12,1);x86_wr32(c,a[0]+16,2);
+    x86_wr32(c,a[0]+8,4);x86_wr32(c,a[0]+12,1);x86_wr32(c,a[0]+16,1);
     return 1;
 }
 GF(grSstQueryBoards){x86_wr32(c,a[0],1);return 1;}
@@ -223,16 +225,18 @@ GF(grCullMode){
     glide_cull=a[0];
     return 0;
 }
-static uint8_t blend(uint32_t f){
+/* 2 and 6 name the other side's colour: as a source factor GR_BLEND_DST_COLOR, as a destination
+   factor GR_BLEND_SRC_COLOR. Descent 3 multiplies its lightmaps onto the walls with DST_COLOR, ZERO. */
+static uint8_t blend(uint32_t f,bool src){
     switch(f){
-    case 0:return HG_BLEND_ZERO;case 1:return HG_BLEND_SRC_ALPHA;case 2:return HG_BLEND_SRC_COLOR;
+    case 0:return HG_BLEND_ZERO;case 1:return HG_BLEND_SRC_ALPHA;case 2:return src?HG_BLEND_DST_COLOR:HG_BLEND_SRC_COLOR;
     case 3:return HG_BLEND_DST_ALPHA;case 4:return HG_BLEND_ONE;case 5:return HG_BLEND_INV_SRC_ALPHA;
-    case 6:return HG_BLEND_INV_SRC_COLOR;case 7:return HG_BLEND_INV_DST_ALPHA;default:return HG_BLEND_ONE;
+    case 6:return src?HG_BLEND_INV_DST_COLOR:HG_BLEND_INV_SRC_COLOR;case 7:return HG_BLEND_INV_DST_ALPHA;default:return HG_BLEND_ONE;
     }
 }
 GF(grAlphaBlendFunction){
     NOARGS;
-    st.src=blend(a[0]);st.dst=blend(a[1]);
+    st.src=blend(a[0],true);st.dst=blend(a[1],false);
     st.blend=!(st.src==HG_BLEND_ONE&&st.dst==HG_BLEND_ZERO);
     return 0;
 }
@@ -495,7 +499,7 @@ GF(grGet){
     case 0x10:v[0]=0;break;                                     /* GR_NON_POWER_OF_TWO_TEXTURES */
     case 0x11:v[0]=1;break;                                     /* GR_NUM_FB */
     case 0x12:v[0]=0;break;                                     /* GR_NUM_SWAP_HISTORY_BUFFER */
-    case 0x13:v[0]=2;break;                                     /* GR_NUM_TMU */
+    case 0x13:v[0]=1;break;                                     /* GR_NUM_TMU (see grSstQueryHardware) */
     case 0x14:v[0]=0;break;                                     /* GR_PENDING_BUFFERSWAPS: none, the host has drawn */
     case 0x15:case 0x16:v[0]=1;break;                           /* GR_REVISION_FB, _TMU */
     /* 0x17-0x21: GR_STATS_*, 0 */

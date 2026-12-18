@@ -1,0 +1,79 @@
+name: EffectsCraft-OS4
+description: The AfterEffects clone for OS4
+version: 0.5
+date: 20261120-12.25
+author: kikems / AmigaWave
+submitter: kikems
+email: kikems/mac com
+url: https://youtu.be/ISkxHGIgPas
+donateurl: https://ko-fi.com/kikems
+category: video/edit
+replaces: video/edit/effectcraft.lha
+requirements: mesa lib and Clib4
+license: GPL
+minosversion: 4.1
+texttype: Plain text
+distribute: yes
+fileid: 14298
+hend:
+
+
+EffectCraft is an open-source motion graphics and visual effects compositor:
+layers, keyframes, masks, effects, text, a timeline and a real-time GPU
+viewer. This is an unofficial port to AmigaOS 4 (PPC), version 0.5, based on
+EffectCraft 0.16.0 (storytold/effectcraft commit eb51087, 23 October 2026).
+EffectCraft is made by the ArtCraft team
+(https://github.com/storytold/effectcraft); this port is not made, endorsed
+or supported by the ArtCraft team.
+
+Requirements
+- AmigaOS 4.1 on a PowerPC G3 or newer (tested on an AmigaOne X5000)
+- clib4.library
+- mesa.library (Mesa 3D for AmigaOS 4 by kas1e)
+- A Radeon card supported by kas1e's Mesa: RadeonRX driver (Polaris:
+  RX 550/560/570/580) or RadeonHD driver (Southern Islands: R7 240/250,
+  R9 280/280X). Mesa has been tested on AmigaOne X5000, X1000, Sam460 and
+  Pegasos2 (with a PCI-to-PCIe bridge); EffectCraft itself only on an X5000
+  with RadeonRX.
+- About 2 GB of RAM
+
+Installation
+Unpack the archive anywhere writable and double-click the EffectCraft icon.
+It checks that clib4.library and mesa.library are new enough (a requester
+says which version is needed and where to get it), then starts the program.
+The first start is slow (Mesa compiles the GPU shaders once; a requester
+says so before it begins); later starts are much faster.
+To try it out: File > Open Demo Project.
+
+Notes
+- The user interface runs at roughly 25-30 fps on an X5000; caches are kept
+  small to fit in AmigaOS 4's 32-bit address space.
+- Right Amiga+C/X/V use the system clipboard; the Edit menu's Copy/Paste
+  use EffectCraft's own (formatted text, inside the program only).
+- The interface follows the Locale language (Spanish and others).
+- The window remembers its position and size, and has zoom (whole screen)
+  and iconify gadgets.
+- Files dropped on the window from the Workbench are imported.
+- Full screen on a screen of its own: View > Enter Full Screen or
+  Alt+Return (the same again goes back to the window).
+- Options (SetEnv): AMIGA_AA 1 for anti-aliased UI edges, AMIGA_DIAG 1 for a
+  diagnostic log, AMIGA_MAX_FPS n to limit the frame rate.
+- Full English and Spanish instructions are in ReadMe and LEEME; all
+  licenses are in the Licenses drawer.
+
+Built with the Rust compiler for AmigaOS 4 by AmigaLabs and clib4.
+Thanks to kas1e for Mesa on AmigaOS 4, and to Andrea Palmate (afxgroup)
+and the clib4 developers for clib4 (based on clib2 by Olaf Barthel), and to
+Javier Rivas (Javirulo) for testing and help.
+
+Source code: https://github.com/kikems-retro/effectcraft-amiga
+Support the port: https://ko-fi.com/kikems
+
+
+
+
+
+
+
+
+

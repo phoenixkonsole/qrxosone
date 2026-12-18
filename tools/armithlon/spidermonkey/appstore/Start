@@ -6,8 +6,10 @@
 ; a step that fails (a folder that is already there, ...) must not end the script before ThunderCat starts
 FailAt 21
 Stack 2000000
-; PIPE: for Gecko's pipes
-If NOT EXISTS PIPE:
+; PIPE: for Gecko's pipes (the system mounts it at boot). Assign EXISTS, not EXISTS PIPE:: a lock on
+; the handler's root fails, a second Mount then stops this script with a "Mount Failure" requester
+Assign >NIL: PIPE: EXISTS
+If WARN
   If EXISTS DEVS:DOSDrivers/PIPE
     Mount >NIL: DEVS:DOSDrivers/PIPE
   EndIf

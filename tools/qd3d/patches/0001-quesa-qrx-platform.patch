@@ -1,0 +1,370 @@
+diff --git a/Development/Source/Core/Glue/QD3DDrawContext.cpp b/Development/Source/Core/Glue/QD3DDrawContext.cpp
+index b628021..072e16c 100644
+--- a/Development/Source/Core/Glue/QD3DDrawContext.cpp
++++ b/Development/Source/Core/Glue/QD3DDrawContext.cpp
+@@ -727,7 +727,7 @@ Q3PixmapDrawContext_GetPixmap(TQ3DrawContextObject drawContext, TQ3Pixmap *pixma
+ //      Q3XBuffers_New : Quesa API entry point.
+ //-----------------------------------------------------------------------------
+ #pragma mark -
+-#if QUESA_OS_UNIX
++#if QUESA_OS_UNIX && !QUESA_OS_QRX
+ TQ3XBufferObject
+ Q3XBuffers_New(Display *dpy, TQ3Uns32 numBuffers, Window window)
+ {
+diff --git a/Development/Source/Core/Glue/QD3DMemory.cpp b/Development/Source/Core/Glue/QD3DMemory.cpp
+index 8f65489..e3c05f9 100644
+--- a/Development/Source/Core/Glue/QD3DMemory.cpp
++++ b/Development/Source/Core/Glue/QD3DMemory.cpp
+@@ -59,6 +59,8 @@
+ 	extern volatile int32_t	gObjectCount;
+ #elif QUESA_OS_WIN32
+ 	extern volatile LONG		gObjectCount;
++#else
++	extern volatile int32_t	gObjectCount;
+ #endif
+ 
+ 
+diff --git a/Development/Source/Core/System/E3DrawContext.cpp b/Development/Source/Core/System/E3DrawContext.cpp
+index 56338e5..e8a0fa5 100644
+--- a/Development/Source/Core/System/E3DrawContext.cpp
++++ b/Development/Source/Core/System/E3DrawContext.cpp
+@@ -373,7 +373,7 @@ E3DrawContext_RegisterClass(void)
+ 			qd3dStatus = E3CocoaDrawContext_RegisterClass();
+ 	#endif
+ 	
+-#elif QUESA_OS_UNIX
++#elif QUESA_OS_UNIX && !QUESA_OS_QRX
+ 	if (qd3dStatus == kQ3Success)
+ 		qd3dStatus = E3XDrawContext_RegisterClass();
+ 
+@@ -419,8 +419,8 @@ E3DrawContext_UnregisterClass(void)
+ 			&& success;
+ 	#endif
+ 
+-#elif QUESA_OS_UNIX
+-	qsuccess = (kQ3Success == E3XDrawContext_UnregisterClass())
++#elif QUESA_OS_UNIX && !QUESA_OS_QRX
++	success = (kQ3Success == E3XDrawContext_UnregisterClass())
+ 			&& success;
+ 
+ #elif QUESA_OS_WIN32
+@@ -506,7 +506,7 @@ E3DrawContext_New(TQ3ObjectType drawContextType, void *drawContextTarget)
+ 	#endif
+ 	
+ 	
+-	#if QUESA_OS_UNIX
++	#if QUESA_OS_UNIX && !QUESA_OS_QRX
+ 		case kQ3DrawContextTypeX11:
+ 			drawContext = E3XDrawContext_NewWithWindow(drawContextType, drawContextTarget);
+ 			break;
+diff --git a/Development/Source/Core/System/E3DrawContext.h b/Development/Source/Core/System/E3DrawContext.h
+index 2945978..bc1d945 100644
+--- a/Development/Source/Core/System/E3DrawContext.h
++++ b/Development/Source/Core/System/E3DrawContext.h
+@@ -91,7 +91,7 @@ typedef struct TQ3DrawContextUnionData *TQ3DrawContextUnionDataPtr;
+ 	#endif
+ 
+ 
+-#elif QUESA_OS_UNIX
++#elif QUESA_OS_UNIX && !QUESA_OS_QRX
+ typedef struct OpaqueTQ3XBufferObject {
+ 	TQ3Uns32						numBuffers;
+ 	Display							*theDisplay;
+@@ -140,7 +140,7 @@ typedef struct TQ3DrawContextUnionData {
+ 		TQ3CocoaDrawContextState		cocoaData;
+ #endif
+ 
+-#elif QUESA_OS_UNIX
++#elif QUESA_OS_UNIX && !QUESA_OS_QRX
+ 		TQ3XDrawContextState			x11Data;
+ 
+ #elif QUESA_OS_WIN32
+@@ -241,7 +241,7 @@ bool					E3CocoaDrawContext_IsConvertToBackingNeeded( void );
+ 
+ 
+ // Unix specific
+-#if QUESA_OS_UNIX
++#if QUESA_OS_UNIX && !QUESA_OS_QRX
+ TQ3Status				E3XDrawContext_RegisterClass(void);
+ TQ3Status				E3XDrawContext_UnregisterClass(void);
+ 
+diff --git a/Development/Source/Core/System/E3Main.cpp b/Development/Source/Core/System/E3Main.cpp
+index 8ecf8ae..eb66b31 100644
+--- a/Development/Source/Core/System/E3Main.cpp
++++ b/Development/Source/Core/System/E3Main.cpp
+@@ -98,6 +98,9 @@
+ #elif QUESA_OS_WIN32
+ 	extern volatile LONG gObjectCount;
+ 	volatile LONG		gObjectCount = 0;
++#else
++	extern volatile int32_t gObjectCount;
++	volatile int32_t	gObjectCount = 0;
+ #endif
+ 
+ 
+@@ -606,6 +609,8 @@ e3root_new( TQ3Object theObject, void *privateData, const void *paramData )
+ 	OSAtomicIncrement32( &gObjectCount );
+ #elif QUESA_OS_WIN32
+ 	InterlockedIncrement( &gObjectCount );
++#else
++	__atomic_add_fetch( &gObjectCount, 1, __ATOMIC_RELAXED );
+ #endif
+ 	
+ 	return kQ3Success;
+@@ -687,6 +692,8 @@ e3root_delete( TQ3Object theObject, void *privateData )
+ 	OSAtomicDecrement32( &gObjectCount );
+ #elif QUESA_OS_WIN32
+ 	InterlockedDecrement( &gObjectCount );
++#else
++	__atomic_sub_fetch( &gObjectCount, 1, __ATOMIC_RELAXED );
+ #endif
+ 
+ 
+diff --git a/Development/Source/Core/System/E3Renderer.cpp b/Development/Source/Core/System/E3Renderer.cpp
+index 0738f1c..703a4ad 100644
+--- a/Development/Source/Core/System/E3Renderer.cpp
++++ b/Development/Source/Core/System/E3Renderer.cpp
+@@ -857,6 +857,14 @@ E3Renderer_Method_SubmitGeometry(TQ3ViewObject		theView,
+ TQ3RendererObject
+ E3Renderer_NewFromType(TQ3ObjectType rendererObjectType)
+ 	{
++#if QUESA_OS_QRX
++	// Classic QuickDraw 3D programs ask for the Interactive renderer, which Quesa
++	// does not have: they get the OpenGL renderer instead.
++	if ( rendererObjectType == kQ3RendererTypeInteractive &&
++		E3ClassTree::GetClass ( kQ3RendererTypeInteractive ) == nullptr )
++		rendererObjectType = kQ3RendererTypeOpenGL ;
++#endif
++
+ 	// Create the object
+ 	TQ3Object theObject = E3ClassTree::CreateInstance ( rendererObjectType, kQ3False, nullptr ) ;
+ 
+diff --git a/Development/Source/Platform/Unix/E3UnixDebug.cpp b/Development/Source/Platform/Unix/E3UnixDebug.cpp
+index eb282cf..8028684 100644
+--- a/Development/Source/Platform/Unix/E3UnixDebug.cpp
++++ b/Development/Source/Platform/Unix/E3UnixDebug.cpp
+@@ -47,6 +47,7 @@
+ #include "E3Debug.h"
+ 
+ #include <stdio.h>
++#include <stdlib.h>
+ 
+ 
+ 
+@@ -70,7 +71,8 @@ E3Assert(const char *srcFile, TQ3Uns32 lineNum, const char *theAssertion)
+ 
+ 
+ 	// Report the assertion failure
+-	fprintf(stderr, "Quesa Assertion: '%s' failed on line %ld of %s", theAssertion, lineNum, srcFile);
++	fprintf(stderr, "Quesa Assertion: '%s' failed on line %lu of %s\n", theAssertion, (unsigned long) lineNum, srcFile);
++	abort();	// E3Assert is Q3_NORETURN
+ }
+ 
+ 
+@@ -81,7 +83,7 @@ E3Assert(const char *srcFile, TQ3Uns32 lineNum, const char *theAssertion)
+ //      E3IsValidPtr : Check a pointer for validity.
+ //-----------------------------------------------------------------------------
+ TQ3Boolean
+-E3IsValidPtr(void *thePtr)
++E3IsValidPtr(const void *thePtr)
+ {
+ 
+ 
+@@ -97,3 +99,39 @@ E3IsValidPtr(void *thePtr)
+ 
+ 
+ 
++
++
++
++
++//=============================================================================
++//      E3LogMessage : Write a message to the log (stderr, or the file named
++//                     by the environment variable QUESA_LOG_FILE).
++//-----------------------------------------------------------------------------
++static FILE* sLogFile = NULL;
++
++void		E3LogMessage( const char* inMessage )
++{
++	if (sLogFile == NULL)
++	{
++		const char* path = getenv( "QUESA_LOG_FILE" );
++		if (path != NULL)
++			sLogFile = fopen( path, "a" );
++		if (sLogFile == NULL)
++			sLogFile = stderr;
++	}
++	fputs( inMessage, sLogFile );
++	fflush( sLogFile );
++}
++
++
++
++
++//=============================================================================
++//      E3CloseLog : Close the log file.
++//-----------------------------------------------------------------------------
++void		E3CloseLog( void )
++{
++	if ( (sLogFile != NULL) && (sLogFile != stderr) )
++		fclose( sLogFile );
++	sLogFile = NULL;
++}
+diff --git a/Development/Source/Platform/Unix/E3UnixPrefix.h b/Development/Source/Platform/Unix/E3UnixPrefix.h
+index fe7d46b..2fcdd9b 100644
+--- a/Development/Source/Platform/Unix/E3UnixPrefix.h
++++ b/Development/Source/Platform/Unix/E3UnixPrefix.h
+@@ -48,7 +48,8 @@
+ // Include files go here
+ 
+ 
+-#ifndef isfinite
++// (not on QRX: libc++ has std::isfinite as a function, and the macro would break <cmath>)
++#if !defined(isfinite) && !QUESA_OS_QRX
+ 	#define isfinite(x) finite(x)
+ #endif
+ 
+diff --git a/Development/Source/Renderers/Common/GLDrawContext.cpp b/Development/Source/Renderers/Common/GLDrawContext.cpp
+index aff2273..fc036a4 100644
+--- a/Development/Source/Renderers/Common/GLDrawContext.cpp
++++ b/Development/Source/Renderers/Common/GLDrawContext.cpp
+@@ -284,7 +284,7 @@ private:
+ };
+ 
+ // Platform specific types
+-#if QUESA_OS_UNIX
++#if QUESA_OS_UNIX && !QUESA_OS_QRX
+ class X11GLContext : public CQ3GLContext
+ {
+ public:
+@@ -1149,7 +1149,7 @@ gldrawcontext_fbo_new(	TQ3DrawContextObject theDrawContext,
+ 
+ 
+ #pragma mark -
+-#if QUESA_OS_UNIX
++#if QUESA_OS_UNIX && !QUESA_OS_QRX
+ 
+ X11GLContext::X11GLContext(
+ 			TQ3DrawContextObject theDrawContext )
+@@ -1911,6 +1911,10 @@ GLDrawContext_New(TQ3ViewObject theView, TQ3DrawContextObject theDrawContext, GL
+ 			#endif
+ 			}
+ 		
++		#elif QUESA_OS_QRX
++			glContext = QRXGLContext_New( theDrawContext, preferredDepthBits,
++				preferredStencilBits, shareTextures );
++
+ 		#elif QUESA_OS_UNIX
+ 			glContext = new X11GLContext(theDrawContext);
+ 
+diff --git a/Development/Source/Renderers/Common/GLPrefix.h b/Development/Source/Renderers/Common/GLPrefix.h
+index b260c66..3e6f5e0 100644
+--- a/Development/Source/Renderers/Common/GLPrefix.h
++++ b/Development/Source/Renderers/Common/GLPrefix.h
+@@ -67,6 +67,18 @@
+ 	typedef intptr_t GLintptr;
+ 	typedef intptr_t GLsizeiptr;
+ 
++#elif QUESA_OS_QRX
++	// QRX OS One: no X11, no GLU. The contexts come from QRXGLContext.cpp
++	// (EGL on Linux, CGL on macOS, the GL door on m68k64).
++	#if defined(__APPLE__)
++		#define GL_SILENCE_DEPRECATION 1
++		#include <OpenGL/gl.h>
++		#include <OpenGL/glext.h>
++	#else
++		#include <GL/gl.h>
++		#include <GL/glext.h>
++	#endif
++
+ #elif QUESA_OS_UNIX
+ // for glXGetProcAddressARB
+     #define GLX_GLXEXT_PROTOTYPES 1
+@@ -191,4 +203,19 @@ inline GLvoid* GLBufferObPtr( intptr_t offset )
+ 	return reinterpret_cast<GLvoid*>( static_cast<uintptr_t>( offset ) );
+ }
+ 
++#if QUESA_OS_QRX
++// QRXGLContext.cpp: the offscreen context of pixmap draw contexts, the GL
++// function lookup, and an image scaler in place of gluScaleImage.
++CQ3GLContext*	QRXGLContext_New( TQ3DrawContextObject theDrawContext,
++								TQ3Uns32 depthBits,
++								TQ3Uns32 stencilBits,
++								TQ3Boolean shareTextures );
++void*			QRXGL_GetProcAddress( const char* funcName );
++void			QRXGL_ScaleImage( GLenum format,
++								TQ3Uns32 srcWidth, TQ3Uns32 srcHeight,
++								const TQ3Uns8* srcData,
++								TQ3Uns32 dstWidth, TQ3Uns32 dstHeight,
++								TQ3Uns8* dstData );
++#endif
++
+ #endif
+diff --git a/Development/Source/Renderers/Common/GLTextureLoader.cpp b/Development/Source/Renderers/Common/GLTextureLoader.cpp
+index 0fba9d6..536d057 100644
+--- a/Development/Source/Renderers/Common/GLTextureLoader.cpp
++++ b/Development/Source/Renderers/Common/GLTextureLoader.cpp
+@@ -792,9 +792,14 @@ static void	ResizeImage(
+ 	
+ 	
+ 	// Resize the image
++#if QUESA_OS_QRX
++	QRXGL_ScaleImage( inGLFormat, inSrcWidth, inSrcHeight, inSrcImageData,
++		inDstWidth, inDstHeight, outDstImage.Address() );
++#else
+ 	gluScaleImage( inGLFormat,
+ 		inSrcWidth, inSrcHeight, GL_UNSIGNED_BYTE, inSrcImageData,
+ 		inDstWidth, inDstHeight, GL_UNSIGNED_BYTE, outDstImage.Address() );
++#endif
+ }
+ 
+ /*!
+diff --git a/Development/Source/Renderers/Common/GLUtils.cpp b/Development/Source/Renderers/Common/GLUtils.cpp
+index c4590e1..85ef09b 100644
+--- a/Development/Source/Renderers/Common/GLUtils.cpp
++++ b/Development/Source/Renderers/Common/GLUtils.cpp
+@@ -475,6 +475,13 @@ void*	GLGetProcAddress( const char* funcName )
+ {
+ 	return (void*)wglGetProcAddress( funcName );
+ }
++#elif QUESA_OS_QRX
++
++void*	GLGetProcAddress( const char* funcName )
++{
++	return QRXGL_GetProcAddress( funcName );
++}
++
+ #elif QUESA_OS_UNIX
+ 
+ void*	GLGetProcAddress( const char* funcName )
+diff --git a/SDK/Includes/Quesa/QuesaDrawContext.h b/SDK/Includes/Quesa/QuesaDrawContext.h
+index a3d6789..8150fd2 100644
+--- a/SDK/Includes/Quesa/QuesaDrawContext.h
++++ b/SDK/Includes/Quesa/QuesaDrawContext.h
+@@ -83,7 +83,7 @@
+ 
+ #endif // QUESA_OS_WIN32
+ 
+-#if QUESA_OS_UNIX
++#if QUESA_OS_UNIX && !QUESA_OS_QRX
+     #include <X11/Xlib.h>
+     #include <X11/Xutil.h>
+ #endif // QUESA_OS_UNIX
+@@ -444,7 +444,7 @@ typedef struct TQ3DDSurfaceDrawContextData {
+ //=============================================================================
+ //      Unix types
+ //-----------------------------------------------------------------------------
+-#if QUESA_OS_UNIX
++#if QUESA_OS_UNIX && !QUESA_OS_QRX
+ 
+ // X11 buffer object
+ typedef struct OpaqueTQ3XBufferObject           *TQ3XBufferObject;
+@@ -954,7 +954,7 @@ Q3PixmapDrawContext_GetPixmap (
+ //=============================================================================
+ //      Unix function prototypes
+ //-----------------------------------------------------------------------------
+-#if QUESA_OS_UNIX
++#if QUESA_OS_UNIX && !QUESA_OS_QRX
+ /*!
+ 	@functiongroup	 X11 (Unix) Draw Context
+ */

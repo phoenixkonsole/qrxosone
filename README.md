@@ -18,6 +18,12 @@ On ARMithlon the [QRX86 host door](docs/armithlon/performance-2026-11-03.md) rep
 FS-UAE’s separate host m68k JIT now works using the
 [patched emulator and validated profile](tools/qrx86/fsuae/README.md).
 
+**Raspberry Pi 4 SD card image** (QRX OS One 64 by default, with Aura, ARES AV, users with encrypted homes,
+fail-safe updates from the App Store, remote control from a Mac, the jack and a mixer in the taskbar; the App
+Store ports ThunderCat, PawOffice, PawCAD, PawSlic3, QRXCode, KittyPlay, PawHub, ARES AV, PawCast and Blender installed, 179 tested programs of all platforms in the start menu's "All Apps"): `dist/pi4/QRX-ARMithlon-Pi4-2026-12-16.img.xz.part*` (snapshot 2026-12-16, release text `dist/snapshot-2026-12-16.md`, on the base of `pi4-2026.12.14-pre1`; QRX OS One 64 for Linux x86-64: `dist/qrx64/`; with QRXOS4, Windows programs installed by their setup listed under "Windows Software" in the QRX start menu, signed App Store catalog for app updates),
+what changed against the black screen of the 21d image, the boot logs on the card and how to build it:
+[docs/armithlon/raspberry-pi-image.md](docs/armithlon/raspberry-pi-image.md).
+
 ARMithlon 1.1 cumulative source and native host integration:
 [build and M1 validation](docs/ARMITHLON_INTEGRATION.md).
 
@@ -119,6 +125,13 @@ deterministic differential fuzzing
 (valid and fault paths, full 32-bit and boundary addresses), guest tests and a
 byte/halfword-check [mutation test](tools/qrxppc/mutation_test.sh):
 [specification](docs/QRXPPC_SPEC.md), [build](tools/qrxppc/build.sh).
+
+**QRXOS3**: AmigaOS 3.x 68k programs (HUNK executables) unchanged in QRX OS One 64, on the 68100EC64's
+own 32-bit mode with QRXMorphOS' HLE libraries (plus regions and a layers.library), the 68k code run on
+the host through board service 19. Velox, the 68k assembler web browser from Aminet, shows a page on
+QRXDesktop with 4 cores and 4096 MB (AROS 64 with RAM above 2 GB):
+[docs/QRXOS3.md](docs/QRXOS3.md), [screenshot](docs/screenshots/qrxos3-velox-qrxdesktop.png),
+[tests](tools/qrxppc/test_os3.sh).
 
 **QRXMorphOS**: MorphOS PowerPC programs side by side with native ones in QRX OS One 64, like Wine:
 the MorphOS ELF is relocated into its own 32-bit guest space, run by QRXPPC, and exec, dos, utility,

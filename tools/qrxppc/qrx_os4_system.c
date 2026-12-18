@@ -64,6 +64,9 @@ static const char *output_path(qrx_mos_t *m, uint32_t fh, int async, char *buf, 
     return buf;
 }
 
+const char *qrx_os4_log_path;   /* --log of this QRXOS4, for the programs it starts */
+static unsigned qrx_os4_children;
+
 /* (command, async, SYS_Output handle or 0): the return code (async: 0 when started), -1 when it
  * could not start */
 int32_t qrx_os4_system(qrx_mos_t *m, const char *cmd, int async, uint32_t outfh)
@@ -86,8 +89,16 @@ int32_t qrx_os4_system(qrx_mos_t *m, const char *cmd, int async, uint32_t outfh)
     {
         BPTR in, out;
         LONG rc;
-        if (os4)
-            snprintf(line, sizeof(line), "C:QRXOS4 \"%s\"%s", host, rest);
+        if (os4) {
+            /* the program as large as this one (a launcher's 112 MB program does not fit the
+             * default), and its log next to this one's */
+            int k = snprintf(line, sizeof(line), "C:QRXOS4 --mem %u", (unsigned)(m->mem_size >> 20));
+            if (qrx_os4_log_path && k > 0 && (size_t)k < sizeof(line))
+                k += snprintf(line + k, sizeof(line) - (size_t)k, " --log \"%s.%u\"", qrx_os4_log_path,
+                              ++qrx_os4_children);
+            if (k > 0 && (size_t)k < sizeof(line))
+                snprintf(line + k, sizeof(line) - (size_t)k, " \"%s\"%s", host, rest);
+        }
         else
             snprintf(line, sizeof(line), "%s", cmd);
         if (outp) {
@@ -119,7 +130,7 @@ int32_t qrx_os4_system(qrx_mos_t *m, const char *cmd, int async, uint32_t outfh)
         if (k <= 0)
             return -1;
         self[k] = 0;
-        n += (size_t)snprintf(line + n, sizeof(line) - n, "'%s'", self);
+        n += (size_t)snprintf(line + n, sizeof(line) - n, "'%s' --mem %u", self, (unsigned)(m->mem_size >> 20));
         for (i = 0; i < m->nassigns && n < sizeof(line); i++)
             n += (size_t)snprintf(line + n, sizeof(line) - n, " --assign '%s=%s'", m->assigns[i].name,
                                   m->assigns[i].path);
