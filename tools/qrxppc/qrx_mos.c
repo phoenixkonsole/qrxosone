@@ -2601,6 +2601,10 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
         return call_m68(m, func, regs);
     }
     qrx_ppc_state_t saved = m->ppc.cpu;
+    /* (the stop that brought the caller here: a call from a scheduler pump between the end of a
+     * run at a service address and its dispatch must not leave the inner run's return address
+     * there, or the service looks like a memory fault - ReggaeTracker's Reggae source) */
+    uint32_t saved_fault = m->ppc.fault_addr;
     uint8_t regs[64];
     uint32_t sp, r = 0;
     unsigned i;
@@ -2626,6 +2630,7 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
     if (m->exited)
         return 0;
     m->ppc.cpu = saved;
+    m->ppc.fault_addr = saved_fault;
     qrx_mos_copy(m->mem + m->emul, regs, sizeof(regs));
     return r;
 }
