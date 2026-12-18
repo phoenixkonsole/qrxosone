@@ -61,6 +61,14 @@ Voraussetzung: die Compiler aus `prebuilt-toolchains`, ausgepackt nach `/opt/qrx
 ([docs/armithlon/prebuilt-toolchains.md](../../docs/armithlon/prebuilt-toolchains.md)); auf dem Bauhost cmake, ninja,
 Python 3 mit Pillow, perl.
 
+**Toolchain-Stand:** ab `prebuilt-toolchains` 5684e57. Dessen LLVM enthält zwei Codegen-Korrekturen, die
+libclamav treffen können: `10ccb6b` (eine durch `if (n)` abgesicherte Division wurde vor die Prüfung gezogen und
+lief mit Divisor 0: bei einer präparierten Datei ein Absturz des Scanners) und `c806671` (ein End-Aufruf gab eine
+kleine Struktur als `int` weiter). Das App-Store-Paket ist damit gebaut (18.12.2026); ein mit einer älteren
+Toolchain gebautes ARES AV neu bauen. `collect-aros` sucht `ld.lld` in einem fest eingebauten `tc/bin`-Pfad, der
+je nach Toolchain-Stand anders ist; `env.sh` liest ihn aus `collect-aros` und legt dort den Link an (ein
+echtes Verzeichnis an dieser Stelle bleibt unberührt).
+
 ```sh
 export ARES_WORK=/opt/src/qrxaresav      # Arbeitsverzeichnis (Vorgabe)
 tools/aresav/fetch.sh                    # Archive prüfen, auspacken, Patches, AROS-Crates, Cargo-Konfiguration
