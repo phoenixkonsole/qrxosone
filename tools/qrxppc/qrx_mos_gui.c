@@ -6676,6 +6676,34 @@ static uint32_t i_rethinkdisplay(qrx_mos_t *m)
     return 0;
 }
 
+/* MakeClass: the program's own BOOPSI classes; only sub classes of Reggae's multimedia.class
+ * (qrx_mos_reggae.c), others are logged and get 0 as before */
+static uint32_t i_makeclass(qrx_mos_t *m)
+{
+    char id[64] = "", sup[64] = "";
+    uint32_t c = qrx_mos_reggae_makeclass(m);
+    if (c)
+        return c;
+    if (QRX_A(0))
+        qrx_mos_str(m, QRX_A(0), id, sizeof(id));
+    if (QRX_A(1))
+        qrx_mos_str(m, QRX_A(1), sup, sizeof(sup));
+    qrx_mos_log(m, "MakeClass(\"%s\", super \"%s\" / 0x%08x): not supported", id, sup, QRX_A(2));
+    return 0;
+}
+
+/* AddClass: the class stays private to the program (NewObject finds it by pointer) */
+static uint32_t i_addclass(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
+static uint32_t i_freeclass(qrx_mos_t *m)
+{
+    return qrx_mos_reggae_is_class(QRX_A(0)) ? 1u : 0u;
+}
+
 static const qrx_mos_func_t intuition_funcs[] = {
     { -558, "ObtainGIRPort", i_obtaingirport, 0 },
     { -564, "ReleaseGIRPort", any_nop, 0 },
@@ -6753,6 +6781,9 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -660, "SetGadgetAttrsA", i_setgadgetattrs, 0 },
     { -654, "GetAttr", qrx_mos_boopsi_getattr, 0 },
     { -666, "NextObject", i_nextobject, 0 },
+    { -678, "MakeClass", i_makeclass, 0 },
+    { -684, "AddClass", i_addclass, 0 },
+    { -714, "FreeClass", i_freeclass, 0 },
     { -690, "GetScreenDrawInfo", i_getscreendrawinfo, 0 },
     { -696, "FreeScreenDrawInfo", i_freescreendrawinfo, 0 },
     { -936, "GetDrawInfoAttr", i_getdrawinfoattr, 0 },
