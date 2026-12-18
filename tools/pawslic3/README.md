@@ -115,7 +115,8 @@ rund einer Stunde (4 Kerne). Getestet mit der Engine dieses Stands (schnellerer 
   Startup-Sequence, 2 Kerne, **4 GB**, „High memory“ erkannt): Hauptfenster nach 30 s, Hase auf dem Bett nach 60 s.
 - `test/slice.sh` (3DBenchy, 2 Kerne): **11 min 54 s** Gast-Zeit statt 17 min 23 s, G-Code gleich wie mit Rev 1
   (1 h 29 min 33 s Druckzeit, 4.142,61 mm Filament, 122.791 Zeilen).
-- Für collect-aros dieser Toolchain: `/opt/qrx-build/work/tc/bin` als Link auf `ec64-llvm-22.1.2/bin`.
+- collect-aros dieser Toolchain ruft `ld.lld` und die LLVM-Werkzeuge aus `/opt/qrx-build/work/tc/bin` auf; `env.sh`
+  liest den Pfad aus collect-aros und legt dort bei Bedarf einen Link auf `ec64-llvm-22.1.2/bin` an.
 
 
 | Test | Ergebnis |
