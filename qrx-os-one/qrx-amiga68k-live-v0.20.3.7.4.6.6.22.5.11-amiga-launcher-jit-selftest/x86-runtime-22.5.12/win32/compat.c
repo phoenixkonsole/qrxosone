@@ -183,6 +183,17 @@ static uint32_t call_api(qwin *w, const char *dll, const char *name, uint32_t *a
 }
 FN(c_ok0) { UNUSED; return 0; }
 FN(c_ok1) { UNUSED; return 1; }
+/* wglGetProcAddress: the extension functions the host's OpenGL has (framebuffer objects for
+   Allegro 5), as callable thunks; NULL for the rest, as a driver without the extension answers. */
+FN(c_wglGetProcAddress)
+{
+    char n[96];
+    if (!a[0] || a[0] < 0x10000u) return 0;
+    qw_rd_str(w, a[0], n, sizeof(n));
+    if (!qw_host_gpu(w) || !qw_host_has(w, n)) return 0;
+    if (w->verbose) qw_log(w, "wglGetProcAddress(%s): host function", n);
+    return qw_thunk(w, "opengl32", n);
+}
 FN(c_DisableThreadLibraryCalls) { qmod *m = pe_find_module(w, a[0]); if (m) m->no_thread_calls = 1; return 1; }
 /* GetAdaptersInfo, GetAdaptersAddresses: ERROR_NO_DATA, no network adapters to list */
 FN(c_no_data) { UNUSED; return 232; }
@@ -5477,7 +5488,7 @@ const qhle qw_compat[] = {
     { "version", "GetFileVersionInfoSizeA", 2, c_GetFileVersionInfoSizeA }, { "version", "GetFileVersionInfoA", 4, c_GetFileVersionInfoA }, { "version", "VerQueryValueA", 4, c_VerQueryValueA }, { "version", "VerQueryValueW", 4, c_VerQueryValueW },
     { "msacm32", "acmMetrics", 3, c_acmMetrics }, { "msacm32", "acmGetVersion", 0, c_acmGetVersion }, { "msacm32", "acmStreamOpen", 8, c_acmStreamOpen }, { "msacm32", "acmStreamClose", 2, c_acmStreamClose }, { "msacm32", "acmStreamReset", 2, c_acmStreamReset }, { "msacm32", "acmDriverEnum", 3, c_acmDriverEnum }, { "msacm32", "acmDriverDetailsA", 3, c_acmDriverDetailsA }, { "msacm32", "acmDriverOpen", 3, c_acmDriverOpen }, { "msacm32", "acmDriverClose", 2, c_acmDriverClose }, { "msacm32", "acmStreamSize", 4, c_acmStreamSize },
     { "msacm32", "acmStreamPrepareHeader", 3, c_acmStreamPrepareHeader }, { "msacm32", "acmStreamUnprepareHeader", 3, c_acmStreamUnprepareHeader }, { "msacm32", "acmStreamConvert", 3, c_acmStreamConvert },
-    { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_DisableThreadLibraryCalls },
+    { "kernel32", "LoadLibraryExA", 3, c_LoadLibraryExA }, { "kernel32", "DisableThreadLibraryCalls", 1, c_DisableThreadLibraryCalls }, { "opengl32", "wglGetProcAddress", 1, c_wglGetProcAddress },
     { "user32", "RegisterClipboardFormatA", 1, c_RegisterClipboardFormatA }, { "user32", "RegisterClipboardFormatW", 1, c_RegisterClipboardFormatA },
     { "user32", "InsertMenuW", 5, c_ok1 },
     { "lz32", "LZOpenFileA", 3, c_LZOpenFileA }, { "lz32", "LZRead", 3, c_LZRead }, { "lz32", "LZSeek", 3, c_LZSeek },
