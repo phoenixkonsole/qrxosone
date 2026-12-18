@@ -1382,6 +1382,8 @@ static uint32_t create_texture(x86cpu *c,uint32_t w,uint32_t h,uint32_t levels,u
     next_obj++;
     objs[handle]=(D3DObj){.kind=3,.mem=mem,.size=fmt_size(fmt,w,h),.format=fmt,.w=w,.h=h,.pitch=fmt_pitch(fmt,w),.level=levels,.linear=true,.wrap_s=true,.wrap_t=true,.self=o};
     objs[handle].hg=qrx_hg_texture(0,w,h,NULL,true,true,true);
+    {static int tl=-1;if(tl<0)tl=getenv("QRX_D3D_TEXLOG")!=NULL;   /* debugging: which texture is which */
+     if(tl)fprintf(stderr,"[TEX] hg %u guest %08x %ux%u levels %u format %u\n",(unsigned)objs[handle].hg,(unsigned)o,(unsigned)w,(unsigned)h,(unsigned)levels,(unsigned)fmt);}
     pending_mem=0;
     x86_wr32(c,out,o);
     return D3D_OK;

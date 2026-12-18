@@ -370,7 +370,7 @@ static void msgs_clear(void) { for (int i = 0; i < nmsg; i++) free(msgs[i].text)
 static char input[600];             /* Latin-1, as typed */
 static int view_settings, tab, focus_field = -1;
 static char banner[200];            /* a message over the settings: errors, warnings */
-static int banner_act, banner_arg;  /* a button in the banner (A_FORCE: download anyway) */
+static int banner_act, banner_arg;  /* a button in the banner (none at present) */
 static int need_reload;
 static unsigned long host_free; static char host_dir[120];
 
@@ -513,6 +513,7 @@ static void draw_chat(void)
     max_scroll = total > bottom - top - 24 ? total - (bottom - top - 24) : 0;
     if (!nmsg) {
         int ls = WIN_W - 40 < 176 ? WIN_W - 40 : 176, cy = top + 16;
+        if (banner[0] || (snap.state == AURA_ERROR && snap.error[0])) ls = 112;   /* room for the reason */
         picture(aura_logo_176, 176, (WIN_W - ls) / 2, cy, ls);
         cy += ls + 12;
         const char *hello = TR("Hallo, ich bin Aura.", "Hello, I am Aura.");
@@ -523,6 +524,9 @@ static void draw_chat(void)
                  "I run entirely on this computer, without internet. Download a small language model in the settings under \"Download models\" - recommended: Gemma 3 1B, with little memory Qwen2.5 0.5B.")
             : TR("Frag mich etwas - auf Deutsch oder Englisch.", "Ask me anything - in German or English.");
         int pw = WIN_W - 48 < 500 ? WIN_W - 48 : 500;
+        /* a reason why no model is loaded (memory, missing file) comes first */
+        if (banner[0]) cy += para(F_BODY, (WIN_W - pw) / 2, cy, pw, C_RED, banner) + 8;
+        else if (snap.state == AURA_ERROR && snap.error[0]) cy += para(F_BODY, (WIN_W - pw) / 2, cy, pw, C_RED, snap.error) + 8;
         cy += para(F_BODY, (WIN_W - pw) / 2, cy, pw, C_GRAY, sub) + 10;
         if (snap.state == AURA_IDLE || snap.state == AURA_ERROR)
             button((WIN_W - tw(F_BTN, TR("Modelle laden", "Download models")) - 24) / 2, cy, TR("Modelle laden", "Download models"), 1, A_GOTODL, 0);
@@ -939,10 +943,15 @@ static void load_model(void)
     if (fib && Examine(l, fib)) fsz = (unsigned long)fib->fib_Size;
     if (fib) FreeDosObject(DOS_FIB, fib);
     UnLock(l);
-    if (fsz && aura_mem_needed(fsz, ep.ctx) > ram_free() + 64UL * 1024 * 1024)
-        snprintf(banner, sizeof banner, TR("Achtung: Das Modell braucht etwa %d MB RAM, frei sind %lu MB. Laden kann scheitern.",
-                                           "Note: the model needs about %d MB RAM, %lu MB are free. Loading may fail."),
+    /* With no model loaded, the free memory is all there is: refuse here, before anything is freed. With
+     * one loaded, the engine checks after freeing it (aura_engine.cpp, do_load). */
+    if (fsz && (snap.state == AURA_IDLE || (snap.state == AURA_ERROR && !snap.model_desc[0])) &&
+        aura_mem_needed(fsz, ep.ctx) > ram_free()) {
+        snprintf(banner, sizeof banner, TR("Zu wenig Arbeitsspeicher: Das Modell braucht etwa %d MB, frei sind %lu MB. Es wird nicht geladen; ein kleineres Modell oder ein kleinerer Kontext (Leistung) hilft.",
+                                           "Not enough memory: the model needs about %d MB, %lu MB are free. It is not loaded; a smaller model or context (Performance) helps."),
                  model_ram_need(fsz), ram_free() / (1024 * 1024));
+        return;
+    }
     aura_load(&ep);
 }
 static void use_model(const char *path)
@@ -961,11 +970,12 @@ static void start_download(int i, int force)
     char msg[120], a[32], b[32];
     banner[0] = 0; banner_act = 0;
     set_scroll = 0;                                  /* the banner is at the top */
-    if (!force && aura_mem_needed(m->bytes, prefs.p.ctx) > ram_total()) {
+    (void)force;
+    /* a model that cannot fit into this system's memory at all is not downloaded */
+    if (aura_mem_needed(m->bytes, prefs.p.ctx) > ram_total()) {
         fmt_mb(a, sizeof a, aura_mem_needed(m->bytes, prefs.p.ctx)); fmt_mb(b, sizeof b, ram_total());
-        snprintf(banner, sizeof banner, TR("%s braucht etwa %s RAM, dieses System hat %s. Es wird wahrscheinlich nicht laufen.",
-                                           "%s needs about %s of RAM, this system has %s. It will probably not run."), m->name, a, b);
-        banner_act = A_FORCE; banner_arg = i;
+        snprintf(banner, sizeof banner, TR("%s braucht etwa %s RAM, dieses System hat %s. Es kann hier nicht laufen und wird nicht geladen.",
+                                           "%s needs about %s of RAM, this system has %s. It cannot run here and is not downloaded."), m->name, a, b);
         return;
     }
     int r = models_get(i, &need, &fr, msg, sizeof msg);
@@ -990,13 +1000,44 @@ static void ask(void)
 
 static void on_engine(void *user) { (void)user; if (me && sig_engine >= 0) Signal(me, 1UL << sig_engine); }
 
+/* Markdown, as small models like to write it, for a plain text bubble: "**" and "__" go, a line
+ * starting with "* ", "- " or "+ " (after spaces) becomes "- ", "#" headings lose their hashes */
+static void md_plain(char *s)
+{
+    char *r = s, *w = s;
+    int line_start = 1;
+    while (*r) {
+        if (line_start) {
+            char *t = r;
+            while (*t == ' ') t++;
+            if ((*t == '*' || *t == '-' || *t == '+') && t[1] == ' ') {
+                *w++ = '-'; *w++ = ' ';
+                r = t + 1;
+                while (*r == ' ') r++;
+                line_start = 0;
+                continue;
+            }
+            if (*t == '#') { while (*t == '#') t++; while (*t == ' ') t++; r = t; }
+            line_start = 0;
+            continue;
+        }
+        if ((r[0] == '*' && r[1] == '*') || (r[0] == '_' && r[1] == '_')) { r += 2; continue; }
+        if (*r == '\n') line_start = 1;
+        *w++ = *r++;
+    }
+    *w = 0;
+}
+
 /* the answer so far into the last bubble */
 static char answer_buf[16384];
 static void pull_answer(void)
 {
     size_t n = aura_text(answer_buf, sizeof answer_buf, 0);
     (void)n;
-    if (nmsg && !msgs[nmsg - 1].me) msg_set_last(answer_buf);
+    static char shown[16384];
+    snprintf(shown, sizeof shown, "%s", answer_buf);
+    md_plain(shown);
+    if (nmsg && !msgs[nmsg - 1].me) msg_set_last(shown);
 }
 
 /* panel <-> settings: the window grows or shrinks around its bottom right corner */

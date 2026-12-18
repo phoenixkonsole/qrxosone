@@ -964,6 +964,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_bsdsocket_lib,
 #ifdef __AROS__
     &qrx_mos_muimaster_lib,   /* Zune: only in QRX OS One */
+    &qrx_mos_zunemcc_lib,     /* OpenLibrary("mui/X.mcc") of a class Zune has */
 #endif
     &qrx_mos_timer_dev,
     &qrx_mos_input_hle,
