@@ -9,6 +9,8 @@
 #include <stdlib.h>
 #include <string.h>
 #include <sys/time.h>
+#include <sys/stat.h>
+#include <strings.h>
 #include <math.h>
 
 #include "os4gen/qrx_os4_gen.h"
@@ -1074,6 +1076,29 @@ static uint32_t lib_by_name(qrx_mos_t *m, qrx_os4_t *o, const char *name, uint32
             o->newlib_base = fake_library(m, "newlib.library", 53);
         return o->newlib_base;
     }
+    {
+        /* a MUI custom class (iGame opens mui/TextEditor.mcc and mui/NListview.mcc before it
+         * makes objects of them): MUI is the host's Zune here, which makes the objects by class
+         * name. The class is there when Zune has it (SYS:Classes/Zune); then a base opens. */
+        size_t wl = strlen(want);
+        char zp[160], hp[512];
+        struct stat st;
+        if (wl > 4 && (!strcasecmp(want + wl - 4, ".mcc") || !strcasecmp(want + wl - 4, ".mcp"))) {
+            static struct { char name[48]; uint32_t base; } mccs[24];
+            uint32_t i;
+            for (i = 0; i < 24 && mccs[i].name[0]; i++)
+                if (!strcasecmp(mccs[i].name, want))
+                    return mccs[i].base;
+            snprintf(zp, sizeof(zp), "SYS:Classes/Zune/%s", want);
+            if (!qrx_mos_host_path(m, zp, hp, sizeof(hp)) || stat(hp, &st) != 0)
+                snprintf(hp, sizeof(hp), "%s/Classes/Zune/%s", m->root, want);   /* a host run */
+            if (i < 24 && stat(hp, &st) == 0) {
+                snprintf(mccs[i].name, sizeof(mccs[i].name), "%s", want);
+                mccs[i].base = fake_library(m, mccs[i].name, 50);
+                return mccs[i].base;
+            }
+        }
+    }
     /* AmigaOS 4 programs ask for V50-V54; QRXMorphOS' libraries say 50 or 51: any version */
     b = qrx_mos_find_lib(m, want, version);
     if (!b)
@@ -1771,6 +1796,14 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         *r = dl + sl;
         return 1;
     }
+    if (!strcmp(lib, "utility") && !strcmp(name, "Strlen")) {
+        /* (string): its length (irssi 1.4.5) */
+        uint32_t s = qrx_os4_arg(m, 1), l = 0;
+        while (s && qrx_mos_valid(m, s + l, 1) && qrx_mos_rd8(m, s + l))
+            l++;
+        *r = l;
+        return 1;
+    }
     if (!strcmp(lib, "utility") && !strcmp(name, "Random")) {
         /* (state): a 32-bit LCG on the caller's state */
         uint32_t st = qrx_os4_arg(m, 1), v = st ? qrx_mos_rd32(m, st) : 0;
@@ -1964,6 +1997,22 @@ static int own_method(qrx_mos_t *m, qrx_os4_t *o, qrx_os4_iface_t *f, const char
         if (a[0])
             qrx_os4_mos_call(m, "exec.library", -672, NULL, a);
         *r = 0;
+        return 1;
+    }
+    if (!strcmp(lib, "intuition") && !strcmp(name, "GadgetBox")) {
+        /* (gadget, domain, domaintype, flags, struct IBox *): a gadget's box (irssi's terminal
+         * gadget asks it for its size). The ReAction layout here keeps the boxes of a window's
+         * gadgets absolute in struct Gadget (LeftEdge 4, TopEdge 6, Width 8, Height 10); the size
+         * limits (GBF_MINDIMS 2, GBF_MAXDIMS 4) are its box too. */
+        uint32_t g = qrx_os4_arg(m, 1), fl = qrx_os4_arg(m, 4), box = qrx_os4_arg(m, 5);
+        *r = 0;
+        if (g && box && qrx_mos_valid(m, g, 12) && qrx_mos_valid(m, box, 8)) {
+            qrx_mos_wr16(m, box + 0, (fl & 6u) ? 0 : qrx_mos_rd16(m, g + 4));
+            qrx_mos_wr16(m, box + 2, (fl & 6u) ? 0 : qrx_mos_rd16(m, g + 6));
+            qrx_mos_wr16(m, box + 4, (fl & 4u) ? 0x7FFFu : qrx_mos_rd16(m, g + 8));
+            qrx_mos_wr16(m, box + 6, (fl & 4u) ? 0x7FFFu : qrx_mos_rd16(m, g + 10));
+            *r = 1;
+        }
         return 1;
     }
     if (!strcmp(lib, "intuition") && !strcmp(name, "GetDefaultPubScreen")) {
