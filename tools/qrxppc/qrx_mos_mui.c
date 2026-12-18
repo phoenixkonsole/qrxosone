@@ -3158,6 +3158,37 @@ static void mcc_alias(char *cls, size_t size)
         snprintf(cls, size, "%s", MUIC_Text);
 }
 
+/* OpenLibrary("mui/X.mcc") from a program that checks a class before it uses it (iGame:
+ * TextEditor.mcc v15): when Zune has the class (or the bridge an alias for it), one placeholder
+ * base answers for all of them; the objects are then made through MUI_NewObjectA as usual */
+static const qrx_mos_func_t zmcc_funcs[] = { { -30, "", 0, 0 } };
+const qrx_mos_libdef_t qrx_mos_zunemcc_lib = { "QRXZune.mcc", 30, 0, 256, zmcc_funcs, 1 };
+
+uint32_t qrx_mos_mui_mcc_open(qrx_mos_t *m, const char *path, uint32_t version)
+{
+    char cls[96];
+    const char *b = strrchr(path, '/'), *c = strrchr(path, ':');
+    size_t n;
+    uint32_t i;
+    b = b ? b + 1 : c ? c + 1 : path;
+    n = strlen(b);
+    if (n < 5 || n >= sizeof(cls) || (strcmp(b + n - 4, ".mcc") && strcmp(b + n - 4, ".mcp")))
+        return 0;
+    if (version > 30 || !libs(m))
+        return 0;
+    snprintf(cls, sizeof(cls), "%s", b);
+    mcc_alias(cls, sizeof(cls));
+    if (strcmp(cls, "Listtree.mcc") && strcmp(cls, "Piano.mcc") && !MUI_GetClass((ClassID)cls))
+        return 0;
+    for (i = 0; i < m->nlibs; i++)
+        if (m->libs[i].def == &qrx_mos_zunemcc_lib) {
+            uint32_t base = m->libs[i].base;
+            qrx_mos_wr16(m, base + 32, (uint16_t)(qrx_mos_rd16(m, base + 32) + 1));
+            return base;
+        }
+    return 0;
+}
+
 /* MUI_CreateCustomClass(base A0, supername A1, supermcc A2, datasize D0, dispatcher A3) */
 static uint32_t mm_createcustomclass(qrx_mos_t *m)
 {
@@ -4175,6 +4206,8 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
         if (qrx_mos_reggae_new(m, cls, QRX_A(2), &rg))
             return rg;
     }
+    if (QRX_A(0) && qrx_mos_reggae_is_class(QRX_A(0)))
+        return qrx_mos_reggae_newcustom(m, QRX_A(0), QRX_A(2));
     if (!libs(m))
         return 0;
     if (QRX_A(0)) {

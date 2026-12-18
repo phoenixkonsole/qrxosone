@@ -24,6 +24,9 @@
 #define WR16(a, v) qrx_mos_wr16(m, (a), (uint16_t)(v))
 #define WR8(a, v) qrx_mos_wr8(m, (a), (uint8_t)(v))
 #define ARG(n) qrx_os4_arg(m, (n))
+/* a UWORD argument: 68k programs may leave the upper word of the register undefined (Chess AI RTG's
+ * p96WritePixelArray sizes) */
+#define UW(n) ((uint32_t)(uint16_t)ARG(n))
 
 uint8_t *qrx_os4_png_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
 uint8_t *qrx_os4_jpeg_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
@@ -458,27 +461,27 @@ static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
     }
     if (IS("p96WritePixelArray")) {
         /* (RenderInfo, SrcX, SrcY, RastPort, DestX, DestY, SizeX, SizeY) */
-        uint32_t ri = ARG(1), w = ARG(7), h = ARG(8), t;
+        uint32_t ri = ARG(1), w = UW(7), h = UW(8), t;
         *r = 0;
         if (!ri || !w || !h || w > 8192 || h > 8192)
             return 1;
         if (RD32(ri + 8) == RGBFB_CLUT && !(ARG(4) && soft(RD32(ARG(4) + 4)))) {
             /* pens into a screen's RastPort: the indices themselves, not grey (FireFront's
              * tiles on its 8-bit screen) */
-            clut_to_rp(m, RD32(ri) + ARG(3) * RD16(ri + 4) + ARG(2), RD16(ri + 4), ARG(4),
-                       (int32_t)ARG(5), (int32_t)ARG(6), w, h);
+            clut_to_rp(m, RD32(ri) + UW(3) * RD16(ri + 4) + UW(2), RD16(ri + 4), ARG(4),
+                       (int32_t)(int16_t)ARG(5), (int32_t)(int16_t)ARG(6), w, h);
             return 1;
         }
-        t = to_argb(m, RD32(ri), RD16(ri + 4), RD32(ri + 8), ARG(2), ARG(3), w, h);
+        t = to_argb(m, RD32(ri), RD16(ri + 4), RD32(ri + 8), UW(2), UW(3), w, h);
         if (t) {
-            argb_to_rp(m, t, w * 4u, 0, 0, ARG(4), (int32_t)ARG(5), (int32_t)ARG(6), w, h);
+            argb_to_rp(m, t, w * 4u, 0, 0, ARG(4), (int32_t)(int16_t)ARG(5), (int32_t)(int16_t)ARG(6), w, h);
             qrx_mos_dealloc(m, t);
         }
         return 1;
     }
     if (IS("p96ReadPixelArray")) {
         /* (RenderInfo, DestX, DestY, RastPort, SrcX, SrcY, SizeX, SizeY) */
-        uint32_t ri = ARG(1), w = ARG(7), h = ARG(8), t, x, y, pix, bpr, f;
+        uint32_t ri = ARG(1), w = UW(7), h = UW(8), t, x, y, pix, bpr, f;
         *r = 0;
         if (!ri || !w || !h || w > 8192 || h > 8192)
             return 1;
@@ -486,22 +489,22 @@ static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
         bpr = RD16(ri + 4);
         f = RD32(ri + 8);
         if (f == RGBFB_CLUT && !(ARG(4) && soft(RD32(ARG(4) + 4)))) {
-            rp_to_clut(m, ARG(4), (int32_t)ARG(5), (int32_t)ARG(6), pix + ARG(3) * bpr + ARG(2), bpr, w, h);
+            rp_to_clut(m, ARG(4), (int32_t)(int16_t)ARG(5), (int32_t)(int16_t)ARG(6), pix + UW(3) * bpr + UW(2), bpr, w, h);
             return 1;
         }
         t = qrx_mos_alloc(m, w * h * 4u, MEMF_CLEAR);
         if (!t)
             return 1;
-        rp_to_argb(m, ARG(4), (int32_t)ARG(5), (int32_t)ARG(6), t, w * 4u, w, h);
+        rp_to_argb(m, ARG(4), (int32_t)(int16_t)ARG(5), (int32_t)(int16_t)ARG(6), t, w * 4u, w, h);
         for (y = 0; y < h; y++)
             for (x = 0; x < w; x++)
-                put_px(m->mem + pix + (ARG(3) + y) * bpr + (ARG(2) + x) * fmt_bpp(f), f, RD32(t + (y * w + x) * 4u));
+                put_px(m->mem + pix + (UW(3) + y) * bpr + (UW(2) + x) * fmt_bpp(f), f, RD32(t + (y * w + x) * 4u));
         qrx_mos_dealloc(m, t);
         return 1;
     }
     if (IS("p96RectFill")) {
         /* (RastPort, MinX, MinY, MaxX, MaxY, ARGB) */
-        int32_t x0 = (int32_t)ARG(2), y0 = (int32_t)ARG(3), x1 = (int32_t)ARG(4), y1 = (int32_t)ARG(5);
+        int32_t x0 = (int16_t)ARG(2), y0 = (int16_t)ARG(3), x1 = (int16_t)ARG(4), y1 = (int16_t)ARG(5);   /* (WORDs) */
         uint32_t rp = ARG(1), c = ARG(6);
         softbm_t *s = rp ? soft(RD32(rp + 4)) : NULL;
         *r = 0;
@@ -524,7 +527,7 @@ static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
         uint32_t t = qrx_mos_alloc(m, 4, 0);
         if (t) {
             WR32(t, ARG(4));
-            argb_to_rp(m, t, 4, 0, 0, ARG(1), (int32_t)ARG(2), (int32_t)ARG(3), 1, 1);
+            argb_to_rp(m, t, 4, 0, 0, ARG(1), (int16_t)ARG(2), (int16_t)ARG(3), 1, 1);
             qrx_mos_dealloc(m, t);
         }
         *r = 0;
@@ -534,7 +537,7 @@ static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
         uint32_t t = qrx_mos_alloc(m, 4, MEMF_CLEAR);
         *r = 0;
         if (t) {
-            rp_to_argb(m, ARG(1), (int32_t)ARG(2), (int32_t)ARG(3), t, 4, 1, 1);
+            rp_to_argb(m, ARG(1), (int32_t)UW(2), (int32_t)UW(3), t, 4, 1, 1);
             *r = RD32(t);
             qrx_mos_dealloc(m, t);
         }
