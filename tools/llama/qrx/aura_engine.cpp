@@ -228,7 +228,15 @@ struct engine {
         if (smpl) llama_sampler_free(smpl);
         smpl = llama_sampler_chain_init(llama_sampler_chain_default_params());
         const aura_params & p = params;
-        if (p.repeat_penalty > 1.0f && p.repeat_last_n != 0)
+        const bool penalize = p.repeat_penalty > 1.0f && p.repeat_last_n != 0;
+        // The repeat penalty looks up every candidate in its table of recent tokens: with Gemma's 262144
+        // tokens that was over half of the time per token on the 68100EC64. It only lowers the logits of
+        // at most repeat_last_n distinct tokens, so the best K after it are always among the best
+        // K + repeat_last_n before it: cut to those first, then penalize, then cut to K. Same result.
+        const int keep = p.temp <= 0.0f ? 1 : p.top_k;
+        if (penalize && keep > 0 && p.repeat_last_n > 0)
+            llama_sampler_chain_add(smpl, llama_sampler_init_top_k(keep + p.repeat_last_n));
+        if (penalize)
             llama_sampler_chain_add(smpl, llama_sampler_init_penalties(llama_vocab_n_tokens(vocab), p.repeat_last_n, p.repeat_penalty, 0.0f, 0.0f));
         if (p.temp <= 0.0f) {
             llama_sampler_chain_add(smpl, llama_sampler_init_greedy());
@@ -271,9 +279,29 @@ struct engine {
     void do_load() {
         free_model();
         { std::lock_guard<std::mutex> l(mu); snap.progress = 0; snap.error[0] = 0; snap.model_desc[0] = 0; }
-        set_state(AURA_LOADING);
         const aura_params & p = params;
         int n_threads = p.threads > 0 ? p.threads : qrx_usable_cores();
+
+        // Does it fit? A model that does not fit cannot run, and on AROS 64 running out of memory used to
+        // stop the whole machine. The estimate is aura_mem_needed(): file, KV cache, work buffers.
+        {
+            unsigned long fsz = 0;
+            if (FILE * f = fopen(p.model, "rb")) {
+                if (fseek(f, 0, SEEK_END) == 0) { long n = ftell(f); if (n > 0) fsz = (unsigned long) n; }
+                fclose(f);
+            }
+            if (!fsz) { fail(p.lang == 2 ? "The model file is missing: %s" : "Die Modelldatei fehlt: %s", p.model); return; }
+            unsigned long need = aura_mem_needed(fsz, p.ctx), have = qrx_mem_free();
+            if (need > have) {
+                char msg[160];
+                snprintf(msg, sizeof msg, p.lang == 2 ? "Not enough memory for this model: it needs about %lu MB, %lu MB are free."
+                                                      : "Zu wenig Arbeitsspeicher für dieses Modell: Es braucht etwa %lu MB, frei sind %lu MB.",
+                         need >> 20, have >> 20);
+                fail("%s", msg);
+                return;
+            }
+        }
+        set_state(AURA_LOADING);
 
         llama_model_params mp = llama_model_default_params();
         mp.n_gpu_layers = 0;

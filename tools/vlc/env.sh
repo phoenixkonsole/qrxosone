@@ -33,15 +33,21 @@ export PATH="$TC:$AROS64_TOOLS:$PATH"
 
 # Cross-compiler wrappers m68k64-aros-* (clang with target and the AROS 64 SDK as sysroot), and the
 # fixed-up links of the prebuilt LLVM (its archive stores links relative to the wrong directory),
-# and the linker path collect-aros has built in (/opt/qrx-os-one/aros64/tc/bin).
+# and the linker path collect-aros has built in.
 qrx_mk_toolchain() {
     mkdir -p "$TC"
     if [ -e "$LLVM/clang-22" ] && [ ! -e "$LLVM/clang" ]; then   # the prebuilt archive's broken links
         (cd "$LLVM" && for l in clang clang++ clang-cpp; do ln -sf clang-22 $l; done && ln -sf lld ld.lld &&
             ln -sf llvm-ar llvm-ranlib && ln -sf llvm-readobj llvm-readelf && ln -sf llvm-objcopy llvm-strip)
     fi
-    if [ ! -e /opt/qrx-os-one/aros64/tc/bin/ld.lld ]; then
-        mkdir -p /opt/qrx-os-one/aros64/tc && ln -sfn "$LLVM" /opt/qrx-os-one/aros64/tc/bin
+    # the directory differs between builds of collect-aros (/opt/qrx-os-one/aros64/tc/bin,
+    # /opt/qrx-build/work/tc/bin, ...): read it from the binary itself
+    local ca ldir
+    ca=$(PATH="$AROS64_TOOLS:$PATH" command -v collect-aros || true)
+    ldir=$( [ -n "$ca" ] && grep -ao '/[^[:space:][:cntrl:]]*/tc/bin//*ld\.lld' "$ca" | head -1 | sed 's,//*ld\.lld$,,')
+    ldir=${ldir:-/opt/qrx-os-one/aros64/tc/bin}
+    if [ ! -e "$ldir/ld.lld" ]; then
+        mkdir -p "$(dirname "$ldir")" && ln -sfn "$LLVM" "$ldir"
     fi
     for c in clang clang++; do
         printf '#!/bin/sh\nexec %s/%s --target=m68k64-unknown-aros --sysroot=%s -isystem %s/include -Wno-unused-command-line-argument "$@"\n' \

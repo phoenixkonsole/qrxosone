@@ -291,8 +291,10 @@ static void thread_exit_current(qwin *w)
 {
     qthread *t = &g_t[g_cur];
     int n;
+    if (!t->cfn && !w->exiting) pe_thread_dlls(w, 3);   /* DLL_THREAD_DETACH */
     t->done = 1;
     g_live--;
+    if (getenv("QRX_THREAD_DUMP")) qw_log(w, "thread %d (id %u, start %08x param %08x) ends, code %u", g_cur, t->id, t->start, t->param, t->exit_code);
     n = next_runnable(g_cur);
     if (n < 0) n = 0;
     switch_to(w, n);
@@ -305,6 +307,7 @@ static void thread_entry(void)
     else {
         int ok = 0;
         uint32_t arg = t->param;
+        pe_thread_dlls(w, 2);                       /* DLL_THREAD_ATTACH */
         t->exit_code = x86_call(C, t->start, 1, &arg, &ok);
     }
     thread_exit_current(w);
@@ -317,6 +320,7 @@ static void ensure_init(qwin *w)
     g_t[0].used = 1;
     g_t[0].id = 0x104;
     g_t[0].teb = QW_TEB;
+    g_t[0].exit_code = 259;                 /* STILL_ACTIVE: Mono's GC drops threads that report an exit code */
     g_slice_start = w->be->now(w);
     C->yield_hook = yield_hook;
 #ifdef __AROS__
@@ -397,6 +401,7 @@ FN(qw_api_CreateThread)
     int i = thread_new(w, a[2], a[3], NULL, (a[4] & 4u) != 0, a[1]);
     if (i < 0) { w->last_error = 8; return 0; }
     if (a[5]) x86_wr32(C, a[5], g_t[i].id);
+    if (getenv("QRX_THREAD_DUMP")) qw_log(w, "CreateThread: thread %d (id %u) start %08x param %08x", i, g_t[i].id, a[2], a[3]);
     return QT_HANDLE_BASE + (uint32_t)i;
 }
 FN(qw_api_ExitThread)
@@ -436,6 +441,49 @@ FN(qw_api_SuspendThread)
     }
     return was;
 }
+/* OpenThread(access, inherit, id): the handle of a thread of this process by its id (Mono) */
+FN(qw_api_OpenThread)
+{
+    int i;
+    ensure_init(w);
+    for (i = 0; i < QT_MAX; i++) if (g_t[i].used && g_t[i].id == a[2] && !g_t[i].done) return QT_HANDLE_BASE + (uint32_t)i;
+    w->last_error = 87;
+    return 0;
+}
+/* GetThreadContext / SetThreadContext (x86 CONTEXT): the integer registers, eip, eflags and esp of
+   a thread, the running one from the CPU, a switched-out one from its saved state. Mono's garbage
+   collector suspends each thread and scans its registers and stack this way. */
+static const struct { uint32_t off; int reg; } ctx_regs[] = {
+    { 0x9C, X86_EDI }, { 0xA0, X86_ESI }, { 0xA4, X86_EBX }, { 0xA8, X86_EDX }, { 0xAC, X86_ECX },
+    { 0xB0, X86_EAX }, { 0xB4, X86_EBP }, { 0xC4, X86_ESP } };
+FN(qw_api_GetThreadContext)
+{
+    int i = a[0] == 0xFFFFFFFEu ? g_cur : qw_thread_handle_index(a[0]), k;
+    uint32_t ctx = a[1], fl;
+    if (i < 0 || !ctx) return 0;
+    fl = x86_rd32(C, ctx);
+    for (k = 0; k < 8; k++) x86_wr32(C, ctx + ctx_regs[k].off, i == g_cur ? C->r[ctx_regs[k].reg] : g_t[i].r[ctx_regs[k].reg]);
+    x86_wr32(C, ctx + 0xB8, i == g_cur ? C->eip : g_t[i].eip);
+    x86_wr32(C, ctx + 0xC0, i == g_cur ? C->eflags : g_t[i].eflags);
+    x86_wr32(C, ctx + 0xBC, 0x1B); x86_wr32(C, ctx + 0xC8, 0x23);
+    x86_wr32(C, ctx + 0x8C, 0); x86_wr32(C, ctx + 0x90, 0x3B); x86_wr32(C, ctx + 0x94, 0x23); x86_wr32(C, ctx + 0x98, 0x23);
+    x86_wr32(C, ctx, fl);
+    return 1;
+}
+FN(qw_api_SetThreadContext)
+{
+    int i = a[0] == 0xFFFFFFFEu ? g_cur : qw_thread_handle_index(a[0]), k;
+    uint32_t ctx = a[1], fl;
+    if (i < 0 || !ctx) return 0;
+    fl = x86_rd32(C, ctx);
+    if (i == g_cur) return 1;                 /* the caller itself: nothing sensible to change */
+    if (fl & 2u) for (k = 0; k < 8; k++) if (ctx_regs[k].reg != X86_ESP && ctx_regs[k].reg != X86_EBP) g_t[i].r[ctx_regs[k].reg] = x86_rd32(C, ctx + ctx_regs[k].off);
+    if (fl & 1u) {
+        g_t[i].r[X86_EBP] = x86_rd32(C, ctx + 0xB4); g_t[i].r[X86_ESP] = x86_rd32(C, ctx + 0xC4);
+        g_t[i].eip = x86_rd32(C, ctx + 0xB8); g_t[i].eflags = x86_rd32(C, ctx + 0xC0);
+    }
+    return 1;
+}
 FN(qw_api_TerminateThread)
 {
     int i = qw_thread_handle_index(a[0]);
@@ -448,7 +496,9 @@ FN(qw_api_TerminateThread)
 }
 FN(qw_api_GetExitCodeThread)
 {
-    int i = qw_thread_handle_index(a[0]);
+    int i;
+    ensure_init(w);
+    i = a[0] == 0xFFFFFFFEu ? g_cur : qw_thread_handle_index(a[0]);
     if (a[1]) x86_wr32(C, a[1], i >= 0 ? g_t[i].exit_code : 0u);
     return i >= 0;
 }
