@@ -589,3 +589,19 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
 - Results: anzip (gauge with scale), arZip (NList with title, gauge) and FA-BASIC's faedit
   (TextEditor, volume and procedure lists) open and draw their windows. Image buttons from
   Dtpic.mui stay empty: QRX OS One 64 has no picture datatypes yet.
+
+### Amelinium 2.0.4 for AROS i386: ctype in newer startups, BltTemplate, ItemAddress, assigns (2026-12-18)
+- **ctype tables**: newer i386 startups set `__ctype_b_ptr` with `lea o(%eax),%edx; mov %edx,sym`
+  (toupper at o+4, tolower at o+8). The loader looked only for `add $o,%eax; mov %eax,sym` and found
+  the tolower field (0x30 instead of 0x28), so `isspace()` read through a null pointer in
+  Amelinium's HTML parser. Both forms are recognised now.
+- graphics `BltTemplate` (1-bit template in the RastPort's pens and draw mode: JAM1, JAM2,
+  COMPLEMENT, INVERSVID) and `BestModeIDA` (one mode ID; OpenScreen takes any); intuition
+  `ItemAddress` (walks the menu strip by menu/item/sub number).
+- dos `AssignLock`, `AssignAdd`, `AssignLate`, `AssignPath`: the assign joins the table the paths
+  resolve through (AssignAdd keeps the first directory). A lock of 0 removes the assign.
+- `Amelinium_AROS_i386` is built for AROS ABI v1 (`pr_CLI` at 0x1B8) and waits for a Workbench
+  message; QRXAROS86 runs the ABI v0 build `Amelinium_AROS_i386_v0` from the same archive. On the
+  host it shows the test page completely (tabs, flexbox, table, picture). reqtools, openurl and
+  codesets.library are missing; Amelinium carries on without them, and non-ASCII letters in its
+  language list are shown as "?".

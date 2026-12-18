@@ -1120,6 +1120,11 @@ static int load_at(qa_ctx *q, const uint8_t *e, size_t size, uint64_t *entry, ui
                 if (nm >= SH_SIZE(lk) || strcmp((const char *)e + SH_OFF(lk) + nm, "__ctype_init")) continue;
                 if (!sx || sx >= shnum || !sbase[sx]) break;
                 a = sbase[sx] + le32(sy + 4);
+                /* newer startups: "lea o(%eax),%edx; mov %edx,__ctype_b_ptr" first (toupper and
+                 * tolower at o+4, o+8 after it) */
+                for (o = 0; o < 160 && !q->ctype_off; o++)
+                    if (qa_rd8(q, a + o) == 0x8D && qa_rd8(q, a + o + 1) == 0x50 && qa_rd8(q, a + o + 3) == 0x89 && qa_rd8(q, a + o + 4) == 0x15)
+                        q->ctype_off = qa_rd8(q, a + o + 2);
                 for (o = 0; o < 160 && !q->ctype_off; o++)
                     if (qa_rd8(q, a + o) == 0x83 && qa_rd8(q, a + o + 1) == 0xC0 && qa_rd8(q, a + o + 3) == 0xA3)
                         q->ctype_off = qa_rd8(q, a + o + 2);

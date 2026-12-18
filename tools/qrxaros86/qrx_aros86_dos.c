@@ -359,6 +359,49 @@ static uint64_t d_printfault(qa_ctx *q)
 }
 
 /* ------------------------------------------------------- locks, directories */
+/* AssignLock/AssignAdd (name, lock) and AssignLate/AssignPath (name, path): the assign joins the
+ * table the paths resolve through (the first directory only: AssignAdd's further ones are not
+ * searched); a lock passed in belongs to the assign then, so it is not freed here. A lock of 0
+ * removes the assign. */
+static int assign_set(qa_ctx *q, const char *name, const char *host)
+{
+    int i;
+    char n[32];
+    size_t l = strcspn(name, ":");
+    if (!l || l >= sizeof(n)) return 0;
+    memcpy(n, name, l); n[l] = 0;
+    for (i = 0; i < q->nassign; i++)
+        if (!strcasecmp(n, q->assign_name[i])) break;
+    if (!host) {                                       /* remove */
+        if (i < q->nassign) { q->nassign--; if (i < q->nassign) { memcpy(q->assign_name[i], q->assign_name[q->nassign], sizeof(q->assign_name[0])); memcpy(q->assign_dir[i], q->assign_dir[q->nassign], sizeof(q->assign_dir[0])); } }
+        return 1;
+    }
+    if (i == q->nassign) {
+        if (q->nassign >= 16) return 0;
+        q->nassign++;
+    } else if (q->assign_dir[i][0]) return 1;          /* AssignAdd to an existing one: keep the first */
+    snprintf(q->assign_name[i], sizeof(q->assign_name[0]), "%s", n);
+    snprintf(q->assign_dir[i], sizeof(q->assign_dir[0]), "%s", host);
+    return 1;
+}
+static uint64_t d_assignlock(qa_ctx *q)
+{
+    char name[64];
+    int i = slot_of(q, A(1));
+    qa_str(q, A(0), name, sizeof(name));
+    if (!A(1)) return assign_set(q, name, NULL) ? 1 : 0;
+    if (i < 0) return 0;
+    return assign_set(q, name, q->files[i].host) ? 1 : 0;
+}
+static uint64_t d_assignpath(qa_ctx *q)
+{
+    char name[64], path[QA_PATH], host[QA_PATH * 2];
+    qa_str(q, A(0), name, sizeof(name));
+    qa_str(q, A(1), path, sizeof(path));
+    if (!qa_host_path(q, path, host, sizeof(host))) return 0;
+    return assign_set(q, name, host) ? 1 : 0;
+}
+
 static uint64_t d_lock(qa_ctx *q)
 {
     char name[QA_PATH], host[QA_PATH * 2];
@@ -750,6 +793,7 @@ static const qa_func dos_funcs[] = {
     { -354, "VFPrintf", d_vfprintf }, { -360, "Flush", d_flush }, { -366, "SetVBuf", d_setvbuf }, { -390, "ExamineFH", d_examinefh },
     { -402, "NameFromLock", d_namefromlock }, { -462, "SetIoErr", d_setioerr }, { -474, "PrintFault", d_printfault },
     { -492, "Cli", d_cli }, { -516, "SetConsoleTask", d_setconsoletask }, { -564, "GetCurrentDirName", d_getcurrentdirname }, { -576, "GetProgramName", d_getprogramname }, { -852, "ErrorOutput", d_erroroutput }, { -534, "GetArgStr", d_getargstr }, { -600, "GetProgramDir", d_getprogramdir },
+    { -612, "AssignLock", d_assignlock }, { -618, "AssignLate", d_assignpath }, { -624, "AssignPath", d_assignpath }, { -630, "AssignAdd", d_assignlock },
     { -150, "LoadSeg", d_loadseg }, { -156, "UnLoadSeg", d_unloadseg }, { -756, "InternalLoadSeg", d_internalloadseg },
     { -762, "InternalUnLoadSeg", d_unloadseg },
     { -798, "ReadArgs", d_readargs }, { -858, "FreeArgs", d_freeargs },

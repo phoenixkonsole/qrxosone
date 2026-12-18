@@ -97,6 +97,11 @@ get dev/gui/html_gadget.lha
 mkdir -p "$D/Classes68k/Gadgets"
 cp "$D/.dl/html_gadget/html_gadget/Classes/Gadgets/html.gadget" "$D/Classes68k/Gadgets/"
 readme dev/gui/html_gadget html_gadget
+# mpega.library 3.1 (GPL-2, libmad, no FPU needed): MP3 for LumiAMP and other players
+get util/libs/mpega_library_3.lha
+cp "$D/.dl/mpega_library_3/mpega_library_3/mpega.library-bugfix" "$D/Libs68k/mpega.library"
+readme util/libs/mpega_library_3 mpega_library_3
+lic mpega_library_3 "$D/.dl/mpega_library_3/mpega_library_3/COPYING"
 chmod -R a+rX "$D/Libs68k" "$D/Certs"
 [ -d "$D/Classes68k" ] && chmod -R a+rX "$D/Classes68k"
 [ -d "$D/LibsMOS" ] && chmod -R a+rX "$D/LibsMOS"
