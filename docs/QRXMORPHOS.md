@@ -1379,3 +1379,11 @@ and the demo's main() takes them as argc/argv: 20 "arguments" read through text 
   Zeiger gleich ausgerichtet sind) und wandelt 8 Pixel auf einmal über eine Tabelle. Es zeigt nichts
   neu an, wenn sich nichts geändert hat. MakeScreen, RemakeDisplay und RethinkDisplay zeigen den
   Planar-Bildschirm neu. `QRX_MOS_REQANSWER=n` beantwortet EasyRequest in Batch-Tests mit n.
+
+## QRXOS3: Chess AI RTG (2026-12-18)
+
+- **Picasso96-Argumente als 16 Bit.** `p96WritePixelArray`, `p96ReadPixelArray`, `p96RectFill`,
+  `p96WritePixel` und `p96ReadPixel` werten nur das untere Wort der Koordinaten- und Größenregister aus
+  (UWORD bzw. WORD laut Prototyp). Chess AI RTG lädt die Breite mit `move.w` in D4; das obere Wort war
+  zufällig belegt, die Breite kam als 0x1D0038 an und die Funktion verwarf alle 64 Brettfelder. Die
+  Brettfläche blieb grün, nur die Felder mit Figuren wurden gezeichnet.
