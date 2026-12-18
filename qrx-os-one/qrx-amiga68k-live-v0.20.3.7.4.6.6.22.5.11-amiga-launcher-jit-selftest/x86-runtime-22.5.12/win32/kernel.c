@@ -1327,8 +1327,8 @@ FN(k_UnhandledExceptionFilter) {
     return 1;
 }
 FN(k_TlsAlloc) { static uint32_t n; UNUSED; return n < 64 ? n++ : 0xFFFFFFFFu; }
-FN(k_TlsGetValue) { return a[0] < 64 ? RD32(QW_TEB + 0x1000 + a[0] * 4) : 0; }
-FN(k_TlsSetValue) { if (a[0] < 64) WR32(QW_TEB + 0x1000 + a[0] * 4, a[1]); return 1; }
+FN(k_TlsGetValue) { return a[0] < 64 ? RD32(QW_TEB + 0xE10 + a[0] * 4) : 0; }
+FN(k_TlsSetValue) { if (a[0] < 64) WR32(QW_TEB + 0xE10 + a[0] * 4, a[1]); return 1; }
 FN(k_GetStdHandle) { UNUSED; return 0x10 + (a[0] & 0xFF); }
 FN(k_WriteFile) {
     uint32_t i;
