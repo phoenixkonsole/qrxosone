@@ -1319,7 +1319,23 @@ static void btn_highlight(qd_t *q) { uint32_t c = ctl_cell(q, SELF); if (c) ak(q
     { "-drawBezelWithFrame:inView:", bc_drawInterior }, { "-drawImage:withFrame:inView:", bc_drawInterior }, \
     { "-drawTitle:withFrame:inView:", zero_rect_ret }
 
+/* a button cell's object value is its state (a number); a string still sets the title */
+static void bc_setObjectValue(qd_t *q)
+{
+    uint32_t self = SELF, v = ARG(0);
+    int t = v ? qd_cf_type(q, v) : 0;
+    if (!v || t == QD_TID_NUMBER || t == QD_TID_BOOLEAN) send1(q, self, "setState:", v ? send0(q, v, "intValue") : 0);
+    else cell_set_value(q, self, v);
+}
+static void bc_objectValue(qd_t *q) { RET(qd_cf_number(q, (double)(int32_t)send0(q, SELF, "state"))); }
+static void bc_setIntValue(qd_t *q) { send1(q, SELF, "setState:", ARG(0)); }
+static void bc_setDoubleValue(qd_t *q) { send1(q, SELF, "setState:", (uint32_t)(int32_t)qd_farg(q, 0)); }
+static void bc_intValue(qd_t *q) { RET(send0(q, SELF, "state")); }
+static void bc_doubleValue(qd_t *q) { qd_fret(q, (double)(int32_t)send0(q, SELF, "state")); }
 static const qd_objc_method_t m_NSButtonCell[] = {
+    { "-setObjectValue:", bc_setObjectValue }, { "-objectValue", bc_objectValue }, { "-setIntValue:", bc_setIntValue },
+    { "-setIntegerValue:", bc_setIntValue }, { "-intValue", bc_intValue }, { "-integerValue", bc_intValue },
+    { "-setDoubleValue:", bc_setDoubleValue }, { "-setFloatValue:", bc_setDoubleValue }, { "-doubleValue", bc_doubleValue },
     BUTTON_CELL_METHODS,
     { NULL }
 };
@@ -1395,7 +1411,8 @@ static void tfc_drawWithFrame(qd_t *q)
     text_in_rect(q, t, x + in + 1 + lead, y, w - 2 * in - 2 - lead, h, a->font, col, natural_align(a->align));
     /* the insertion point at the end of the text while the field is being edited */
     ak_t *va = view ? akx(view) : NULL;
-    if (va && va->window && ak(q, va->window)->first == view && a->editable && key_win == va->window) {
+    if (va && va->window && ak(q, va->window)->first == view && a->editable && key_win == va->window
+        && !qd_objc_is_kind(q, view, C(q, "NSTableView"))) {   /* a table's cells are not being edited */
         double tw = a->secure || !*S(q, cell_string(q, self)) ? (bul ? text_width(q, bul, a->font) : 0) : text_width(q, S(q, cell_string(q, self)), a->font);
         double lh = font_size(q, a->font) * 1.2;
         fill_rgba(q, 0, 0, 0, 1, x + in + 1 + lead + tw + 1, y + (h - lh) / 2, 1, lh);
@@ -2054,6 +2071,27 @@ static void box_setContentView(qd_t *q)
     }
     if (nv) view_add(q, self, nv, 1, 0);
 }
+/* NSBox keeps its content view tiled whatever the content view's own autoresizing mask: it grows and
+ * shrinks with the box; other subviews follow their masks */
+static void box_resizeSubviews(qd_t *q)
+{
+    uint32_t self = SELF, cv = box_content(q, self);
+    double ow = wf(ARG(0)), oh = wf(ARG(1));
+    ak_t *a = ak(q, self);
+    double dw = a->f[2] - ow, dh = a->f[3] - oh;
+    for (uint32_t i = 0, n = arr_n(q, a->subviews); i < n; i++) {
+        uint32_t v = arr_at(q, ak(q, self)->subviews, i);
+        if (v == cv) {
+            ak_t *c = ak(q, v);
+            double w = c->f[2] + dw, h = c->f[3] + dh;
+            uint32_t r[2] = { fw((float)(w > 0 ? w : 0)), fw((float)(h > 0 ? h : 0)) };
+            qd_objc_send(q, v, "setFrameSize:", 2, r);
+        } else {
+            uint32_t s2[2] = { fw((float)ow), fw((float)oh) };
+            qd_objc_send(q, v, "resizeWithOldSuperviewSize:", 2, s2);
+        }
+    }
+}
 static void box_type(qd_t *q) { RET(ak(q, SELF)->box_type); }
 static void box_setType(qd_t *q) { ak(q, SELF)->box_type = (int)ARG(0); dirty(q, SELF); }
 static void box_borderType(qd_t *q) { RET(ak(q, SELF)->border_type); }
@@ -2085,7 +2123,7 @@ static const qd_objc_method_t m_NSBox[] = {
     { "-setContentViewMargins:", noop }, { "-sizeToFit", noop }, { "-setFrameFromContentFrame:", noop }, { "-setFillColor:", noop },
     { "-setBorderColor:", noop }, { "-setBorderWidth:", noop }, { "-setCornerRadius:", noop }, { "-setTransparent:", noop },
     { "-isTransparent", nil_ret }, { "-titleFont", nil_ret }, { "-setTitleFont:", noop }, { "-titleCell", nil_ret },
-    { "-drawRect:", box_drawRect },
+    { "-drawRect:", box_drawRect }, { "-resizeSubviewsWithOldSize:", box_resizeSubviews },
     { NULL }
 };
 
@@ -2811,6 +2849,7 @@ static const qd_objc_method_t m_NSSplitView[] = {
     { "-minPossiblePositionOfDividerAtIndex:", split_minPossible }, { "-maxPossiblePositionOfDividerAtIndex:", split_maxPossible },
     { "-drawRect:", split_drawRect }, { "-drawDividerInRect:", noop }, { "-setAutosaveName:", noop }, { "-autosaveName", nil_ret },
     { "-setIsPaneSplitter:", noop }, { "-isPaneSplitter", nil_ret }, { "-dividerColor", nil_ret },
+    { "-isFlipped", yes_ret },   /* as in Cocoa: the first pane is the top one */
     { NULL }
 };
 
@@ -4373,6 +4412,136 @@ static const qd_objc_method_t m_NSTableColumn[] = {
     { NULL }
 };
 
+/* NSOutlineView: an NSTableView whose rows are the visible items of a tree. The tree is flattened
+ * into ol_t on every row count (reloadData, expand, collapse), asking the data source with
+ * outlineView:numberOfChildrenOfItem: / child:ofItem: / isItemExpandable:. Items are not retained,
+ * as in Cocoa; the expanded set holds item pointers. */
+#define OL_MAX 64
+#define OL_EXPANDABLE 1
+#define OL_EXPANDED 2
+typedef struct {
+    uint32_t ov, ocol, *item, *exp;
+    uint8_t *lvl, *flags;
+    uint32_t n, cap, nexp, capexp;
+    double indent;
+    int building, autoresize;
+} ol_t;
+static ol_t ol_tab[OL_MAX];
+static ol_t *ol_find(uint32_t tv)
+{
+    for (int i = 0; tv && i < OL_MAX; i++) if (ol_tab[i].ov == tv) return &ol_tab[i];
+    return NULL;
+}
+static ol_t *ol_new(uint32_t tv)
+{
+    ol_t *o = ol_find(tv);
+    if (o) return o;
+    for (int i = 0; i < OL_MAX; i++)
+        if (!ol_tab[i].ov) { o = &ol_tab[i]; memset(o, 0, sizeof *o); o->ov = tv; o->indent = 16; return o; }
+    return NULL;
+}
+static void ol_free(uint32_t tv)
+{
+    ol_t *o = ol_find(tv);
+    if (!o) return;
+    free(o->item); free(o->exp); free(o->lvl); free(o->flags);
+    memset(o, 0, sizeof *o);
+}
+static int ol_exp_index(ol_t *o, uint32_t item)
+{
+    for (uint32_t i = 0; i < o->nexp; i++) if (o->exp[i] == item) return (int)i;
+    return -1;
+}
+static void ol_set_expanded(ol_t *o, uint32_t item, int on)
+{
+    int i = ol_exp_index(o, item);
+    if (on && i < 0) {
+        if (o->nexp == o->capexp) {
+            uint32_t nc = o->capexp ? o->capexp * 2 : 32, *p = realloc(o->exp, nc * sizeof *p);
+            if (!p) return;
+            o->exp = p; o->capexp = nc;
+        }
+        o->exp[o->nexp++] = item;
+    } else if (!on && i >= 0) o->exp[i] = o->exp[--o->nexp];
+}
+static void ol_push(ol_t *o, uint32_t item, int lvl, int flags)
+{
+    if (o->n == o->cap) {
+        uint32_t nc = o->cap ? o->cap * 2 : 64;
+        uint32_t *it = realloc(o->item, nc * sizeof *it);
+        if (it) o->item = it;
+        uint8_t *lv = realloc(o->lvl, nc), *fl = it ? realloc(o->flags, nc) : NULL;
+        if (lv) o->lvl = lv;
+        if (fl) o->flags = fl;
+        if (!it || !lv || !fl) return;
+        o->cap = nc;
+    }
+    o->item[o->n] = item; o->lvl[o->n] = (uint8_t)(lvl > 255 ? 255 : lvl); o->flags[o->n] = (uint8_t)flags;
+    o->n++;
+}
+static void ol_walk(qd_t *q, uint32_t tv, uint32_t ds, uint32_t parent, int lvl)
+{
+    ol_t *o = ol_find(tv);
+    if (!o || lvl > 64 || o->n > 200000) return;
+    uint32_t nc = send2(q, ds, "outlineView:numberOfChildrenOfItem:", tv, parent);
+    if ((int32_t)nc < 0 || nc > 200000) nc = 0;
+    int ask_exp = responds(q, ds, "outlineView:isItemExpandable:");
+    for (uint32_t i = 0; i < nc; i++) {
+        uint32_t args[3] = { tv, i, parent };
+        uint32_t child = qd_objc_send(q, ds, "outlineView:child:ofItem:", 3, args);
+        int fl = ask_exp && (send2(q, ds, "outlineView:isItemExpandable:", tv, child) & 0xFF) ? OL_EXPANDABLE : 0;
+        o = ol_find(tv);
+        if (!o) return;
+        if (fl && ol_exp_index(o, child) >= 0) fl |= OL_EXPANDED;
+        ol_push(o, child, lvl, fl);
+        if (fl & OL_EXPANDED) ol_walk(q, tv, ds, child, lvl + 1);
+    }
+}
+/* rebuild the visible rows; returns their number */
+static uint32_t ol_rebuild(qd_t *q, uint32_t tv, ol_t *o)
+{
+    uint32_t ds = ak(q, tv)->extra[0];
+    if (o->building) return o->n;
+    o->n = 0;
+    if (!ds || !responds(q, ds, "outlineView:numberOfChildrenOfItem:") || !responds(q, ds, "outlineView:child:ofItem:")) return 0;
+    o->building = 1;
+    ol_walk(q, tv, ds, 0, 0);
+    o = ol_find(tv);
+    if (!o) return 0;
+    o->building = 0;
+    if (getenv("QRX_DARWIN_TRACE_UI"))
+        fprintf(stderr, "qrx-darwin: outline %08x rows %u (data source %08x %s, %u expanded)\n", tv, o->n, ds, qd_objc_class_name(q, ds), o->nexp);
+    return o->n;
+}
+static uint32_t ol_item(ol_t *o, uint32_t row) { return o && row < o->n ? o->item[row] : 0; }
+static int ol_row_of(ol_t *o, uint32_t item)
+{
+    for (uint32_t i = 0; o && i < o->n; i++) if (o->item[i] == item) return (int)i;
+    return -1;
+}
+/* the outline column: the one set, else the first */
+static uint32_t ol_column(qd_t *q, uint32_t tv, ol_t *o)
+{
+    if (o->ocol) return o->ocol;
+    uint32_t cols = ak(q, tv)->items;
+    return cols && arr_n(q, cols) ? arr_at(q, cols, 0) : 0;
+}
+#define OL_TRI 14   /* room for the disclosure triangle */
+static double ol_inset(ol_t *o, uint32_t row) { return row < o->n ? o->lvl[row] * o->indent + OL_TRI : OL_TRI; }
+static void ol_draw_triangle(qd_t *q, double x, double y, double rh, int open)
+{
+    double cx = x + 3, cy = y + (rh - 9) / 2;
+    for (int i = 0; i < 9; i++) {
+        if (open) {   /* pointing down */
+            double half = 4.5 - i * 0.55;
+            if (half <= 0) break;
+            fill_rgba(q, .35, .35, .35, 1, cx + 4.5 - half, cy + 1 + i, half * 2, 1);
+        } else {      /* pointing right */
+            double len = 4.5 - fabs(i - 4) * 1.1;
+            if (len > 0) fill_rgba(q, .35, .35, .35, 1, cx + 1, cy + i, len * 1.2, 1);
+        }
+    }
+}
 static uint32_t tbl_cols(qd_t *q, uint32_t tv) { ak_t *a = ak(q, tv); if (!a->items) a->items = arr_new(q); return ak(q, tv)->items; }
 static uint32_t tbl_sel(qd_t *q, uint32_t tv) { if (!ak(q, tv)->extra[3]) ak(q, tv)->extra[3] = ix_new(q); return ak(q, tv)->extra[3]; }
 static double tbl_rh(qd_t *q, uint32_t tv) { ak_t *a = ak(q, tv); return a->dextra[0] + a->dextra[2]; }
@@ -4380,6 +4549,14 @@ static uint32_t tbl_nrows(qd_t *q, uint32_t tv)
 {
     ak_t *a = ak(q, tv);
     if (a->img_tried) return (uint32_t)a->indent;
+    ol_t *o = ol_find(tv);
+    if (o) {
+        uint32_t on = ol_rebuild(q, tv, o);
+        a = ak(q, tv);
+        a->indent = (int)on;
+        a->img_tried = 1;
+        return on;
+    }
     uint32_t ds = a->extra[0], n = 0;
     if (ds && responds(q, ds, "numberOfRowsInTableView:")) n = send1(q, ds, "numberOfRowsInTableView:", tv);
     if ((int32_t)n < 0 || n > 10000000) n = 0;
@@ -4611,7 +4788,7 @@ static void tbl_setCornerView(qd_t *q) { set_obj(q, &ak(q, SELF)->extra[2], ARG(
 static void tbl_selection_changed(qd_t *q, uint32_t tv)
 {
     dirty(q, tv);
-    qd_ns_post(q, "NSTableViewSelectionDidChangeNotification", tv, 0);
+    qd_ns_post(q, ol_find(tv) ? "NSOutlineViewSelectionDidChangeNotification" : "NSTableViewSelectionDidChangeNotification", tv, 0);
 }
 static void tbl_select_set(qd_t *q, uint32_t tv, uint32_t set, int extend)
 {
@@ -4760,6 +4937,31 @@ static void tbl_sizeLastColumnToFit(qd_t *q)
 static uint32_t tbl_prepare_cell(qd_t *q, uint32_t tv, uint32_t col, uint32_t row)
 {
     uint32_t d = ak(q, tv)->delegate, ds = ak(q, tv)->extra[0], cell = 0;
+    ol_t *o = ol_find(tv);
+    if (o) {
+        uint32_t item = ol_item(o, row);
+        if (d && responds(q, d, "outlineView:dataCellForTableColumn:item:")) {
+            uint32_t args[3] = { tv, col, item };
+            cell = qd_objc_send(q, d, "outlineView:dataCellForTableColumn:item:", 3, args);
+        }
+        if (!cell) cell = ak(q, col)->cell;
+        if (!cell) return 0;
+        uint32_t keep = ak(q, cell)->control_view;
+        ak(q, cell)->control_view = 0;
+        if (ds && responds(q, ds, "outlineView:objectValueForTableColumn:byItem:")) {
+            uint32_t args[3] = { tv, col, item };
+            uint32_t v = qd_objc_send(q, ds, "outlineView:objectValueForTableColumn:byItem:", 3, args);
+            send1(q, cell, "setObjectValue:", v);
+            if (v && qd_cf_type(q, v) == QD_TID_NUMBER && qd_objc_is_kind(q, cell, C(q, "NSButtonCell")))
+                send1(q, cell, "setState:", (uint32_t)(int32_t)qd_cf_number_value(q, v));
+        }
+        if (d && responds(q, d, "outlineView:willDisplayCell:forTableColumn:item:")) {
+            uint32_t args[4] = { tv, cell, col, item };
+            qd_objc_send(q, d, "outlineView:willDisplayCell:forTableColumn:item:", 4, args);
+        }
+        ak(q, cell)->control_view = keep;
+        return cell;
+    }
     if (d && responds(q, d, "tableView:dataCellForTableColumn:row:")) {
         uint32_t args[3] = { tv, col, row };
         cell = qd_objc_send(q, d, "tableView:dataCellForTableColumn:row:", 3, args);
@@ -4820,6 +5022,13 @@ static void tbl_drawRect(qd_t *q)
             if (k == nc - 1 && x + w < W) w = W - x;
             uint32_t cell = tbl_prepare_cell(q, tv, col, (uint32_t)r);
             if (!cell) continue;
+            ol_t *o = ol_find(tv);
+            if (o && col == ol_column(q, tv, o) && (uint32_t)r < o->n) {
+                double in = ol_inset(o, (uint32_t)r);
+                if (o->flags[r] & OL_EXPANDABLE) ol_draw_triangle(q, x + in - OL_TRI, r * rh, rh, (o->flags[r] & OL_EXPANDED) != 0);
+                x += in; w -= in;
+                if (w < 0) w = 0;
+            }
             ak_t *ta = ak(q, tv);
             int keep_h = ak(q, cell)->highlighted;
             ak(q, cell)->highlighted = 0;
@@ -4860,12 +5069,30 @@ static void tbl_mouseDown(qd_t *q)
     a->sel_index = row;
     a->title_pos = col;
     uint32_t d = a->delegate, ds = a->extra[0];
+    ol_t *o = ol_find(tv);
+    if (o && row >= 0 && (uint32_t)row < o->n && col >= 0 && (o->flags[row] & OL_EXPANDABLE)) {
+        uint32_t oc = ol_column(q, tv, o), cols = tbl_cols(q, tv);
+        if ((uint32_t)col < arr_n(q, cols) && arr_at(q, cols, (uint32_t)col) == oc) {
+            double w, cx = tbl_col_x(q, tv, (uint32_t)col, &w) + ol_inset(o, (uint32_t)row);
+            if (x >= cx - OL_TRI - 2 && x < cx) {
+                uint32_t item = o->item[row];
+                int open = (o->flags[row] & OL_EXPANDED) != 0, deep = (mods & (1u << 19)) != 0;
+                if (open) send2(q, tv, "collapseItem:collapseChildren:", item, deep);
+                else send2(q, tv, "expandItem:expandChildren:", item, deep);
+                return;
+            }
+        }
+    }
     if (row < 0) {
         if (ak(q, tv)->pulls_down) send1(q, tv, "deselectAll:", 0);
     } else {
         int ok = 1;
-        if (d && responds(q, d, "selectionShouldChangeInTableView:")) ok = send1(q, d, "selectionShouldChangeInTableView:", tv) & 0xFF;
-        if (ok && d && responds(q, d, "tableView:shouldSelectRow:")) ok = send2(q, d, "tableView:shouldSelectRow:", tv, (uint32_t)row) & 0xFF;
+        if (o) {
+            if (d && responds(q, d, "selectionShouldChangeInOutlineView:")) ok = send1(q, d, "selectionShouldChangeInOutlineView:", tv) & 0xFF;
+            if (ok && d && responds(q, d, "outlineView:shouldSelectItem:")) ok = send2(q, d, "outlineView:shouldSelectItem:", tv, ol_item(o, (uint32_t)row)) & 0xFF;
+        }
+        if (!o && d && responds(q, d, "selectionShouldChangeInTableView:")) ok = send1(q, d, "selectionShouldChangeInTableView:", tv) & 0xFF;
+        if (!o && ok && d && responds(q, d, "tableView:shouldSelectRow:")) ok = send2(q, d, "tableView:shouldSelectRow:", tv, (uint32_t)row) & 0xFF;
         if (ok) {
             uint32_t sel = tbl_sel(q, tv);
             if ((mods & (1u << 20)) && ak(q, tv)->allows_mixed) {
@@ -4883,7 +5110,13 @@ static void tbl_mouseDown(qd_t *q)
         uint32_t cols = tbl_cols(q, tv);
         if (col >= 0 && (uint32_t)col < arr_n(q, cols)) {
             uint32_t c = arr_at(q, cols, (uint32_t)col), cell = ak(q, c)->cell;
-            if (cell && ak(q, c)->editable && qd_objc_is_kind(q, cell, C(q, "NSButtonCell")) && (ak(q, cell)->button_type == 3 || ak(q, cell)->button_type == 4)
+            if (o && cell && ak(q, c)->editable && qd_objc_is_kind(q, cell, C(q, "NSButtonCell")) && (ak(q, cell)->button_type == 3 || ak(q, cell)->button_type == 4)
+                && ds && responds(q, ds, "outlineView:setObjectValue:forTableColumn:byItem:")) {
+                tbl_prepare_cell(q, tv, c, (uint32_t)row);
+                uint32_t args[4] = { tv, qd_cf_number(q, ak(q, cell)->state == 1 ? 0 : 1), c, ol_item(ol_find(tv), (uint32_t)row) };
+                qd_objc_send(q, ds, "outlineView:setObjectValue:forTableColumn:byItem:", 4, args);
+                dirty(q, tv);
+            } else if (!o && cell && ak(q, c)->editable && qd_objc_is_kind(q, cell, C(q, "NSButtonCell")) && (ak(q, cell)->button_type == 3 || ak(q, cell)->button_type == 4)
                 && ds && responds(q, ds, "tableView:setObjectValue:forTableColumn:row:")) {
                 tbl_prepare_cell(q, tv, c, (uint32_t)row);
                 uint32_t args[4] = { tv, qd_cf_number(q, ak(q, cell)->state == 1 ? 0 : 1), c, (uint32_t)row };
@@ -4911,6 +5144,7 @@ static void tbl_keyDown(qd_t *q)
 static void tbl_setFrameSize(qd_t *q) { v_setFrameSize(q); }
 static void tbl_dealloc(qd_t *q)
 {
+    ol_free(SELF);
     ak_t *a = akx(SELF);
     if (a) {
         uint32_t cols = a->items, sel = a->extra[3], hv = a->extra[1];
@@ -4964,6 +5198,199 @@ static const qd_objc_method_t m_NSTableView[] = {
     { "-mouseUp:", noop }, { "-mouseDragged:", noop }, { "-keyDown:", tbl_keyDown }, { "-isFlipped", yes_ret },
     { "-isOpaque", yes_ret }, { "-acceptsFirstResponder", yes_ret }, { "-setFrameSize:", tbl_setFrameSize },
     { "-textDidEndEditing:", noop }, { "-dealloc", tbl_dealloc },
+    { NULL }
+};
+/* ---- NSOutlineView methods (the table part is NSTableView's, see ol_t above) ---- */
+static void ol_initWithFrame(qd_t *q) { ol_new(SELF); tbl_initWithFrame(q); }
+static void ol_initWithCoder(qd_t *q)
+{
+    uint32_t self = SELF, coder = ARG(0);
+    ol_new(self);
+    tbl_initWithCoder(q);
+    ol_t *o = ol_find(self);
+    if (o) {
+        uint32_t oc = dec_obj(q, coder, "NSOutlineViewOutlineTableColumnKey");
+        if (oc) o->ocol = oc;
+        o = ol_find(self);
+        if (o && dec_has(q, coder, "NSOutlineViewIndentationPerLevelKey")) {
+            double in = dec_dbl(q, coder, "NSOutlineViewIndentationPerLevelKey");
+            o = ol_find(self);
+            if (o && in >= 0 && in < 200) o->indent = in;
+        }
+        o = ol_find(self);
+        if (o) o->autoresize = dec_bool(q, coder, "NSOutlineViewAutoresizesOutlineColumnKey");
+    }
+    TV_ROWS_INVALID(ak(q, self));
+    RET(self);
+}
+static void ol_setDelegate(qd_t *q)
+{
+    uint32_t self = SELF, d = ARG(0), old = ak(q, self)->delegate, nc = qd_ns_default_center(q);
+    static const char *const notes[][2] = {
+        { "NSOutlineViewSelectionDidChangeNotification", "outlineViewSelectionDidChange:" },
+        { "NSOutlineViewSelectionIsChangingNotification", "outlineViewSelectionIsChanging:" },
+        { "NSOutlineViewColumnDidMoveNotification", "outlineViewColumnDidMove:" },
+        { "NSOutlineViewColumnDidResizeNotification", "outlineViewColumnDidResize:" },
+        { "NSOutlineViewItemWillExpandNotification", "outlineViewItemWillExpand:" },
+        { "NSOutlineViewItemDidExpandNotification", "outlineViewItemDidExpand:" },
+        { "NSOutlineViewItemWillCollapseNotification", "outlineViewItemWillCollapse:" },
+        { "NSOutlineViewItemDidCollapseNotification", "outlineViewItemDidCollapse:" },
+    };
+    for (unsigned i = 0; old && i < 8; i++) {
+        uint32_t args[3] = { old, str(q, notes[i][0]), self };
+        qd_objc_send(q, nc, "removeObserver:name:object:", 3, args);
+    }
+    ak(q, self)->delegate = d;
+    for (unsigned i = 0; d && i < 8; i++)
+        if (responds(q, d, notes[i][1])) {
+            uint32_t args[4] = { d, qd_objc_sel(q, notes[i][1]), str(q, notes[i][0]), self };
+            qd_objc_send(q, nc, "addObserver:selector:name:object:", 4, args);
+        }
+    TV_ROWS_INVALID(ak(q, self));
+    dirty(q, self);
+}
+/* the visible rows, rebuilt when stale */
+static ol_t *ol_rows(qd_t *q, uint32_t tv) { tbl_nrows(q, tv); return ol_find(tv); }
+/* rebuild after expanding or collapsing; the selection follows its items */
+static void ol_changed(qd_t *q, uint32_t tv, const uint32_t *selitems, uint32_t nsel)
+{
+    TV_ROWS_INVALID(ak(q, tv));
+    ol_t *o = ol_rows(q, tv);
+    uint32_t sel = tbl_sel(q, tv), before = ix_n(q, sel);
+    ix_clear(q, sel);
+    for (uint32_t i = 0; o && i < nsel; i++) {
+        int r = ol_row_of(o, selitems[i]);
+        if (r >= 0) ix_add(q, sel, (uint32_t)r);
+    }
+    tbl_relayout(q, tv);
+    dirty(q, tv);
+    if (ix_n(q, sel) != before) tbl_selection_changed(q, tv);
+}
+static uint32_t ol_selected_items(qd_t *q, uint32_t tv, uint32_t *out, uint32_t max)
+{
+    ol_t *o = ol_rows(q, tv);
+    uint32_t sel = tbl_sel(q, tv), n = 0;
+    for (uint32_t i = 0, k = ix_n(q, sel); o && i < k && n < max; i++) {
+        uint32_t r = ix_at(q, sel, i);
+        if (r < o->n) out[n++] = o->item[r];
+    }
+    return n;
+}
+static void ol_note(qd_t *q, uint32_t tv, const char *name, uint32_t item)
+{
+    uint32_t info = item ? send2(q, C(q, "NSDictionary"), "dictionaryWithObject:forKey:", item, str(q, "NSObject")) : 0;
+    qd_ns_post(q, name, tv, info);
+}
+static void ol_set_open(qd_t *q, uint32_t tv, uint32_t item, int open, int deep, int depth)
+{
+    uint32_t ds = ak(q, tv)->extra[0], d = ak(q, tv)->delegate;
+    if (!ds || depth > 64) return;
+    if (item) {
+        if (!responds(q, ds, "outlineView:isItemExpandable:") || !(send2(q, ds, "outlineView:isItemExpandable:", tv, item) & 0xFF)) return;
+        ol_t *o = ol_find(tv);
+        if (!o) return;
+        int is_open = ol_exp_index(o, item) >= 0;
+        if (is_open != open) {
+            const char *ask = open ? "outlineView:shouldExpandItem:" : "outlineView:shouldCollapseItem:";
+            if (d && responds(q, d, ask) && !(send2(q, d, ask, tv, item) & 0xFF)) return;
+            ol_note(q, tv, open ? "NSOutlineViewItemWillExpandNotification" : "NSOutlineViewItemWillCollapseNotification", item);
+            o = ol_find(tv);
+            if (!o) return;
+            ol_set_expanded(o, item, open);
+            ol_note(q, tv, open ? "NSOutlineViewItemDidExpandNotification" : "NSOutlineViewItemDidCollapseNotification", item);
+        }
+        if (!deep) return;
+    }
+    uint32_t nc = send2(q, ds, "outlineView:numberOfChildrenOfItem:", tv, item);
+    if (nc > 100000) return;
+    for (uint32_t i = 0; i < nc; i++) {
+        uint32_t args[3] = { tv, i, item };
+        ol_set_open(q, tv, qd_objc_send(q, ds, "outlineView:child:ofItem:", 3, args), open, 1, depth + 1);
+    }
+}
+static void ol_open(qd_t *q, uint32_t tv, uint32_t item, int open, int deep)
+{
+    uint32_t keep[256], n = ol_selected_items(q, tv, keep, 256);
+    ol_set_open(q, tv, item, open, deep || !item, 0);
+    ol_changed(q, tv, keep, n);
+}
+static void ol_expandItem(qd_t *q) { ol_open(q, SELF, ARG(0), 1, 0); }
+static void ol_expandItemChildren(qd_t *q) { ol_open(q, SELF, ARG(0), 1, ARG(1) & 0xFF); }
+static void ol_collapseItem(qd_t *q) { ol_open(q, SELF, ARG(0), 0, 0); }
+static void ol_collapseItemChildren(qd_t *q) { ol_open(q, SELF, ARG(0), 0, ARG(1) & 0xFF); }
+static void ol_isItemExpanded(qd_t *q) { ol_t *o = ol_find(SELF); RET(o && ol_exp_index(o, ARG(0)) >= 0); }
+static void ol_isExpandable(qd_t *q)
+{
+    uint32_t tv = SELF, ds = ak(q, tv)->extra[0];
+    RET(ds && responds(q, ds, "outlineView:isItemExpandable:") ? send2(q, ds, "outlineView:isItemExpandable:", tv, ARG(0)) & 0xFF : 0);
+}
+static void ol_itemAtRow(qd_t *q) { RET(ol_item(ol_rows(q, SELF), ARG(0))); }
+static void ol_rowForItem(qd_t *q) { RET((uint32_t)ol_row_of(ol_rows(q, SELF), ARG(0))); }
+static void ol_levelForRow(qd_t *q) { ol_t *o = ol_rows(q, SELF); RET(o && ARG(0) < o->n ? o->lvl[ARG(0)] : 0xFFFFFFFFu); }
+static void ol_levelForItem(qd_t *q)
+{
+    ol_t *o = ol_rows(q, SELF);
+    int r = ol_row_of(o, ARG(0));
+    RET(r >= 0 ? o->lvl[r] : 0xFFFFFFFFu);
+}
+static void ol_parentForItem(qd_t *q)
+{
+    ol_t *o = ol_rows(q, SELF);
+    int r = ol_row_of(o, ARG(0));
+    if (r < 0 || !o->lvl[r]) { RET(0); return; }
+    for (int i = r - 1; i >= 0; i--) if (o->lvl[i] < o->lvl[r]) { RET(o->item[i]); return; }
+    RET(0);
+}
+static void ol_reloadItem(qd_t *q) { uint32_t tv = SELF; uint32_t keep[256], n = ol_selected_items(q, tv, keep, 256); ol_changed(q, tv, keep, n); }
+static void ol_outlineTableColumn(qd_t *q) { uint32_t tv = SELF; ol_t *o = ol_find(tv); RET(o ? ol_column(q, tv, o) : 0); }
+static void ol_setOutlineTableColumn(qd_t *q) { ol_t *o = ol_find(SELF); if (o) o->ocol = ARG(0); dirty(q, SELF); }
+static void ol_indentation(qd_t *q) { ol_t *o = ol_find(SELF); qd_fret(q, o ? o->indent : 16); }
+static void ol_setIndentation(qd_t *q) { ol_t *o = ol_find(SELF); double in = qd_farg(q, 0); if (o && in >= 0 && in < 200) o->indent = in; dirty(q, SELF); }
+static void ol_autoresizes(qd_t *q) { ol_t *o = ol_find(SELF); RET(o ? o->autoresize : 0); }
+static void ol_setAutoresizes(qd_t *q) { ol_t *o = ol_find(SELF); if (o) o->autoresize = ARG(0) & 0xFF; }
+static void ol_frameOfOutlineCell(qd_t *q)
+{
+    uint32_t tv = SELF_ST, row = ARG_ST(0);
+    ol_t *o = ol_rows(q, tv);
+    if (!o || row >= o->n || !(o->flags[row] & OL_EXPANDABLE)) { put_rect(q, A(0), 0, 0, 0, 0); return; }
+    uint32_t cols = tbl_cols(q, tv), oc = ol_column(q, tv, o);
+    double w, x = 0, rh = tbl_rh(q, tv);
+    for (uint32_t k = 0, n = arr_n(q, cols); k < n; k++) if (arr_at(q, cols, k) == oc) x = tbl_col_x(q, tv, k, &w);
+    put_rect(q, A(0), x + ol_inset(o, row) - OL_TRI, row * rh, OL_TRI, rh);
+}
+static void ol_keyDown(qd_t *q)
+{
+    uint32_t tv = SELF, e = ARG(0), key = qd_r32(q, e + EV_KEY) & 0xFFFF;
+    if (key == 123 || key == 124) {
+        ol_t *o = ol_rows(q, tv);
+        uint32_t sel = tbl_sel(q, tv);
+        if (o && ix_n(q, sel) == 1) {
+            uint32_t r = ix_at(q, sel, 0);
+            if (r < o->n && (o->flags[r] & OL_EXPANDABLE)) {
+                send1(q, tv, key == 124 ? "expandItem:" : "collapseItem:", o->item[r]);
+                return;
+            }
+            if (r < o->n && key == 123 && o->lvl[r])   /* left on a leaf: go to the parent */
+                for (int i = (int)r - 1; i >= 0; i--) if (o->lvl[i] < o->lvl[r]) { tbl_select_row(q, tv, (uint32_t)i, 0); return; }
+        }
+        return;
+    }
+    tbl_keyDown(q);
+}
+static const qd_objc_method_t m_NSOutlineView[] = {
+    { "-initWithFrame:", ol_initWithFrame }, { "-initWithCoder:", ol_initWithCoder }, { "-setDelegate:", ol_setDelegate },
+    { "-itemAtRow:", ol_itemAtRow }, { "-rowForItem:", ol_rowForItem }, { "-levelForRow:", ol_levelForRow },
+    { "-levelForItem:", ol_levelForItem }, { "-parentForItem:", ol_parentForItem }, { "-isExpandable:", ol_isExpandable },
+    { "-isItemExpanded:", ol_isItemExpanded }, { "-expandItem:", ol_expandItem }, { "-expandItem:expandChildren:", ol_expandItemChildren },
+    { "-collapseItem:", ol_collapseItem }, { "-collapseItem:collapseChildren:", ol_collapseItemChildren },
+    { "-reloadItem:", ol_reloadItem }, { "-reloadItem:reloadChildren:", ol_reloadItem },
+    { "-outlineTableColumn", ol_outlineTableColumn }, { "-setOutlineTableColumn:", ol_setOutlineTableColumn },
+    { "-indentationPerLevel", ol_indentation }, { "-setIndentationPerLevel:", ol_setIndentation },
+    { "-autoresizesOutlineColumn", ol_autoresizes }, { "-setAutoresizesOutlineColumn:", ol_setAutoresizes },
+    { "-indentationMarkerFollowsCell", yes_ret }, { "-setIndentationMarkerFollowsCell:", noop },
+    { "-autosaveExpandedItems", nil_ret }, { "-setAutosaveExpandedItems:", noop },
+    { "-frameOfOutlineCellAtRow:", ol_frameOfOutlineCell }, { "-setDropItem:dropChildIndex:", noop },
+    { "-shouldCollapseAutoExpandedItemsForDeposited:", nil_ret }, { "-keyDown:", ol_keyDown },
     { NULL }
 };
 
@@ -5264,6 +5691,7 @@ static const qd_objc_method_t m_NSPreferencesModule[] = {
     { "NSTableHeaderCell", "NSTextFieldCell", 48, m_none }, \
     { "NSTableColumn", "NSObject", 64, m_NSTableColumn }, \
     { "NSTableView", "NSControl", 220, m_NSTableView }, \
+    { "NSOutlineView", "NSTableView", 332, m_NSOutlineView }, \
     { "NSTableHeaderView", "NSView", 100, m_NSTableHeaderView }, \
     { "NSPreferences", "NSObject", 64, m_NSPreferences }, { "NSPreferencesModule", "NSObject", 24, m_NSPreferencesModule }, \
     { "_NSCornerView", "NSView", 84, m_NSCornerView }, { "_QRXToolbarItemView", "NSView", 84, m_QRXToolbarItemView },
