@@ -1075,10 +1075,14 @@ static int ns_set_skip(uint64_t h, int on) { return 0; }
 
 /* ---- RegisterWaitForSingleObject(*wait, handle, callback, context, ms, flags): a thread of its own runs the
  * stub "rwait.loop", which waits like WaitForSingleObject and then calls callback(context, timed_out) with
- * the stub as the return address, so the wait starts again (WT_EXECUTEONLYONCE 8: once) */
+ * the stub as the return address, so the wait starts again (WT_EXECUTEONLYONCE 8: once).
+ * A wait handle carries a sequence number besides its slot: Chromium's ObjectWatcher unregisters a fired
+ * once-only wait only later, and by then the slot may hold a new wait (of the next read on a socket),
+ * which a slot-only handle would cancel - the read is then never watched again and the connection stalls */
 #define RW_MAX 256
-static struct { int used, cancelled, in_cb; uint64_t h, cb, ctx, rsp0; uint32_t ms, flags, tid; uint64_t due; } g_rw[RW_MAX];
-static uint64_t g_rw_stub;
+#define RW_BASE 0x73000000ull
+static struct { int used, cancelled, in_cb; uint64_t h, cb, ctx, rsp0, wh; uint32_t ms, flags, tid; uint64_t due; } g_rw[RW_MAX];
+static uint64_t g_rw_stub; static uint32_t g_rw_seq, g_rw_next;
 static t64 *new_thread(qwin *w, uint64_t start, uint64_t param, uint32_t stack_size, int main_thread);
 static uint64_t rw_loop(qwin *w, x64cpu *c, uint64_t *a)
 {
@@ -1106,24 +1110,26 @@ static uint64_t rw_loop(qwin *w, x64cpu *c, uint64_t *a)
 }
 static uint64_t k_RegisterWaitForSingleObject(qwin *w, x64cpu *c, uint64_t *a)
 {
-    int i;
+    int i, k;
     t64 *t;
-    for (i = 0; i < RW_MAX && g_rw[i].used; i++) ;
-    if (i == RW_MAX) { w->last_error = 8; return 0; }
+    for (k = 0; k < RW_MAX && g_rw[(g_rw_next + k) % RW_MAX].used; k++) ;   /* round robin: a slot rests a while */
+    if (k == RW_MAX) { w->last_error = 8; return 0; }
+    i = (int)((g_rw_next + k) % RW_MAX); g_rw_next = (uint32_t)i + 1;
     if (!g_rw_stub) g_rw_stub = stub_fn(w, "rwait.loop", rw_loop);
     memset(&g_rw[i], 0, sizeof g_rw[i]);
     g_rw[i].used = 1; g_rw[i].h = A(1); g_rw[i].cb = A(2); g_rw[i].ctx = A(3); g_rw[i].ms = (uint32_t)A(4); g_rw[i].flags = (uint32_t)A(5);
     t = new_thread(w, g_rw_stub, 0, 256 * 1024, 0);
     if (!t) { g_rw[i].used = 0; w->last_error = 8; return 0; }
     g_rw[i].tid = t->tid;
-    wr64(A(0), 0x73000000ull + (uint64_t)i * 4u);
+    g_rw[i].wh = RW_BASE + (((uint64_t)(++g_rw_seq & 0xFFF) * RW_MAX + (uint64_t)i) * 4u);
+    wr64(A(0), g_rw[i].wh);
     return 1;
 }
 static uint64_t k_UnregisterWaitEx(qwin *w, x64cpu *c, uint64_t *a)
 {
-    uint64_t i = (A(0) - 0x73000000ull) / 4u;
-    if (A(0) < 0x73000000ull || i >= RW_MAX || !g_rw[i].used) { w->last_error = 6; return 0; }
-    g_rw[i].cancelled = 1;
+    uint64_t i = (A(0) - RW_BASE) / 4u % RW_MAX;
+    if (A(0) < RW_BASE || A(0) >= RW_BASE + 0x1000ull * RW_MAX * 4u || (A(0) & 3)) { w->last_error = 6; return 0; }
+    if (g_rw[i].used && g_rw[i].wh == A(0)) g_rw[i].cancelled = 1;       /* else: a once-only wait that is over */
     if (A(1) && A(1) != ~0ull) hle_call(w, "kernel32", "SetEvent", 1, (uint32_t)A(1));
     return 1;
 }

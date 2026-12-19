@@ -427,7 +427,55 @@ static uint64_t u_callhookpkt(qa_ctx *q)
     return h ? qa_call_guest(q, qa_rdptr(q, h + 2 * q->psize), 3, a, NULL) : 0;
 }
 
+/* Amiga2Date(seconds, clockdata) / Date2Amiga(clockdata) / CheckDate(clockdata): seconds since
+ * 1.1.1978; ClockData is sec, min, hour, mday, month (1-12), year, wday as UWORDs. The civil
+ * date arithmetic is done here (no timegm on every libc QRXAROS86 is built with). */
+static int64_t days_from_civil(int64_t y, int m, int d)
+{
+    int64_t era, yoe, doy, doe;
+    y -= m <= 2;
+    era = (y >= 0 ? y : y - 399) / 400;
+    yoe = y - era * 400;
+    doy = (153 * (m + (m > 2 ? -3 : 9)) + 2) / 5 + d - 1;
+    doe = yoe * 365 + yoe / 4 - yoe / 100 + doy;
+    return era * 146097 + doe - 719468;                  /* days since 1.1.1970 */
+}
+#define QA_AMIGA_DAYS 2922                                /* 1.1.1970 to 1.1.1978 */
+static uint64_t u_amiga2date(qa_ctx *q)
+{
+    uint32_t secs = (uint32_t)A(0);
+    int64_t z = secs / 86400 + QA_AMIGA_DAYS + 719468, era, doe, yoe, doy, mp, d, m, y;
+    uint64_t c = A(1);
+    era = z / 146097; doe = z - era * 146097;
+    yoe = (doe - doe / 1460 + doe / 36524 - doe / 146096) / 365;
+    y = yoe + era * 400; doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    mp = (5 * doy + 2) / 153; d = doy - (153 * mp + 2) / 5 + 1; m = mp < 10 ? mp + 3 : mp - 9;
+    y += m <= 2;
+    qa_wr16(q, c, (uint16_t)(secs % 60)); qa_wr16(q, c + 2, (uint16_t)(secs / 60 % 60)); qa_wr16(q, c + 4, (uint16_t)(secs / 3600 % 24));
+    qa_wr16(q, c + 6, (uint16_t)d); qa_wr16(q, c + 8, (uint16_t)m); qa_wr16(q, c + 10, (uint16_t)y);
+    qa_wr16(q, c + 12, (uint16_t)((secs / 86400 + 0) % 7));   /* 1.1.1978 was a Sunday (0) */
+    return 0;
+}
+static int64_t clock_secs(qa_ctx *q, uint64_t c, int check)
+{
+    int sec = qa_rd16(q, c), min = qa_rd16(q, c + 2), hour = qa_rd16(q, c + 4), mday = qa_rd16(q, c + 6);
+    int mon = qa_rd16(q, c + 8), year = qa_rd16(q, c + 10);
+    static const int ml[12] = { 31, 29, 31, 30, 31, 30, 31, 31, 30, 31, 30, 31 };
+    int64_t t;
+    if (check) {
+        int leap = (year % 4 == 0 && year % 100) || year % 400 == 0;
+        if (sec > 59 || min > 59 || hour > 23 || mon < 1 || mon > 12 || year < 1978 || mday < 1 ||
+            mday > ml[mon - 1] || (mon == 2 && mday == 29 && !leap)) return -1;
+    }
+    if (mon < 1 || mon > 12) return -1;
+    t = (days_from_civil(year, mon, mday) - QA_AMIGA_DAYS) * 86400 + hour * 3600 + min * 60 + sec;
+    return t < 0 ? -1 : t;
+}
+static uint64_t u_date2amiga(qa_ctx *q) { int64_t t = clock_secs(q, A(0), 0); return t < 0 ? 0 : (uint32_t)t; }
+static uint64_t u_checkdate(qa_ctx *q) { int64_t t = clock_secs(q, A(0), 1); return t < 0 ? 0 : (uint32_t)t; }
+
 static const qa_func utility_funcs[] = {
+    { -120, "Amiga2Date", u_amiga2date }, { -126, "Date2Amiga", u_date2amiga }, { -132, "CheckDate", u_checkdate },
     { -30, "FindTagItem", u_findtagitem }, { -36, "GetTagData", u_gettagdata },
     { -48, "NextTagItem", u_nexttagitem }, { -102, "CallHookPkt", u_callhookpkt },
     { -162, "Stricmp", u_stricmp }, { -168, "Strnicmp", u_strnicmp },

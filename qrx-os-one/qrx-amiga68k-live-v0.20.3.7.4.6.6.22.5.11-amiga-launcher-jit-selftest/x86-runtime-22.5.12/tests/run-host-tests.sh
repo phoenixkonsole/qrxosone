@@ -252,6 +252,15 @@ EOC
       [[ "$out" == "$exp" ]] && ok "qrx-win64: COM apartments (STA/MTA in TEB OLE TLS, RPC_E_CHANGED_MODE, RoInitialize)" || ko "qrx-win64 COM apartments: '$out'"
     else sk "qrx-win64 COM apartments (clang cannot target x86_64-windows-gnu)"; fi
   else sk "qrx-win64 COM apartments (no clang)"; fi
+
+  # RegisterWaitForSingleObject: a late UnregisterWaitEx of a fired once-only wait must not cancel a newer wait
+  if command -v clang >/dev/null; then
+    if clang --target=x86_64-windows-gnu -fms-extensions -fuse-ld=lld -O2 -o rwait64.exe "$HERE/tests/x64/rwait.c" 2>/dev/null; then
+      out="$(timeout 60 ./qrx-win64 rwait64.exe 2>/dev/null)"
+      exp=$'1 a reg=1 fired=1\n2 b reg=1 distinct=1\n3 b fired=1\nDONE'
+      [[ "$out" == "$exp" ]] && ok "qrx-win64: RegisterWaitForSingleObject handles stay unique (late UnregisterWaitEx)" || ko "qrx-win64 RegisterWait: '$out'"
+    else sk "qrx-win64 RegisterWait (clang cannot target x86_64-windows-gnu)"; fi
+  else sk "qrx-win64 RegisterWait (no clang)"; fi
 else sk "qrx-win64 (no x86_64-w64-mingw32-gcc)"; fi
 
 echo "QRX-X86-HOST-TESTS pass=$pass fail=$fail skip=$skip"
