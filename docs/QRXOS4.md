@@ -606,3 +606,31 @@ Fixed for these programs:
   muimaster.library now gets Zune opened before its guest memory is taken.
 - When two DOS handles share one host `FILE` (both ends of a `PIPE:`, irssi), it is closed only
   once at exit (the host aborted with a double free).
+
+## Faster library calls: mutexes, CopyMem, MoveMem/SetMem on the host (2026-12-19)
+
+A call from the PowerPC code into a QRXOS4 interface normally costs a round trip into the guest
+(about 17 µs). The call statistics now measure the time as well as the count:
+
+- `QRX_OS4_CALLSTAT=1`: per interface method, the top 15 by calls and by time, every 20 s and at exit.
+- `QRX_MOS_CALLSTATS=1` (QRXMorphOS): the same per library function (top 30).
+
+TeX Live (`pdflatex hello.tex`) spent most of its time in clib4's stdio locks: 114,000
+`MutexObtain`/`MutexRelease` and 84,000 `AttemptSemaphore` for one page, plus 48,000 `MoveMem`,
+40,000 `CopyMem` and 27,000 `SetMem`. The door's host (`qrx_mos_fast.h`) now answers these itself:
+
+- exec: `MutexObtain`, `MutexRelease`, `MutexAttempt`, `AttemptSemaphore` (uncontended: the
+  semaphore is free or this task's; otherwise the guest does it), `CopyMem`, `CopyMemQuick`.
+- utility: `MoveMem`, `SetMem` (a call window of its own, `QRX_PPCD_UTPC`).
+
+The door block says so with `"FAS3"` in `QRX_PPCD_HLE` (slots in `QRX_PPCD_EXSLOT2`, the
+utility window in `QRX_PPCD_UTPC`/`UTSLOT`); an engine that reads `"FAS1"`/`"FAS2"` leaves those
+calls to the guest, as before. `QRX_OS4_NOFASTEXEC=1` switches all of it off.
+
+| pdflatex hello.tex (guest) | first run | second run |
+|---|---|---|
+| before | 19 s | 10 s |
+| after | 4 s | 4 s |
+
+4.2 million library calls of that run are answered on the host. What is left is the guest's file
+system (ExamineDir and Lock cost about 2 ms each through AROS' DOS).

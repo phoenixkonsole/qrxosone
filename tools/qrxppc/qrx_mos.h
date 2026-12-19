@@ -302,7 +302,9 @@ typedef struct qrx_mos {
     uint32_t fast_nl_pc;     /* QRXOS4: newlib.library's call window for the door's host (qrx_mos_fast.h) */
     uint16_t fast_nl_slot[16];
     uint32_t fast_ex_pc;     /* QRXOS4: exec's call window, the calls the host does (qrx_mos_fast.h) */
-    uint16_t fast_ex_slot[4];
+    uint16_t fast_ex_slot[10];       /* (QRX_MOS_FAST_EX) */
+    uint32_t fast_ut_pc;             /* QRXOS4: utility's call window: MoveMem, SetMem */
+    uint16_t fast_ut_slot[2];        /* (QRX_MOS_FAST_UT) */
     uint32_t fast_gl_pc, fast_gl_n;   /* QRXOS4: mesa.library's call window, the GL calls the host does */
     uint64_t fast_gl_tab, fast_gl_cur, fast_gl_lim;
     int mostrace;            /* --mostrace: print BlueFox's MOSTRACE ring with the heartbeat */

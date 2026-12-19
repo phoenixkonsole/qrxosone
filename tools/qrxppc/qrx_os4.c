@@ -1241,6 +1241,20 @@ static uint32_t get_interface(qrx_mos_t *m, qrx_os4_t *o, uint32_t base, const c
         uint32_t g;
         sprintf(full, "%s.%s", qrx_os4_ifacedefs[def].lib, iname);
         g = make_iface(m, o, def, base, qrx_os4_ifacedefs[def].nmethods, full);
+        if (g && !strcmp(full, "utility.main") && !getenv("QRX_OS4_NOFASTEXEC")) {
+            /* MoveMem and SetMem: the door's host (qrx_mos_fast.h); the utility interface made last */
+            static const char *const fastut[QRX_MOS_FAST_UT] = QRX_MOS_FAST_UT_NAMES;
+            unsigned k, i, n;
+            for (n = 0; n < o->nifaces && o->ifaces[n].guest != g; n++)
+                ;
+            m->fast_ut_pc = n < o->nifaces ? QRX_OS4_MAGIC(n, 0) & 0xFFFF0000u : 0;
+            for (k = 0; k < QRX_MOS_FAST_UT; k++) {
+                m->fast_ut_slot[k] = 0xFFFFu;
+                for (i = 0; i < qrx_os4_ifacedefs[def].nmethods; i++)
+                    if (!strcmp(qrx_os4_ifacedefs[def].m[i].name, fastut[k]))
+                        m->fast_ut_slot[k] = (uint16_t)i;
+            }
+        }
         return g;
     }
 }
@@ -2401,58 +2415,119 @@ static void callring(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
     pos = (pos + 1) % N;
 }
 
-static void callstat(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
+/* QRX_OS4_CALLSTAT: calls and host time per interface method; every 2 million calls or 20 s the
+ * most frequent and the slowest (the time of a method includes what it calls) */
+enum { CS_N = 4096 };
+static struct { uint32_t key, n; uint64_t us; } cs_t[CS_N];
+
+static uint64_t cs_now(void)
 {
-    enum { N = 4096 };
-    static struct { uint32_t key, n; } t[N];
-    static unsigned long total;
-    uint32_t key = idx << 16 | slot, h = (key * 2654435761u) % N, k;
-    for (k = 0; k < N; k++, h = (h + 1) % N)
-        if (t[h].key == key || !t[h].n) {
-            t[h].key = key;
-            t[h].n++;
-            break;
-        }
-    if (++total % 2000000u)
-        return;
-    qrx_mos_log(m, "callstat: %lu calls", total);
-    for (k = 0; k < 15; k++) {
-        uint32_t b = 0, i, bi, bs, off;
-        const char *name = NULL;
-        for (i = 0; i < N; i++)
-            if (t[i].n > t[b].n)
-                b = i;
-        if (!t[b].n)
-            break;
-        bi = t[b].key >> 16;
-        bs = t[b].key & 0xFFFFu;
-        off = QRX_OS4_IFACE_DATA + bs * 4u;
-        if (bi < o->nifaces && o->ifaces[bi].def < 0)
-            for (i = 0; i < QRX_OS4_NNEWLIB; i++)
-                if (qrx_os4_newlib_names[i].offset == off)
-                    name = qrx_os4_newlib_names[i].name;
-        qrx_mos_log(m, "callstat: %9u %s slot %u %s", t[b].n, bi < o->nifaces ? o->ifaces[bi].name : "?", bs,
-                    name ? name : "");
-        t[b].n = 0;
-        t[b].key = 0xFFFFFFFFu;
-    }
-    memset(t, 0, sizeof(t));
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * 1000000u + (uint64_t)tv.tv_usec;
 }
 
+static const char *cs_name(qrx_os4_t *o, uint32_t key, char *buf, size_t n)
+{
+    uint32_t bi = key >> 16, bs = key & 0xFFFFu, off = QRX_OS4_IFACE_DATA + bs * 4u, i;
+    const char *name = NULL;
+    if (bi < o->nifaces && o->ifaces[bi].def < 0)
+        for (i = 0; i < QRX_OS4_NNEWLIB; i++)
+            if (qrx_os4_newlib_names[i].offset == off)
+                name = qrx_os4_newlib_names[i].name;
+    if (!name && bi < o->nifaces && o->ifaces[bi].def >= 0 && bs < qrx_os4_ifacedefs[o->ifaces[bi].def].nmethods)
+        name = qrx_os4_ifacedefs[o->ifaces[bi].def].m[bs].name;
+    snprintf(buf, n, "%s slot %u %s", bi < o->nifaces ? o->ifaces[bi].name : "?", bs, name ? name : "");
+    return buf;
+}
+
+static void callstat_report(qrx_mos_t *m, qrx_os4_t *o, unsigned long total)
+{
+    static uint8_t done[CS_N];
+    char nb[160];
+    unsigned k, i;
+    qrx_mos_log(m, "callstat: %lu calls", total);
+    for (int pass = 0; pass < 2; pass++) {
+        memset(done, 0, sizeof(done));
+        for (k = 0; k < 15; k++) {
+            unsigned b = CS_N;
+            for (i = 0; i < CS_N; i++)
+                if (cs_t[i].n && !done[i] &&
+                    (b == CS_N || (pass ? cs_t[i].us > cs_t[b].us : cs_t[i].n > cs_t[b].n)))
+                    b = i;
+            if (b == CS_N)
+                break;
+            done[b] = 1;
+            qrx_mos_log(m, "callstat %s %9u calls %10llu us %s", pass ? "time" : "count", cs_t[b].n,
+                        (unsigned long long)cs_t[b].us, cs_name(o, cs_t[b].key, nb, sizeof(nb)));
+        }
+    }
+}
+
+static qrx_mos_t *cs_m;
+static qrx_os4_t *cs_o;
+static unsigned long cs_total;
+
+static void callstat_atexit(void)
+{
+    if (cs_m && cs_o)
+        callstat_report(cs_m, cs_o, cs_total);
+}
+
+static int callstat(qrx_mos_t *m, qrx_os4_t *o, uint32_t idx, uint32_t slot)
+{
+    static uint64_t next;
+    uint32_t key = idx << 16 | slot, h = (key * 2654435761u) % CS_N, k;
+    int at = -1;
+    for (k = 0; k < CS_N; k++, h = (h + 1) % CS_N)
+        if (cs_t[h].key == key || !cs_t[h].n) {
+            cs_t[h].key = key;
+            cs_t[h].n++;
+            at = (int)h;
+            break;
+        }
+    if (!cs_m) {
+        cs_m = m;
+        cs_o = o;
+        atexit(callstat_atexit);       /* (the last report: at the program's end) */
+    }
+    ++cs_total;
+    if (!(cs_total % 2000000u) || cs_now() > next) {
+        if (next)
+            callstat_report(m, o, cs_total);
+        next = cs_now() + 20000000u;
+    }
+    return at;
+}
+
+static uint32_t os4_magic_do(qrx_mos_t *m, uint32_t pc);
+
 static uint32_t os4_magic(qrx_mos_t *m, uint32_t pc)
+{
+    static int stat_on = -1;
+    qrx_os4_t *o = (qrx_os4_t *)m->ext;
+    uint32_t idx = ((pc >> 16) & 0xFFFu) - QRX_OS4_MAGIC_FIRST, slot = (pc & 0xFFFFu) / 4u, r;
+    uint64_t t0;
+    int at;
+    if (stat_on < 0)
+        stat_on = qrx_mos_env_on("QRX_OS4_CALLSTAT");
+    if (!stat_on)
+        return os4_magic_do(m, pc);
+    at = callstat(m, o, idx, slot);
+    t0 = cs_now();
+    r = os4_magic_do(m, pc);
+    if (at >= 0)
+        cs_t[at].us += cs_now() - t0;
+    return r;
+}
+
+static uint32_t os4_magic_do(qrx_mos_t *m, uint32_t pc)
 {
     qrx_os4_t *o = (qrx_os4_t *)m->ext;
     uint32_t idx = ((pc >> 16) & 0xFFFu) - QRX_OS4_MAGIC_FIRST, slot = (pc & 0xFFFFu) / 4u, r = 0;
     qrx_os4_iface_t *f;
 
     o->calls++;
-    {
-        static int stat_on = -1;
-        if (stat_on < 0)
-            stat_on = qrx_mos_env_on("QRX_OS4_CALLSTAT");
-        if (stat_on)
-            callstat(m, o, idx, slot);
-    }
     {
         static int ring_on = -1;
         if (ring_on < 0)
