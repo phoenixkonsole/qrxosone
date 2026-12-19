@@ -257,6 +257,7 @@ static uint32_t key_focus_window(qd_t *q);
 static uint32_t ev_mods(void);
 static int appkit_mouse;
 extern void (*qd_appkit_menu_hook)(qd_t *q, uint32_t cmd, uint32_t menu, int index);
+int qd_objc_is_object(qd_t *q, uint32_t o);
 extern void (*qd_appkit_menu_open_hook)(qd_t *q, uint32_t menu);
 static void get_rect(qd_t *q, uint32_t a, int *t, int *l, int *b, int *r);
 static int title_height(qd_t *q, uint32_t w);
@@ -335,7 +336,7 @@ static uint32_t next_event(qd_t *q)
         uint32_t e = new_event(q, FOURCC('k', 'e', 'y', 'b'), down ? 1 : 3);   /* raw key down / up */
         qd_w32(q, e + EV_KCOD, (uint32_t)code);
         qd_w32(q, e + EV_KCHR, (uint32_t)ch);
-        qd_w32(q, e + EV_KMOD, ev_mods() & ~0x80u);
+        qd_w32(q, e + EV_KMOD, (ev_mods() & ~0x1B80u) | qd_host_key_mods());
         uint32_t fw = key_focus_window(q);
         if (fw) qd_w32(q, e + EV_TARGET, fw ^ 0x80000000u);
         return e;
@@ -675,7 +676,8 @@ static uint32_t dispatch_event(qd_t *q, uint32_t e, uint32_t target)
 /* a menu command (key equivalent or menu bar choice): kEventCommandProcess with an HICommand from the menu */
 void qd_send_menu_command(qd_t *q, uint32_t cmd, uint32_t menu, int index, uint32_t target)
 {
-    if (qd_appkit_menu_hook) { qd_appkit_menu_hook(q, cmd, menu, index); return; }
+    /* items of the Cocoa main menu carry their NSMenuItem; toolbox menus of a Cocoa program take the Carbon path */
+    if (qd_appkit_menu_hook && cmd && qd_objc_is_object(q, cmd)) { qd_appkit_menu_hook(q, cmd, menu, index); return; }
     uint32_t c = new_event(q, FOURCC('c', 'm', 'd', 's'), 1);
     qd_w32(q, c + EV_CMD, cmd);
     qd_w32(q, c + EV_KCOD, menu);
@@ -842,6 +844,7 @@ static int classic_event(qd_t *q, uint32_t rec)
     qd_w16(q, rec + 12, (uint16_t)x);
     qd_w16(q, rec + 14, (uint16_t)ev_mods());
     if (qd_host_next_key(&down, &code, &ch)) {
+        qd_w16(q, rec + 14, (uint16_t)((ev_mods() & ~0x1B00u) | qd_host_key_mods()));
         qd_w16(q, rec, down ? 3 : 4);
         qd_w32(q, rec + 2, (uint32_t)code << 8 | (uint32_t)ch);
         return 1;

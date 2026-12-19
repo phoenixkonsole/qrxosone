@@ -1460,7 +1460,8 @@ static int quit_requested;
 
 /* key events for the Event Manager */
 #define KQ 64
-static struct { uint8_t down, code; uint16_t ch; } kq[KQ];
+static struct { uint8_t down, code; uint16_t ch, mods; } kq[KQ];
+static uint16_t kq_last_mods;
 static int kq_head, kq_tail;
 
 static void *get_proc(const char *n) { return SDL_GL_GetProcAddress(n); }
@@ -1569,6 +1570,13 @@ static void key_event(int k, int down)
         kq[kq_head].down = (uint8_t)down;
         kq[kq_head].code = (uint8_t)k;
         kq[kq_head].ch = mac_char(k);
+        /* the modifiers as they were for this key (a busy program may read the queue after they are released) */
+        uint16_t m = 0;
+        if (keymap[0x38 >> 3] & (1 << (0x38 & 7))) m |= 0x200;
+        if (keymap[0x37 >> 3] & (1 << (0x37 & 7))) m |= 0x100;
+        if (keymap[0x3A >> 3] & (1 << (0x3A & 7))) m |= 0x800;
+        if (keymap[0x3B >> 3] & (1 << (0x3B & 7))) m |= 0x1000;
+        kq[kq_head].mods = m;
         kq_head = n;
     }
 }
@@ -2000,12 +2008,15 @@ void qd_host_warp(int x, int y)
     if (win && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS)) SDL_WarpMouseInWindow(win, x, y);
 }
 int qd_host_quit_requested(void) { return quit_requested; }
+/* the Carbon modifier bits (shift 0x200, cmd 0x100, option 0x800, control 0x1000) of the last key taken */
+uint32_t qd_host_key_mods(void) { return kq_last_mods; }
 int qd_host_next_key(int *down, int *code, int *ch)
 {
     if (kq_tail == kq_head) return 0;
     *down = kq[kq_tail].down;
     *code = kq[kq_tail].code;
     *ch = kq[kq_tail].ch;
+    kq_last_mods = kq[kq_tail].mods;
     kq_tail = (kq_tail + 1) % KQ;
     return 1;
 }
