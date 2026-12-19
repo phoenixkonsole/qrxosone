@@ -1460,7 +1460,8 @@ static int quit_requested;
 
 /* key events for the Event Manager */
 #define KQ 64
-static struct { uint8_t down, code; uint16_t ch; } kq[KQ];
+static struct { uint8_t down, code; uint16_t ch, mods; } kq[KQ];
+static uint16_t kq_last_mods;
 static int kq_head, kq_tail;
 
 static void *get_proc(const char *n) { return SDL_GL_GetProcAddress(n); }
@@ -1569,6 +1570,13 @@ static void key_event(int k, int down)
         kq[kq_head].down = (uint8_t)down;
         kq[kq_head].code = (uint8_t)k;
         kq[kq_head].ch = mac_char(k);
+        /* the modifiers as they were for this key (a busy program may read the queue after they are released) */
+        uint16_t m = 0;
+        if (keymap[0x38 >> 3] & (1 << (0x38 & 7))) m |= 0x200;
+        if (keymap[0x37 >> 3] & (1 << (0x37 & 7))) m |= 0x100;
+        if (keymap[0x3A >> 3] & (1 << (0x3A & 7))) m |= 0x800;
+        if (keymap[0x3B >> 3] & (1 << (0x3B & 7))) m |= 0x1000;
+        kq[kq_head].mods = m;
         kq_head = n;
     }
 }
@@ -1878,6 +1886,21 @@ static void mb_draw(qd_t *q, uint32_t *desk, int W, int H)
 }
 
 void qd_host_mark_2d(void) { dirty_2d = 1; if (getenv("QRX_DARWIN_DEBUG_2D")) fprintf(stderr, "qrx-darwin: 2d dirty\n"); }
+/* debugging: QRX_DARWIN_SHOT_LAST=file keeps the newest 2D screen; written at most every 500 ms, a skipped frame is caught up later */
+static const uint32_t *last_desk;
+static int last_w, last_h, last_pending;
+static void dump_last(uint32_t now)
+{
+    static uint32_t last_dump;
+    if (!last_pending || !last_desk || now - last_dump < 500) return;
+    last_dump = now;
+    last_pending = 0;
+    FILE *f = fopen(getenv("QRX_DARWIN_SHOT_LAST"), "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", last_w, last_h);
+    for (int i = 0; i < last_w * last_h; i++) { uint8_t c[3] = { (uint8_t)last_desk[i], (uint8_t)(last_desk[i] >> 8), (uint8_t)(last_desk[i] >> 16) }; fwrite(c, 1, 3, f); }
+    fclose(f);
+}
 static void show_2d(qd_t *q)
 {
     uint32_t now = mono_ms();
@@ -1957,26 +1980,26 @@ static void show_2d(qd_t *q)
     glp_glPixelStorei(GL_UNPACK_SWAP_BYTES, 1);
     frames++;
     screenshot();
-    static uint32_t last_dump;
-    if (getenv("QRX_DARWIN_SHOT_LAST") && now - last_dump >= 500) {   /* debugging: the newest 2D screen as one file */
-        last_dump = now;
-        FILE *f = fopen(getenv("QRX_DARWIN_SHOT_LAST"), "wb");
-        if (f) {
-            fprintf(f, "P6\n%d %d\n255\n", W, H);
-            for (int i = 0; i < W * H; i++) { uint8_t c[3] = { (uint8_t)desk[i], (uint8_t)(desk[i] >> 8), (uint8_t)(desk[i] >> 16) }; fwrite(c, 1, 3, f); }
-            fclose(f);
-        }
-    }
+    if (getenv("QRX_DARWIN_SHOT_LAST")) { last_desk = desk; last_w = W; last_h = H; last_pending = 1; dump_last(now); }
     SDL_GL_SwapWindow(win);
 }
 
 void qd_host_pump(qd_t *q)
 {
     if (!start_ms) start_ms = mono_ms() ? mono_ms() : 1;
+    if (getenv("QRX_DARWIN_DEBUG_2D")) {
+        static unsigned n;
+        if (++n % 2000 == 0) fprintf(stderr, "qrx-darwin: pump %u dirty %d ctx %x prog %d t %u last %u\n", n, dirty_2d, current_ctx, gl_program, mono_ms(), last_2d_ms);
+    }
     scripted_keys();
     qd_sound_pump(q);
     qd_classic_pump(q);
+    if (dirty_2d && (current_ctx || gl_program) && getenv("QRX_DARWIN_DEBUG_2D")) {
+        static int told;
+        if (!told++) fprintf(stderr, "qrx-darwin: 2d compose blocked: gl context %08x, gl program %d\n", current_ctx, gl_program);
+    }
     if (dirty_2d && !current_ctx && !gl_program) show_2d(q);
+    if (last_pending) dump_last(mono_ms());
     if (!win) return;
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
@@ -2000,12 +2023,15 @@ void qd_host_warp(int x, int y)
     if (win && (SDL_GetWindowFlags(win) & SDL_WINDOW_INPUT_FOCUS)) SDL_WarpMouseInWindow(win, x, y);
 }
 int qd_host_quit_requested(void) { return quit_requested; }
+/* the Carbon modifier bits (shift 0x200, cmd 0x100, option 0x800, control 0x1000) of the last key taken */
+uint32_t qd_host_key_mods(void) { return kq_last_mods; }
 int qd_host_next_key(int *down, int *code, int *ch)
 {
     if (kq_tail == kq_head) return 0;
     *down = kq[kq_tail].down;
     *code = kq[kq_tail].code;
     *ch = kq[kq_tail].ch;
+    kq_last_mods = kq[kq_tail].mods;
     kq_tail = (kq_tail + 1) % KQ;
     return 1;
 }
