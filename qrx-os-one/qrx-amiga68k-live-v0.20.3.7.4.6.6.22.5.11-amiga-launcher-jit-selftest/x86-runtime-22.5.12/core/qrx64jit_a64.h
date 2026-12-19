@@ -26,7 +26,7 @@
  * translates a block after n runs (16). */
 #include <sys/mman.h>
 
-#define JIT_HOT 16u                    /* runs of a block before it is translated */
+#define JIT_HOT 256u                   /* runs of a block before it is translated */
 #define JIT_ARENA (64u << 20)
 #define JIT_GREGS 9                    /* x20..x28 */
 #define JIT_TRACE_OPS 128              /* ops of one translation: a block and the blocks it runs on into */
@@ -35,6 +35,7 @@
 static uint32_t *jit_arena, *jit_end, *jit_ptr;
 static void (*jit_enter)(x64cpu *c, const void *code);
 static uint32_t *jit_base;             /* the first word after the fixed entry/exit/dispatch code */
+static const uint32_t *jit_slow;       /* the shared miss path of the memory accesses (see emit_slow) */
 static const uint32_t *jit_exit;       /* restores the host registers and returns from jit_enter */
 static int g_jit_on = -1;
 static uint32_t jit_hot = JIT_HOT;     /* QRX_X64_JIT_HOT=n (tests: 1 translates every block at once) */
@@ -225,6 +226,26 @@ static void jh_st32(x64cpu *c, uint64_t a, uint64_t v) { PROF_ST; JH_GEN(m_w32(c
 static void jh_st64(x64cpu *c, uint64_t a, uint64_t v) { PROF_ST; JH_GEN(m_w64q(c, a, v)); }
 /* an op the translation leaves to the interpreter (a copy of its blkop next to the code): 1 when it jumped */
 static uint64_t jh_gen(x64cpu *c, const blkop *op) { PROF_OP(c, op); JH_GEN(fc_exec(c, op)); return c->eip != c->cur_eip + op->len || c->jit_break; }
+/* a miss of the translation's memory fast path. d: the five words after the call (rip, length/ops left/
+ * bytes/write/sign, which of x20-x28 hold written guest registers); hr: x20-x28 as they were. */
+static uint64_t jh_slow(x64cpu *c, const uint32_t *d, uint64_t a, uint64_t v, const uint64_t *hr)
+{
+    uint64_t pc = d[0] | (uint64_t)d[1] << 32, m = d[3] | (uint64_t)d[4] << 30;
+    uint32_t f = d[2], rem = (f >> 8) & 255u;
+    for (int k = 0; k < 9; k++, m >>= 5) if (m & 16u) c->r[m & 15u] = hr[k];
+    c->cur_eip = pc;
+    c->eip = pc + (f & 255u);
+    c->blk_run = NULL;
+    if (rem) c->jit_refund = rem;
+    if ((f >> 20) & 1u) {
+        switch ((f >> 16) & 15u) { case 1: jh_st8(c, a, v); break; case 2: jh_st16(c, a, v); break; case 4: jh_st32(c, a, v); break; default: jh_st64(c, a, v); }
+    } else {
+        switch ((f >> 16) & 15u) { case 1: v = jh_ld8(c, a); break; case 2: v = jh_ld16(c, a); break; case 4: v = jh_ld32(c, a); break; default: v = jh_ld64(c, a); }
+        if ((f >> 21) & 1u) v = (uint64_t)(int64_t)(int32_t)v;
+    }
+    if (rem) c->jit_refund = 0;
+    return v;
+}
 static uint64_t jh_cond(x64cpu *c, uint64_t cc) { return (uint64_t)cond(c, (int)cc); }
 static uint64_t jh_get_cf(x64cpu *c) { return (uint64_t)get_cf(c); }
 
@@ -353,41 +374,22 @@ static void mem_access(jc *j, int write, int bytes, int ra, int rv, int sign)
 static void emit_slow(jc *j)
 {
     jw *w = &j->w;
-    static const void *const ld[9] = { 0, (const void *)jh_ld8, (const void *)jh_ld16, 0, (const void *)jh_ld32, 0, 0, 0, (const void *)jh_ld64 };
-    static const void *const st[9] = { 0, (const void *)jh_st8, (const void *)jh_st16, 0, (const void *)jh_st32, 0, 0, 0, (const void *)jh_st64 };
     for (int k = 0; k < j->nslow; k++) {
-        int rv = j->slow[k].rv, ra = j->slow[k].ra;
+        int rv = j->slow[k].rv, ra = j->slow[k].ra, g;
+        uint64_t m = 0;
         fix_to(j->slow[k].br1, w->p);
         fix_to(j->slow[k].br2, w->p);
-        E(w, 0xA9BD07E0u);                                /* stp x0, x1, [sp, #-48]! */
-        a_stp_x(w, 2, 3, 31, 16);
-        a_mrs_nzcv(w, IP1);
-        a_str_x(w, IP1, 31, 32);
-        store_dirty(j, j->slow[k].dirty);
-        set_rip(j, OFF(cur_eip), j->slow[k].pc);
-        set_rip(j, OFF(eip), j->slow[k].next);
-        set_refund(j, j->slow[k].rem);
-        if (j->slow[k].write) {
-            /* x1 = address, x2 = value: through x8 when they would overwrite each other */
-            a_mov(w, T8, rv, 64);
-            a_mov(w, T1, ra, 64);
-            a_mov(w, T2, T8, 64);
-            a_mov(w, T0, RC, 64);
-            a_call(w, st[j->slow[k].bytes]);
-        } else {
-            a_mov(w, T1, ra, 64);
-            a_mov(w, T0, RC, 64);
-            a_call(w, ld[j->slow[k].bytes]);
-            if (j->slow[k].sign) a_sbfm(w, 64, T0, T0, 0, 31);
-            if (rv <= 3) a_str_x(w, T0, 31, (unsigned)rv * 8u);   /* restored into rv below */
-            else a_mov(w, T8, T0, 64);
-        }
-        if (j->slow[k].rem) a_str_w(w, XZR, RC, OFF(jit_refund));
-        a_ldr_x(w, IP1, 31, 32);
-        a_msr_nzcv(w, IP1);
-        a_ldp_x(w, 2, 3, 31, 16);
-        E(w, 0xA8C307E0u);                                /* ldp x0, x1, [sp], #48 */
-        if (!j->slow[k].write && rv > 3) a_mov(w, rv, T8, 64);
+        for (g = 0; g < 16; g++) if ((j->slow[k].dirty >> g) & 1u) m |= (uint64_t)(16u | (unsigned)g) << (5 * (j->host[g] - 20));
+        a_mov(w, IP0, ra, 64);
+        if (j->slow[k].write) a_mov(w, IP1, rv, 64);
+        E(w, 0x94000000u | ((uint32_t)(jit_slow - w->p) & 0x03FFFFFFu));   /* bl jit_slow: x30 = the words below */
+        E(w, (uint32_t)j->slow[k].pc);
+        E(w, (uint32_t)(j->slow[k].pc >> 32));
+        E(w, (uint32_t)(j->slow[k].next - j->slow[k].pc) | (uint32_t)j->slow[k].rem << 8 | (uint32_t)j->slow[k].bytes << 16 |
+             (uint32_t)j->slow[k].write << 20 | (uint32_t)j->slow[k].sign << 21);
+        E(w, (uint32_t)(m & 0x3FFFFFFFu));
+        E(w, (uint32_t)(m >> 30));
+        if (!j->slow[k].write) a_mov(w, rv, IP0, 64);
         a_b_to(w, j->slow[k].ret);
     }
 }
@@ -1052,6 +1054,7 @@ static void jit_report(void)
             (unsigned long long)jit_traces, (unsigned long long)jit_loops, (unsigned long long)jit_runs, (unsigned long long)jit_links, (unsigned long long)jit_fail, (unsigned long long)jit_resets,
             (unsigned long)((jit_ptr - jit_arena) * 4u / 1024u));
 #ifdef QRX_JIT_PROF
+    if (getenv("QRX_X64_JIT_DUMP")) { FILE *f = fopen(getenv("QRX_X64_JIT_DUMP"), "wb"); if (f) { fwrite(jit_arena, 4, (size_t)(jit_ptr - jit_arena), f); fclose(f); } }
     {   uint32_t i; uint64_t t = 0;
         for (i = 0; i < 64; i++) if (prof_kind[i]) { fprintf(stderr, "PROFK %u %llu\n", i, (unsigned long long)prof_kind[i]); t += prof_kind[i]; }
         fprintf(stderr, "PROFT gen=%llu slowld=%llu slowst=%llu\n", (unsigned long long)t, (unsigned long long)prof_ld, (unsigned long long)prof_st);
@@ -1122,6 +1125,25 @@ static int jit_init(void)
         a_br(&w, T3);
         fix_to(miss, jit_exit);
     }
+    /* jit_slow: x16 = address, x17 = value of a store, x30 = the access's words; the loaded value comes back
+     * in x16. x0-x3 and the host flags are kept (the translation may hold values there). */
+    jit_slow = w.p;
+    E(&w, 0xA9B707E0u);                                  /* stp x0, x1, [sp, #-144]! */
+    a_stp_x(&w, 2, 3, 31, 16);
+    a_mrs_nzcv(&w, T8);
+    a_stp_x(&w, T8, 30, 31, 32);
+    a_stp_x(&w, 20, 21, 31, 48); a_stp_x(&w, 22, 23, 31, 64); a_stp_x(&w, 24, 25, 31, 80); a_stp_x(&w, 26, 27, 31, 96);
+    a_str_x(&w, 28, 31, 112);
+    a_mov(&w, T0, RC, 64); a_mov(&w, T1, 30, 64); a_mov(&w, T2, IP0, 64); a_mov(&w, T3, IP1, 64);
+    a_rri(&w, OPI_ADD, 64, 4, 31, 48);
+    a_call(&w, (const void *)jh_slow);
+    a_mov(&w, IP0, T0, 64);
+    a_ldp_x(&w, T8, 30, 31, 32);
+    a_msr_nzcv(&w, T8);
+    a_ldp_x(&w, 2, 3, 31, 16);
+    E(&w, 0xA8C907E0u);                                  /* ldp x0, x1, [sp], #144 */
+    a_rri(&w, OPI_ADD, 64, 30, 30, 20);                  /* past the five words */
+    E(&w, 0xD65F03C0u);                                  /* ret */
     jit_ptr = jit_base = w.p + 8;
     jit_arena_gen = g_blk_gen;
     __builtin___clear_cache((char *)jit_arena, (char *)w.p);
