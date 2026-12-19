@@ -813,27 +813,6 @@ F(nosys) { return fail(m, B_ENOSYS); }
 
 /* struct stat (ixemul): dev i16 0, ino 4, mode u16 8, nlink 10, uid 12, gid 14, rdev 16, size 20,
  * atime 24, mtime 32, ctime 40, blksize 48, blocks 52, flags 56, gen 60 */
-F(stat)
-{
-    char h[QRX_MOS_PATH];
-    struct stat st;
-    uint32_t b = R(4), mode;
-    if (!host_name(m, R(3), h, sizeof(h)) || stat(h, &st) != 0)
-        return fail(m, B_ENOENT);
-    memset(P(b), 0, 64);
-    mode = (S_ISDIR(st.st_mode) ? 0040000u : 0100000u) | (st.st_mode & 0777u);
-    WR32(b + 4, (uint32_t)st.st_ino);
-    WR16(b + 8, mode);
-    WR16(b + 10, 1);
-    WR32(b + 20, (uint32_t)st.st_size);
-    WR32(b + 24, (uint32_t)st.st_atime);
-    WR32(b + 32, (uint32_t)st.st_mtime);
-    WR32(b + 40, (uint32_t)st.st_ctime);
-    WR32(b + 48, 512);
-    WR32(b + 52, (uint32_t)((st.st_size + 511) / 512));
-    return 0;
-}
-
 F(strchr)
 {
     char *p = strchr(P(R(3)), (int)(uint8_t)R(4));
@@ -1867,6 +1846,79 @@ F(fstat)
     return 0;
 }
 
+/* __obsolete_fstat (46): the old struct stat of programs built before ixemul's 64-bit off_t and
+ * time_t: dev0 ino2 mode6 nlink8 uid10 gid12 rdev14 size16 atime20 mtime28 ctime36 (each time
+ * followed by a spare long) blksize44 blocks48 flags52 gen56 */
+static void put_ostat(qrx_mos_t *m, uint32_t b, const struct stat *st, uint32_t mode)
+{
+    memset(P(b), 0, 60);
+    WR16(b, 1);
+    WR32(b + 2, (uint32_t)st->st_ino);
+    WR16(b + 6, mode);
+    WR16(b + 8, 1);
+    WR32(b + 16, st->st_size > 0x7FFFFFFF ? 0x7FFFFFFFu : (uint32_t)st->st_size);
+    WR32(b + 20, (uint32_t)st->st_atime);
+    WR32(b + 28, (uint32_t)st->st_mtime);
+    WR32(b + 36, (uint32_t)st->st_ctime);
+    WR32(b + 44, 512);
+    WR32(b + 48, (uint32_t)((st->st_size + 511) / 512));
+}
+
+#define OMODE(st) ((S_ISDIR((st).st_mode) ? 0040000u : 0100000u) | ((st).st_mode & 0777u))
+
+F(ofstat)
+{
+    struct stat st;
+    int g = (int)R(3), h = hfd(g);
+    if (h < 0)
+        return fail(m, B_EBADF);
+    memset(&st, 0, sizeof(st));
+    if (h <= 2) {
+        put_ostat(m, R(4), &st, 0020666);            /* a character device */
+        return 0;
+    }
+    if (IXS.fp[g])
+        fflush(IXS.fp[g]);
+    if (fstat(h, &st) != 0)
+        return fail_host(m);
+    put_ostat(m, R(4), &st, OMODE(st));
+    return 0;
+}
+
+/* __obsolete_stat (160), __obsolete_lstat (97): the same by name (the layout as cabextract
+ * reads it: st_mode at 6, st_dev 16 bits) */
+F(olstat)
+{
+    char h[QRX_MOS_PATH];
+    struct stat st;
+    if (!host_name(m, R(3), h, sizeof(h)) || stat(h, &st) != 0)
+        return fail(m, B_ENOENT);
+    put_ostat(m, R(4), &st, OMODE(st));
+    return 0;
+}
+
+/* __obsolete_utime (206): struct utimbuf with 32-bit times */
+F(outime)
+{
+    char h[QRX_MOS_PATH];
+    struct utimbuf u;
+    if (!host_name(m, R(3), h, sizeof(h)))
+        return fail(m, B_ENOENT);
+    if (!R(4))
+        return utime(h, NULL) == 0 ? 0 : fail_host(m);
+    u.actime = (time_t)(int32_t)RD32(R(4));
+    u.modtime = (time_t)(int32_t)RD32(R(4) + 4);
+    return utime(h, &u) == 0 ? 0 : fail_host(m);
+}
+
+PATHFN(chmod, chmod(h, (mode_t)(R(4) & 0777u)))
+
+/* umask (202): files are created with the host's own mask; the program sees 022 */
+F(umask) { (void)m; return 022; }
+
+/* sigaction (138): no signals reach the program; the old action reads as SIG_DFL */
+F(sigaction) { if (R(5)) memset(P(R(5)), 0, 12); return 0; }
+
 F(utime)
 {
     char h[QRX_MOS_PATH];
@@ -2513,7 +2565,7 @@ static const qrx_mos_func_t ixemul_funcs[] = {
     V(101, "memchr", memchr), V(102, "memcmp", memcmp), V(103, "memcpy", memcpy),
     V(104, "memmove", memmove), V(105, "memset", memset), V(109, "open", open),
     V(112, "pipe", nosys), V(119, "read", read), V(122, "realloc", realloc),
-    V(147, "signal", signal), V(160, "stat", stat), V(163, "strchr", strchr),
+    V(147, "signal", signal), V(46, "__obsolete_fstat", ofstat), V(97, "__obsolete_lstat", olstat), V(206, "__obsolete_utime", outime), V(22, "chmod", chmod), V(202, "umask", umask), V(138, "sigaction", sigaction), V(160, "__obsolete_stat", olstat), V(163, "strchr", strchr),
     V(164, "strcmp", strcmp), V(166, "strcpy", strcpy), V(171, "strlen", strlen),
     V(175, "strncmp", strncmp), V(178, "strrchr", strrchr), V(181, "strstr", strstr),
     V(192, "tcgetattr", tcgetattr), V(194, "tcsetattr", tcsetattr), V(210, "write", write),

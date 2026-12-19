@@ -1538,3 +1538,52 @@ für AmigaOS 3 und 4.
   beide sind von hier aus gesperrt.
 
 ![MCAmiga 0.9 (MorphOS): Laufwerke und Assigns](compat/screenshots/mcamiga-0.9-mos-qrxdesktop.png)
+
+## InstallerLG 44.10 (MorphOS): Wait in einer Klassenmethode (2026-12-19)
+
+InstallerLG führt seine Eingabeschleife nicht in `main` aus, sondern in einer Methode seiner
+eigenen Unterklasse von Window.mui (`MUIM_Application_NewInput` + `Wait` innerhalb des
+Dispatchers). QRXMorphOS wartete bei einem einzelnen Task nur auf oberster Ebene (Tiefe 0) auf
+die Fenster; in einem verschachtelten Aufruf meldete `Wait(0x80001000)` „would block forever“
+und lieferte CTRL-C, das Programm beendete sich ohne Fenster. Jetzt wartet `Wait`/`WaitPort`
+in jeder Tiefe auf die Zune-/Intuition-Signale, solange ein Fenster offen ist
+(`qrx_mos_exec.c`). Ergebnis: `Installer Install` zeigt den Verlaufshintergrund (`effect`),
+Benutzerstufen, Probelauf/Protokoll und die Zielverzeichnis-Seite. test_mos, test_mos_guest,
+test_mos_mui und test_os3: 0 Fehler.
+
+## GetBitMapAttr für selbst gebaute planare Bitmaps (2026-12-19)
+
+`GetBitMapAttr` (`qrx_mos_gui.c`) beantwortet jetzt auch Bitmaps, die das Programm selbst mit
+InitBitMap angelegt hat und deren Planes es selbst vergibt, aus den Gastfeldern (BytesPerRow, Rows,
+Depth, Flags). Bisher kam 0 zurück, solange die Bitmap noch nicht als Host-Bitmap eingepackt war.
+Directory Opus 5.107 (MorphOS und OS3) dekodiert seine Toolbar-Bilder nur in so viele Zeilen und
+Planes, wie GetBitMapAttr meldet. Die Bilder blieben deshalb leerer, nicht gelöschter Speicher.
+Jetzt erscheinen sie richtig. Außerdem nimmt `workbench.library` WorkbenchControlA an (SiriusTrumbs 0.8.5 für OS3.2).
+Mit `QRX_MOS_TRACEFN=ReadPixelLine8,WritePixelLine8` protokolliert QRXMorphOS die Bitmap und die erste Zeile.
+
+## nextvi 7.9 und cabextract 1.12: Konsole und altes ixemul-stat (2026-12-19)
+
+- **AROS console.device** (`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-console-ansi.patch`, in
+  `build-linux.sh` eingetragen): `CSI m` ohne Parameter setzt zurück (ECMA-48), `38/48;5;n` und
+  `38/48;2;r;g;b` nehmen ihre Unterparameter mit (die `8` aus `38;5;8` schaltete vorher „verborgen“
+  ein, danach war jede Ausgabe unsichtbar), helle Farben 90–97/100–107, leere Parameter
+  (`CSI ;1;34m`), und `CSI Zeile H` geht an Spalte 1 statt die Spalte zu behalten. Damit zeigt
+  nextvi (und jedes Terminalprogramm mit 256-Farben-Sequenzen) im Konsolenfenster korrekt an.
+- **ixemul.library**: `__obsolete_stat` (160), `__obsolete_lstat` (97) und `__obsolete_fstat`
+  (46) schreiben das alte `struct stat` so, wie cabextract und neatvi es lesen (per
+  Disassemblierung geprüft): dev 16 Bit an 0, ino 2, mode 6, nlink 8, uid 10, gid 12, rdev 14,
+  size 16 (32 Bit), atime 20, mtime 28, ctime 36, blksize 44, blocks 48. Die frühere Belegung
+  (mode an 8) ließ cabextract jedes Verzeichnis als fehlend sehen („can't create file path“).
+  Neu: `sigaction` (138), `chmod` (22), `umask` (202), `__obsolete_utime` (206).
+- cabextract listet und entpackt eine CAB-Datei samt Unterverzeichnis; neatvi liest und
+  schreibt weiter (`:wq`). test_mos, test_mos_guest, test_mos_mui und test_os3: 0 Fehler.
+
+## GIF in den Picture-Datatypes (2026-12-19)
+
+`qrx_os4_gif_decode` (in `qrx_os4_ilbm.c`, neben dem ILBM-Decoder) liest GIF 87a/89a und liefert
+ARGB wie die anderen Decoder. Er nimmt das erste Bild auf dem logischen Screen, die globale oder
+lokale Farbtabelle, Interlace und die transparente Farbe der Graphic Control Extension (Alpha 0).
+`NewDTObject` von QRXOS3 und QRXOS4 (`qrx_os4_gfx.c`) sowie von QRXMorphOS (`qrx_mos_datatypes.c`)
+nutzt ihn nach PNG, JPEG und ILBM. Mit `QRX_NOGIFDT=1` geht GIF unter QRXOS3 wie bisher an einen
+68k-Datatype. Gegen PIL geprüft: Zufallsbild 400x300 mit 12-Bit-Codes, Interlace, Transparenz und
+boing.gif, ohne Abweichung. Ergebnis: Kickdown zeigt das Bild aus Example.md in der HTML-Vorschau.

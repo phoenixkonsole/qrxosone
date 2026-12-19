@@ -27,6 +27,23 @@ static uint32_t wb_remove(qrx_mos_t *m)
         qrx_mos_dealloc(m, h);
     return 1;
 }
+/* WorkbenchControlA(name A0, tags A1): its tags are taken without effect (a Get tag
+ * leaves the program's variable as it is); TRUE as for a Workbench that knows them */
+static uint32_t wb_control(qrx_mos_t *m)
+{
+    uint32_t t = QRX_A(1), n = 0;
+    while (t && n++ < 64) {
+        uint32_t tag = qrx_mos_rd32(m, t), data = qrx_mos_rd32(m, t + 4);
+        if (tag == 0)
+            break;
+        if (tag == 2) { t = data; continue; }       /* TAG_MORE */
+        if (tag == 1) { t += 8; continue; }         /* TAG_IGNORE */
+        if (m->trace)
+            qrx_mos_log(m, "WorkbenchControlA tag %08x data %08x", tag, data);
+        t += 8;
+    }
+    return 1;
+}
 static const qrx_mos_func_t wb_funcs[] = {
     { -48, "AddAppWindowA", wb_add, 0 },
     { -54, "RemoveAppWindow", wb_remove, 0 },
@@ -34,6 +51,7 @@ static const qrx_mos_func_t wb_funcs[] = {
     { -66, "RemoveAppIcon", wb_remove, 0 },
     { -72, "AddAppMenuItemA", wb_add, 0 },
     { -78, "RemoveAppMenuItem", wb_remove, 0 },
+    { -108, "WorkbenchControlA", wb_control, 0 },
     { -168, "", 0, 0 },
 };
 const qrx_mos_libdef_t qrx_mos_workbench_lib = {
