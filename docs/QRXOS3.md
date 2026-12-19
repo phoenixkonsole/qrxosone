@@ -1093,3 +1093,23 @@ In a traced run, all 192 BitMaps and 108 `p96WritePixelArray` calls go to graphi
 no `WritePixel` at all (before: about 255,000 calls). In QRX OS One 64 the game is on screen about
 95 s after the start, boot included (before: about 160 s). The magenta loading phase and HUD
 background came from the same limit (pen 0 of the ARGB BitMaps); the HUD now shows its dark colours.
+
+## Verschachtelte PushMethod in Notifys: LumiSMB (2026-12-19)
+
+LumiSMB meldet Zustandswechsel mit
+`MUIM_Notify(attr, val, app, 6, MUIM_Application_PushMethod, app, 3, MUIM_CallHook, hook, arg)`.
+`method_to_host` übersetzte nur die äußere Methode (PushMethod); der Hook der geschobenen
+`MUIM_CallHook`-Nachricht blieb ein roher 68k-Zeiger. Feuerte der Notify, rief Zunes
+`Notify__MUIM_CallHook` → `CallHookPkt` ein `h_Entry` aus Gastspeicher im Host-Layout auf
+(Bus-Error an einer Müll-Adresse wie 0x436b06157c). Jetzt übersetzt `method_to_host` eine
+PushMethod rekursiv: Ziel, Anzahl, dann die geschobene Methode mit ihren eigenen Regeln
+(CallHook-Hook → `host_hook`). LumiSMB startet danach seinen Server (Port 445, WS-Discovery,
+mDNS, NetBIOS).
+
+Fehlersuche bei Host-Abstürzen von QRXOS3 (Software Failure mit Task „C:QRXOS3“): den Kernel
+mit `faultdump` in der Kommandozeile starten (`--cmdline "econsole-startup faultdump"` statt der
+von run.sh), dann stehen Register und der ganze Task-Stack auf der Debug-Konsole (stdout von
+qrx_ec64_run). QRXOS3 mit `--heartbeat 60` schreibt `QRXBT anchor` und `[libmap]`-Zeilen ins
+Log; mit `llvm-nm` des Binaries (Anker `qrx_bt_anchor`) bzw. der Bibliothek (Vektor 1 =
+`*_1_*OpenLib`, Offset in `.text`) lassen sich die Rücksprungadressen auf dem Stack Funktionen
+zuordnen.

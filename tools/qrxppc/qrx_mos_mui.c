@@ -1755,6 +1755,17 @@ static void method_to_host(qrx_mos_t *m, uint32_t mp, uint32_t n, IPTR *out)
     uint32_t i, method = RD32(mp);
     if (n > 16)
         n = 16;
+    if (method == QRX_MUIM_Application_PushMethod && n >= 3) {
+        /* a notification that pushes a method (LumiSMB: PushMethod, app, 3, MUIM_CallHook,
+         * hook, arg): the pushed method's own arguments are translated as such, else Zune
+         * later calls the guest's Hook as a host one */
+        uint32_t dest = RD32(mp + 4);
+        out[0] = method;
+        out[1] = host_obj(m, dest) ? (IPTR)host_obj(m, dest) : (IPTR)(SIPTR)(int32_t)dest;
+        out[2] = RD32(mp + 8);
+        method_to_host(m, mp + 12, n - 3, out + 3);
+        return;
+    }
     for (i = 0; i < n; i++) {
         uint32_t v = RD32(mp + i * 4);
         IPTR h;
