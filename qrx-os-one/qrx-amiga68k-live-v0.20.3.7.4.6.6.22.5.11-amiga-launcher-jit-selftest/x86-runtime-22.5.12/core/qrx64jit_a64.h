@@ -176,6 +176,9 @@ static void a_logi(jw *w, uint32_t op, int s, int rd, int rn, uint32_t enc) { E(
 static void a_mrs_nzcv(jw *w, int rt) { E(w, 0xD53B4200u | (uint32_t)rt); }
 static void a_msr_nzcv(jw *w, int rt) { E(w, 0xD51B4200u | (uint32_t)rt); }
 static void a_cset(jw *w, int rd, int cond) { E(w, 0x1A9F07E0u | (uint32_t)(cond ^ 1) << 12 | (uint32_t)rd); }
+/* lslv, lsrv, asrv, rorv (k = 0..3), ror by an immediate */
+static void a_shv(jw *w, int s, int k, int rd, int rn, int rm) { E(w, 0x1AC02000u | SF(s) | (uint32_t)k << 10 | (uint32_t)rm << 16 | (uint32_t)rn << 5 | (uint32_t)rd); }
+static void a_ror_i(jw *w, int s, int rd, int rn, unsigned n) { E(w, (s == 64 ? 0x93C00000u : 0x13800000u) | (uint32_t)rn << 16 | n << 10 | (uint32_t)rn << 5 | (uint32_t)rd); }
 static void a_mul(jw *w, int s, int rd, int rn, int rm) { E(w, (s == 64 ? 0x9B007C00u : 0x1B007C00u) | (uint32_t)rm << 16 | (uint32_t)rn << 5 | (uint32_t)rd); }
 enum { C_EQ = 0, C_NE, C_HS, C_LO, C_MI, C_PL, C_VS, C_VC, C_HI, C_LS, C_GE, C_LT, C_GT, C_LE, C_AL };
 
@@ -411,6 +414,54 @@ static int j_alu(jc *j, int aop, int s, int ra, int rb, int bimm, int64_t imm, i
     if (live) store_lf(j, lf, s, rr, ra, rb);
     return rr;
 }
+/* 8 and 16 bits: both operands at the top of a 32-bit register, so that ADDS/SUBS/ANDS leave NZCV as the
+   x86 op of that size leaves its flags. The result (masked) in x0; uses x1, x2. rb must not be x2. */
+static int j_alu_small(jc *j, int aop, int s, int ra, int rb, int bimm, int64_t imm, int live)
+{
+    jw *w = &j->w;
+    unsigned sh = 32u - (unsigned)s;
+    int lf = (aop == 0) ? LF_ADD : (aop == 5 || aop == 7) ? LF_SUB : LF_LOGIC;
+    a_lsl_i(w, 32, T2, ra, sh);
+    if (bimm) a_mov_imm(w, T1, ((uint64_t)imm & (s == 8 ? 0xFFu : 0xFFFFu)) << sh);
+    else a_lsl_i(w, 32, T1, rb, sh);
+    a_rrr(w, aop == 0 ? OP_ADDS : (aop == 5 || aop == 7) ? OP_SUBS : aop == 1 ? OP_ORR : aop == 4 ? OP_ANDS : OP_EOR, 32, T0, T2, T1);
+    if (aop == 1 || aop == 6) a_rrr(w, OP_ANDS, 32, XZR, T0, T0);
+    j->nz = lf == LF_ADD ? NZ_ADD : lf == LF_SUB ? NZ_SUB : NZ_LOGIC;
+    a_lsr_i(w, 32, T0, T0, sh);
+    if (live) { a_lsr_i(w, 32, T2, T2, sh); a_lsr_i(w, 32, T1, T1, sh); store_lf(j, lf, s, T0, T2, T1); }
+    return T0;
+}
+/* adc/sbb, the carry in: 0 when the host's C already holds it the way ADCS/SBCS want it; else it is put
+   into c->lf_cf (through get_cf when the host flags do not say) and j_adc sets C from there */
+static int adc_pre(jc *j, int aop, int live)
+{
+    jw *w = &j->w;
+    int want = aop == 2 ? NZ_ADD : NZ_SUB;
+    if (j->nz == want) {
+        if (live) { a_cset(w, IP0, aop == 2 ? C_HS : C_LO); a_str_x(w, IP0, RC, OFF(lf_cf)); }
+        return 0;
+    }
+    if (j->nz == NZ_ADD) a_cset(w, IP0, C_HS);
+    else if (j->nz == NZ_SUB) a_cset(w, IP0, C_LO);
+    else if (j->nz == NZ_LOGIC) a_movz(w, IP0, 0, 0, 1);
+    else { a_mov(w, T0, RC, 64); a_call(w, (const void *)jh_get_cf); a_mov(w, IP0, T0, 64); }
+    a_str_x(w, IP0, RC, OFF(lf_cf));
+    return 1;
+}
+static int j_adc(jc *j, int aop, int s, int ra, int rb, int bimm, int64_t imm, int cmode, int live)
+{
+    jw *w = &j->w;
+    if (bimm) rb = imm_reg(j, imm, s, T1);
+    if (cmode) {
+        a_ldr_x(w, IP0, RC, OFF(lf_cf));
+        if (aop == 2) a_rri(w, OPI_SUBS, 32, XZR, IP0, 1);        /* C = cf */
+        else a_rrr(w, OP_SUBS, 32, XZR, XZR, IP0);                /* C = !cf: SBCS subtracts the inverted carry */
+    }
+    E(w, (aop == 2 ? 0x3A000000u : 0x7A000000u) | SF(s) | (uint32_t)rb << 16 | (uint32_t)ra << 5 | T0);
+    j->nz = aop == 2 ? NZ_ADD : NZ_SUB;
+    if (live) store_lf(j, aop == 2 ? LF_ADC : LF_SBB, s, T0, ra, rb);
+    return T0;
+}
 /* exit the block with c->eip = v (and the written registers stored). The jump is linked to v's translation
  * later (jit_run): until then it goes on to the next instruction, which reports itself in c->jit_link. */
 static void exit_to(jc *j, uint64_t v)
@@ -484,17 +535,36 @@ static void gen_op(jc *j, const blkop *o, int remaining)
     }
 }
 /* does an op read / write the arithmetic flags (for the liveness pass) */
-static int op_reads_flags(const blkop *o) { return !jit_native(o) || o->kind == FC_JCC || o->kind == FC_INCDEC; }
+static int op_reads_flags(const blkop *o)
+{
+    switch (o->kind) {
+    case FC_JCC: case FC_INCDEC: case FC_SETCC: case FC_CMOV: return 1;
+    case FC_ALU_RR: case FC_ALU_RI: case FC_ALU_RM_R: case FC_ALU_R_RM: case FC_GRP1: case FC_ALU_ACC:
+        if (o->aop == 2 || o->aop == 3) return 1;       /* adc, sbb */
+        break;
+    default: break;
+    }
+    return !jit_native(o);
+}
 static int op_writes_flags(const blkop *o)
 {
     switch (o->kind) {
     case FC_ALU_RR: case FC_ALU_RI: case FC_ALU_RM_R: case FC_ALU_R_RM: case FC_GRP1: case FC_ALU_ACC:
     case FC_TEST_RR: case FC_TEST: case FC_TEST_I: case FC_TEST_ACC: case FC_INCDEC: return 1;
-    case FC_SHIFT: return (o->imm & (o->s == 64 ? 63 : 31)) != 0;
+    case FC_SHIFT: return !o->cc && o->aop >= 4 && (o->imm & (o->s == 64 ? 63 : 31)) != 0;   /* rotates keep ZF, SF... */
     case FC_NOTNEG: return o->aop == 3;
     case FC_IMUL: return 1;
+    case FC_MULDIV: return o->aop < 6;
     default: return 0;
     }
+}
+/* an 8-bit operand in AH, CH, DH or BH (no REX, register 4..7)? reg/rm: which fields are registers of size s */
+static int lo8(const blkop *o, int reg, int rm)
+{
+    if (o->s != 8 || o->rex) return 1;
+    if (reg && o->reg >= 4 && o->reg < 8) return 0;
+    if (rm && o->isreg && o->rm >= 4 && o->rm < 8) return 0;
+    return 1;
 }
 /* the ops the translation does itself (32 and 64 bits; the rest go through jh_gen) */
 static int jit_native(const blkop *o)
@@ -503,19 +573,18 @@ static int jit_native(const blkop *o)
     switch (o->kind) {
     case FC_MOV_RR: case FC_MOV_LD: case FC_MOV_ST: case FC_LEA: case FC_MOV_R_IMM: case FC_MOVSXD:
     case FC_JCC: case FC_JMP: case FC_CALL: case FC_RET: case FC_PUSH: case FC_POP: case FC_NOP:
-    case FC_CALL_IND: case FC_JMP_IND: case FC_PUSH_RM: return 1;
-    case FC_ALU_RR: case FC_ALU_RI: return plain;
-    case FC_ALU_RM_R: case FC_ALU_R_RM: case FC_GRP1: case FC_ALU_ACC: return plain && o->s >= 32;
-    case FC_TEST_RR: case FC_TEST: case FC_TEST_I: case FC_TEST_ACC: case FC_INCDEC: return o->s >= 32;
-    case FC_MOV_RM_IMM: return o->s >= 16 || !o->isreg || o->rex || o->rm < 4;
-    case FC_MOVZX: return o->isreg ? (o->rex || o->rm < 4 || o->s == 16) : 1;   /* AH..BH: the interpreter */
-    case FC_MOVSX: return o->sz >= 32 && (!o->isreg || o->rex || o->rm < 4 || o->s == 16);
-    case FC_MOV_RM_R: case FC_MOV_R_RM:                 /* 8 and 16 bits (32/64 are MOV_RR/LD/ST) */
-        return o->s == 16 || (o->s == 8 && (o->rex || o->reg < 4) && (!o->isreg || o->rex || o->rm < 4));
-    case FC_NOTNEG: case FC_IMUL: return o->s >= 32;
-    case FC_CONV: return o->s >= 32;
-    case FC_LEAVE: return 1;
-    case FC_SHIFT: return o->s >= 32 && !o->cc && (o->aop == 4 || o->aop == 5 || o->aop == 6 || o->aop == 7) && (o->imm & (o->s == 64 ? 63 : 31)) && o->isreg;
+    case FC_CALL_IND: case FC_JMP_IND: case FC_PUSH_RM: case FC_LEAVE: return 1;
+    case FC_ALU_RR: case FC_ALU_RI: case FC_TEST_RR: case FC_TEST_ACC: return 1;
+    case FC_ALU_RM_R: case FC_ALU_R_RM: case FC_TEST: return o->s >= 32 || (plain && lo8(o, 1, 1));
+    case FC_GRP1: case FC_TEST_I: case FC_INCDEC: return o->s >= 32 || (plain && lo8(o, 0, 1));
+    case FC_ALU_ACC: return o->s >= 32 || plain;
+    case FC_MOV_RM_IMM: return o->s >= 16 || lo8(o, 0, 1);
+    case FC_MOVZX: return lo8(o, 0, 1);                 /* AH..BH: the interpreter */
+    case FC_MOVSX: return o->sz >= 32 && lo8(o, 0, 1);
+    case FC_MOV_RM_R: case FC_MOV_R_RM: return lo8(o, 1, 1);   /* 8 and 16 bits (32/64 are MOV_RR/LD/ST) */
+    case FC_NOTNEG: case FC_IMUL: case FC_CONV: case FC_MULDIV: case FC_CMOV: return o->s >= 32;
+    case FC_SETCC: return lo8(o, 0, 1);
+    case FC_SHIFT: return o->s >= 32 && o->aop != 2 && o->aop != 3 && (o->cc || (o->imm & (o->s == 64 ? 63 : 31)));
     default: return 0;
     }
 }
@@ -643,48 +712,46 @@ static int jit_op(jc *j, const blkop *o, int live_after, int remaining)
         g_wr(j, o->reg, T0, s);
         j->nz = NZ_NONE;
         return 1;
-    case FC_ALU_RR: case FC_ALU_RI: case FC_ALU_ACC: {
-        int dst = o->kind == FC_ALU_ACC ? X64_RAX : o->reg;
-        a = g_rd(j, dst, T2);
-        b = o->kind == FC_ALU_RR ? g_rd(j, o->rm, T3) : -1;
+    case FC_ALU_RR: case FC_ALU_RI: case FC_ALU_ACC: case FC_ALU_R_RM: case FC_ALU_RM_R: case FC_GRP1: {
+        int dst = -1, mem = 0, bimm = 0, carry = o->aop == 2 || o->aop == 3, cmode = 0;
         if (o->kind == FC_ALU_RR && o->aop == 6 && o->reg == o->rm && !live_after) {   /* xor r, r */
-            d = g_dst(j, dst, T0);
+            d = g_dst(j, o->reg, T0);
             a_movz(w, d, 0, 0, 0);
-            g_wr(j, dst, d, 64);
+            g_wr(j, o->reg, d, 64);
             j->nz = NZ_NONE;
             return 1;
         }
-        r = (o->aop == 7 || live_after) ? T0 : g_dst(j, dst, T0);
-        r = j_alu(j, o->aop, s, a, b, b < 0, o->imm, r, live_after);
-        if (o->aop != 7) g_wr(j, dst, r, s);
+        if (carry) cmode = adc_pre(j, o->aop, live_after);   /* may call a helper: before an operand sits in a scratch register */
+        b = -1;
+        switch (o->kind) {
+        case FC_ALU_RR: dst = o->reg; b = g_rd(j, o->rm, T1); break;
+        case FC_ALU_RI: dst = o->reg; bimm = 1; break;
+        case FC_ALU_ACC: dst = X64_RAX; bimm = 1; break;
+        case FC_ALU_R_RM: dst = o->reg; b = rm_load(j, o, s, T1); break;
+        default:
+            if (o->isreg) dst = o->rm; else mem = 1;
+            if (o->kind == FC_ALU_RM_R) b = g_rd(j, o->reg, T1); else bimm = 1;
+            break;
+        }
+        if (mem) { ea(j, o, T3); mem_access(j, 0, s / 8, T3, T2, 0); a = T2; }
+        else a = g_rd(j, dst, T2);
+        if (carry) r = j_adc(j, o->aop, s, a, b, bimm, o->imm, cmode, live_after);
+        else if (s < 32) r = j_alu_small(j, o->aop, s, a, b, bimm, o->imm, live_after);
+        else r = j_alu(j, o->aop, s, a, b, bimm, o->imm, (mem || o->aop == 7 || live_after) ? T0 : g_dst(j, dst, T0), live_after);
+        if (o->aop != 7) {
+            if (mem) mem_access(j, 1, s / 8, T3, r, 0);    /* x3 still holds the address */
+            else if (s < 32) put_low(j, dst, r, s);
+            else g_wr(j, dst, r, s);
+        }
         return 1; }
-    case FC_ALU_R_RM:                                   /* reg = reg op [mem] */
-        b = rm_load(j, o, s, T1);
-        a = g_rd(j, o->reg, T2);
-        r = j_alu(j, o->aop, s, a, b, 0, 0, T0, live_after);
-        if (o->aop != 7) g_wr(j, o->reg, r, s);
-        return 1;
-    case FC_ALU_RM_R: case FC_GRP1:                     /* [mem] = [mem] op reg/imm */
-        ea(j, o, T3);
-        mem_access(j, 0, s / 8, T3, T2, 0);
-        b = o->kind == FC_ALU_RM_R ? g_rd(j, o->reg, T1) : -1;
-        if (b == T3 || b == T2) { a_mov(w, T1, b, 64); b = T1; }
-        r = j_alu(j, o->aop, s, T2, b, b < 0, o->imm, T0, live_after);
-        if (o->aop != 7) mem_access(j, 1, s / 8, T3, T0, 0);   /* x3 still holds the address */
-        return 1;
-    case FC_TEST_RR:
-        a = g_rd(j, o->reg, T2); b = g_rd(j, o->rm, T3);
-        j_alu(j, 4, s, a, b, 0, 0, T0, live_after);
-        return 1;
-    case FC_TEST:
-        b = rm_load(j, o, s, T1);
-        a = g_rd(j, o->reg, T2);
-        j_alu(j, 4, s, a, b, 0, 0, T0, live_after);
-        return 1;
-    case FC_TEST_I: case FC_TEST_ACC:
-        a = o->kind == FC_TEST_ACC ? g_rd(j, X64_RAX, T2) : rm_load(j, o, s, T2);
-        j_alu(j, 4, s, a, -1, 1, o->imm, T0, live_after);
-        return 1;
+    case FC_TEST_RR: case FC_TEST: case FC_TEST_I: case FC_TEST_ACC: {
+        int bimm = o->kind == FC_TEST_I || o->kind == FC_TEST_ACC;
+        if (o->kind == FC_TEST_RR) { a = g_rd(j, o->reg, T2); b = g_rd(j, o->rm, T1); }
+        else if (o->kind == FC_TEST) { b = rm_load(j, o, s, T1); a = g_rd(j, o->reg, T2); }
+        else { a = o->kind == FC_TEST_ACC ? g_rd(j, X64_RAX, T2) : rm_load(j, o, s, T2); b = -1; }
+        if (s < 32) j_alu_small(j, 4, s, a, b, bimm, o->imm, live_after);
+        else j_alu(j, 4, s, a, b, bimm, o->imm, T0, live_after);
+        return 1; }
     case FC_INCDEC: {
         int dec = o->aop == 1;
         if (live_after) {                                /* CF stays: the old one goes into lf_cf */
@@ -696,6 +763,18 @@ static int jit_op(jc *j, const blkop *o, int live_after, int remaining)
             a_str_x(w, T1, RC, OFF(lf_cf));
         }
         a = rm_load(j, o, s, T2);
+        if (s < 32) {                                    /* at the top of a 32-bit register, as j_alu_small */
+            unsigned sh = 32u - (unsigned)s;
+            a_lsl_i(w, 32, T2, a, sh);
+            a_mov_imm(w, T1, 1ull << sh);
+            a_rrr(w, dec ? OP_SUBS : OP_ADDS, 32, T0, T2, T1);
+            j->nz = NZ_INCDEC;
+            a_lsr_i(w, 32, T0, T0, sh);
+            if (live_after) { a_lsr_i(w, 32, T2, T2, sh); store_lf(j, dec ? LF_DEC : LF_INC, s, T0, T2, T2); }
+            if (o->isreg) put_low(j, o->rm, T0, s);
+            else mem_access(j, 1, s / 8, T3, T0, 0);
+            return 1;
+        }
         if (a != T2) { a_mov(w, T2, a, 64); a = T2; }
         a_rri(w, dec ? OPI_SUBS : OPI_ADDS, s, T0, a, 1);
         j->nz = NZ_INCDEC;
@@ -703,17 +782,103 @@ static int jit_op(jc *j, const blkop *o, int live_after, int remaining)
         if (o->isreg) g_wr(j, o->rm, T0, s);
         else mem_access(j, 1, s / 8, T3, T0, 0);
         return 1; }
-    case FC_SHIFT: {                                    /* shl/sal, shr, sar by an immediate, registers */
-        unsigned n = (unsigned)o->imm & (s == 64 ? 63u : 31u);
-        a = g_rd(j, o->rm, T2);
+    case FC_SHIFT: {                                    /* shl/sal, shr, sar, rol, ror by an immediate or CL */
+        unsigned mask = s == 64 ? 63u : 31u, n = (unsigned)o->imm & mask;
+        int rot = o->aop < 2;
+        if ((rot || o->cc) && live_after) { gen_op(j, o, remaining); return 1; }   /* their flags: the interpreter */
+        a = rm_load(j, o, s, T2);
         if (a != T2) { a_mov(w, T2, a, 64); a = T2; }
         if (s == 32) a_mov(w, T2, T2, 32);               /* lf_a is the masked operand */
-        if (o->aop == 5) a_lsr_i(w, s, T0, T2, n);
+        if (o->cc) {
+            int cnt = g_rd(j, X64_RCX, T1);
+            if (o->aop == 0) { a_rrr(w, OP_SUB, 32, T1, XZR, cnt); cnt = T1; }   /* rol n = ror -n */
+            a_shv(w, s, o->aop < 2 ? 3 : o->aop == 5 ? 1 : o->aop == 7 ? 2 : 0, T0, T2, cnt);
+        } else if (rot) a_ror_i(w, s, T0, T2, o->aop == 1 ? n : ((unsigned)s - n) & mask);
+        else if (o->aop == 5) a_lsr_i(w, s, T0, T2, n);
         else if (o->aop == 7) a_asr_i(w, s, T0, T2, n);
         else a_lsl_i(w, s, T0, T2, n);
         j->nz = NZ_NONE;
         if (live_after) { a_movz(w, T1, n, 0, 1); store_lf(j, o->aop == 5 ? LF_SHR : o->aop == 7 ? LF_SAR : LF_SHL, s, T0, T2, T1); }
-        g_wr(j, o->rm, T0, s);
+        if (o->isreg) g_wr(j, o->rm, T0, s);
+        else mem_access(j, 1, s / 8, T3, T0, 0);
+        return 1; }
+    case FC_MULDIV: {
+        int sgn = o->aop & 1;
+        uint32_t *slow[4], *done;
+        int ns = 0, k;
+        if (o->aop < 6) {                                /* mul, imul: rdx:rax = rax * r/m */
+            if (live_after) { gen_op(j, o, remaining); return 1; }
+            b = rm_load(j, o, s, T1);
+            a = g_rd(j, X64_RAX, T2);
+            if (s == 64) { E(w, (sgn ? 0x9B407C00u : 0x9BC07C00u) | (uint32_t)b << 16 | (uint32_t)a << 5 | T3); a_mul(w, 64, T0, a, b); }
+            else { E(w, (sgn ? 0x9B207C00u : 0x9BA07C00u) | (uint32_t)b << 16 | (uint32_t)a << 5 | T0); a_lsr_i(w, 64, T3, T0, 32); }
+            g_wr(j, X64_RAX, T0, s);
+            g_wr(j, X64_RDX, T3, 64);
+            j->nz = NZ_NONE;
+            return 1;
+        }
+        /* div, idiv: the plain cases here (no fault, the quotient fits), everything else in the interpreter */
+        store_dirty(j, j->dirty);
+        j->dirty = 0;
+        b = rm_load(j, o, s, T1);
+        a = g_rd(j, X64_RAX, T2);
+        d = g_rd(j, X64_RDX, T3);
+        if (s == 64) {
+            {   uint32_t *nz = a_cbnz_fix(w, b, 1);     /* divisor 0: slow */
+                slow[ns++] = a_b_fix(w);
+                fix_to(nz, w->p); }
+            if (sgn) {
+                E(w, 0xCA800000u | (uint32_t)a << 16 | 63u << 10 | (uint32_t)d << 5 | IP0);   /* eor x16, d, a, asr #63 */
+                slow[ns++] = a_cbnz_fix(w, IP0, 1);     /* rdx is not the sign of rax */
+                a_rri(w, OPI_ADD, 64, IP0, b, 1);
+                {   uint32_t *nz = a_cbnz_fix(w, IP0, 1);   /* divisor -1: slow (the overflow case) */
+                    slow[ns++] = a_b_fix(w);
+                    fix_to(nz, w->p); }
+            } else slow[ns++] = a_cbnz_fix(w, d, 1);    /* a 128-bit dividend */
+            E(w, (sgn ? 0x9AC00C00u : 0x9AC00800u) | (uint32_t)b << 16 | (uint32_t)a << 5 | T0);
+            E(w, 0x9B008000u | (uint32_t)b << 16 | (uint32_t)a << 10 | (uint32_t)T0 << 5 | T3);   /* msub x3, x0, b, a */
+        } else {
+            a_mov(w, T2, a, 32);
+            E(w, 0xAA000000u | (uint32_t)d << 16 | 32u << 10 | (uint32_t)T2 << 5 | T2);   /* orr x2, x2, d, lsl #32 */
+            if (sgn) a_sbfm(w, 64, T1, b, 0, 31); else a_mov(w, T1, b, 32);
+            {   uint32_t *nz = a_cbnz_fix(w, T1, 1);
+                slow[ns++] = a_b_fix(w);
+                fix_to(nz, w->p); }
+            E(w, (sgn ? 0x9AC00C00u : 0x9AC00800u) | (uint32_t)T1 << 16 | (uint32_t)T2 << 5 | T0);
+            if (sgn) { a_sbfm(w, 64, IP0, T0, 0, 31); a_rrr(w, OP_EOR, 64, IP0, IP0, T0); }
+            else a_lsr_i(w, 64, IP0, T0, 32);
+            slow[ns++] = a_cbnz_fix(w, IP0, 1);         /* the quotient does not fit */
+            E(w, 0x9B008000u | (uint32_t)T1 << 16 | (uint32_t)T2 << 10 | (uint32_t)T0 << 5 | T3);
+        }
+        g_wr(j, X64_RAX, T0, s);
+        g_wr(j, X64_RDX, T3, s);
+        store_dirty(j, j->dirty);
+        j->dirty = 0;
+        done = a_b_fix(w);
+        for (k = 0; k < ns; k++) fix_to(slow[k], w->p);
+        gen_op(j, o, remaining);
+        fix_to(done, w->p);
+        j->nz = NZ_NONE;
+        return 1; }
+    case FC_SETCC: case FC_CMOV: {
+        int hc = map_cc(j->nz, o->cc);
+        if (hc < 0) {
+            a_mov(w, T0, RC, 64);
+            a_movz(w, T1, o->cc, 0, 1);
+            a_call(w, (const void *)jh_cond);
+            j->nz = NZ_NONE;
+        }
+        if (o->kind == FC_SETCC) {
+            if (hc >= 0) a_cset(w, T0, hc);
+            if (o->isreg) put_low(j, o->rm, T0, 8);
+            else { ea(j, o, T3); mem_access(j, 1, 1, T3, T0, 0); }
+            return 1;
+        }
+        b = rm_load(j, o, s, T1);
+        a = g_rd(j, o->reg, T2);
+        if (hc < 0) { a_rri(w, OPI_SUBS, 64, XZR, T0, 0); hc = C_NE; }
+        E(w, 0x1A800000u | SF(s) | (uint32_t)a << 16 | (uint32_t)hc << 12 | (uint32_t)b << 5 | T0);   /* csel x0, b, a, hc */
+        g_wr(j, o->reg, T0, s);
         return 1; }
     case FC_PUSH:
         a = g_rd(j, o->reg, T1);
@@ -884,6 +1049,10 @@ static int jit_compile(x64cpu *c, blk *e)
         default: break;
         }
         if (o->kind == FC_ALU_ACC || o->kind == FC_TEST_ACC || o->kind == FC_CONV) use[X64_RAX] += 2;
+        if (o->kind == FC_MULDIV) { use[X64_RAX] += 2; use[X64_RDX] += 2; if (o->isreg) use[o->rm & 15] += 2; continue; }
+        if (o->kind == FC_SHIFT && o->cc) use[X64_RCX] += 2;
+        if (o->kind == FC_GRP1 || o->kind == FC_TEST_I || o->kind == FC_INCDEC || o->kind == FC_SHIFT || o->kind == FC_NOTNEG ||
+            o->kind == FC_MOV_RM_IMM || o->kind == FC_SETCC) { if (o->isreg) use[o->rm & 15] += 2; continue; }   /* reg is the /r field */
         if (o->kind == FC_LEAVE) { use[X64_RSP] += 3; use[X64_RBP] += 3; continue; }
         if (o->kind == FC_CONV) { use[X64_RDX] += o->aop; continue; }
         if (o->kind != FC_JCC && o->kind != FC_JMP && o->kind != FC_CALL && o->kind != FC_RET && o->kind != FC_NOP) {
