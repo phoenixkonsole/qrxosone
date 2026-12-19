@@ -113,7 +113,20 @@ static x86page *pg_slot(x64cpu *c, uint64_t a, int create)
     }
     return l3 + ((a >> 12) & (X64_L3 - 1u));
 }
+/* A host that runs this core on someone else's page tables (the 68100EC64 board's x86-64 door, service 21)
+ * looks pages up itself (X64_PG_LOOKUP), and hears of the page flags the core changes while it runs: a page
+ * whose blocks went stale (X64_PG_FLAGS_CHANGED) and a page newly carrying blocks (X64_PG_NEWBLK). */
+#ifdef X64_PG_LOOKUP
+static x86page *pg(x64cpu *c, uint64_t a) { return X64_PG_LOOKUP(c, a); }
+#else
 static x86page *pg(x64cpu *c, uint64_t a) { x86page *p = pg_slot(c, a, 0); return p && p->mem ? p : NULL; }
+#endif
+#ifndef X64_PG_FLAGS_CHANGED
+#define X64_PG_FLAGS_CHANGED(c, p) ((void)0)
+#endif
+#ifndef X64_PG_NEWBLK
+#define X64_PG_NEWBLK(c) ((void)0)
+#endif
 
 void x64_mem_release(x64mem *m)
 {
@@ -305,7 +318,7 @@ static uint8_t *wptr_slow(x64cpu *c, uint64_t a)
 {
     x86page *p = pg(c, a);
     if (!p || !(p->flags & X86_PG_W)) FAULT(c, X86_FAULT_PAGE, a, p ? "write to read-only memory" : "write to unmapped memory");
-    BLK_TOUCH(p);                                        /* blocks on this page are now stale; let it cache again */
+    if (p->flags & X86_PG_BLK) { BLK_TOUCH(p); X64_PG_FLAGS_CHANGED(c, p); }   /* blocks on this page are now stale; let it cache again */
     c->tlb_wtag[TLBI(a)] = TAG(a);
     c->tlb_wptr[TLBI(a)] = p->mem;
     return p->mem + (a & X86_PAGE_MASK);
@@ -1849,8 +1862,10 @@ static int blk_build(x64cpu *c, blk *e, uint64_t rip)
                 int synced = c->mem_seen == c->mem->serial;
                 c->mem->serial++;
                 if (synced) c->mem_seen = c->mem->serial;    /* this thread's own entry goes just below */
+                p->flags |= X86_PG_BLK;
+                X64_PG_NEWBLK(c);
+                X64_PG_FLAGS_CHANGED(c, p);
             }
-            p->flags |= X86_PG_BLK;
             if (c->tlb_wtag[TLBI(rip)] == TAG(rip)) c->tlb_wtag[TLBI(rip)] = 0;
         } }
     return n;
@@ -1865,6 +1880,7 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
     uint64_t rip = c->eip, o = rip - c->f_lo;
     blk *e;
     int i, n;
+    c->blk_run = NULL;
     if (o >= c->f_lim) {                                     /* a jump to another page: move the window there, */
         c->cur_eip = rip;                                    /* (a fault here is the one exec_one would take) */
         fetch_refill(c); o = rip - c->f_lo;                  /* or every page change ran one instruction the slow way */
@@ -1876,6 +1892,7 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
     n = e->nop;
     if (c->left < (uint32_t)n) return 0;                     /* not enough budget left in this slice: one at a time */
     c->left -= (uint32_t)n;
+    c->blk_run = e;
 #if defined(__GNUC__) && !defined(QRX_X64_NO_THREADED)
     {   /* direct threading: every handler dispatches the next op itself, so each has its own indirect jump and
          * the branch predictor learns the op sequences (one shared switch jump mispredicts nearly always) */
@@ -1895,7 +1912,7 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
         c->cur_eip = c->eip; c->eip += op->len;
         goto *lab[op->kind];
     L_GEN:     fc_exec(c, op);
-               if (op + 1 < end && c->eip != c->cur_eip + op->len) return 1;   /* a jump taken mid-block */
+               if (op + 1 < end && c->eip != c->cur_eip + op->len) { c->left += (uint32_t)(end - op - 1); return 1; }   /* a jump taken mid-block */
                BLK_NEXT();
     L_MOV_RR:  c->r[op->reg] = op->s == 64 ? c->r[op->rm] : (uint32_t)c->r[op->rm]; BLK_NEXT();
     L_MOV_LD:  c->r[op->reg] = op->s == 64 ? m_r64q(c, fc_addr(c, op)) : m_r32(c, fc_addr(c, op)); BLK_NEXT();
@@ -1903,7 +1920,7 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
     L_ALU_RR:  r = alu_i(c, op->aop, c->r[op->reg], c->r[op->rm], op->s); if (op->aop != 7) c->r[op->reg] = r; BLK_NEXT();
     L_ALU_RI:  r = alu_i(c, op->aop, c->r[op->reg], (uint64_t)op->imm, op->s); if (op->aop != 7) c->r[op->reg] = r; BLK_NEXT();
     L_TEST_RR: alu_i(c, 4, c->r[op->reg], c->r[op->rm], op->s); BLK_NEXT();
-    L_JCC:     if (cond(c, op->cc)) { c->eip += (uint64_t)op->imm; return 1; } BLK_NEXT();
+    L_JCC:     if (cond(c, op->cc)) { c->eip += (uint64_t)op->imm; c->left += (uint32_t)(end - op - 1); return 1; } BLK_NEXT();
     L_LEA:     reg_set(c, op->reg, op->sz, fc_addr(c, op)); BLK_NEXT();
     L_PUSH:    push(c, c->r[op->reg], 64); BLK_NEXT();
     L_POP:     c->r[op->reg] = pop(c, 64); BLK_NEXT();
@@ -1915,24 +1932,128 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
         c->cur_eip = c->eip;
         c->eip += op->len;
         fc_exec(c, op);                                      /* every op here is a fast-path kind */
-        if (i + 1 < n && c->eip != c->cur_eip + op->len) break;   /* a jcc was taken mid-block: stop, look up the target */
+        if (i + 1 < n && c->eip != c->cur_eip + op->len) { c->left += (uint32_t)(n - i - 1); break; }   /* a jcc was taken mid-block: stop, look up the target */
     }
 #endif
     (void)stop; (void)i;
     return 1;
+}
+#if defined(__m68k64__) && !defined(QRX_X64_NO_DOOR)
+/* QRX OS One 64: the 68100EC64 board runs this x86-64 code on the host (service 21, ARMithlon's
+ * full68k/qrx_ec64_x64door.c, the block in qrx64door.h): the same core built natively, with the x86-64 JIT
+ * on AArch64 hosts (the Raspberry Pi), instead of this core interpreted or translated by the EC64 itself.
+ * SYSCALL, INT n, RDTSC with a clock hook, faults and anything else the host leaves to us come back with
+ * rip on that instruction, and the guest runs it here. */
+#include <stddef.h>
+#include "qrx64door.h"
+#define EC64_REG64(off) (*(volatile uint64_t *)(0xFFFFFFFF00000000ull + (off)))
+#define EC64_REG32(off) (*(volatile uint32_t *)(0xFFFFFFFF00000000ull + (off)))
+#define EC64_MAGIC 0x5152584543363442ull
+#define EC64_HOST_CALL 0x400u
+#define EC64_FEATURES 0x408u
+#define X64_DOOR_QUANTUM 1000000u
+static uint32_t x64q[X64D_WORDS] __attribute__((aligned(8)));
+static int g_door = -1;
+static void dq64(unsigned w, uint64_t v) { x64q[w] = (uint32_t)(v >> 32); x64q[w + 1] = (uint32_t)v; }
+static uint64_t dr64(unsigned w) { return (uint64_t)x64q[w] << 32 | x64q[w + 1]; }
+static void door_call(uint32_t op)
+{
+    x64q[X64D_SVC] = X64D_SERVICE; x64q[X64D_OP] = op;
+    __asm__ volatile("" ::: "memory");
+    EC64_REG64(EC64_HOST_CALL) = (uint64_t)(uintptr_t)x64q;
+    __asm__ volatile("" ::: "memory");
+}
+static int door_on(void)
+{
+    if (g_door < 0) {
+        const char *e = getenv("QRX_X64_DOOR");
+        g_door = !(e && !strcmp(e, "0")) && EC64_REG64(0) == EC64_MAGIC && (EC64_REG32(EC64_FEATURES) & X64D_FEATURE);
+    }
+    return g_door;
+}
+/* 1: the host ran (some of) the code, 0: the guest runs the next instruction itself */
+static int door_quantum(x64cpu *c, uint64_t stop)
+{
+    uint32_t limit = c->left < X64_DOOR_QUANTUM ? c->left : X64_DOOR_QUANTUM, n;
+    int i;
+    for (i = 0; i < 16; i++) dq64(X64D_R + 2 * i, c->r[i]);
+    dq64(X64D_RIP, c->eip);
+    x64q[X64D_EFLAGS] = x64_get_flags(c);
+    dq64(X64D_FS, c->fs_base); dq64(X64D_GS, c->gs_base);
+    dq64(X64D_MEM, (uint64_t)(uintptr_t)c->mem); dq64(X64D_MEM_ID, c->mem->id);
+    x64q[X64D_PGSIZE] = (uint32_t)sizeof(x86page); x64q[X64D_PGFLAGS] = (uint32_t)offsetof(x86page, flags);
+    x64q[X64D_OFF_L1] = (uint32_t)offsetof(x64mem, l1); x64q[X64D_OFF_SERIAL] = (uint32_t)offsetof(x64mem, serial);
+    x64q[X64D_BLKGEN] = g_blk_gen;
+    dq64(X64D_STOP, stop);
+    x64q[X64D_LIMIT] = limit; x64q[X64D_EXECUTED] = 0;
+    x64q[X64D_HOOKS] = (c->tsc_hook ? X64D_H_TSC : 0) | (c->yield_on_pause ? X64D_H_PAUSE : 0);
+    x64q[X64D_CPU_LEVEL] = (uint32_t)c->cpu_level;
+    x64q[X64D_SIMD_LIVE] = (uint32_t)c->simd_live; x64q[X64D_MXCSR] = c->mxcsr;
+    memcpy(&x64q[X64D_XMM], c->xmm, sizeof c->xmm); memcpy(&x64q[X64D_MMX], c->mmx, sizeof c->mmx);
+    memcpy(&x64q[X64D_ST], c->st, sizeof c->st); memcpy(&x64q[X64D_ST_INT], c->st_int, sizeof c->st_int);
+    memcpy(&x64q[X64D_ST_WAS], c->st_was, sizeof c->st_was); memcpy(&x64q[X64D_ST_EXACT], c->st_exact, 8);
+    x64q[X64D_TOP] = (uint32_t)c->top; x64q[X64D_FSW] = c->fsw; x64q[X64D_FCW] = c->fcw; x64q[X64D_FTW] = c->ftw;
+    for (i = 0; i < 6; i++) x64q[X64D_SREG + i] = c->sreg[i];
+    door_call(X64D_OP_RUN);
+    if (x64q[X64D_STATUS] == 0xFFFFFFFFu) { g_door = 0; return 0; }   /* refused: interpret from here on */
+    for (i = 0; i < 16; i++) c->r[i] = dr64(X64D_R + 2 * i);
+    c->eip = dr64(X64D_RIP);
+    x64_set_flags(c, x64q[X64D_EFLAGS]);
+    c->fs_base = dr64(X64D_FS); c->gs_base = dr64(X64D_GS);
+    c->simd_live = (int)x64q[X64D_SIMD_LIVE]; c->mxcsr = x64q[X64D_MXCSR];
+    memcpy(c->xmm, &x64q[X64D_XMM], sizeof c->xmm); memcpy(c->mmx, &x64q[X64D_MMX], sizeof c->mmx);
+    memcpy(c->st, &x64q[X64D_ST], sizeof c->st); memcpy(c->st_int, &x64q[X64D_ST_INT], sizeof c->st_int);
+    memcpy(c->st_was, &x64q[X64D_ST_WAS], sizeof c->st_was); memcpy(c->st_exact, &x64q[X64D_ST_EXACT], 8);
+    c->top = (int)x64q[X64D_TOP]; c->fsw = (uint16_t)x64q[X64D_FSW]; c->fcw = (uint16_t)x64q[X64D_FCW]; c->ftw = (uint16_t)x64q[X64D_FTW];
+    for (i = 0; i < 6; i++) c->sreg[i] = (uint16_t)x64q[X64D_SREG + i];
+    n = x64q[X64D_EXECUTED];
+    c->left -= n < c->left ? n : c->left;
+    c->pauses += x64q[X64D_PAUSES];
+    if (x64q[X64D_REASON] == X64D_PAUSE) { c->stop = 1; longjmp(*c->jb, 1); }   /* as exec_one's PAUSE */
+    return x64q[X64D_REASON] == X64D_DONE;
+}
+#else
+#define door_on() 0
+#define door_quantum(c, stop) 0
+#endif
+
+/* A fault or a hook that ends the run in the middle of a decoded block: the block's instructions after the
+ * one that stopped were charged to the budget but did not run. That one counts, as in exec_one's loop. */
+static void blk_refund(x64cpu *c)
+{
+    const blk *e = (const blk *)c->blk_run;
+    uint64_t a;
+    int k;
+    if (!e) return;
+    c->blk_run = NULL;
+    for (a = e->rip, k = 0; k < e->nop && a != c->cur_eip; k++) a += e->ops[k].len;
+    if (k < e->nop) c->left += (uint32_t)(e->nop - k - 1);
 }
 static int run_loop(x64cpu *c, uint64_t stop, int single)
 {
     jmp_buf jb, *old = c->jb;
     if (c->fault || c->stop) return c->fault;
     c->jb = &jb;
-    if (setjmp(jb)) { c->jb = old; return c->fault; }
+    c->blk_run = NULL;
+    if (setjmp(jb)) { blk_refund(c); c->jb = old; return c->fault; }
     if (single) {
         exec_one(c);
         c->icount++;
         if (c->left) { c->left--; c->lbase--; }
     } else {
         budget_refill(c);
+        if (door_on()) {                                     /* the 68100EC64's host runs it (service 21) */
+            while (c->eip != stop) {
+                if (!c->left && !budget_refill(c)) FAULT(c, X86_FAULT_BUDGET, c->eip, "instruction budget exhausted");
+                if (door_quantum(c, stop)) continue;
+                if (c->eip == stop) break;
+                if (!c->left) continue;
+                c->left--;
+                exec_one(c);
+            }
+            c->jb = old;
+            return c->fault;
+        }
 #if !defined(QRX_X64_SHADOW) && !defined(QRX_X64_OPSTAT)
         if (g_blk_on < 0) { const char *e = getenv("QRX_X64_BLK");
             g_blk_on = !(e && !strcmp(e, "0"));              /* on unless QRX_X64_BLK=0 (all hosts since the threaded dispatch) */
@@ -1941,6 +2062,7 @@ static int run_loop(x64cpu *c, uint64_t stop, int single)
             while (c->eip != stop) {
                 if (!c->left && !budget_refill(c)) FAULT(c, X86_FAULT_BUDGET, c->eip, "instruction budget exhausted");
                 if (blk_step(c, stop)) continue;
+                c->blk_run = NULL;
                 c->left--;
                 exec_one(c);
             }

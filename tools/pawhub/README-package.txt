@@ -28,6 +28,8 @@ needs them.
 
 Settings: the global git configuration is SYS:Home/PawHub/.gitconfig (File > Options > Git sets
 name and e-mail). Files thrown away with "Discard changes" go to SYS:Home/PawHub/Trash.
+The repository list and PawHub's own settings are kept in SYS:Home/PawHub/Storage (two JSON
+files), not in the browser profile. pawhub-server ends a minute after PawHub's window was closed.
 
 Not on QRX OS One: git hooks, git LFS, SSH remotes (https only), signed commits, opening a
 repository in an external editor or shell, Copilot.
