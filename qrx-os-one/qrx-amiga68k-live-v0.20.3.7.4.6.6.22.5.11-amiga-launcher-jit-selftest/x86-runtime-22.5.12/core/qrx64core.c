@@ -2094,6 +2094,8 @@ static int blk_build(x64cpu *c, blk *e, uint64_t rip)
 #include "qrx64jit_a64.h"             /* x86-64 -> AArch64: blocks that run often are translated */
 #endif
 /* run the block at rip (fetch window already covers rip); 0: nothing ran, exec_one must */
+/* a jump taken mid-block: the ops after it were charged, give them back */
+__attribute__((noinline, cold)) static int blk_mid(x64cpu *c, uint32_t rest) { c->left += rest; return 1; }
 #if defined(__GNUC__) && !defined(QRX_X64_NO_THREADED)
 __attribute__((noinline)) static int blk_step(x64cpu *c, uint64_t stop)   /* its label table cannot be inlined */
 #else
@@ -2103,14 +2105,14 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
     uint64_t rip = c->eip, o = rip - c->f_lo;
     blk *e;
     int i, n;
-    c->blk_run = NULL;
     if (o >= c->f_lim) {                                     /* a jump to another page: move the window there, */
+        c->blk_run = NULL;                                   /* (no block runs while this can fault) */
         c->cur_eip = rip;                                    /* (a fault here is the one exec_one would take) */
         fetch_refill(c); o = rip - c->f_lo;                  /* or every page change ran one instruction the slow way */
     }
     if (o >= c->f_lim) return 0;                             /* the start must be in the window */
     e = &g_blk[(rip ^ (rip >> 13)) & (BLK_N - 1)];
-    if (e->rip != rip || e->gen != g_blk_gen || e->mem_id != c->mem->id) { if (!blk_build(c, e, rip)) return 0; }
+    if (e->rip != rip || e->gen != g_blk_gen || e->mem_id != c->mem->id) { c->blk_run = NULL; if (!blk_build(c, e, rip)) return 0; }
     else if (!e->nop) return 0;                              /* known: the first instruction needs exec_one */
     n = e->nop;
     if (c->left < (uint32_t)n) return 0;                     /* not enough budget left in this slice: one at a time */
@@ -2143,7 +2145,7 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
         c->cur_eip = c->eip; c->eip += op->len;
         goto *lab[op->kind];
     L_GEN:     fc_exec(c, op);
-               if (op + 1 < end && c->eip != c->cur_eip + op->len) { c->left += (uint32_t)(end - op - 1); return 1; }   /* a jump taken mid-block */
+               if (op + 1 < end && c->eip != c->cur_eip + op->len) return blk_mid(c, (uint32_t)(end - op - 1));   /* a jump taken mid-block */
                BLK_NEXT();
     L_MOV_RR:  c->r[op->reg] = op->s == 64 ? c->r[op->rm] : (uint32_t)c->r[op->rm]; BLK_NEXT();
     L_MOV_LD:  c->r[op->reg] = op->s == 64 ? m_r64q(c, fc_addr(c, op)) : m_r32(c, fc_addr(c, op)); BLK_NEXT();
@@ -2151,7 +2153,7 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
     L_ALU_RR:  r = alu_i(c, op->aop, c->r[op->reg], c->r[op->rm], op->s); if (op->aop != 7) c->r[op->reg] = r; BLK_NEXT();
     L_ALU_RI:  r = alu_i(c, op->aop, c->r[op->reg], (uint64_t)op->imm, op->s); if (op->aop != 7) c->r[op->reg] = r; BLK_NEXT();
     L_TEST_RR: alu_i(c, 4, c->r[op->reg], c->r[op->rm], op->s); BLK_NEXT();
-    L_JCC:     if (cond(c, op->cc)) { c->eip += (uint64_t)op->imm; c->left += (uint32_t)(end - op - 1); return 1; } BLK_NEXT();
+    L_JCC:     if (cond(c, op->cc)) { c->eip += (uint64_t)op->imm; return 1; } BLK_NEXT();   /* a jcc ends its block: nothing to give back */
     L_LEA:     reg_set(c, op->reg, op->sz, fc_addr(c, op)); BLK_NEXT();
     L_PUSH:    push(c, c->r[op->reg], 64); BLK_NEXT();
     L_POP:     c->r[op->reg] = pop(c, 64); BLK_NEXT();
