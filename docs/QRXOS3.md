@@ -984,3 +984,68 @@ Ergebnis:
 
 Beide Spiele melden „AmigaOS 4 erkannt“, weil exec Version 51 meldet, und fragen dann nach der
 Auflösung.
+
+## 68k-Picture-Datatypes: Lumi-Datatypes, pdfpic (2026-12-19)
+
+Bisher dekodierte QRXOS3s `datatypes.library` nur PNG, JPEG und IFF ILBM selbst. 68k-Datatype-Klassen
+wurden nicht geladen. Jetzt kann `NewDTObjectA` jede 68k-Picture-Klasse nutzen
+(`qrx_os3_dt68.c`):
+
+- **Deskriptoren:** In `SYS:Devs/DataTypes68k/` (und `PROGDIR:Devs/DataTypes/`) wird jede Datei
+  `FORM DTYP` gelesen; berücksichtigt wird nur die Gruppe `pict`. Aus `DTHD` kommen Basisname,
+  Maske, Flags (`DTF_CASE`) und Priorität.
+- **Erkennungscode:** Ein `DTCD`-Chunk ist eine eigene HUNK-Datei. Sie wird geladen und mit
+  einem `DTHookContext` aufgerufen (SysBase, DOSBase, IFFParse, Utility, Lock, FIB, Dateihandle,
+  die ersten 1024 Bytes). pdfpic liest dabei selbst mit `Seek`/`Read` in der Datei.
+- **Klasse:** Die Klasse kommt aus `datatypes/<basename>.datatype`, also aus `SYS:Classes68k/DataTypes/`
+  über `qrx_os3_open68`. `ObtainEngine` (-30) gibt die Klasse, `NewObjectA` erhält `DTA_SourceType`,
+  `DTA_Handle` und `DTA_Name` (bzw. `DTA_SourceAddress`/`DTA_SourceSize` für `DTST_MEMORY`).
+- **picture.datatype:** eine eingebaute BOOPSI-Klasse (`B_PICDT` in `qrx_os4_boopsi.c`) unter
+  gadgetclass. Sie ist auch eine HLE-Library `picture.datatype` (Version 45): `ObtainEngine` und
+  `cl_Class` liefern die Klasse, `MakeClass(…, "picture.datatype", …)` findet sie öffentlich.
+  - Sie verwaltet BitMapHeader, ColorRegisters/CRegs/GRegs und die Quelle.
+  - Sie nimmt `PDTM_WRITEPIXELARRAY` in allen V43-Formaten an (RGB, RGBA, ARGB, LUT8, GREY8).
+  - Eine planare `PDTA_BitMap` mit bis zu 8 Ebenen wird über die Farbregister gewandelt.
+- **Aufrufe der Unterklasse:** `GetDTAttrsA`, `SetDTAttrsA` und `DoDTMethodA` auf ihrem eigenen
+  Objekt werden zu `OM_GET`, `OM_SET` bzw. zur Methode über die Klassenkette.
+- **Ergebnis:** Fertige Bilder werden zu einem gewöhnlichen Bildobjekt von `qrx_os4_gfx.c` (ARGB),
+  das 68k-Objekt wird verworfen. Alles Weitere (`PDTA_DestBitMap`, `PDTM_READPIXELARRAY`, Zeichnen)
+  läuft deshalb wie bei PNG.
+
+Mit einem 68k-Testprogramm (`NewDTObjectA` + `GetDTAttrsA(PDTA_BitMapHeader)`) auf dem Host
+geprüft, die erste Pixelfarbe stimmt jeweils:
+
+- **Lumi-Datatypes 47.x (Aminet util/dtype):** BMP, GIF, PCX, TGA, TIFF, WebP und SVG.
+- **pdfpic.datatype (PDFDatatype 1.12):** eine PDF-Seite, die nur aus einem Flate-Bild besteht.
+  Seiten mit JPEG-Bild (DCTDecode) lehnt pdfpics Erkennungscode ab.
+
+`fetch-libs68.sh` legt die zwölf Lumi-Klassen (68020) und pdfpic nach `Classes68k/DataTypes`, ihre
+Deskriptoren nach `DataTypes68k` (→ `SYS:Devs/DataTypes68k`) und die Readmes nach
+`Libs68k/Licenses`.
+
+Text-Datatypes (`text.datatype`-Unterklassen wie `pdf.datatype` und `markdown.datatype`) gehen
+noch nicht.
+
+**DTView2 1.7 im Gast:** zeigt WebP (LumiWebP bzw. webpdt 45.4), GIF (LumiGIF) und eine PDF-Bildseite
+(pdfpic). Dafür kamen dazu:
+
+- **ObtainDataTypeA:** liefert einen `struct DataType`. Zuerst werden die eingebauten Formate geprüft
+  (PNG, JPEG, ILBM, 8SVX), dann die 68k-Deskriptoren mit Maske und Erkennungscode. Der Eintrag
+  hat `dtn_Header` mit Name, Basisname, Gruppe und ID. `ReleaseDataType` gibt ihn frei.
+- **AddDTObject:** zeichnet das Bild sofort in die Box des Gadgets. Die Box kommt aus GA_Left/Top/
+  Width/Height bzw. GA_Rel…; die Tags werden bei `NewDTObjectA` und `SetDTAttrsA` gelesen. Danach
+  schickt `AddDTObject` `IDCMP_IDCMPUPDATE` mit `DTA_Busy` 0 und `DTA_Sync` 1
+  (`qrx_mos_gui_post`); DTView2 wartet auf diese Meldung.
+- **RefreshDTObjectA, DrawDTObjectA, RemoveDTObject:** `RemoveDTObject` liegt auf demselben Vektor
+  (-96) wie der h_Entry der Bildklasse. Unterschieden wird über A0: Steht dort die Klasse, ist es
+  ein Methodenaufruf.
+- **DTA_NominalVert:** ist `DTA_Dummy+124`, nicht +126. DTView2 teilte durch die falsche 0.
+  `DTA_VisibleVert/Horiz` und `DTA_TotalVert/Horiz` liefern jetzt die Bildgröße.
+- **Reihenfolge der Deskriptoren:** bei gleicher Priorität gilt die Lesereihenfolge.
+  `PROGDIR:Devs/DataTypes` wird zuerst gelesen, ein Programm kann also eigene Datatypes
+  mitbringen.
+
+**Screen.FirstGadget:** Der Spiegel eines Bildschirms für 68k-Programme hat jetzt in
+`FirstGadget` (Offset 326) eine Kopie des Tiefen-Gadgets (`GTYP_SDEPTH`, Größe vom echten
+Gadget). DTView2 sucht in dieser Liste nach der Größe der Titelleiste und lief vorher in einer
+Endlosschleife.
