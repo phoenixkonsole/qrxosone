@@ -1388,6 +1388,34 @@ and the demo's main() takes them as argc/argv: 20 "arguments" read through text 
   zufällig belegt, die Breite kam als 0x1D0038 an und die Funktion verwarf alle 64 Brettfelder. Die
   Brettfläche blieb grün, nur die Felder mit Figuren wurden gezeichnet.
 
+## Dateisystem-Handler als AROS-Geräte: `--mount` (2026-12-19)
+
+QRXMorphOS startet jetzt wie QRXOS3 einen MorphOS-DOS-Handler als echtes AROS-Gerät (gleiche
+Brücke, `qrx_os3_handler.c`):
+
+    Run >NIL: QRXMorphOS --mount NFS0: DEVS:DOSDrivers/NFS0
+    List NFS0:          ; oder über den Datenträger: List Linux:
+    QRXOS3 C/NFSDismount NFS0:   ; NG-nfs-handlers MorphOS-NFSDismount ist ein 68k-Programm
+
+![NG-nfs-handler 1.2.4 (MorphOS): Info, List und Type im QRX Terminal](compat/screenshots/ng-nfs-handler-1.2.4-mos-qrxdesktop.png)
+
+Getestet mit NG-nfs-handler 1.2.4 (Aminet `comm/net/NG-nfs-handler.lha`, PPC-ELF `MOS/L/nfs-handler`)
+gegen `tools/qrxppc/os3-tests/nfs/nfsd.py`: Info, List (auch ALL), Type, Copy hin und zurück
+(300 KB bitgleich), MakeDir, Echo in eine Datei, Rename, NFSDismount. Die 68k-Fassung aus demselben
+Archiv läuft so unter QRXOS3. Dafür geändert:
+
+- **Paket-Port**: NG-nfs-handler legt nach dem Startpaket einen eigenen Port an und trägt ihn in
+  `dn_Task` ein; die Brücke schickt die Pakete jetzt dorthin (sonst wie bisher an `pr_MsgPort`,
+  AmiNFSv3).
+- **Eigener DeviceNode in der DOS-Liste**: der Handler sucht seinen DeviceNode regelmäßig per
+  LockDosList/NextDosEntry und beendet sich, wenn er fehlt („orfano“). QRXMorphOS
+  (`d_lockdoslist`) und QRXOS3 (`dl_build`) setzen den Gast-DeviceNode an die Stelle des
+  AROS-Geräts (`m->hb_devnode`).
+- **WaitSelect**: ein Handler, der in `WaitSelect` wartet, bekam AROS' Pakete nie (die
+  Leerlaufschleife lief dort nicht); `wait_again` ruft jetzt `idle_pump` auf.
+- `nfsd.py` beantwortet MOUNTPROC3_EXPORT (NG-nfs-handler fragt die Exportliste zuerst ab).
+- Meldungen tragen den Programmnamen (`QRXMorphOS: NFS0: mounted`).
+
 ## QRXMorphOS: ReggaeTracker (2026-12-18)
 
 - **xpkmaster.library** (in `qrx_mos_xad.c`): die Vektoren der fd, ohne Packer. XpkPack, XpkUnpack,

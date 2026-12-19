@@ -1521,6 +1521,21 @@ static uint32_t dl_build(qrx_mos_t *m)
     for (i = 0; i < m->nassigns; i++)
         dl_add(m, &n, DLT_DIRECTORY_, m->assigns[i].name);
     dl_add(m, &n, DLT_DIRECTORY_, "PROGDIR");
+    if (m->hb_devnode) {
+        /* --mount: the handler's own DeviceNode in its device's place (NG-nfs-handler looks
+         * for it and ends when it is gone) */
+        uint32_t prev = dl_block, e, k, hn = qrx_mos_rd32(m, m->hb_devnode + 40u) << 2;
+        for (k = 0; k < DL_MAX + 1u && (e = qrx_mos_rd32(m, prev) << 2) != 0; k++, prev = e) {
+            uint32_t en = qrx_mos_rd32(m, e + 40u) << 2, len;
+            if (qrx_mos_rd32(m, e + 4u) != DLT_DEVICE_ || !en || !hn ||
+                (len = qrx_mos_rd8(m, en)) != qrx_mos_rd8(m, hn) ||
+                strncasecmp((const char *)m->mem + en + 1, (const char *)m->mem + hn + 1, len))
+                continue;
+            qrx_mos_wr32(m, m->hb_devnode, qrx_mos_rd32(m, e));
+            qrx_mos_wr32(m, prev, m->hb_devnode >> 2);
+            break;
+        }
+    }
     dl_root(m);
     if (dl_dosinfo)
         qrx_mos_wr32(m, dl_dosinfo + 4u, qrx_mos_rd32(m, dl_block));
