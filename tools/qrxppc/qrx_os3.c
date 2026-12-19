@@ -48,6 +48,10 @@
 typedef struct {
     qec64_cpu cpu;
     uint64_t insns;
+    /* Supervisor() and traps on the one stack: the frames they built, and in the core's USP (MOVE USP)
+     * the stack the RTE at that frame returns to (ixemul's longjmp sets USP there and RTEs) */
+    uint32_t super_frame[8];
+    unsigned super_n;
     uint32_t ctl[13];   /* MOVEC: SFC, DFC, CACR, CAAR, MSP (ISP is A7 here), and with the 68080 (a 68040
                          * for MOVEC) TC, ITT0, ITT1, DTT0, DTT1, MMUSR, URP, SRP */
     /* the 68080's AMMX registers of each task slot (the PPC state has no room for them): the core
@@ -77,7 +81,8 @@ typedef struct {
     uint8_t cia_marked[2][2];
 } os3_t;
 
-/* QRX_OS3_BREAK=off[,off...] (hex, from the program's first hunk): a debugging aid; at each such
+/* QRX_OS3_BREAK=off[,off...] (hex, from the program's first hunk; "=addr" an absolute address, for
+ * the code of a library, armed again when the library is loaded over it): a debugging aid; at each such
  * place the registers and the top of the stack go into the log, and the program goes on */
 static uint32_t os3_hunk0;
 #define OS3_BP_TRAP 0xEFFFFF00u
@@ -85,6 +90,12 @@ static uint32_t os3_hunk0;
 static uint32_t os3_bp[OS3_BP_MAX], os3_bp_n = (uint32_t)-1, os3_bp_hits[OS3_BP_MAX];
 static uint8_t os3_bp_code[OS3_BP_MAX][6];
 static int os3_bp_armed[OS3_BP_MAX];
+static int os3_bp_abs[OS3_BP_MAX];   /* "=addr": an absolute address (code of a library) */
+
+static uint32_t os3_bp_addr(uint32_t k)
+{
+    return os3_bp_abs[k] ? os3_bp[k] : os3_hunk0 + os3_bp[k];
+}
 
 static void os3_bp_arm(qrx_mos_t *m, uint32_t pc)
 {
@@ -94,6 +105,9 @@ static void os3_bp_arm(qrx_mos_t *m, uint32_t pc)
         os3_bp_n = 0;
         while (e && *e && os3_bp_n < OS3_BP_MAX) {
             char *end;
+            os3_bp_abs[os3_bp_n] = *e == '=';
+            if (*e == '=')
+                e++;
             os3_bp[os3_bp_n++] = (uint32_t)strtoul(e, &end, 16);
             e = *end ? end + 1 : end;
         }
@@ -101,7 +115,11 @@ static void os3_bp_arm(qrx_mos_t *m, uint32_t pc)
     if (!os3_hunk0)
         return;
     for (k = 0; k < os3_bp_n; k++) {
-        uint32_t a = os3_hunk0 + os3_bp[k], i;
+        uint32_t a = os3_bp_addr(k), i;
+        /* a library's code loaded over the patch later: arm again on the code now there */
+        if (os3_bp_armed[k] && os3_bp_abs[k] && (qrx_mos_rd16(m, a) != 0x4EF9u ||
+                                                 qrx_mos_rd32(m, a + 2u) != OS3_BP_TRAP + 2u * k))
+            os3_bp_armed[k] = 0;
         if (os3_bp_armed[k] || (pc >= a && pc < a + 6u) || os3_bp_hits[k] >= 20u)
             continue;
         for (i = 0; i < 6; i++)
@@ -109,6 +127,9 @@ static void os3_bp_arm(qrx_mos_t *m, uint32_t pc)
         qrx_mos_wr16(m, a, 0x4EF9u);                     /* jmp OS3_BP_TRAP+k.l */
         qrx_mos_wr32(m, a + 2u, OS3_BP_TRAP + 2u * k);
         os3_bp_armed[k] = 1;
+        if (os3_bp_abs[k] && m->trace)
+            qrx_mos_log(m, "break =%x armed (code %02x%02x%02x%02x)", a, os3_bp_code[k][0], os3_bp_code[k][1],
+                        os3_bp_code[k][2], os3_bp_code[k][3]);
     }
 }
 
@@ -118,7 +139,7 @@ static int os3_bp_hit(qrx_mos_t *m, qec64_cpu *c)
     uint32_t k = ((uint32_t)c->fault_addr - OS3_BP_TRAP) / 2u, a, i;
     if ((uint32_t)c->fault_addr < OS3_BP_TRAP || k >= os3_bp_n || !os3_bp_armed[k])
         return 0;
-    a = os3_hunk0 + os3_bp[k];
+    a = os3_bp_addr(k);
     for (i = 0; i < 6; i++)
         qrx_mos_wr8(m, a + i, os3_bp_code[k][i]);
     os3_bp_armed[k] = 0;
@@ -131,6 +152,12 @@ static int os3_bp_hit(qrx_mos_t *m, qec64_cpu *c)
                 (uint32_t)c->a[5], (uint32_t)c->a[6], (uint32_t)c->a[7], qrx_mos_rd32(m, (uint32_t)c->a[7]),
                 qrx_mos_rd32(m, (uint32_t)c->a[7] + 4u), qrx_mos_rd32(m, (uint32_t)c->a[7] + 8u),
                 qrx_mos_rd32(m, (uint32_t)c->a[7] + 12u));
+    {   /* deeper: the callers' return addresses and arguments */
+        char t[16 * 9 + 1];
+        for (i = 0; i < 16; i++)
+            snprintf(t + 9 * i, 10, "%08x ", qrx_mos_rd32(m, (uint32_t)c->a[7] + 16u + 4u * i));
+        qrx_mos_log(m, "break +%x: sp+16 %s", os3_bp[k], t);
+    }
     c->pc = a;
     return 1;
 }
@@ -923,6 +950,8 @@ qrx_mos_status_t qrx_os3_load(qrx_mos_t *m, const uint8_t *d, uint32_t size, uin
     m->has_abox = 1;
     if (seglist)
         *seglist = (base[0] - 4u) >> 2;
+    if (os3_bp_n && os3_hunk0)      /* "=addr" breakpoints in what was just loaded (a library) */
+        os3_bp_arm(m, 0);
     return QRX_MOS_OK;
 #undef NEED
 #undef LONG
@@ -1043,7 +1072,8 @@ static int door_run(qrx_mos_t *m, qec64_cpu *c, uint64_t max)
 
 static enum qec64_status cpu_run(qrx_mos_t *m, qec64_cpu *c, uint64_t max)
 {
-    if (door_there()) {
+    /* inside a Supervisor() or a trap the core here runs: the door carries no USP (MOVE USP) */
+    if (door_there() && !((os3_t *)m->cpu68)->super_n) {
         int st = door_run(m, c, max);
         if (st >= 0)
             return (enum qec64_status)st;
@@ -1085,6 +1115,24 @@ static void reached_magic(qrx_mos_t *m, uint32_t pc)
     regs_to_emul(m);
 }
 
+/* entering supervisor mode (a trap, Supervisor()): the frame's address for its RTE; USP is the
+ * user stack only when the CPU came from user mode (a trap inside a supervisor section keeps it) */
+static void super_enter(qrx_mos_t *m, uint32_t frame, uint32_t usp)
+{
+    os3_t *o = (os3_t *)m->cpu68;
+    if (!o)
+        return;
+    if (o->super_n == 8u) {           /* frames that never saw their RTE: forget the oldest */
+        memmove(o->super_frame, o->super_frame + 1, 7u * sizeof(o->super_frame[0]));
+        o->super_n = 7u;
+    }
+    if (!o->super_n)
+        o->cpu.other_sp = usp;
+    o->super_frame[o->super_n++] = frame;
+    if (m->trace)
+        qrx_mos_log(m, "supervisor: frame %08x, USP %08x (%u open)", frame, usp, o->super_n);
+}
+
 /* An exception for the task's tc_TrapCode (Task+50), as exec delivers it on a 68020/030: a format 0
  * frame (SR, the PC, the vector offset) with the vector number as a long on top. 0: no trap code. */
 static int trap_code(qrx_mos_t *m, uint32_t vector, uint32_t pc)
@@ -1097,6 +1145,7 @@ static int trap_code(qrx_mos_t *m, uint32_t vector, uint32_t pc)
     qrx_mos_wr16(m, sp, (uint16_t)(0x2000u | (s->cr & 0x1Fu)));
     qrx_mos_wr32(m, sp + 2u, pc);
     qrx_mos_wr16(m, sp + 6u, (uint16_t)(vector * 4u));
+    super_enter(m, sp, sp + 8u);
     sp -= 4u;
     qrx_mos_wr32(m, sp, vector);
     s->gpr[QRX_M68_A(7)] = sp;
@@ -1318,6 +1367,16 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
             s->cr = qrx_mos_rd16(m, sp) & 0x1Fu;
             s->pc = qrx_mos_rd32(m, sp + 2u);
             s->gpr[QRX_M68_A(7)] = sp + ((fv >> 12) == 2 ? 12u : 8u);
+            if (m->trace)
+                qrx_mos_log(m, "RTE at %08x: frame %08x -> pc %08x, USP %08x, %u open (top %08x)",
+                            (uint32_t)c->fault_pc, sp, s->pc, (uint32_t)o->cpu.other_sp, o->super_n,
+                            o->super_n ? o->super_frame[o->super_n - 1u] : 0u);
+            if (o->super_n && o->super_frame[o->super_n - 1u] == sp) {
+                /* the frame of a Supervisor() or a trap: back to the user stack, which the code
+                 * may have moved with MOVE An,USP (ixemul's longjmp) */
+                if (!--o->super_n)
+                    s->gpr[QRX_M68_A(7)] = (uint32_t)o->cpu.other_sp;
+            }
             return QRX_PPC_OK;
         }
         if ((qrx_mos_rd16(m, (uint32_t)c->fault_pc) & 0xFFFEu) == 0x4E7Au && movec68(m, o, (uint32_t)c->fault_pc))
@@ -1652,6 +1711,7 @@ static int lib_override(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             qrx_mos_wr16(m, sp, (uint16_t)(0x2000u | (s->cr & 0x1Fu)));   /* SR, supervisor */
             qrx_mos_wr32(m, sp + 2u, s->lr);                               /* back to the caller */
             qrx_mos_wr16(m, sp + 6u, 0x0020u);                             /* format 0, vector 8 */
+            super_enter(m, sp, sp + 8u);                                   /* USP: the caller's stack */
             s->gpr[QRX_M68_A(7)] = sp;
             s->gpr[QRX_M68_PENDING] = 0;          /* the registers stay as the function leaves them */
             s->pc = s->gpr[QRX_M68_A(5)];

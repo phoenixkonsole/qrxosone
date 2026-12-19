@@ -77,6 +77,7 @@ struct x64cpu {
     int depth;
     uint64_t cur_eip;
     jmp_buf *jb;
+    const void *blk_run;        /* the decoded block running now: a fault or hook in it gives back its unrun instructions */
 };
 
 void     x64_init(x64cpu *c);

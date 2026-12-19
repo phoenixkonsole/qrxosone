@@ -103,6 +103,7 @@ typedef struct {
     int ungot;           /* UnGetC character, -1 if none */
     char *host;          /* the host path of an opened file (malloc), or NULL */
     int delete_on_close; /* DeleteFile while open: deleted with the last Close */
+    int foreign;         /* guest is the program's FileHandle (ACTION_FINDINPUT): not freed */
     char *gname;         /* the full guest name (NameFromFH), malloc, or NULL */
     int past_set;        /* the position lies past the end (past); the stream is at the end */
     int64_t past;

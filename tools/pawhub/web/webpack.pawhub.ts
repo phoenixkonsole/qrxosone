@@ -107,7 +107,8 @@ const tsRule = {
 export const renderer: webpack.Configuration = {
   mode: 'production',
   devtool: false,
-  entry: { renderer: path.resolve(__dirname, 'src/ui/index') },
+  // storage.js runs first: PawHub's IndexedDB and localStorage, then it loads renderer.js
+  entry: { storage: `${SHIMS}/storage.js`, renderer: path.resolve(__dirname, 'src/ui/index') },
   target: ['web', 'es2022'],
   output: { filename: '[name].js', chunkFilename: 'chunks/[name].js', path: OUT, publicPath: 'auto' },
   optimization: { emitOnErrors: false, minimize: true, splitChunks: false },
