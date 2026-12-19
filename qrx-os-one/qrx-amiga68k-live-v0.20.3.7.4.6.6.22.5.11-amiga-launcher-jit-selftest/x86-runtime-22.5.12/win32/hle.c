@@ -123,6 +123,7 @@ static void heap_report(qwin *w)
 /* A program without relocations whose image lies where the heap is (Gun Wing at 0x10000000,
    Barrow Hill at 0x20000000): the heap leaves out that range. */
 uint32_t qw_hole_lo, qw_hole_hi;
+static void vid_swap(qwin *w);
 uint32_t qw_alloc(qwin *w, uint32_t n)
 {
     qblk **pp, *b;
@@ -162,6 +163,14 @@ fresh:
                 else { n = b->n; *pp = b->next; free(b); }
                 goto got;
             }
+        }
+        /* a big block goes to the surface region above 2 GB, as a large-address program's would
+         * (FNaF's Clickteam runtime keeps some 700 MB of 1600x720 office frames) */
+        if (!w->heap_limit && n > QW_SMALL_MAX) {
+            vid_swap(w);
+            a = qw_alloc(w, n);
+            vid_swap(w);
+            if (a) return a;
         }
         if (w->verbose) {
             extern uint32_t qw_cur_thunk;

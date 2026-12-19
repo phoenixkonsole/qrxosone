@@ -469,6 +469,11 @@ FN(m_wcscpy) { uint32_t i = 0; uint16_t ch; do { ch = x86_rd16(C, a[1] + i * 2);
 FN(m_strncpy) { uint32_t i; int end = 0; for (i = 0; i < a[2]; i++) { uint8_t ch = end ? 0 : x86_rd8(C, a[1] + i); if (!ch) end = 1; x86_wr8(C, a[0] + i, ch); } return a[0]; }
 FN(m_wcsncpy) { uint32_t i; int end = 0; for (i = 0; i < a[2]; i++) { uint16_t ch = end ? 0 : x86_rd16(C, a[1] + i * 2); if (!ch) end = 1; x86_wr16(C, a[0] + i * 2, ch); } return a[0]; }
 FN(m_strcat) { uint32_t n = m_strlen(w, a); uint32_t b[2]; b[0] = a[0] + n; b[1] = a[1]; m_strcpy(w, b); return a[0]; }
+/* _wchdir/_wmkdir: the CRT forms of SetCurrentDirectoryW/CreateDirectoryW (0 = ok, -1 = error) */
+static uint32_t m_kw(qwin *w, const char *name, uint32_t *a) { const qhle *e = qw_find_hle("kernel32", name); uint32_t b[8] = { a[0], 0 }; return e && e->fn(w, b) ? 0 : 0xFFFFFFFFu; }
+FN(m_wchdir) { return m_kw(w, "SetCurrentDirectoryW", a); }
+FN(m_wmkdir) { return m_kw(w, "CreateDirectoryW", a); }
+FN(m_wcsncat) { uint32_t n = m_wcslen(w, a), i; for (i = 0; i < a[2]; i++) { uint16_t ch = x86_rd16(C, a[1] + i * 2); if (!ch) break; x86_wr16(C, a[0] + (n + i) * 2, ch); } x86_wr16(C, a[0] + (n + i) * 2, 0); return a[0]; }
 FN(m_wcscat) { uint32_t n = m_wcslen(w, a); uint32_t b[2]; b[0] = a[0] + n * 2; b[1] = a[1]; m_wcscpy(w, b); return a[0]; }
 FN(m_strchr) { uint32_t i; for (i = 0;; i++) { uint8_t ch = x86_rd8(C, a[0] + i); if (ch == (uint8_t)a[1]) return a[0] + i; if (!ch) return 0; } }
 FN(m_strrchr) { uint32_t i, r = 0; for (i = 0;; i++) { uint8_t ch = x86_rd8(C, a[0] + i); if (ch == (uint8_t)a[1]) r = a[0] + i; if (!ch) return r; } }
@@ -2304,7 +2309,7 @@ const qhle qw_misc[] = {
     MS("memcpy", m_memcpy), MS("memmove", m_memmove), MS("memset", m_memset), MS("memcmp", m_memcmp),
     MS("strlen", m_strlen), MS("wcslen", m_wcslen), MS("strcmp", m_strcmp), MS("strncmp", m_strncmp), MS("wcscmp", m_wcscmp),
     MS("_wcsicmp", m_wcsicmp), MS("wcsncmp", m_wcsncmp), MS("strcpy", m_strcpy), MS("wcscpy", m_wcscpy), MS("wcstombs", m_wcstombs), MS("mbstowcs", m_mbstowcs), MS("strncpy", m_strncpy), MS("wcsncpy", m_wcsncpy),
-    MS("strcat", m_strcat), MS("wcscat", m_wcscat), MS("strchr", m_strchr), MS("strrchr", m_strrchr), MS("wcschr", m_wcschr), MS("wcsrchr", m_wcsrchr),
+    MS("strcat", m_strcat), MS("wcscat", m_wcscat), MS("wcsncat", m_wcsncat), MS("_wchdir", m_wchdir), MS("_wmkdir", m_wmkdir), MS("strchr", m_strchr), MS("strrchr", m_strrchr), MS("wcschr", m_wcschr), MS("wcsrchr", m_wcsrchr),
     MS("strcspn", m_strcspn), MS("strpbrk", m_strpbrk), MS("_setmbcp", m_setmbcp), MS("_getmbcp", m_getmbcp), MS("?set_terminate@@YAP6AXXZP6AXXZ@Z", m_set_terminate), MS("?set_unexpected@@YAP6AXXZP6AXXZ@Z", m_set_unexpected), MS("set_terminate", m_set_terminate), MS("_strdup", m_strdup), MS("_wcsdup", m_wcsdup), MS("_strupr", m_strupr), MS("_strlwr", m_strlwr),
     MS("toupper", m_toupper), MS("tolower", m_tolower), MS("towupper", m_towupper), MS("towlower", m_towlower),
     MS("isdigit", m_isdigit), MS("isspace", m_isspace), MS("isalpha", m_isalpha), MS("iswdigit", m_isdigit), MS("iswspace", m_isspace),
