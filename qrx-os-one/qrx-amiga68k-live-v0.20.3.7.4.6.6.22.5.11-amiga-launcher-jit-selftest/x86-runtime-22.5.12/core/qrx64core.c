@@ -1743,7 +1743,7 @@ static void simd_fill(blkop *e, const uint8_t *B, uint8_t i2, uint8_t pf, uint8_
              ((op2 == 0x70 || op2 == 0x71 || op2 == 0x72 || op2 == 0x73 ||
                op2 == 0xC2 || op2 == 0xC4 || op2 == 0xC5 || op2 == 0xC6 || op2 == 0x3A) ? 8 : 0));
     e->len = len;
-    e->kind = op2 == 0x1F || op2 == 0x18 ? FC_NOP : FC_SIMD;  /* nop r/m, prefetch: nothing to do */
+    e->kind = op2 >= 0x18 && op2 <= 0x1F ? FC_NOP : FC_SIMD; /* prefetch, hint nops (endbr64 = F3 0F 1E FA), nop r/m */
 }
 /* the instruction without legacy prefixes (B starts at REX or the opcode); p66: an operand-size prefix
  * came before (16-bit forms). e->kind FC_UNSUP when it is not one for the fast path. */

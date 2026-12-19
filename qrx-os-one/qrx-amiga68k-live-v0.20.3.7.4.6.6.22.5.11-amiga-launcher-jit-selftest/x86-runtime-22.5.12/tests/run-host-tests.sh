@@ -145,6 +145,9 @@ done
 gcc -O1 -static -o repstr64 "$HERE/tests/x64/repstr.c"
 n="$(./repstr64)"
 [[ -n "$n" && "$n" == "$(./qrx-x64 ./repstr64)" && "$n" == "$(QRX_X64_BLK=0 ./qrx-x64 ./repstr64)" ]] && ok "x86-64 rep movs/stos (overlaps, page crossings, backwards) == native" || ko "x86-64 rep movs/stos"
+gcc -O1 -static -o smc64 "$HERE/tests/x64/smc.c"
+n="$(./smc64)"
+[[ -n "$n" && "$n" == "$(./qrx-x64 ./smc64)" && "$n" == "$(QRX_X64_BLK=0 ./qrx-x64 ./smc64)" ]] && ok "x86-64 self-modifying code (300 rewrites) == native" || ko "x86-64 self-modifying code"
 n="$(./vec32)"; e="$(./qrx-i386 ./vec32)"
 [[ "$n" == "$e" ]] && ok "vectorised SSE2/SSSE3 i386 program == native" || ko "vectorised program: '$n' vs '$e'"
 if command -v i686-w64-mingw32-gcc >/dev/null; then
