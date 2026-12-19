@@ -1,0 +1,11 @@
+Distorted Demo (2011)
+Original: distorted_demo.exe
+Quelle: https://archive.org/download/distorted-adventure-game/distorted_demo.exe
+
+Lizenz: Demo (Bedingungen des Herstellers).
+Das Programm ist eine Windows-Demo, Test- oder Shareware-Version bzw. Freeware.
+Rechte und Bedingungen bleiben beim Rechteinhaber. Die Weitergabe als Teil von
+QRX OS One 64 hat der Nutzer am 2026-12-15 freigegeben ("Windows shareware und
+Demos ebenso", docs/compat/DISTFILES.md). Die Datei liegt unveraendert vor
+(Format=files: entpackt, Dateien ueber 95 MB in Teilen NAME.partNN).
+Kein Kopierschutz wurde entfernt oder umgangen.

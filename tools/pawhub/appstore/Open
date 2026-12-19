@@ -1,0 +1,11 @@
+; started by pawhub-server for links and GitHub's sign-in page (after SYS:Home/PawHub/Launch-Open has
+; set the local variable PawHubURL, see APPS:pawhub/Browser): the address in ThunderCat with the
+; user's own profile, as APPS:thundercat/Start does it
+FailAt 21
+If NOT EXISTS SYS:Home/ThunderCat
+  MakeDir >NIL: ALL SYS:Home/ThunderCat
+EndIf
+Set PawHubOpen 1
+Set PawHubProfile /SYS/Home/ThunderCat
+Set PawHubNew ""
+Execute APPS:pawhub/Browser

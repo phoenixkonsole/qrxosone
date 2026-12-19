@@ -106,7 +106,16 @@
 #define OUT_HZ 48000u
 #define LEAD_FRAMES 9600u     /* audio.output keeps 200 ms in the ring */
 
-enum { K_SOUND = 1, K_FILE, K_MEM, K_RAW, K_OUT };
+enum { K_SOUND = 1, K_FILE, K_MEM, K_RAW, K_OUT, K_CUST };
+
+/* K_CUST: an object of the program's own sub class of multimedia.class (MakeClass(NULL,
+ * "multimedia.class", ...): ReggaeTracker's player is such a source).  Its class is a guest IClass
+ * with the program's dispatcher and cl_Super = rg_class; what the program passes on with
+ * DoSuperMethod comes here like a method on our own objects, and the output asks it for its
+ * port format and pulls its sound through its dispatcher (call_cust). */
+#define MAX_CCLS 16
+static uint32_t ccls[MAX_CCLS];
+static int pulling;          /* a K_CUST object's dispatcher runs an MMM_Pull */
 
 typedef struct rg_obj {
     uint32_t guest;          /* the guest object (its class at guest - 4) */
@@ -157,26 +166,31 @@ static rg_obj_t *rg_find(uint32_t g)
     return NULL;
 }
 
-static rg_obj_t *rg_make(qrx_mos_t *m, int kind)
+static int rg_class_make(qrx_mos_t *m)
+{
+    if (!rg_class) {
+        uint32_t gate = qrx_mos_alloc(m, 16, 1u << 16);
+        rg_class = qrx_mos_alloc(m, 64, 1u << 16);
+        if (!gate || !rg_class)
+            return 0;
+        WR16(gate, 0xFF00);                                   /* TRAP_LIB */
+        WR32(gate + 4, QRX_MOS_MAGIC_LIB(QRX_MOS_BOOPSI_LIB, 0));
+        WR32(rg_class + 8, gate);                             /* h_Entry */
+        WR32(rg_class + 12, QRX_MOS_MAGIC_LIB(QRX_MOS_BOOPSI_LIB, 0));
+    }
+    return 1;
+}
+
+static rg_obj_t *rg_make_inst(qrx_mos_t *m, int kind, uint32_t inst)
 {
     int i;
     uint32_t b;
     rg_obj_t *o;
     for (i = 0; i < MAX_RG && objs[i]; i++)
         ;
-    if (i == MAX_RG)
+    if (i == MAX_RG || !rg_class_make(m))
         return NULL;
-    if (!rg_class) {
-        uint32_t gate = qrx_mos_alloc(m, 16, 1u << 16);
-        rg_class = qrx_mos_alloc(m, 64, 1u << 16);
-        if (!gate || !rg_class)
-            return NULL;
-        WR16(gate, 0xFF00);                                   /* TRAP_LIB */
-        WR32(gate + 4, QRX_MOS_MAGIC_LIB(QRX_MOS_BOOPSI_LIB, 0));
-        WR32(rg_class + 8, gate);                             /* h_Entry */
-        WR32(rg_class + 12, QRX_MOS_MAGIC_LIB(QRX_MOS_BOOPSI_LIB, 0));
-    }
-    if (!(o = calloc(1, sizeof(*o))) || !(b = qrx_mos_alloc(m, 12 + 32, 1u << 16))) {
+    if (!(o = calloc(1, sizeof(*o))) || !(b = qrx_mos_alloc(m, 12 + 32 + inst, 1u << 16))) {
         free(o);
         return NULL;
     }
@@ -189,6 +203,49 @@ static rg_obj_t *rg_make(qrx_mos_t *m, int kind)
     o->fmt = kind == K_SOUND || kind == K_OUT ? MMFC_AUDIO_INT16 : kind == K_RAW ? MMFC_AUDIO_INT16 : MMF_STREAM;
     objs[i] = o;
     return o;
+}
+
+static rg_obj_t *rg_make(qrx_mos_t *m, int kind)
+{
+    return rg_make_inst(m, kind, 0);
+}
+
+static int is_ccls(uint32_t c)
+{
+    int i;
+    for (i = 0; c && i < MAX_CCLS; i++)
+        if (ccls[i] == c)
+            return 1;
+    return 0;
+}
+
+/* a method on a K_CUST object through the program's dispatcher (its class's hook) */
+static uint32_t call_cust(qrx_mos_t *m, rg_obj_t *o, const uint32_t *w, unsigned n)
+{
+    uint32_t msg = qrx_mos_alloc(m, 4u * n, 0), r;
+    unsigned i;
+    if (!msg)
+        return 0;
+    for (i = 0; i < n; i++)
+        WR32(msg + 4u * i, w[i]);
+    r = qrx_mos_call_hook(m, RD32(o->guest - 4), o->guest, msg);
+    qrx_mos_dealloc(m, msg);
+    return r;
+}
+
+/* MMM_GetPort(port 0, attr) of a K_CUST object; def when it does not answer */
+static uint32_t cust_port(qrx_mos_t *m, rg_obj_t *o, uint32_t attr, uint32_t def)
+{
+    uint32_t st = qrx_mos_alloc(m, 8, 1u << 16), v = def;
+    if (!st)
+        return def;
+    {
+        uint32_t w[4] = { 0x8EDA0000u + 73u, 0, attr, st };     /* MMM_GetPort */
+        if (call_cust(m, o, w, 4))
+            v = RD32(st);
+    }
+    qrx_mos_dealloc(m, st);
+    return v;
 }
 
 static void rg_free(qrx_mos_t *m, rg_obj_t *o)
@@ -643,6 +700,47 @@ static uint64_t rg_pull(qrx_mos_t *m, rg_obj_t *o, uint8_t *dst, uint64_t len)
         return n;
     case K_RAW:
         return rg_pull(m, o->src, dst, len);
+    case K_CUST: {
+        /* MMM_Pull(port 0, buffer, length) of the program's object, 8 KB at a time into o->data
+         * (len, pos: what is in there); never while such a pull runs already (the dispatcher may
+         * wait, and the scheduler pumps the outputs meanwhile) */
+        while (n < len) {
+            if (o->pos >= o->len) {
+                uint32_t gb, r;
+                if (pulling)
+                    break;
+                if (!o->data && !(o->data = malloc(8192)))
+                    break;
+                if (!(gb = qrx_mos_alloc(m, 8192, 0)))
+                    break;
+                pulling = 1;
+                {
+                    uint32_t w[4] = { MMM_Pull, 0, gb, 8192 };
+                    r = call_cust(m, o, w, 4);
+                }
+                pulling = 0;
+                if (r > 8192)
+                    r = 8192;
+                memcpy(o->data, m->mem + gb, r);
+                qrx_mos_dealloc(m, gb);
+                o->len = r;
+                o->pos = 0;
+                if (rg_log(m) && !o->sent++)
+                    qrx_mos_log(m, "Reggae: first MMM_Pull of 0x%08x: %u bytes", o->guest, r);
+                if (!r) {
+                    o->err = MMERR_END_OF_DATA;
+                    break;
+                }
+            }
+            {
+                uint64_t k = o->len - o->pos < len - n ? o->len - o->pos : len - n;
+                memcpy(dst + n, o->data + o->pos, (size_t)k);
+                o->pos += k;
+                n += k;
+            }
+        }
+        return n;
+    }
     }
     return 0;
 }
@@ -681,6 +779,12 @@ static int rg_info(rg_obj_t *o, uint32_t *chans, uint32_t *rate, uint64_t *frame
             *frames = o->frames;
             return 1;
         }
+        if (o->kind == K_CUST) {
+            *chans = o->chans;
+            *rate = o->rate;
+            *frames = 0;
+            return 1;
+        }
         if (o->kind == K_RAW) {
             rg_obj_t *s = o->src;
             *chans = o->chans;
@@ -695,7 +799,7 @@ static int rg_info(rg_obj_t *o, uint32_t *chans, uint32_t *rate, uint64_t *frame
 /* the format of the sound the output pulls: from rawaudio.filter's output port */
 static uint32_t src_fmt(rg_obj_t *o)
 {
-    return o && o->kind == K_RAW ? o->fmt : MMFC_AUDIO_INT16;
+    return o && (o->kind == K_RAW || o->kind == K_CUST) ? o->fmt : MMFC_AUDIO_INT16;
 }
 
 /* one source frame as stereo; 0 at the end */
@@ -737,10 +841,14 @@ static int fetch(qrx_mos_t *m, rg_obj_t *o, uint32_t ch, int16_t f[2])
 }
 
 /* audio.output: tops the ring up; when to look again (0: nothing plays) */
+static int rg_maybe_playing;   /* an output may play: the pump looks (it runs after every call) */
+
 uint64_t qrx_mos_reggae_pump(qrx_mos_t *m)
 {
     static uint32_t buf[2048];
     int i, any = 0;
+    if (!rg_maybe_playing)
+        return 0;
     for (i = 0; i < MAX_RG; i++) {
         rg_obj_t *o = objs[i];
         uint32_t ch = 1, rate = 8000, n, k;
@@ -748,6 +856,8 @@ uint64_t qrx_mos_reggae_pump(qrx_mos_t *m)
         int q, ended = 0;
         if (!o || o->kind != K_OUT || !o->playing || o->paused)
             continue;
+        if (pulling && o->src && o->src->kind == K_CUST)
+            continue;                /* (pumped from inside its own pull: next time) */
         any = 1;
         if (!rg_info(o->src, &ch, &rate, &fr) || !rate) {
             out_end(m, o);
@@ -808,6 +918,8 @@ uint64_t qrx_mos_reggae_pump(qrx_mos_t *m)
         if (ended)
             out_end(m, o);
     }
+    if (!any)
+        rg_maybe_playing = 0;
     return any ? qrx_mos_now_ms() + 10u : 0;
 }
 
@@ -956,6 +1068,55 @@ int qrx_mos_reggae_new(qrx_mos_t *m, const char *cls, uint32_t tags, uint32_t *o
     return 1;
 }
 
+/* MakeClass(id A0, superid A1, superclass A2, instsize D0, flags D1) with multimedia.class as
+ * the super class: a guest IClass for the program's dispatcher; 0 when the super class is
+ * another one */
+uint32_t qrx_mos_reggae_makeclass(qrx_mos_t *m)
+{
+    char sup[64] = "";
+    const char *b;
+    uint32_t c;
+    int i;
+    if (QRX_A(1))
+        qrx_mos_str(m, QRX_A(1), sup, sizeof(sup));
+    b = strrchr(sup, '/');
+    b = b ? b + 1 : sup;
+    if (!(QRX_A(2) && QRX_A(2) == rg_class) && strcmp(b, "multimedia.class") != 0)
+        return 0;
+    for (i = 0; i < MAX_CCLS && ccls[i]; i++)
+        ;
+    if (i == MAX_CCLS || !rg_class_make(m) || !(c = qrx_mos_alloc(m, 64, 1u << 16)))
+        return 0;
+    /* struct IClass: cl_Dispatcher (Hook, 20), cl_Reserved 20, cl_Super 24, cl_ID 28,
+     * cl_InstOffset 32, cl_InstSize 34, cl_UserData 36, cl_SubclassCount 40, cl_ObjectCount 44 */
+    WR32(c + 24, rg_class);
+    WR32(c + 28, QRX_A(0));
+    WR16(c + 32, 32);                    /* after the 32 bytes every Reggae object of ours has */
+    WR16(c + 34, QRX_D(0));
+    ccls[i] = c;
+    if (rg_log(m))
+        qrx_mos_log(m, "Reggae: MakeClass(\"%s\", %u bytes) -> 0x%08x", sup, QRX_D(0), c);
+    return c;
+}
+
+int qrx_mos_reggae_is_class(uint32_t cls)
+{
+    return is_ccls(cls);
+}
+
+/* NewObjectA(cls A0, NULL, tags A2) of such a class: OM_NEW through its dispatcher */
+uint32_t qrx_mos_reggae_newcustom(qrx_mos_t *m, uint32_t cls, uint32_t tags)
+{
+    uint32_t msg = qrx_mos_alloc(m, 12, 1u << 16), r;
+    if (!msg)
+        return 0;
+    WR32(msg, OM_NEW);
+    WR32(msg + 4, tags);
+    r = qrx_mos_call_hook(m, cls, cls, msg);
+    qrx_mos_dealloc(m, msg);
+    return rg_find(r) ? r : 0;
+}
+
 int qrx_mos_reggae_owns(uint32_t obj)
 {
     return rg_find(obj) != NULL;
@@ -980,6 +1141,13 @@ uint32_t qrx_mos_reggae_setattrs(qrx_mos_t *m, uint32_t obj, uint32_t tags)
 void qrx_mos_reggae_dispose(qrx_mos_t *m, uint32_t obj)
 {
     rg_obj_t *o = rg_find(obj);
+    if (o && o->kind == K_CUST) {
+        uint32_t w[1] = { OM_DISPOSE };
+        call_cust(m, o, w, 1);
+        if ((o = rg_find(obj)) != NULL)   /* (a dispatcher that did not pass it on) */
+            rg_free(m, o);
+        return;
+    }
     if (o)
         rg_free(m, o);
 }
@@ -989,6 +1157,23 @@ int qrx_mos_reggae_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *
 {
     rg_obj_t *o = rg_find(obj);
     uint32_t id, a1, a2, a3;
+    if (!o && is_ccls(obj) && qrx_mos_valid(m, msg, 8) && RD32(msg) == OM_NEW) {
+        /* DoSuperMethod(OM_NEW) of the program's class: the object, its instance data after ours */
+        uint32_t inst = (uint32_t)qrx_mos_rd16(m, obj + 32) + qrx_mos_rd16(m, obj + 34);
+        rg_obj_t *n = rg_make_inst(m, K_CUST, inst);
+        *ret = 0;
+        if (!n)
+            return 1;
+        WR32(n->guest - 4, obj);         /* o_Class: the true class */
+        n->fmt = MMFC_AUDIO_INT16;
+        n->chans = 2;
+        n->rate = 44100;
+        set_tags(m, n, RD32(msg + 4));
+        if (rg_log(m))
+            qrx_mos_log(m, "Reggae: object 0x%08x of the program's class 0x%08x", n->guest, obj);
+        *ret = n->guest;
+        return 1;
+    }
     if (!o)
         return 0;
     *ret = 0;
@@ -1032,17 +1217,21 @@ int qrx_mos_reggae_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *
     }
     case MMM_Play:
         if (o->kind == K_OUT && o->src) {
+            rg_maybe_playing = 1;
             if (o->paused)
                 o->paused = 0;
             else if (!o->playing) {
                 o->playing = 1;
+                rg_maybe_playing = 1;
                 o->have = 0;
                 o->frac = 0;
                 o->t0 = qrx_mos_now_ms();
                 o->sent = 0;
             }
             *ret = 1;
-            qrx_mos_reggae_pump(m);
+            if (o->src->kind != K_CUST)   /* (the program's source is pulled by the scheduler, not
+                                           * inside its own DoMethod) */
+                qrx_mos_reggae_pump(m);
         }
         return 1;
     case MMM_Pause:
@@ -1061,6 +1250,13 @@ int qrx_mos_reggae_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *
         *ret = 1;
         return 1;
     case MMM_Setup:
+        *ret = 1;
+        return 1;
+    case MMA_Dummy + 77u:
+        /* MMM_AddPort(port, tags): a custom class's OM_NEW makes its ports (MMA_Port_Type,
+         * MMA_Port_Format...); our objects have their port 0 already */
+        if (a2 && qrx_mos_valid(m, a2, 8))
+            set_tags(m, o, a2);
         *ret = 1;
         return 1;
     case OM_GET:
@@ -1095,6 +1291,13 @@ static uint32_t mm_connect(qrx_mos_t *m)
     if (!a || !b || a == b)
         return 0;
     b->src = a;
+    if (a->kind == K_CUST) {
+        a->fmt = cust_port(m, a, MMA_Port_Format, MMFC_AUDIO_INT16);
+        a->chans = cust_port(m, a, MMA_Sound_Channels, 2);
+        a->rate = cust_port(m, a, MMA_Sound_SampleRate, 44100);
+        if (rg_log(m))
+            qrx_mos_log(m, "Reggae: source 0x%08x: format %08x, %u channels, %u Hz", a->guest, a->fmt, a->chans, a->rate);
+    }
     if (b->kind == K_OUT) {
         uint32_t ch = 1, rate = 8000;
         uint64_t fr;
