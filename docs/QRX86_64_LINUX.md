@@ -258,5 +258,48 @@ Meldungen in eine Datei, `QRX64_WATCH=Sekunden` schreibt so oft die Thread-Tabel
 
 Zeiten auf dem Host (x86-64, Interpreter, Start bis Login-Seite mit grünem Knopf): Spotify für Windows
 (qrx-win64, `QRX_W64_TIME_SCALE=0.1`) 42–52 s, ohne Zeitskalierung 64–69 s; Spotify für Linux (qrx-x64)
-76–82 s, mit `QRX64_TIME_SCALE` 2/3/10 nicht schneller (76/80/101 s). Unter QRX OS One 64 auf dem
+76–82 s, mit `QRX64_TIME_SCALE` 2/3/10 nicht schneller (76/80/101 s).
+Neumessung 2026-12-18 (andere, langsamere VM, beide auf derselben Maschine): Linux 81,0–82,1 s
+(5 Läufe, rein CPU-gebunden), Windows 62,4–75,1 s (10 Läufe, nach dem Fix der Warte-Handles in
+qrx-win64, siehe `QRX_WIN64.md`). Unter QRX OS One 64 auf dem
 68100EC64 läuft beides etwa 70-mal langsamer als auf dem Host.
+Neumessung 2026-12-19 nach dem JIT-Umbau (x86-64-Host, alte und neue Binaries abwechselnd, je 3 Läufe):
+Linux 79,2 / 76,4 / 80,1 s (vorher 81,4 / 79,9 / 84,5 s), Windows 70,6 / 70,3 / 67,4 s (vorher 64,5 / 72,1 /
+75,5 s). Auf dem AArch64-Build unter `qemu-aarch64` braucht Spotify für Linux bis zur Login-Seite 399 s mit
+JIT und 500 s im Interpreter.
+
+## Block-Cache des x86-64-Kerns: jetzt überall an und schneller (Stand 2026-12-19)
+
+Der Block-Cache von `core/qrx64core.c` (gilt für qrx-x64 **und** qrx-win64) dekodiert eine gerade Befehlsfolge
+einmal in ein kompaktes Array und spielt sie danach ab. Er war auf x86-64-Hosts aus, weil er dort Zeit
+kostete, auf dem Pi und dem 68100EC64 war er an. Eine Zählung im Spotify-Start (Linux, bis zur Login-Seite)
+zeigte, wo er Arbeit verschenkte:
+
+| Problem | gemessen | Behebung |
+|---|---|---|
+| kein Gedächtnis für „hier beginnt kein Block“ | 603 M von 673 M Aufbauten scheiterten, jedes Mal neu dekodiert | Negativ-Eintrag (`nop = 0`) |
+| globale Invalidierung bei jedem TLB-Flush | 378 000-mal alle Blöcke weg: jeder der ~40 Threads beim Nachziehen nach einem `mmap`, jede bei Bedarf gemappte Linux-Seite, jeder `after_hle`-Flush in qrx-win64 | Generation steigt nur noch, wenn eine Seite mit Blöcken beschrieben, entfernt oder ersetzt wird (`BLK_TOUCH`): **595**-mal |
+| häufige Formen fehlten im schnellen Pfad | Shift imm (160 M), `ff` inc/dec/call/jmp/push (113 M), `test r/m,imm` (66 M), `mov r/m,imm` (51 M) … | neue Arten `FC_SHIFT`, `FC_MOV_RM_IMM`, `FC_TEST_I`, `FC_TEST_ACC`, `FC_INCDEC`, `FC_PUSH_RM`, `FC_CALL_IND`, `FC_JMP_IND`, `FC_NOP` |
+| nach Sprung auf eine andere Seite lief ein Befehl einzeln | 231 M | `blk_step` schiebt das Fetch-Fenster selbst nach |
+| ein gemeinsamer `switch`-Sprung für alle Ops | auf dem x86-Host die Ursache der Mehrzeit | direkt gefädelter Dispatch (computed goto) der heißen Arten |
+| 16 384 Tabellenplätze | 4× so viele Neuaufbauten wie nötig | 65 536 |
+
+Ergebnis: Nur noch **2,4 %** der Gastbefehle laufen über `exec_one` (vorher 14 %), Blöcke sind im Mittel 5,1
+statt 3,6 Befehle lang. Host-Befehle (callgrind, gleicher Haltepunkt `-b 1500000000`): Block-Cache aus
+282,5 Mrd., alter Block-Cache 203,9 Mrd., neuer Stand ohne gefädelten Dispatch 178,5 Mrd., endgültiger Stand
+**167,1 Mrd.** (**−18 %** gegen den alten Block-Cache, −41 % gegen den Interpreter allein; das ist das Maß für den
+Pi und den 68100EC64). Wall-Zeit auf dem x86-64-Host, Spotify für
+Linux bis Login, im Wechsel gemessen: mit Block-Cache 73,3/79,7/75,1/74,4 s, ohne 79,8/82,3/81,9/80,6 s
+(**−8 %**); Spotify für Windows neutral (Median 69,3 gegen 69,7 s; dort streuen Spotifys eigene Timer stärker).
+Deshalb ist der Block-Cache jetzt auf allen Hosts an; `QRX_X64_BLK=0` schaltet ihn ab.
+
+Korrektheit: Die Integer-Differentialtests (8 Seeds × ~10 760 Fälle, Shifts/inc/dec/test auch auf Speicher)
+sind mit und ohne Block-Cache identisch zum echten Prozessor; `run-host-tests.sh` prüft jetzt beide Wege
+(52/0/3). Seiten, die erstmals Blöcke tragen, lassen auch die anderen Threads ihre Schreib-TLB-Einträge
+verwerfen, Schreibzugriffe des Emulators selbst (`x64_write_mem`, `x64_host_ptr`, das 32-Bit-HLE-Fenster
+von qrx-win64 über `x64_blk_touch`) invalidieren gezielt. Spotify für Linux und Windows erreichen ihre
+Login-Seite.
+
+## x86-64 → AArch64-JIT (Stand 2026-12-19)
+
+Auf AArch64 (Pi 4) übersetzt der Kern heiße Blöcke direkt in AArch64-Code (`core/qrx64jit_a64.h`). Abschalten mit `QRX_X64_JIT=0`, die Schwelle setzt `QRX_X64_JIT_HOT=n` (Standard 256). SSE-Moves und Integer-SIMD übersetzt er nach NEON (`QRX_X64_JIT_SIMD=0` schaltet das ab). Aufbau, Prüfungen und Zeiten stehen in `docs/armithlon/qrx64-umstieg.md` unter „x86-64 → AArch64-JIT im Kern“.

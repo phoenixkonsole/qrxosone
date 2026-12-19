@@ -1,0 +1,117 @@
+Short:        NFSv3 client filesystem handler
+Author:       VagaPPC (Benedetto Lorello)
+Uploader:     VagaPPC <vagappc yahoo it>
+Type:         comm/net
+Version:      1.2.4
+Requires:     OS3: 68020+, TCP OS4: clib4.library 2.5+, MUI
+Architecture: m68k-amigaos; ppc-amigaos; ppc-morphos
+Distribution: Aminet
+
+NG-nfs-handler mounts NFS exports from a Linux (or any NFSv3) server as a
+normal AmigaDOS volume. It is a DOS handler: put it in L:, mount it with a
+standard mountlist and unmount it with NFSDismount (OS3, MorphOS) or
+C:Dismount (OS4).
+
+Install with the Install-NG-nfs-handler icon (Installer, asks to accept
+the license and detects the system), or by hand: one archive for all
+systems, take the files from OS3/ (also for AROS 68k / ApolloOS), OS4/
+or MOS/. Each contains L/nfs-handler and an example mountlist with icon
+in Storage/DOSDrivers/.
+
+NFSPrefs, in the main drawer, creates, mounts and unmounts NFS volumes
+from a MUI window: it finds the NFS servers on the local network, lists
+the exports of a server and writes the mountlist for you. One 68k
+program for all systems; it needs MUI 3.8 or newer (MUI 5 is free on
+Aminet, AROS has Zune).
+
+Known problem with the Installer: the system is chosen from a list of
+four entries, and the Installer of the 68k systems (AmigaOS 3.x, AROS 68k)
+may show only the first three, so the last one (MorphOS) cannot be
+selected. If this happens, use a replacement Installer such as
+InstallerNG (Aminet util/sys/InstallerNG) or InstallerLG, or install by
+hand as described above.
+
+Features
+  - NFSv3 over TCP, libnfs 8.1.0 built in
+  - read and write: files, directories, rename, delete, protection, dates,
+    hard links and relative soft links
+  - case-insensitive names like every Amiga filesystem (optional)
+  - Latin-1 <-> UTF-8 file name conversion, reversible %XX escapes
+  - DOS notification (StartNotify) by polling
+  - lazy mount: the server is contacted only on the first access
+  - automatic reconnection when the server restarts
+  - clean unmount with NFSDismount (OS3, MorphOS, AROS) or C:Dismount
+    (OS4); on OS4 also with files or locks still open
+  - OS4 and MorphOS: 64-bit packets, files larger than 4 GB
+  - OS4: options also as tooltypes in the icon of the mountlist
+  - TIMEOUT option: Mount gives up on an unreachable server
+  - Amiga metadata (HSPA bits, RWED, comments, dates) kept in .uaem and
+    _UAEFSDB.___ files, compatible with Amiberry, FS-UAE, WinUAE and
+    E-UAE (UAEMETA option)
+  - TZ option: time zone with daylight saving time per date (POSIX TZ),
+    or timezone.library on OS4
+  - NFSPrefs: MUI tool to create, mount and unmount volumes, with server
+    search, export list, time zone and metadata settings
+
+New in 1.2.4
+  - NFSPrefs 0.5: the usual MUI menus (About, About MUI, Quit, MUI
+    settings) and an About window with the Special Boing Thanks; it
+    adapts to Workbench screens with few colours
+
+New in 1.2.3
+  - Rename that only changes upper/lower case (FCase.TXT -> fcase.txt)
+    failed with "object already exists" on servers that ignore case
+    (macOS APFS/HFS+, NTFS)
+  - HARD=YES really waits again: a copy survives the network going away
+    and coming back (in 1.2.2 it failed after about 20 seconds)
+  - fixed a crash that could happen when the connection dropped while
+    a file was being closed
+  - NFSPrefs 0.4: switches for the UAEFSDB and HARD options
+  Thanks to kaffeine1 for finding and fixing these on AROS.
+
+New in 1.2.2
+  - faster with Amiga metadata: copying many small files to the volume
+    is about three times faster (with CLONE as fast as without
+    metadata). Only .uaem files are written; _UAEFSDB.___ is still read,
+    and written too with the new UAEFSDB=YES option. A .uaem is written
+    only when the Unix mode cannot hold the protection bits, or for a
+    comment or the H/S/P/A bits.
+  - MorphOS: requests "timed out" after a few milliseconds (wrong clock
+    in the handler), with the "server does not answer" requester during
+    copies and lost comments. A dropped connection is now reconnected
+    and the request repeated without errors.
+  - Makefile.amiga to build on the Amiga itself (on OS4 it needs a gcc
+    with clib4 support)
+
+New in 1.2.1
+  - network down or server off while mounted: Workbench and the other
+    volumes no longer hang. Free space and the root of the volume are
+    answered from memory; after TIMEOUT seconds the handler shows one
+    "NFS server does not answer" requester (Retry/Cancel), requests fail
+    at once meanwhile, and the volume comes back by itself when the
+    server answers. HARD=YES keeps the old "wait forever" behaviour.
+  - Installer: MUI 5 (in MUI:Libs) was reported as missing
+
+New in 1.2.0
+  - Amiga metadata in .uaem / _UAEFSDB.___ (read and write), delete
+    protection (D bit) enforced like FFS
+  - time zone with daylight saving time (TZ option)
+  - NFSPrefs 0.3: time zone menu and "Amiga metadata" switch
+  - build number in the version string of nfs-handler, NFSPrefs, nfsls
+
+Tested on a Vampire V4 (Roadshow 4.364), in Amiberry, on an AmigaOne
+X5000 (AmigaOS 4.1 FE, clib4 2.5) and on a Mac mini G4 (MorphOS 3.21);
+earlier versions also on ApolloOS (AROS 68k) on a Vampire V4.
+On the Vampire it is as fast as smb2fs (about 2.5 MB/s reading, limited by
+the network hardware).
+
+Please read Docs/nfs-handler.txt, especially "Behaviour and limits", before
+using it on data you care about.
+
+Italian documentation included (Docs/nfs-handler.it.txt).
+
+License: LGPL 2.1, complete source code included (Source/). Licenses of
+libnfs (LGPL 2.1 / BSD) and clib4 (BSD 3-Clause) in Docs/.
+
+--
+Uploaded with Aminet Upload For Dummy 1.5 (Aminet: comm/tcp)

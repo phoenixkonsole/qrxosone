@@ -8,8 +8,9 @@
  *     --home DIR       settings, credentials, logs (default /SYS/Home/PawHub / $HOME/.pawhub)
  *     --ca FILE        CA certificates for https (default <web>/../cacert.pem)
  *     --port N         port on 127.0.0.1 (default 8339; the next free one is taken)
- *     --browser CMD    start the browser, %u is the URL
+ *     --browser CMD    start the browser, %u is the URL (on AROS also the local variable PawHubURL)
  *     --open CMD       open an address in the user's browser (links, sign-in), %u is the URL
+ *                      (on AROS also the local variable PawHubURL)
  *     --cache MB       memory for static files (default 48)
  *     --token TOKEN    fixed access token (default: random)
  *     --idle-exit S    end S seconds after the last connection closed
@@ -298,6 +299,35 @@ static void api_fetch(conn_t *c, req_t *rq)
     buf_free(&hd); buf_free(&rh); buf_free(&rb);
 }
 
+/* Starts CMD for URL. On AROS through a small script in the home (NAME): it sets the shell's local
+ * variable PawHubURL and runs CMD in the same shell, so an Execute'd script there sees it. A script
+ * started with Execute from a program (NIL: input) or from the boot shell does not get its .key
+ * arguments on AROS (Execute puts them into the input buffer of the shell's standard input), and
+ * the system may have no ENV: for global variables. */
+static char g_home_native[1100];
+static int launch_with_url(const char *cmd, const char *url, const char *name)
+{
+#ifdef __AROS__
+    char f[1200];
+    buf_t b; buf_init(&b);
+    path_join(f, sizeof f, g_home_native, name);
+    buf_adds(&b, "Set PawHubURL ");
+    buf_adds(&b, url);
+    buf_adds(&b, "\n");
+    buf_adds(&b, cmd);
+    buf_adds(&b, "\n");
+    int r = plat_write_file(f, b.p, b.n);
+    buf_free(&b);
+    if (r) return r;
+    char x[1300];
+    snprintf(x, sizeof x, "Execute %s", f);
+    return plat_launch(x);
+#else
+    (void)url; (void)name;
+    return plat_launch(cmd);
+#endif
+}
+
 static void api_open(conn_t *c, req_t *rq)
 {
     char url[4096];
@@ -310,7 +340,7 @@ static void api_open(conn_t *c, req_t *rq)
         buf_t cmd; buf_init(&cmd);
         const char *pairs[] = { "%u", url, NULL };
         replace_all(&cmd, g_open, pairs);
-        r = plat_launch(cmd.p);
+        r = launch_with_url(cmd.p, url, "Launch-Open");
         buf_free(&cmd);
     }
     buf_t b; buf_init(&b);
@@ -453,8 +483,9 @@ static int cli_git(int argc, char **argv)
     if (getenv("PAWHUB_VERBOSE")) g_verbose = 1;
     buf_t in; buf_init(&in);
     if (getenv("PAWHUB_STDIN") && *getenv("PAWHUB_STDIN")) {
-        char t[65536]; size_t n;
-        while ((n = fread(t, 1, sizeof t, stdin)) > 0) buf_add(&in, t, n);
+        char *t = malloc(65536); size_t n;
+        while (t && (n = fread(t, 1, 65536, stdin)) > 0) buf_add(&in, t, n);
+        free(t);
     }
     extern char **environ;
     gp_out o = { cli_write, NULL, NULL };
@@ -465,7 +496,29 @@ static int cli_git(int argc, char **argv)
     return code;
 }
 
+static int server_main(int argc, char **argv);
+
+/* The work runs in a thread with 1 MB of stack: on AROS a program gets the stack of the shell that
+ * starts it (Run without "Stack": 64 KB, too little for libgit2 and mbedTLS: "Stack extends out of
+ * range"); this makes pawhub-server independent of it. main waits for the thread (AROS does not
+ * take kindly to threads that outlive main). */
+struct main_args { int argc; char **argv; int ret; };
+static void *main_thread(void *p) { struct main_args *a = p; a->ret = server_main(a->argc, a->argv); return NULL; }
+
 int main(int argc, char **argv)
+{
+    struct main_args a = { argc, argv, 1 };
+    pthread_attr_t at;
+    pthread_t t;
+    pthread_attr_init(&at);
+    pthread_attr_setstacksize(&at, 1024 * 1024);
+    if (pthread_create(&t, &at, main_thread, &a)) return server_main(argc, argv);
+    pthread_join(t, NULL);
+    pthread_attr_destroy(&at);
+    return a.ret;
+}
+
+static int server_main(int argc, char **argv)
 {
     const char *browser = NULL, *token = NULL;
     if (argc >= 3 && !strcmp(argv[1], "--git")) return cli_git(argc - 2, argv + 2);
@@ -497,6 +550,8 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--idle-exit")) { g_idle_exit = atoi(v); i++; }
         else if (!strcmp(a, "--oauth-client-id")) { snprintf(g_oauth, sizeof g_oauth, "%s", v); i++; }
         else if (a[0] == '-') usage();
+        /* "{REPOSITORY}": the script's argument was not put in (AROS's Execute, see launch_with_url) */
+        else if (a[0] == '{' && a[strlen(a) - 1] == '}') LOG("ignoring the unsubstituted argument %s", a);
         else snprintf(g_repo, sizeof g_repo, "%s", a);
     }
 #ifndef __AROS__
@@ -536,6 +591,7 @@ int main(int argc, char **argv)
     char hn[1100], f[1200];
     if (path_to_native(g_home, hn, sizeof hn)) { fprintf(stderr, "pawhub: bad home %s\n", g_home); return 1; }
     plat_mkdir(hn);
+    snprintf(g_home_native, sizeof g_home_native, "%s", hn);
     path_join(g_fs_trash, sizeof g_fs_trash, hn, "Trash");
     path_join(f, sizeof f, hn, "credentials");
     cred_init(f);
@@ -552,7 +608,7 @@ int main(int argc, char **argv)
         buf_t cmd; buf_init(&cmd);
         const char *pairs[] = { "%u", url, NULL };
         replace_all(&cmd, browser, pairs);
-        if (plat_launch(cmd.p)) fprintf(stderr, "pawhub: could not start the browser: %s\n", cmd.p);
+        if (launch_with_url(cmd.p, url, "Launch-Browser")) fprintf(stderr, "pawhub: could not start the browser: %s\n", cmd.p);
         buf_free(&cmd);
     }
     pthread_attr_t at;

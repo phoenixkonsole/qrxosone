@@ -1422,6 +1422,9 @@ static void f_NSGetExecutablePath(qd_t *q)
     RET(0);
 }
 static void f_zero_ret(qd_t *q) { RET(0); }
+/* CoreAnimation's CF view (Safari's Cover Flow): no renderer here, a plain CF object stands in so the
+ * view initialises (and later CFReleases it); the other CACFView calls stay unimplemented no-ops */
+static void f_CACFViewCreate(qd_t *q) { RET(qd_cf_dict(q)); }
 static void f_cgs_conn(qd_t *q) { q->p.cpu.gpr[3] = 1; }
 static void f_mach_task_self(qd_t *q) { RET(0x103); }
 
@@ -2184,7 +2187,7 @@ const qd_export_t qd_libsystem[] = {
     { "_MPCurrentTaskID", f_MPCurrentTaskID }, { "__MPIsFullyInitialized", f_MPLibraryIsLoaded },
     { "_ptrace", f_ptrace }, { "_mach_port_allocate", f_mach_port_allocate }, { "_mach_port_insert_right", f_zero_ret },
     { "_mach_port_destroy", f_mach_port_destroy }, { "_mach_port_mod_refs", f_mach_port_mod_refs }, { "_mach_reply_port", f_mach_reply_port }, { "_mach_port_request_notification", f_zero_ret },
-    { "_CGSSetConnectionProperty", f_zero_ret }, { "__CGSDefaultConnection", f_cgs_conn }, { "_CGSMainConnectionID", f_cgs_conn },
+    { "_CACFViewCreate", f_CACFViewCreate }, { "_CGSSetConnectionProperty", f_zero_ret }, { "__CGSDefaultConnection", f_cgs_conn }, { "_CGSMainConnectionID", f_cgs_conn },
     { "_roundf", f_roundf }, { "_lroundf", f_lroundf }, { "_issetugid", f_issetugid }, { "_bootstrap_look_up", f_bootstrap_look_up },
     { "_mig_get_reply_port", f_mig_get_reply_port }, { "_mig_put_reply_port", f_mig_put_reply_port }, { "_mach_msg", f_mach_msg }, { "_mach_error_string", f_mach_error_string },
     { "_mach_host_self", f_mach_host_self }, { "_host_info", f_host_info }, { "___floatundisf", f___floatundisf },

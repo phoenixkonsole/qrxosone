@@ -86,12 +86,39 @@ QRXBOOT=<engine-build>/qrxboot tools/code-oss/tests/run-guest-server.sh $CODE_WO
 `qrxboot` entsteht aus `upstream/armithlon/2.6/engine` (`cmake -DQRX_ENABLE_MUSASHI=ON`, Ziel `qrxboot`;
 unter Linux mit EGL-, GL-, Vulkan-, ALSA-, DRM- und SDL2-Headern).
 
+## Stand (19.12.2026): die Workbench läuft in ThunderCat in QRX OS One 64
+
+`tests/run-qrxos64.sh` startet QRXCode im kompletten Desktop-System der Distribution (`qrxos64` aus
+`prebuilt-toolchains` 5684e575, `qrx_ec64_run` aus dem aktuellen Engine-Stand, 2 Kerne, 4 GB): ThunderCat
+und QRXCode aus ihren App-Store-Archiven in `SYS:Apps`, ein kleines C-Projekt in `SYS:Projects/hello`,
+Start über die Startup-Sequence. **Ergebnis:** die Workbench steht im ThunderCat-Fenster, mit Explorer
+(`hello [QRX]`, `src`, `README.md`), Statusleiste „QRX OS One“ und laufendem Extension-Host; die
+qrx-host-Extension liest das Projekt über `qrxcode-server` (stat/ls/read, Long-Poll für Ereignisse).
+Erster Start: Server bereit nach < 2 min (Boot eingeschlossen), Bundle geladen, Extension-Host nach
+≤ 6 min, Explorer mit Projekt nach ≤ 8 min.
+
+Dafür behoben (Paket-Revision 3):
+
+- **Startadresse ohne `?`/`=`:** Der Server übergab ThunderCat `http://127.0.0.1:PORT/?tkn=…`.
+  AmigaDOS' Argumentauswertung (`.key` in `Execute`) nimmt so ein Argument nicht, das `Browser`-Skript
+  startete ThunderCat mit dem wörtlichen Platzhalter. Jetzt `/t/<token>` (setzt das Cookie, leitet auf
+  `/` um; `?tkn=` geht weiter). Im Gast geprüft mit einem Testprogramm.
+- **Kein „Unresponsive script“:** Die Ausführung des 25-MB-Bundles dauert auf dem emulierten Kern
+  Minuten; Geckos Watchdog hielt sie mit einem Dialog an. `user.js`: `dom.max_script_run_time = 0`.
+- **Firefox-Hintergrunddienste aus** (Remote Settings, Nimbus, Top Sites, Add-on- und Blocklist-Updates,
+  Captive-Portal- und Konnektivitätsprüfung): sie suchten das Netz und rechneten während des Starts.
+  Mit ihnen brach in einem Lauf Geckos Thread „IPC I/O Parent“ ab; ohne sie trat das nicht wieder auf.
+- **Leerlauf-Ende erst, wenn die Workbench läuft** (erster API-Aufruf), vorher 30 Minuten: der erste
+  Start lässt den Server zeitweise ohne Verbindung.
+- `Start ... VERBOSE`: der Server protokolliert jede Anfrage, ThunderCats Ausgabe geht nach
+  `T:qrxcode-browser.log` (`--browser-log`).
+
 ## Stand (15.12.2026): App Store und Distribution
 
-- **Paket `qrxcode-1.148.0-qrx64-2.tar.xz`** (App-Store-Name QRXCode, id `qrxcode`, Kategorie Develop,
+- **Paket `qrxcode-1.148.0-qrx64-2.tar.xz`** (seit 19.12. Revision 3, siehe oben) (App-Store-Name QRXCode, id `qrxcode`, Kategorie Develop,
   m68k64) in `dist/appstore/` und im Katalog (`tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv`);
   ab dem nächsten Snapshot vorinstalliert (x86-Bundle `SYS:Apps/qrxcode`, Pi `/data/user/Apps64/qrxcode`).
-  Die Release `appstore-qrxcode-1.148.0-2` legt der Nutzer an.
+  Die Release (jetzt `appstore-qrxcode-1.148.0-3`) legt der Nutzer an.
 - Gebaut gegen das aktuelle AROS 64 (`prebuilt-toolchains` 5684e575: RAM über 2 GB, Out-of-memory-Fix,
   SMP-Fixes) und getestet mit `qrxboot` aus dem aktuellen Engine-Stand (schnellerer EC64-JIT):
   `run-guest-server.sh` 3× mit 2 Kernen, 2× mit 4 Kernen und 1× mit 4 GB Gast-RAM, alle API PASS;
@@ -131,10 +158,7 @@ unter Linux mit EGL-, GL-, Vulkan-, ALSA-, DRM- und SDL2-Headern).
 - **Workbench (Chromium mit abgeschaltetem WebAssembly, wie ThunderCat), aus dem fertigen Paket:**
   Explorer nach ~2 s, Editor mit TextMate-Highlighting über onig-js, Textsuche über den Server,
   Terminal („QRX: New Shell“).
-- **Noch nicht im Gast getestet:** die Workbench in ThunderCat selbst (dafür braucht der Test einen
-  ThunderCat-Build; der Gecko-Bau dauert Stunden). Gecko ist ein von Code - OSS unterstützter Browser;
-  die QRX-Besonderheiten (kein WebAssembly, ein Prozess, kein `fork`) sind abgedeckt. Zu prüfen:
-  Startzeit des 25-MB-Bundles mit dem m68k64-Baseline-JIT, Webviews (Service Worker).
+- Die Workbench in ThunderCat im Gast: siehe Stand 19.12.2026.
 
 ### Im Gast gefundene und behobene Punkte
 
@@ -172,8 +196,7 @@ durch den emulierten Handler. Deshalb:
 
 ## Offen
 
-- Workbench in ThunderCat im Gast messen (Start mit/ohne Bytecode-Cache) und Gecko-spezifische
-  Fehler beheben.
+- Startzeit weiter senken (zweiter Start mit Bytecode-Cache, siehe Stand 19.12.2026).
 - ^C in der AROS-Shell (der Prozess hinter `SystemTags` ist dem Server nicht bekannt).
 - Webviews (Markdown-Vorschau) brauchen Service Worker in ThunderCat.
 - Dateiüberwachung über `StartNotify` statt Snapshots, wo der Handler es kann.
