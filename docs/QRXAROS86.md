@@ -589,3 +589,33 @@ entries. With `SetRPAttrsA`/`GetRPAttrsA` the installer reaches
 - Results: anzip (gauge with scale), arZip (NList with title, gauge) and FA-BASIC's faedit
   (TextEditor, volume and procedure lists) open and draw their windows. Image buttons from
   Dtpic.mui stay empty: QRX OS One 64 has no picture datatypes yet.
+
+### Amelinium 2.0.4 for AROS i386: ctype in newer startups, BltTemplate, ItemAddress, assigns (2026-12-18)
+- **ctype tables**: newer i386 startups set `__ctype_b_ptr` with `lea o(%eax),%edx; mov %edx,sym`
+  (toupper at o+4, tolower at o+8). The loader looked only for `add $o,%eax; mov %eax,sym` and found
+  the tolower field (0x30 instead of 0x28), so `isspace()` read through a null pointer in
+  Amelinium's HTML parser. Both forms are recognised now.
+- graphics `BltTemplate` (1-bit template in the RastPort's pens and draw mode: JAM1, JAM2,
+  COMPLEMENT, INVERSVID) and `BestModeIDA` (one mode ID; OpenScreen takes any); intuition
+  `ItemAddress` (walks the menu strip by menu/item/sub number).
+- dos `AssignLock`, `AssignAdd`, `AssignLate`, `AssignPath`: the assign joins the table the paths
+  resolve through (AssignAdd keeps the first directory). A lock of 0 removes the assign.
+- `Amelinium_AROS_i386` is built for AROS ABI v1 (`pr_CLI` at 0x1B8) and waits for a Workbench
+  message; QRXAROS86 runs the ABI v0 build `Amelinium_AROS_i386_v0` from the same archive. On the
+  host it shows the test page completely (tabs, flexbox, table, picture). reqtools, openurl and
+  codesets.library are missing; Amelinium carries on without them, and non-ASCII letters in its
+  language list are shown as "?".
+
+### MCAmiga (Free Pascal, AROS i386): pr_CLI test, MatchFirst/MatchNext, Amiga2Date (2026-12-18)
+- Free Pascal's startup tests `pr_CLI` with `cmpl $0,0xb8(%eax)` a few bytes after FindTask(NULL);
+  the CLI-offset detection knows this form now. Before, MCAmiga waited for a Workbench message.
+- dos `MatchFirst`, `MatchNext`, `MatchEnd`: the last path part may be an AmigaDOS pattern (`#?`,
+  `?`, `#c`, `(a|b)`; no `~`), the directories before it are taken as written. The state is kept
+  per AnchorPath; `ap_Info` (after `ap_Strlen`, aligned to the pointer size) gets the entry and
+  `ap_Buf` its full path when `ap_Strlen` is set. Without them MCAmiga's directory reader looped
+  forever on the unimplemented MatchNext.
+- utility `Amiga2Date`, `Date2Amiga`, `CheckDate` (seconds since 1.1.1978, civil date arithmetic
+  of its own).
+- Directory paths are joined without a "/" after "vol:" (on AROS "sys:/x" is the parent's x): in
+  the guest, ExNext and MatchNext on SYS: found nothing before.
+- MyCommander Amiga 0.9 (i386-aros) then opens its two-panel window and lists SYS: in the guest.

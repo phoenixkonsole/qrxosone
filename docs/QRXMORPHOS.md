@@ -1171,7 +1171,8 @@ Im QRXDesktop (QRX OS One 64, 2 EC64-Kerne, 2 GB), Programm über seinen Namen g
 | Programm | Ergebnis |
 |---|---|
 | LumiGram 0.5 (Aminet `comm/net/LumiGram_MOS.lha`) | Hauptfenster („Select a chat“); ohne Konto und Netz keine Anmeldung; `codesets.library` fehlt (Programm läuft weiter) |
-| Amelinium/Emalinium 2.0.0 (Aminet `comm/www/Amelinium.lha`, neuer als die gemeldete 1.7.6) | Sprachwahl, dann Browser mit seiner `amelinium://about`-Seite; Emalinium mit Postfach-Fenster |
+| Amelinium/Emalinium 2.0.4 (Aminet `comm/www/Amelinium.lha`, neuer als die gemeldete 2.0.1; am 18.12. getestet) | Sprachwahl, dann Browser mit seiner `amelinium://about`-Seite (BUILD MOS 2026-12-17); das Fenster öffnet bildschirmfüllend über der Taskleiste und baut nach einer Größenänderung sauber neu auf; Emalinium mit Postfach-Fenster |
+| iGame 3.0.0 (GitHub-Release `iGame-v3.0.0-20261217.lha`, `iGame.MOS`; am 18.12. getestet) | Hauptfenster mit Filter, Spieleliste und Genre-Liste; WHDLoad-Titel starten nicht (68k-Chipsatz), `Urltext.mcc` fehlt |
 | RodLegacy 0.7.1 (GitHub-Release `rodlegacy-0.7.1-morphos.lha`) | SDL2-Setup-Bildschirm; das Spiel braucht die Street-Rod-Disketten (`sr1amiga.zip` usw., streetrodonline.com) |
 | MorphUAE 2.0 (Aminet `misc/emu/MorphUAE.lha`, neuer als die gemeldete 1.3) | Fenster „MorphUAE [AGA]“ mit seinem Logo in der Emulatoranzeige; mit dem beiliegenden AROS-Kickstart ist nach 7 Minuten kein Amiga-Bild zu sehen (die 68k-Emulation läuft in der PPC-Emulation, sehr langsam) |
 | Medusa 1.1.0 (medusa4morphos.netlify.app) | Splash mit Logo und Fortschritt, eingebettetes Python 3.14 startet, dann das Fenster „first settings“: die Nutzung braucht einen eigenen YouTube-API-Schlüssel, MorphOS-Ports von MPlayer und ffmpeg und das Netz (`C:QRXHostSocket`) |
@@ -1214,6 +1215,10 @@ Dafür neu:
   und -Sockets ohne Verkehr, TCP schlägt sauber fehl (Bloboats öffnet sie für sein Netzspiel).
   `SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER)` meldet 1 („No double buffer support!“ in Bloboats);
   TinyGL -390 `glTexEnvfv`.
+- **MCC-Abfrage per OpenLibrary** (iGame): `OpenLibrary("mui/TextEditor.mcc", 15)` und andere
+  `.mcc`/`.mcp`-Namen öffnen eine gemeinsame Platzhalter-Basis (`QRXZune.mcc`, Version 30), wenn
+  Zune die Klasse hat (`MUI_GetClass`) oder die Bridge einen Ersatz kennt; die Objekte entstehen
+  danach wie immer über `MUI_NewObjectA`.
 - **MUI-Bridge für AmiReplace**: `ImageButton.mcc` (Drittanbieter) wird ein Text.mui-Objekt;
   muimaster `MUI_AllocAslRequest`/`MUI_AslRequest`/`MUI_FreeAslRequest` (-48/-54/-60) laufen über
   die asl.library der Bridge; `MUIA_Textinput_Contents` (Setzen und Lesen) geht an String.mui bzw.
@@ -1374,3 +1379,48 @@ and the demo's main() takes them as argc/argv: 20 "arguments" read through text 
   Zeiger gleich ausgerichtet sind) und wandelt 8 Pixel auf einmal über eine Tabelle. Es zeigt nichts
   neu an, wenn sich nichts geändert hat. MakeScreen, RemakeDisplay und RethinkDisplay zeigen den
   Planar-Bildschirm neu. `QRX_MOS_REQANSWER=n` beantwortet EasyRequest in Batch-Tests mit n.
+
+## QRXOS3: Chess AI RTG (2026-12-18)
+
+- **Picasso96-Argumente als 16 Bit.** `p96WritePixelArray`, `p96ReadPixelArray`, `p96RectFill`,
+  `p96WritePixel` und `p96ReadPixel` werten nur das untere Wort der Koordinaten- und Größenregister aus
+  (UWORD bzw. WORD laut Prototyp). Chess AI RTG lädt die Breite mit `move.w` in D4; das obere Wort war
+  zufällig belegt, die Breite kam als 0x1D0038 an und die Funktion verwarf alle 64 Brettfelder. Die
+  Brettfläche blieb grün, nur die Felder mit Figuren wurden gezeichnet.
+
+## QRXMorphOS: ReggaeTracker (2026-12-18)
+
+- **xpkmaster.library** (in `qrx_mos_xad.c`): die Vektoren der fd, ohne Packer. XpkPack, XpkUnpack,
+  XpkOpen, XpkExamine und XpkQuery geben XPKERR_MISSINGLIB zurück (wie xpkmaster, wenn der Packer in
+  LIBS:Compressors fehlt), XpkFault und XpkPrintFault liefern die Texte, XpkAllocObject und
+  XpkFreeObject geben gelöschten Speicher aus bzw. frei. ReggaeTracker öffnet die Bibliothek beim
+  Start (libnix) und endete vorher sofort.
+- **Eigene Unterklassen von multimedia.class.** `MakeClass(NULL, "multimedia.class", NULL, size, 0)`
+  liefert eine Gast-IClass mit cl_Super = der Reggae-Klasse von QRXMorphOS. NewObjectA schickt OM_NEW
+  durch den Dispatcher des Programms; dessen DoSuperMethod legt das Objekt an (Instanzdaten ab
+  Offset 32). MMM_AddPort, MMM_SetPort und OM_SET landen in den eigenen Feldern; beim Verbinden fragt
+  audio.output Format, Kanäle und Rate mit MMM_GetPort ab. Den Ton holt es mit MMM_Pull in Blöcken von
+  8 KB über den Dispatcher des Programms. Verschachtelte Pulls werden übersprungen.
+- **`qrx_mos_call_ppc` sichert `fault_addr`.** Der Scheduler ruft seine Pumpen (Reggae, AHI, Timer)
+  auf, wenn ein Lauf an einer Dienstadresse endet und bevor der Dienst ausgeführt wird. Ein Aufruf ins
+  Programm aus einer Pumpe ließ seine Rücksprungadresse (0xFFF00084) in `fault_addr` stehen. Danach
+  galt der anstehende Dienst (EmulCallDirect68k) als Speicherfehler.
+
+## MUI: Urltext.mcc als Text (2026-12-19)
+
+- `Urltext.mcc` ist nicht frei weitergebbar ("All Rights Reserved"), deshalb liefern wir die Klasse nicht mit. Der MUI-Bridge legt ein
+  `Text.mui`-Objekt an (`mcc_alias`); `MUIA_Urltext_Text` (oder `MUIA_Urltext_Url`, wenn kein Text
+  angegeben ist) wird zu `MUIA_Text_Contents`. Der Link ist damit sichtbar, aber nicht anklickbar
+  (UniPrefs, About-Seite).
+
+## QRXOS3: Atari800-RTG im Vollbild (2026-12-19)
+
+- `p96AllocModeListTagList` gibt jetzt eine Liste von `struct P96Mode` zurück (Breite 0x3e, Höhe 0x40, Tiefe 0x42, DisplayID 0x44). Die Liste hat 320x240 bis 1024x768 bei 8, 16 und 24 Bit, die IDs kommen aus cybergraphics `BestCModeIDTagList`. Sie wird einmal gebaut; `p96FreeModeList` gibt sie nicht frei.
+- audio.device: `ADCMD_ALLOCATE` (0x20) per DoIO teilt die erste Kanalmaske aus `ioa_Data` zu. `ADCMD_FREE`, `SETPREC` und `LOCK` werden ohne Fehler beantwortet. Bisher kam `IOERR_NOCMD` zurück, und Atari800 meldete "Paula unavailable".
+- Ergebnis: der Altirra-Bootschirm erscheint im Vollbild, der POKEY-Ton geht direkt über Paula (15977 Hz). Es läuft mit etwa 15 von 50 Bildern pro Sekunde.
+
+## QRXOS3: FireFront, Befund zu Magenta und WritePixel (2026-12-19)
+
+- Neue Testhilfe: `QRX_MOS_TRACEFN=Name1,Name2` protokolliert nur diese Bibliotheksfunktionen, egal aus welcher Bibliothek (zusammen mit `--log`).
+- Magenta: Die gemeinsame Bildpalette der `.ffg`-Dateien hat an Index 0 den Farbwert ff00ff (Transparenzfarbe). FireFront lädt sie ab Index 0 mit `LoadRGB32` und setzt Farbe 0 danach nicht mehr zurück. Eine mit `BMF_CLEAR` angelegte HUD-Bitmap (800x60) zeigt deshalb auf einem echten CLUT-Bildschirm ebenfalls Stift 0. Das sieht nach dem Originalverhalten aus.
+- WritePixel-Rückfall: Nach `p96WritePixelArray` liest das Spiel Stichproben mit `ReadPixel` zurück. Die 8-Bit-Bitmaps liegen beim Host als Truecolor-Bitmaps vor. `ReadPixel` liefert dort den ersten Stift mit derselben Farbe. Die Palette hat doppelte Einträge, z. B. liest `tank_01` an (2,0) 0x12 statt 0xca. Die Prüfung schlägt fehl, und das Spiel setzt das Bild Punkt für Punkt. Das Bild ist trotzdem richtig, nur langsamer. Abhilfe wäre eine echte 8-Bit-Bitmap oder eine Schattenkopie der Stifte. Das ist noch offen.

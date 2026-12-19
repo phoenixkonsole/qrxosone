@@ -1416,6 +1416,20 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
         int was = m->trace;
         if (!was && m->tracelib[0] && strstr(m->tracelib, lib->def->name))
             m->trace = 1;
+        {
+            /* QRX_MOS_TRACEFN=Name1,Name2: only these functions, whatever the library */
+            static const char *fns;
+            static int fns_read;
+            if (!fns_read) { fns = getenv("QRX_MOS_TRACEFN"); fns_read = 1; }
+            if (!was && fns && f->name[0]) {
+                const char *p = fns;
+                size_t nl = strlen(f->name);
+                while ((p = strstr(p, f->name)) != NULL) {
+                    if ((p == fns || p[-1] == ',') && (p[nl] == ',' || !p[nl])) { m->trace = 1; break; }
+                    p += nl;
+                }
+            }
+        }
         if (!was && m->trace_left > 0 && m->cur == m->trace_task) {
             m->trace = 1;
             m->trace_left--;
@@ -2601,6 +2615,10 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
         return call_m68(m, func, regs);
     }
     qrx_ppc_state_t saved = m->ppc.cpu;
+    /* (the stop that brought the caller here: a call from a scheduler pump between the end of a
+     * run at a service address and its dispatch must not leave the inner run's return address
+     * there, or the service looks like a memory fault - ReggaeTracker's Reggae source) */
+    uint32_t saved_fault = m->ppc.fault_addr;
     uint8_t regs[64];
     uint32_t sp, r = 0;
     unsigned i;
@@ -2626,6 +2644,7 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
     if (m->exited)
         return 0;
     m->ppc.cpu = saved;
+    m->ppc.fault_addr = saved_fault;
     qrx_mos_copy(m->mem + m->emul, regs, sizeof(regs));
     return r;
 }

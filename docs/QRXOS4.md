@@ -571,3 +571,34 @@ plugin hangs the program, hence `-P none`. A new game (it starts `freeciv-server
 Still open: Hollywood programs that load their plugins with LoadSeg (Image2PDF, SilkRAW) reject
 them after loading. MegaZoid needs minigl.library, XmasLights the Workbench compositing, and
 KickstartStudio camd.library.
+
+## amiga-news releases up to 18.12. (2026-12-18)
+
+State per app in `docs/compat/apps.tsv`. Run in QRX OS One 64:
+
+- MCAmiga 1.0 shows both of its file lists (`compat/screenshots/mcamiga-1.0-os4-qrxdesktop.png`).
+- Amelinium 2.0.3 shows its language choice on the first start and then its browser window
+  (`compat/screenshots/amelinium-2.0.3-os4-qrxdesktop.png`).
+- TeX Live 2025: `pdftex -ini` builds `pdflatex.fmt`, then pdfLaTeX sets a one-page PDF
+  (`compat/screenshots/texlive-2025-os4-hello-pdf.png`, the page it wrote).
+- irssi 1.4.5 opens its own terminal window when started from a shell
+  (`compat/screenshots/irssi-1.4.5-os4-qrxdesktop.png`).
+
+markdown.datatype 1.3.1 is a PPC datatype class, which QRXOS4 does not load. Its MarkdownPrefs
+program opens its ReAction window on the host.
+
+iGame 3.0.0 opens its libraries. It then stops at the first `MUI_MakeObject(MUIO_Label)` of its
+main window, so no window appears. Urltext.mcc, render.library and guigfx are missing, but iGame
+does without them. The Blackflow full version is sold on itch.io, which cannot be reached from
+here.
+
+Fixed for these programs:
+
+- A MUI custom class that a program opens as a library (`mui/TextEditor.mcc`,
+  `mui/NListview.mcc` ...) is now a library base when Zune has the class in
+  `SYS:Classes/Zune`. MUI here is the host's Zune, which creates these objects itself.
+- intuition `GadgetBox` gives a gadget's box. irssi's terminal gadget, a class of its own in a
+  ReAction layout, reads its size from it; before that it stayed empty.
+- utility `Strlen` was missing.
+- When two DOS handles share one host `FILE` (both ends of a `PIPE:`, irssi), it is closed only
+  once at exit (the host aborted with a double free).

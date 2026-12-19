@@ -927,6 +927,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_sdl2_ttf_lib,
     &qrx_mos_ixemul_lib,
     &qrx_mos_xadmaster_lib,
+    &qrx_mos_xpkmaster_lib,
     &qrx_mos_objdata_lib,
     &qrx_mos_datatypes_lib,
     &qrx_mos_openssl4_lib,
@@ -963,6 +964,7 @@ const qrx_mos_libdef_t *const qrx_mos_libraries[] = {
     &qrx_mos_bsdsocket_lib,
 #ifdef __AROS__
     &qrx_mos_muimaster_lib,   /* Zune: only in QRX OS One */
+    &qrx_mos_zunemcc_lib,     /* OpenLibrary("mui/X.mcc") of a class Zune has */
 #endif
     &qrx_mos_timer_dev,
     &qrx_mos_input_hle,
