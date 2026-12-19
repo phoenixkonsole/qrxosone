@@ -1405,3 +1405,10 @@ and the demo's main() takes them as argc/argv: 20 "arguments" read through text 
   auf, wenn ein Lauf an einer Dienstadresse endet und bevor der Dienst ausgeführt wird. Ein Aufruf ins
   Programm aus einer Pumpe ließ seine Rücksprungadresse (0xFFF00084) in `fault_addr` stehen. Danach
   galt der anstehende Dienst (EmulCallDirect68k) als Speicherfehler.
+
+## MUI: Urltext.mcc als Text (2026-12-19)
+
+- `Urltext.mcc` ist nicht frei weitergebbar ("All Rights Reserved"), deshalb liefern wir die Klasse nicht mit. Der MUI-Bridge legt ein
+  `Text.mui`-Objekt an (`mcc_alias`); `MUIA_Urltext_Text` (oder `MUIA_Urltext_Url`, wenn kein Text
+  angegeben ist) wird zu `MUIA_Text_Contents`. Der Link ist damit sichtbar, aber nicht anklickbar
+  (UniPrefs, About-Seite).
