@@ -97,7 +97,29 @@ get dev/gui/html_gadget.lha
 mkdir -p "$D/Classes68k/Gadgets"
 cp "$D/.dl/html_gadget/html_gadget/Classes/Gadgets/html.gadget" "$D/Classes68k/Gadgets/"
 readme dev/gui/html_gadget html_gadget
-chmod -R a+rX "$D/Libs68k" "$D/Certs"
+# mpega.library 3.1 (GPL-2, libmad, no FPU needed): MP3 for LumiAMP and other players
+get util/libs/mpega_library_3.lha
+cp "$D/.dl/mpega_library_3/mpega_library_3/mpega.library-bugfix" "$D/Libs68k/mpega.library"
+readme util/libs/mpega_library_3 mpega_library_3
+lic mpega_library_3 "$D/.dl/mpega_library_3/mpega_library_3/COPYING"
+# picture datatypes of the Lumi suite (Aminet, Matthias Muench; free distribution): the classes
+# to <drawer>/Classes68k/DataTypes (SYS:Classes68k/DataTypes), their descriptors to
+# <drawer>/DataTypes68k (SYS:Devs/DataTypes68k), where QRXOS3's datatypes.library looks
+# (qrx_os3_dt68.c); the 68020 builds. PDFDatatype's pdfpic (pages that are one picture) too.
+mkdir -p "$D/Classes68k/DataTypes" "$D/DataTypes68k"
+for n in LumiBMP LumiGIF LumiILBM LumiJPEG LumiJXL LumiPCX LumiPNG LumiPSD LumiSVG LumiTGA LumiTIFF LumiWebP; do
+    get util/dtype/$n.lha
+    cp "$D/.dl/$n/$n/Classes/DataTypes/"*.datatype "$D/Classes68k/DataTypes/"
+    for f in "$D/.dl/$n/$n/Devs/DataTypes/"*; do
+        case "$f" in *.info) ;; *) cp "$f" "$D/DataTypes68k/" ;; esac
+    done
+    readme util/dtype/$n $n
+done
+get util/dtype/PDFDatatype.lha
+cp "$D/.dl/PDFDatatype/PDFDatatype/Files/68020/Classes/pdfpic.datatype" "$D/Classes68k/DataTypes/"
+cp "$D/.dl/PDFDatatype/PDFDatatype/Files/DataTypes/PDFpic" "$D/DataTypes68k/"
+lic PDFDatatype "$D/.dl/PDFDatatype/PDFDatatype/LICENSE"
+chmod -R a+rX "$D/Libs68k" "$D/Certs" "$D/DataTypes68k"
 [ -d "$D/Classes68k" ] && chmod -R a+rX "$D/Classes68k"
 [ -d "$D/LibsMOS" ] && chmod -R a+rX "$D/LibsMOS"
 echo "68k libraries in $D:"; ls -R "$D/Libs68k"

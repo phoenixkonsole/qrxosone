@@ -97,7 +97,7 @@ void qw_di_cursor_moved(int dx, int dy)
     for (i = 0; i < g_onum; i++) if (DXO(i).type == OB_DID && DXO(i).kind == 2) { DXO(i).lastx += dx; DXO(i).lasty += dy; }
 }
 #define DD_VER_TAG 0x51520000u                /* +8 of an IDirectDraw interface: which version it is */
-static uint32_t g_vt[32];           /* guest vtables per interface */
+static uint32_t g_vt[40];           /* guest vtables per interface */
 enum { VT_DD, VT_DD2, VT_SURF, VT_PAL, VT_CLIP, VT_DS, VT_DSB, VT_DI, VT_DID };
 #define VT_B3D 20
 #define VT_L3D 28
@@ -1607,6 +1607,21 @@ FN(x_DirectSoundEnumerateA) {            /* (callback(guid, desc, module, ctx), 
     qw_free(w, d);
     return DD_OK;
 }
+/* GetDeviceID(src, dst): the DSDEVID_Default* aliases map to our device. Creative's OpenAL wrapper
+   (wrap_oal.dll, used by GameMaker's Caster extension) looks up the default playback device this
+   way and reports "no sound device" when it cannot. */
+FN(x_DirectSoundGetDeviceID) {
+    uint32_t d0, i;
+    if (!a[1]) return 0x80070057u;
+    d0 = a[0] ? RD32(a[0]) : 0xDEF00000u;
+    if (a[0] && (d0 & 0xFFFFFFFCu) != 0xDEF00000u) {         /* a real GUID: itself */
+        for (i = 0; i < 16; i++) x86_wr8(C, a[1] + i, x86_rd8(C, a[0] + i));
+        return DD_OK;
+    }
+    if (d0 & 1u) return 0x88780078u;                           /* default capture: DSERR_NODRIVER */
+    WR32(a[1], 0x51525831u); WR32(a[1] + 4, 0x534Eu); WR32(a[1] + 8, 0x44D5A0u); WR32(a[1] + 12, 0x01000000u);
+    return DD_OK;
+}
 FN(x_DirectSoundEnumerateW) {            /* like ...A, but desc/module are wide (dxdiag uses this) */
     static const char primary[] = "Primary Sound Driver", desc[] = "QRX DirectSound", module[] = "qrxsnd.drv";
     uint32_t d = qw_alloc(w, 256), g = d + 192, i;
@@ -1632,13 +1647,26 @@ static uint8_t vk2dik(int vk)
     switch (vk) {
     case 0x1B: return 0x01; case 0x0D: return 0x1C; case 0x20: return 0x39; case 0x09: return 0x0F; case 0x08: return 0x0E;
     case 0x10: case 0xA0: return 0x2A; case 0xA1: return 0x36; case 0x11: case 0xA2: return 0x1D; case 0xA3: return 0x9D;
-    case 0x12: case 0xA4: return 0x38; case 0x26: return 0xC8; case 0x28: return 0xD0; case 0x25: return 0xCB; case 0x27: return 0xCD;
+    case 0x12: case 0xA4: return 0x38; case 0xA5: return 0xB8; case 0x26: return 0xC8; case 0x28: return 0xD0; case 0x25: return 0xCB; case 0x27: return 0xCD;
     case 0x2D: return 0xD2; case 0x2E: return 0xD3; case 0x24: return 0xC7; case 0x23: return 0xCF; case 0x21: return 0xC9; case 0x22: return 0xD1;
     case 0x7A: return 0x57; case 0x7B: return 0x58; case 0x13: return 0xC5;
     case 0xBD: return 0x0C; case 0xBB: return 0x0D; case 0xDB: return 0x1A; case 0xDD: return 0x1B; case 0xBA: return 0x27; case 0xDE: return 0x28;
     case 0xC0: return 0x29; case 0xDC: return 0x2B; case 0xBC: return 0x33; case 0xBE: return 0x34; case 0xBF: return 0x35;
-    default: return 0;
+    case 0x6A: return 0x37; case 0x6B: return 0x4E; case 0x6D: return 0x4A; case 0x6E: return 0x53; case 0x6F: return 0xB5;
+    default:
+        if (vk >= 0x60 && vk <= 0x69) {                                   /* keypad 0..9 */
+            static const uint8_t pad[10] = { 0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49 };
+            return pad[vk - 0x60];
+        }
+        return 0;
     }
+}
+/* The Amiga backend and scripts name Shift, Ctrl and Alt without a side (VK_SHIFT, VK_CONTROL,
+ * VK_MENU): DirectInput sees both keys, so a game bound to the right one still gets it (Tomb
+ * Raider IV's setup puts jump on right Alt, DIK_RMENU). */
+static uint8_t vk2dik_other(int vk)
+{
+    switch (vk) { case 0x10: return 0x36; case 0x11: return 0x9D; case 0x12: return 0xB8; default: return 0; }
 }
 /* Every key change, in order, as DirectInput's buffer holds them: comparing states between two
  * polls loses a key pressed and let go in between (a shot, a tap on the arrows). */
@@ -1648,11 +1676,16 @@ static uint32_t g_kq_write;
 static uint64_t now_ms(qwin *w);
 void qw_dinput_key(qwin *w, int vk, int down)
 {
-    uint8_t d = vk2dik(vk);
+    uint8_t d = vk2dik(vk), d2 = vk2dik_other(vk);
     uint32_t i = g_kq_write % KQ_SIZE;
     if (!d) return;
     g_kq[i].dik = d; g_kq[i].state = down ? 0x80 : 0; g_kq[i].time = (uint32_t)now_ms(w);
     g_kq_write++;
+    if (d2) {
+        i = g_kq_write % KQ_SIZE;
+        g_kq[i].dik = d2; g_kq[i].state = down ? 0x80 : 0; g_kq[i].time = (uint32_t)now_ms(w);
+        g_kq_write++;
+    }
 }
 /* Mouse buttons the same way: a click (down and up) between two reads is still two events,
  * and GetDeviceState shows a button pressed since the last read as held (Gish's menu). */
@@ -1671,7 +1704,7 @@ static void kbd_state(qwin *w, uint8_t *k)
 {
     int vk;
     memset(k, 0, 256);
-    for (vk = 1; vk < 256; vk++) if (w->keystate[vk] & 0x80) { uint8_t d = vk2dik(vk); if (d) k[d] = 0x80; }
+    for (vk = 1; vk < 256; vk++) if (w->keystate[vk] & 0x80) { uint8_t d = vk2dik(vk), d2 = vk2dik_other(vk); if (d) k[d] = 0x80; if (d2) k[d2] = 0x80; }
 }
 /* IDirectInputA's vtable already has FindDevice and CreateDeviceEx: it answers for IDirectInput2
  * and 7 as well (Tomb Raider IV asks for IDirectInput2A) */
@@ -2736,8 +2769,49 @@ static const vslot vt_dmusic[] = { VG("QueryInterface", dm_QI, 3), VG("AddRef", 
     DM("EnumPort", 3), DM("CreateMusicBuffer", 4), DM("CreatePort", 4), DM("EnumMasterClock", 3), DM("GetMasterClock", 3),
     DM("SetMasterClock", 2), DM("Activate", 2), DM("GetDefaultPort", 2), DM("SetDirectSound", 3), DM("SetExternalMasterClock", 2),
     { NULL, NULL, 0, NULL } };
+/* IDirectMusicPerformance8, for programs that open DirectMusic at start and give up on sound when
+   that fails: GameMaker 8.1 calls InitAudio and reports "No sound device detected" otherwise
+   (Undertale). The performance plays nothing; methods that would hand out objects fail. */
+#define VT_DMPERF 31
+FN(dm_ok) { UNUSED; return 0; }
+FN(dm_false) { UNUSED; return 1; }
+FN(dm_fail) { UNUSED; return 0x80004005u; }
+FN(dmp_InitAudio) {        /* (this, IDirectMusic **, IDirectSound **, hwnd, pathtype, pchannels, flags, params) */
+    if (a[1] && !RD32(a[1])) WR32(a[1], com_new(w, VT_DMUSIC, 0));
+    if (a[2] && !RD32(a[2])) WR32(a[2], 0);
+    if (w->verbose) qw_log(w, "IDirectMusicPerformance8::InitAudio: a stand-in, plays nothing");
+    return 0;
+}
+FN(dmp_GetTime) { UNUSED; if (a[1]) { WR32(a[1], 0); WR32(a[1] + 4, 0); } if (a[2]) WR32(a[2], 0); return 0; }
+FN(dmp_GetGlobalParam) { uint32_t i; UNUSED; if (a[2]) for (i = 0; i < a[3]; i++) x86_wr8(C, a[2] + i, 0); return 0; }
+FN(dmp_GetU32) { UNUSED; if (a[1]) WR32(a[1], 0); return 0; }
+FN(dmp_Init) { UNUSED; if (a[1] && !RD32(a[1])) WR32(a[1], com_new(w, VT_DMUSIC, 0)); return 0; }
+static const vslot vt_dmperf[] = { VG("QueryInterface", dm_QI, 3), VG("AddRef", lg_AddRef, 1), VG("Release", lg_Release, 1),
+    VG("Init", dmp_Init, 4), VG("PlaySegment", dm_fail, 5), VG("Stop", dm_ok, 5), VG("GetSegmentState", dm_fail, 3),
+    VG("SetPrepareTime", dm_ok, 2), VG("GetPrepareTime", dmp_GetU32, 2), VG("SetBumperLength", dm_ok, 2), VG("GetBumperLength", dmp_GetU32, 2),
+    VG("SendPMsg", dm_fail, 2), VG("MusicToReferenceTime", dm_fail, 3), VG("ReferenceToMusicTime", dm_fail, 4), VG("IsPlaying", dm_false, 3),
+    VG("GetTime", dmp_GetTime, 3), VG("AllocPMsg", dm_fail, 3), VG("FreePMsg", dm_ok, 2), VG("GetGraph", dm_fail, 2), VG("SetGraph", dm_ok, 2),
+    VG("SetNotificationHandle", dm_ok, 4), VG("GetNotificationPMsg", dm_false, 2), VG("AddNotificationType", dm_ok, 2), VG("RemoveNotificationType", dm_ok, 2),
+    VG("AddPort", dm_ok, 2), VG("RemovePort", dm_ok, 2), VG("AssignPChannelBlock", dm_ok, 4), VG("AssignPChannel", dm_ok, 5),
+    VG("PChannelInfo", dm_fail, 5), VG("DownloadInstrument", dm_fail, 6), VG("Invalidate", dm_ok, 3), VG("GetParam", dm_fail, 7),
+    VG("SetParam", dm_ok, 6), VG("GetGlobalParam", dmp_GetGlobalParam, 4), VG("SetGlobalParam", dm_ok, 4), VG("GetLatencyTime", dmp_GetTime, 2),
+    VG("GetQueueTime", dmp_GetTime, 2), VG("AdjustTime", dm_ok, 3), VG("CloseDown", dm_ok, 1), VG("GetResolvedTime", dm_fail, 5),
+    VG("MIDIToMusic", dm_fail, 5), VG("MusicToMIDI", dm_fail, 6), VG("TimeToRhythm", dm_fail, 6), VG("RhythmToTime", dm_fail, 6),
+    VG("InitAudio", dmp_InitAudio, 8), VG("PlaySegmentEx", dm_fail, 10), VG("StopEx", dm_ok, 5), VG("ClonePMsg", dm_fail, 3),
+    VG("CreateAudioPath", dm_fail, 5), VG("CreateStandardAudioPath", dm_fail, 5), VG("SetDefaultAudioPath", dm_ok, 2), VG("GetDefaultAudioPath", dm_fail, 2),
+    VG("GetParamEx", dm_fail, 8), VG("SetParamEx", dm_ok, 7),
+    { NULL, NULL, 0, NULL } };
+/* IDirectMusicLoader8 beside it: no music is found, so loading fails and nothing plays */
+#define VT_DMLOAD 32
+static const vslot vt_dmload[] = { VG("QueryInterface", dm_QI, 3), VG("AddRef", lg_AddRef, 1), VG("Release", lg_Release, 1),
+    VG("GetObject", dm_fail, 4), VG("SetObject", dm_ok, 2), VG("SetSearchDirectory", dm_ok, 4), VG("ScanDirectory", dm_false, 4),
+    VG("CacheObject", dm_ok, 2), VG("ReleaseObject", dm_ok, 2), VG("ClearCache", dm_ok, 2), VG("EnableCache", dm_ok, 3),
+    VG("EnumObject", dm_false, 4), VG("CollectGarbage", dm_ok, 1), VG("ReleaseObjectByUnknown", dm_ok, 2),
+    VG("LoadObjectFromFile", dm_fail, 5),
+    { NULL, NULL, 0, NULL } };
 #define VMAX 60
-#define NIFACES 31
+#define NIFACES 33
+_Static_assert(NIFACES <= (int)(sizeof g_vt / sizeof g_vt[0]), "g_vt is too small");
 static qhle g_slots[NIFACES][VMAX];
 static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACES] = {
     { vt_dd, "ddraw", "IDirectDraw" }, { vt_dd2, "ddraw", "IDirectDraw2" }, { vt_surf, "ddraw", "IDirectDrawSurface" },
@@ -2754,7 +2828,9 @@ static const struct { const vslot *t; const char *dll, *iface; } g_ifaces[NIFACE
     { vt_di8, "dinput8", "IDirectInput8A" },                        /* index VT_DI8 */
     { vt_l3d, "dsound", "IDirectSound3DListener" },                 /* index VT_L3D */
     { vt_gamma, "ddraw", "IDirectDrawGammaControl" },               /* index VT_GAMMA */
-    { vt_dsn, "dsound", "IDirectSoundNotify" }                      /* index VT_DSN */
+    { vt_dsn, "dsound", "IDirectSoundNotify" },                     /* index VT_DSN */
+    { vt_dmperf, "dmusic", "IDirectMusicPerformance8" },            /* index VT_DMPERF */
+    { vt_dmload, "dmusic", "IDirectMusicLoader8" }                  /* index VT_DMLOAD */
 };
 static char g_names[NIFACES][VMAX][64];
 extern const char *qw_cur_api;
@@ -2800,6 +2876,12 @@ uint32_t qw_dx_cocreate(qwin *w, uint32_t *a)
         dx_init(w);
         if (a[4]) WR32(a[4], com_new(w, VT_DMUSIC, 0));
         if (w->verbose) qw_log(w, "CoCreateInstance(CLSID_DirectMusic): a stand-in");
+        return DD_OK;
+    }
+    if (guid_is(w, a[0], 0xD2AC2881u) || guid_is(w, a[0], 0xD2AC2892u)) {   /* CLSID_DirectMusicPerformance, -Loader */
+        dx_init(w);
+        if (a[4]) WR32(a[4], com_new(w, RD32(a[0]) == 0xD2AC2881u ? VT_DMPERF : VT_DMLOAD, 0));
+        if (w->verbose) qw_log(w, "CoCreateInstance(CLSID_DirectMusic%s): a stand-in", RD32(a[0]) == 0xD2AC2881u ? "Performance" : "Loader");
         return DD_OK;
     }
     if (guid_is(w, a[0], 0x25E609E0u) || guid_is(w, a[0], 0x25E609E4u)) {   /* CLSID_DirectInput(8) */
@@ -2877,6 +2959,7 @@ const qhle qw_dx[] = {
     { "dsound", "DirectSoundCreate", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundEnumerateA", 2, x_DirectSoundEnumerateA }, { "dsound", "DirectSoundEnumerateW", 2, x_DirectSoundEnumerateW },
     { "dsound", "#1", 3, x_DirectSoundCreate_init }, { "dsound", "DirectSoundCreate8", 3, x_DirectSoundCreate_init }, { "dsound", "#11", 3, x_DirectSoundCreate_init }, { "dsound", "#2", 2, x_DirectSoundEnumerateA },
     { "dsound", "DirectSoundCaptureCreate", 3, x_DirectSoundCaptureCreate }, { "dsound", "DirectSoundCaptureCreate8", 3, x_DirectSoundCaptureCreate },
+    { "dsound", "GetDeviceID", 2, x_DirectSoundGetDeviceID }, { "dsound", "#9", 2, x_DirectSoundGetDeviceID },
     { "dsound", "DirectSoundCaptureEnumerateA", 2, x_DirectSoundCaptureEnumerate }, { "dsound", "DirectSoundCaptureEnumerateW", 2, x_DirectSoundCaptureEnumerate },
     { "dinput", "DirectInputCreateA", 4, x_DirectInputCreateA_init }, { "dinput", "DirectInputCreateEx", 5, x_DirectInputCreateEx_init }, { "dinput", "DirectInputCreateW", 4, x_DirectInputCreateA_init }, { "dinput8", "DirectInput8Create", 5, x_DirectInput8Create_init },
     { NULL, NULL, 0, NULL }

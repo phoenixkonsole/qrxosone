@@ -18,6 +18,14 @@
  * fault (the reason is printed on stderr). */
 #include "qrx_mos.h"
 
+/* --mount: a MorphOS file system handler (a PPC DOS handler such as NG-nfs-handler's) as an AROS
+ * device, with the bridge QRXOS3 has for 68k handlers (qrx_os3_handler.c) */
+int qrx_os3_handler_driver(const char *file, char *handler, size_t hn, char *startup, size_t sn);
+int qrx_os3_handler_setup(qrx_mos_t *m, const char *dev, const char *startup);
+int qrx_os3_handler_poll(qrx_mos_t *m);
+void qrx_os3_handler_end(qrx_mos_t *m);
+extern const char *qrx_hb_prog;
+
 unsigned qrx_os3_bridge_reaction_defs(const qrx_mos_libdef_t **out, unsigned max);
 void qrx_os3_bridge_init(qrx_mos_t *m);
 int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r);
@@ -205,11 +213,14 @@ int main(int argc, char **argv)
     static char self_path[1024];
 #endif
     const char *root = NULL;
+    const char *mount_dev = NULL, *mount_driver = NULL;
+    static char mount_handler[512], mount_startup[1024];
     const char *assigns[QRX_MOS_MAX_ASSIGNS];
     int nassigns = 0;
     const char *path;
     char args[4096];
     size_t alen = 0;
+    const char *argfile = NULL;
     uint8_t *data;
     uint32_t size;
     qrx_mos_status_t st;
@@ -251,6 +262,8 @@ int main(int argc, char **argv)
             nojit = 1;
         else if (strcmp(argv[i], "--stats") == 0)
             stats = 1;
+        else if (strcmp(argv[i], "--argfile") == 0 && i + 1 < argc)
+            argfile = argv[++i];   /* the program's arguments from a file (SystemTagList: long lines) */
         else if (strcmp(argv[i], "--mem") == 0 && i + 1 < argc)
             mem_mb = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--root") == 0 && i + 1 < argc)
@@ -258,7 +271,10 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--assign") == 0 && i + 1 < argc &&
                  nassigns < (int)QRX_MOS_MAX_ASSIGNS)
             assigns[nassigns++] = argv[++i];
-        else if (strcmp(argv[i], "--") == 0) {
+        else if (strcmp(argv[i], "--mount") == 0 && i + 2 < argc) {
+            mount_dev = argv[++i];       /* --mount NFS0: DEVS:DOSDrivers/NFS0 */
+            mount_driver = argv[++i];
+        } else if (strcmp(argv[i], "--") == 0) {
             i++;
             break;
         } else {
@@ -266,6 +282,14 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (mount_driver) {
+        if (!qrx_os3_handler_driver(mount_driver, mount_handler, sizeof(mount_handler), mount_startup,
+                                    sizeof(mount_startup))) {
+            fprintf(stderr, "QRXMorphOS: %s: no Handler in the DOSDriver\n", mount_driver);
+            return 20;
+        }
+        path = mount_handler;
+    } else
 #ifdef __AROS__
     if (foreign)
         path = self_path;     /* its arguments are all the program's */
@@ -279,6 +303,19 @@ int main(int argc, char **argv)
         path = argv[i++];
     }
     args[0] = 0;
+    if (argfile) {
+        /* written by a parent's SystemTagList whose line was too long for the shell; read once */
+        FILE *af = fopen(argfile, "rb");
+        size_t n = af ? fread(args, 1, sizeof(args) - 1, af) : 0;
+        if (af)
+            fclose(af);
+        remove(argfile);
+        while (n && (args[n - 1] == '\n' || args[n - 1] == '\r'))
+            n--;
+        args[n] = 0;
+        alen = n;
+        i = argc;
+    }
     for (; i < argc; i++) {
         const char *a = argv[i];
         int quote = strchr(a, ' ') != NULL || a[0] == 0;
@@ -395,7 +432,19 @@ int main(int argc, char **argv)
         m.time_over = mos_time_over;
     }
     mos_dos_root(&m);
+    if (mount_dev) {
+        qrx_hb_prog = "QRXMorphOS";
+        if (!qrx_os3_handler_setup(&m, mount_dev, mount_startup)) {
+            fprintf(stderr, "QRXMorphOS: cannot mount %s\n", mount_dev);
+            qrx_mos_free(&m);
+            return 20;
+        }
+        if (!m.idle_pump)
+            m.idle_pump = qrx_os3_handler_poll;   /* AROS' packets while the handler waits */
+    }
     rc = qrx_mos_run(&m, args);
+    if (mount_dev)
+        qrx_os3_handler_end(&m);
     fflush(stdout);
     if (rc < 0) {
         fprintf(stderr, "QRXMorphOS: %s stopped: %s\n", path, m.error);

@@ -1343,44 +1343,96 @@ static const qrx_mos_func_t *find_func(const qrx_mos_libdef_t *def, int32_t lvo)
     return NULL;
 }
 
-/* QRX_MOS_CALLSTATS: calls per function, the most frequent at exit */
-static struct { const qrx_mos_libdef_t *def; int32_t lvo; uint32_t n; } callstat[4096];
+/* QRX_MOS_CALLSTATS: calls and host time per function, the most frequent and the slowest at
+ * exit, and every 20 s while the program runs (a guest run often ends without an exit) */
+static struct { const qrx_mos_libdef_t *def; int32_t lvo; uint32_t n; uint64_t us; } callstat[4096];
 static int callstat_on = -1;
+
+static uint64_t callstat_us(void)
+{
+    struct timeval tv;
+    gettimeofday(&tv, NULL);
+    return (uint64_t)tv.tv_sec * 1000000u + (uint64_t)tv.tv_usec;
+}
 
 static void callstat_report(void)
 {
+    static uint8_t done[4096];
     unsigned i, k;
-    for (k = 0; k < 40; k++) {
-        unsigned best = 0;
-        for (i = 1; i < 4096; i++)
-            if (callstat[i].n > callstat[best].n)
+    memset(done, 0, sizeof(done));
+    for (k = 0; k < 30; k++) {
+        unsigned best = 4096;
+        for (i = 0; i < 4096; i++)
+            if (callstat[i].n && !done[i] && (best == 4096 || callstat[i].n > callstat[best].n))
                 best = i;
-        if (!callstat[best].n)
+        if (best == 4096)
             break;
-        fprintf(stderr, "[calls] %10u %s/%s\n", callstat[best].n, callstat[best].def->name,
-                qrx_mos_lvo_name(callstat[best].def->name, callstat[best].lvo));
-        callstat[best].n = 0;
+        done[best] = 1;
+        fprintf(stderr, "[calls] %10u %10llu us %s/%s\n", callstat[best].n, (unsigned long long)callstat[best].us,
+                callstat[best].def->name, qrx_mos_lvo_name(callstat[best].def->name, callstat[best].lvo));
     }
+    memset(done, 0, sizeof(done));
+    for (k = 0; k < 30; k++) {
+        unsigned best = 4096;
+        for (i = 0; i < 4096; i++)
+            if (callstat[i].n && !done[i] && (best == 4096 || callstat[i].us > callstat[best].us))
+                best = i;
+        if (best == 4096 || !callstat[best].us)
+            break;
+        done[best] = 1;
+        fprintf(stderr, "[time]  %10llu us %10u %s/%s\n", (unsigned long long)callstat[best].us, callstat[best].n,
+                callstat[best].def->name, qrx_mos_lvo_name(callstat[best].def->name, callstat[best].lvo));
+    }
+    fflush(stderr);
 }
 
-static void callstat_add(const qrx_mos_libdef_t *def, int32_t lvo)
+static int callstat_add(const qrx_mos_libdef_t *def, int32_t lvo)
 {
     unsigned h = ((unsigned)(uintptr_t)def * 31u + (unsigned)lvo * 2654435761u) >> 20 & 4095u, n;
     for (n = 0; n < 4096; n++, h = (h + 1) & 4095u) {
         if (callstat[h].def == def && callstat[h].lvo == lvo) {
             callstat[h].n++;
-            return;
+            return (int)h;
         }
         if (!callstat[h].def) {
             callstat[h].def = def;
             callstat[h].lvo = lvo;
             callstat[h].n = 1;
-            return;
+            return (int)h;
         }
     }
+    return -1;
 }
 
+static uint32_t lib_call_do(qrx_mos_t *m, uint32_t libi, int32_t lvo);
+
 static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
+{
+    static uint64_t next_report;
+    uint64_t t0;
+    uint32_t r;
+    int h;
+    if (callstat_on < 0) {
+        callstat_on = getenv("QRX_MOS_CALLSTATS") != NULL;
+        if (callstat_on)
+            atexit(callstat_report);
+    }
+    if (!callstat_on)
+        return lib_call_do(m, libi, lvo);
+    h = callstat_add(m->libs[libi].def, lvo);
+    t0 = callstat_us();
+    r = lib_call_do(m, libi, lvo);
+    if (h >= 0)
+        callstat[h].us += callstat_us() - t0;    /* (nested calls count in their caller too) */
+    if (t0 > next_report) {
+        if (next_report)
+            callstat_report();
+        next_report = t0 + 20000000u;
+    }
+    return r;
+}
+
+static uint32_t lib_call_do(qrx_mos_t *m, uint32_t libi, int32_t lvo)
 {
     qrx_mos_lib_t *lib = &m->libs[libi];
     const qrx_mos_func_t *f = find_func(lib->def, lvo);
@@ -1390,15 +1442,6 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
     m->lib_calls++;
     if (m->lib_override && m->lib_override(m, libi, lvo, &r))
         return r;
-    if (callstat_on) {
-        if (callstat_on < 0) {
-            callstat_on = getenv("QRX_MOS_CALLSTATS") != NULL;
-            if (callstat_on)
-                atexit(callstat_report);
-        }
-        if (callstat_on)
-            callstat_add(lib->def, lvo);
-    }
     if (!f || !f->fn) {
         lib->unknown++;
         if (f && f->sysv)
@@ -1415,6 +1458,8 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
         /* --tracelib: only these libraries' calls (a comma separated list) */
         int was = m->trace;
         if (!was && m->tracelib[0] && strstr(m->tracelib, lib->def->name))
+            m->trace = 1;
+        if (!was && qrx_mos_tracefn(f->name))
             m->trace = 1;
         if (!was && m->trace_left > 0 && m->cur == m->trace_task) {
             m->trace = 1;
@@ -2227,6 +2272,8 @@ static int exec_loop(qrx_mos_t *m)
                 memcpy(fc.nl_slot, m->fast_nl_slot, sizeof(fc.nl_slot));
                 fc.ex_pc = m->fast_ex_pc;
                 memcpy(fc.ex_slot, m->fast_ex_slot, sizeof(fc.ex_slot));
+                fc.ut_pc = m->fast_ut_pc;
+                memcpy(fc.ut_slot, m->fast_ut_slot, sizeof(fc.ut_slot));
                 fc.gl_pc = m->fast_gl_pc;
                 fc.gl_n = m->fast_gl_n;
                 fc.gl_tab = m->fast_gl_tab;
@@ -2601,6 +2648,10 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
         return call_m68(m, func, regs);
     }
     qrx_ppc_state_t saved = m->ppc.cpu;
+    /* (the stop that brought the caller here: a call from a scheduler pump between the end of a
+     * run at a service address and its dispatch must not leave the inner run's return address
+     * there, or the service looks like a memory fault - ReggaeTracker's Reggae source) */
+    uint32_t saved_fault = m->ppc.fault_addr;
     uint8_t regs[64];
     uint32_t sp, r = 0;
     unsigned i;
@@ -2626,6 +2677,7 @@ uint32_t qrx_mos_call_ppc(qrx_mos_t *m, uint32_t func, const uint32_t *args,
     if (m->exited)
         return 0;
     m->ppc.cpu = saved;
+    m->ppc.fault_addr = saved_fault;
     qrx_mos_copy(m->mem + m->emul, regs, sizeof(regs));
     return r;
 }
@@ -2983,4 +3035,22 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
     if (!m->error[0])
         snprintf(m->error, sizeof(m->error), "stopped");
     return -1;
+}
+
+/* QRX_MOS_TRACEFN=Name1,Name2: whether calls of `name` are logged, whatever the library (the
+ * dispatcher above, QRXOS3's bridged Picasso96 calls) */
+int qrx_mos_tracefn(const char *name)
+{
+    static const char *fns;
+    static int fns_read;
+    const char *p;
+    size_t nl;
+    if (!fns_read) { fns = getenv("QRX_MOS_TRACEFN"); fns_read = 1; }
+    if (!fns || !name || !name[0])
+        return 0;
+    nl = strlen(name);
+    for (p = fns; (p = strstr(p, name)) != NULL; p += nl)
+        if ((p == fns || p[-1] == ',') && (p[nl] == ',' || !p[nl]))
+            return 1;
+    return 0;
 }

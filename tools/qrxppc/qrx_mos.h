@@ -296,12 +296,15 @@ typedef struct qrx_mos {
      * (AddDosEntry/RemDosEntry), and a message put to a port (PutMsg/ReplyPkt): 1 when it took it */
     void (*hb_dosentry)(struct qrx_mos *m, uint32_t dl, int add);
     int (*hb_put)(struct qrx_mos *m, uint32_t port, uint32_t msg);
+    uint32_t hb_devnode;   /* --mount: the handler's guest DeviceNode (in the DosList it walks) */
     void *jit;               /* qrx_ppc_jit64 on m68k64 (QRX OS One 64), else NULL */
     int no_jit;              /* --nojit */
     uint32_t fast_nl_pc;     /* QRXOS4: newlib.library's call window for the door's host (qrx_mos_fast.h) */
     uint16_t fast_nl_slot[16];
     uint32_t fast_ex_pc;     /* QRXOS4: exec's call window, the calls the host does (qrx_mos_fast.h) */
-    uint16_t fast_ex_slot[4];
+    uint16_t fast_ex_slot[10];       /* (QRX_MOS_FAST_EX) */
+    uint32_t fast_ut_pc;             /* QRXOS4: utility's call window: MoveMem, SetMem */
+    uint16_t fast_ut_slot[2];        /* (QRX_MOS_FAST_UT) */
     uint32_t fast_gl_pc, fast_gl_n;   /* QRXOS4: mesa.library's call window, the GL calls the host does */
     uint64_t fast_gl_tab, fast_gl_cur, fast_gl_lim;
     int mostrace;            /* --mostrace: print BlueFox's MOSTRACE ring with the heartbeat */
@@ -403,6 +406,7 @@ void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v);
 
 /* Guest heap (AllocMem semantics: MEMF_CLEAR = 1 << 16). */
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags);
+int qrx_mos_tracefn(const char *name);   /* QRX_MOS_TRACEFN lists it */
 /* free heap memory in total, and its largest block */
 uint32_t qrx_mos_heap_avail(qrx_mos_t *m, uint32_t *largest);
 /* PPC code changed (CacheClearU, a library loaded): forget its translation */
@@ -503,6 +507,7 @@ extern const qrx_mos_libdef_t qrx_mos_sdl2_ttf_lib;
 extern const qrx_mos_libdef_t qrx_mos_ixemul_lib;   /* qrx_mos_ixemul.c */
 void qrx_mos_ixemul_init(qrx_mos_t *m, uint32_t base, uint32_t index);
 extern const qrx_mos_libdef_t qrx_mos_xadmaster_lib;   /* qrx_mos_xad.c */
+extern const qrx_mos_libdef_t qrx_mos_xpkmaster_lib;   /* qrx_mos_xad.c */
 void qrx_mos_xad_init(qrx_mos_t *m);
 extern const qrx_mos_libdef_t qrx_mos_z_lib;
 extern const qrx_mos_libdef_t qrx_mos_screennotify_lib;
@@ -527,6 +532,9 @@ int qrx_mos_reggae_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *
 uint32_t qrx_mos_reggae_getattr(qrx_mos_t *m, uint32_t attr, uint32_t obj, uint32_t store);
 uint32_t qrx_mos_reggae_setattrs(qrx_mos_t *m, uint32_t obj, uint32_t tags);
 void qrx_mos_reggae_dispose(qrx_mos_t *m, uint32_t obj);
+uint32_t qrx_mos_reggae_makeclass(qrx_mos_t *m);
+int qrx_mos_reggae_is_class(uint32_t cls);
+uint32_t qrx_mos_reggae_newcustom(qrx_mos_t *m, uint32_t cls, uint32_t tags);
 uint64_t qrx_mos_reggae_pump(qrx_mos_t *m);
 void qrx_mos_reggae_cleanup(qrx_mos_t *m);
 extern const qrx_mos_libdef_t qrx_mos_jfif_lib;
@@ -576,7 +584,8 @@ int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
 int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);
-uint32_t qrx_mos_gui_bitmap_argb(qrx_mos_t *m, uint32_t argb, uint32_t w, uint32_t h);   /* QRXOS3: a datatype picture as a graphics bitmap */
+uint32_t qrx_mos_gui_bitmap_argb(qrx_mos_t *m, uint32_t argb, uint32_t w, uint32_t h);
+int qrx_mos_gui_post(qrx_mos_t *m, uint32_t gwin, uint32_t cls, uint16_t code, const uint32_t *tags, unsigned n);   /* QRXOS3: a datatype picture as a graphics bitmap */
 void qrx_mos_gui_bitmap_free(qrx_mos_t *m, uint32_t gbm);   /* QRXOS3: the copper display */
 /* QRXOS3: the next key (RAWKEY code, -1: none; take 0 only looks) and the mouse buttons (bit 0 left,
  * bit 1 right) for a program that reads the chips */
@@ -604,6 +613,8 @@ void *qrx_mos_gui_host_rp(qrx_mos_t *m, uint32_t grp);   /* struct RastPort * */
 
 /* MUI and BOOPSI (qrx_mos_mui.c). */
 extern const qrx_mos_libdef_t qrx_mos_muimaster_lib;
+extern const qrx_mos_libdef_t qrx_mos_zunemcc_lib;
+uint32_t qrx_mos_mui_mcc_open(qrx_mos_t *m, const char *path, uint32_t version);
 uint32_t qrx_mos_mui_process_entry(qrx_mos_t *m);   /* a Process.mui task's start */
 
 /* Native MorphOS PPC libraries from files (qrx_mos_native.c). */

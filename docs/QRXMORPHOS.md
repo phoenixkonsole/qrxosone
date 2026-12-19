@@ -1171,7 +1171,8 @@ Im QRXDesktop (QRX OS One 64, 2 EC64-Kerne, 2 GB), Programm über seinen Namen g
 | Programm | Ergebnis |
 |---|---|
 | LumiGram 0.5 (Aminet `comm/net/LumiGram_MOS.lha`) | Hauptfenster („Select a chat“); ohne Konto und Netz keine Anmeldung; `codesets.library` fehlt (Programm läuft weiter) |
-| Amelinium/Emalinium 2.0.0 (Aminet `comm/www/Amelinium.lha`, neuer als die gemeldete 1.7.6) | Sprachwahl, dann Browser mit seiner `amelinium://about`-Seite; Emalinium mit Postfach-Fenster |
+| Amelinium/Emalinium 2.0.4 (Aminet `comm/www/Amelinium.lha`, neuer als die gemeldete 2.0.1; am 18.12. getestet) | Sprachwahl, dann Browser mit seiner `amelinium://about`-Seite (BUILD MOS 2026-12-17); das Fenster öffnet bildschirmfüllend über der Taskleiste und baut nach einer Größenänderung sauber neu auf; Emalinium mit Postfach-Fenster |
+| iGame 3.0.0 (GitHub-Release `iGame-v3.0.0-20261217.lha`, `iGame.MOS`; am 18.12. getestet) | Hauptfenster mit Filter, Spieleliste und Genre-Liste; WHDLoad-Titel starten nicht (68k-Chipsatz), `Urltext.mcc` fehlt |
 | RodLegacy 0.7.1 (GitHub-Release `rodlegacy-0.7.1-morphos.lha`) | SDL2-Setup-Bildschirm; das Spiel braucht die Street-Rod-Disketten (`sr1amiga.zip` usw., streetrodonline.com) |
 | MorphUAE 2.0 (Aminet `misc/emu/MorphUAE.lha`, neuer als die gemeldete 1.3) | Fenster „MorphUAE [AGA]“ mit seinem Logo in der Emulatoranzeige; mit dem beiliegenden AROS-Kickstart ist nach 7 Minuten kein Amiga-Bild zu sehen (die 68k-Emulation läuft in der PPC-Emulation, sehr langsam) |
 | Medusa 1.1.0 (medusa4morphos.netlify.app) | Splash mit Logo und Fortschritt, eingebettetes Python 3.14 startet, dann das Fenster „first settings“: die Nutzung braucht einen eigenen YouTube-API-Schlüssel, MorphOS-Ports von MPlayer und ffmpeg und das Netz (`C:QRXHostSocket`) |
@@ -1214,6 +1215,10 @@ Dafür neu:
   und -Sockets ohne Verkehr, TCP schlägt sauber fehl (Bloboats öffnet sie für sein Netzspiel).
   `SDL_GL_GetAttribute(SDL_GL_DOUBLEBUFFER)` meldet 1 („No double buffer support!“ in Bloboats);
   TinyGL -390 `glTexEnvfv`.
+- **MCC-Abfrage per OpenLibrary** (iGame): `OpenLibrary("mui/TextEditor.mcc", 15)` und andere
+  `.mcc`/`.mcp`-Namen öffnen eine gemeinsame Platzhalter-Basis (`QRXZune.mcc`, Version 30), wenn
+  Zune die Klasse hat (`MUI_GetClass`) oder die Bridge einen Ersatz kennt; die Objekte entstehen
+  danach wie immer über `MUI_NewObjectA`.
 - **MUI-Bridge für AmiReplace**: `ImageButton.mcc` (Drittanbieter) wird ein Text.mui-Objekt;
   muimaster `MUI_AllocAslRequest`/`MUI_AslRequest`/`MUI_FreeAslRequest` (-48/-54/-60) laufen über
   die asl.library der Bridge; `MUIA_Textinput_Contents` (Setzen und Lesen) geht an String.mui bzw.
@@ -1374,3 +1379,162 @@ and the demo's main() takes them as argc/argv: 20 "arguments" read through text 
   Zeiger gleich ausgerichtet sind) und wandelt 8 Pixel auf einmal über eine Tabelle. Es zeigt nichts
   neu an, wenn sich nichts geändert hat. MakeScreen, RemakeDisplay und RethinkDisplay zeigen den
   Planar-Bildschirm neu. `QRX_MOS_REQANSWER=n` beantwortet EasyRequest in Batch-Tests mit n.
+
+## QRXOS3: Chess AI RTG (2026-12-18)
+
+- **Picasso96-Argumente als 16 Bit.** `p96WritePixelArray`, `p96ReadPixelArray`, `p96RectFill`,
+  `p96WritePixel` und `p96ReadPixel` werten nur das untere Wort der Koordinaten- und Größenregister aus
+  (UWORD bzw. WORD laut Prototyp). Chess AI RTG lädt die Breite mit `move.w` in D4; das obere Wort war
+  zufällig belegt, die Breite kam als 0x1D0038 an und die Funktion verwarf alle 64 Brettfelder. Die
+  Brettfläche blieb grün, nur die Felder mit Figuren wurden gezeichnet.
+
+## Dateisystem-Handler als AROS-Geräte: `--mount` (2026-12-19)
+
+QRXMorphOS startet jetzt wie QRXOS3 einen MorphOS-DOS-Handler als echtes AROS-Gerät (gleiche
+Brücke, `qrx_os3_handler.c`):
+
+    Run >NIL: QRXMorphOS --mount NFS0: DEVS:DOSDrivers/NFS0
+    List NFS0:          ; oder über den Datenträger: List Linux:
+    QRXOS3 C/NFSDismount NFS0:   ; NG-nfs-handlers MorphOS-NFSDismount ist ein 68k-Programm
+
+![NG-nfs-handler 1.2.4 (MorphOS): Info, List und Type im QRX Terminal](compat/screenshots/ng-nfs-handler-1.2.4-mos-qrxdesktop.png)
+
+Getestet mit NG-nfs-handler 1.2.4 (Aminet `comm/net/NG-nfs-handler.lha`, PPC-ELF `MOS/L/nfs-handler`)
+gegen `tools/qrxppc/os3-tests/nfs/nfsd.py`: Info, List (auch ALL), Type, Copy hin und zurück
+(300 KB bitgleich), MakeDir, Echo in eine Datei, Rename, NFSDismount. Die 68k-Fassung aus demselben
+Archiv läuft so unter QRXOS3. Dafür geändert:
+
+- **Paket-Port**: NG-nfs-handler legt nach dem Startpaket einen eigenen Port an und trägt ihn in
+  `dn_Task` ein; die Brücke schickt die Pakete jetzt dorthin (sonst wie bisher an `pr_MsgPort`,
+  AmiNFSv3).
+- **Eigener DeviceNode in der DOS-Liste**: der Handler sucht seinen DeviceNode regelmäßig per
+  LockDosList/NextDosEntry und beendet sich, wenn er fehlt („orfano“). QRXMorphOS
+  (`d_lockdoslist`) und QRXOS3 (`dl_build`) setzen den Gast-DeviceNode an die Stelle des
+  AROS-Geräts (`m->hb_devnode`).
+- **WaitSelect**: ein Handler, der in `WaitSelect` wartet, bekam AROS' Pakete nie (die
+  Leerlaufschleife lief dort nicht); `wait_again` ruft jetzt `idle_pump` auf.
+- `nfsd.py` beantwortet MOUNTPROC3_EXPORT (NG-nfs-handler fragt die Exportliste zuerst ab).
+- Meldungen tragen den Programmnamen (`QRXMorphOS: NFS0: mounted`).
+
+## QRXMorphOS: ReggaeTracker (2026-12-18)
+
+- **xpkmaster.library** (in `qrx_mos_xad.c`): die Vektoren der fd, ohne Packer. XpkPack, XpkUnpack,
+  XpkOpen, XpkExamine und XpkQuery geben XPKERR_MISSINGLIB zurück (wie xpkmaster, wenn der Packer in
+  LIBS:Compressors fehlt), XpkFault und XpkPrintFault liefern die Texte, XpkAllocObject und
+  XpkFreeObject geben gelöschten Speicher aus bzw. frei. ReggaeTracker öffnet die Bibliothek beim
+  Start (libnix) und endete vorher sofort.
+- **Eigene Unterklassen von multimedia.class.** `MakeClass(NULL, "multimedia.class", NULL, size, 0)`
+  liefert eine Gast-IClass mit cl_Super = der Reggae-Klasse von QRXMorphOS. NewObjectA schickt OM_NEW
+  durch den Dispatcher des Programms; dessen DoSuperMethod legt das Objekt an (Instanzdaten ab
+  Offset 32). MMM_AddPort, MMM_SetPort und OM_SET landen in den eigenen Feldern; beim Verbinden fragt
+  audio.output Format, Kanäle und Rate mit MMM_GetPort ab. Den Ton holt es mit MMM_Pull in Blöcken von
+  8 KB über den Dispatcher des Programms. Verschachtelte Pulls werden übersprungen.
+- **`qrx_mos_call_ppc` sichert `fault_addr`.** Der Scheduler ruft seine Pumpen (Reggae, AHI, Timer)
+  auf, wenn ein Lauf an einer Dienstadresse endet und bevor der Dienst ausgeführt wird. Ein Aufruf ins
+  Programm aus einer Pumpe ließ seine Rücksprungadresse (0xFFF00084) in `fault_addr` stehen. Danach
+  galt der anstehende Dienst (EmulCallDirect68k) als Speicherfehler.
+
+## MUI: Urltext.mcc als Text (2026-12-19)
+
+- `Urltext.mcc` ist nicht frei weitergebbar ("All Rights Reserved"), deshalb liefern wir die Klasse nicht mit. Der MUI-Bridge legt ein
+  `Text.mui`-Objekt an (`mcc_alias`); `MUIA_Urltext_Text` (oder `MUIA_Urltext_Url`, wenn kein Text
+  angegeben ist) wird zu `MUIA_Text_Contents`. Der Link ist damit sichtbar, aber nicht anklickbar
+  (UniPrefs, About-Seite).
+
+## QRXOS3: Atari800-RTG im Vollbild (2026-12-19)
+
+- `p96AllocModeListTagList` gibt jetzt eine Liste von `struct P96Mode` zurück (Breite 0x3e, Höhe 0x40, Tiefe 0x42, DisplayID 0x44). Die Liste hat 320x240 bis 1024x768 bei 8, 16 und 24 Bit, die IDs kommen aus cybergraphics `BestCModeIDTagList`. Sie wird einmal gebaut; `p96FreeModeList` gibt sie nicht frei.
+- audio.device: `ADCMD_ALLOCATE` (0x20) per DoIO teilt die erste Kanalmaske aus `ioa_Data` zu. `ADCMD_FREE`, `SETPREC` und `LOCK` werden ohne Fehler beantwortet. Bisher kam `IOERR_NOCMD` zurück, und Atari800 meldete "Paula unavailable".
+- Ergebnis: der Altirra-Bootschirm erscheint im Vollbild, der POKEY-Ton geht direkt über Paula (15977 Hz). Es läuft mit etwa 15 von 50 Bildern pro Sekunde.
+
+## QRXOS3: FireFront, Befund zu Magenta und WritePixel (2026-12-19)
+
+- Neue Testhilfe: `QRX_MOS_TRACEFN=Name1,Name2` protokolliert nur diese Bibliotheksfunktionen, egal aus welcher Bibliothek (zusammen mit `--log`).
+- Magenta: Die gemeinsame Bildpalette der `.ffg`-Dateien hat an Index 0 den Farbwert ff00ff (Transparenzfarbe). Die Vermutung, das magentafarbene HUD sei Originalverhalten, war falsch. Die Ursache war die Tabelle der 8-Bit-Bitmaps aus `p96AllocBitMap` in der QRXOS3-Brücke: Sie fasste nur 64 Einträge. FireFront legt deutlich mehr an (Sprites in allen Richtungen), der Rest wurde ARGB-Softbitmap, und dort kamen die Stifte als Grau bzw. gar nicht an.
+- WritePixel-Rückfall: Nach `p96WritePixelArray` liest das Spiel Stichproben mit `ReadPixel` zurück. Die 8-Bit-Bitmaps liegen beim Host als Truecolor-Bitmaps vor. `ReadPixel` liefert dort den ersten Stift mit derselben Farbe. Die Palette hat doppelte Einträge, z. B. liest `tank_01` an (2,0) 0x12 statt 0xca. Die Prüfung schlägt fehl, und das Spiel setzt das Bild Punkt für Punkt. Das Bild ist trotzdem richtig, nur langsamer.
+- Abhilfe (2026-12-19): `WriteChunkyPixels` behält eine Kopie der geschriebenen Stifte. `ReadPixel` antwortet aus dieser Kopie, solange niemand sonst auf diese BitMap gezeichnet hat (Zähler in `host_rp_ex`/`host_bm`). Ergebnis bei FireFront: Gegnergrafiken laden in 5,4 statt 17,4 s, das Spiel beginnt etwa 10 s früher.
+- Tabelle auf 1024 Einträge erweitert (`P96_MAXBM`). Neue Bitmaps aus graphics löschen einen veralteten Softbitmap-Eintrag an derselben Adresse (`qrx_os4_gfx_forget`). Ergebnis: Das HUD hat seine richtigen Farben, jede Ladephase dauert unter 1 s (vorher Tileset 28 s, Explosionen 20 s), und das Spiel beginnt im Batch-Lauf nach etwa 100 s statt 170 s.
+- `QRX_MOS_TRACEFN` gilt jetzt auch für die Picasso96-Aufrufe der QRXOS3-Brücke (`bridge Picasso96API/...`).
+
+## QRXOS3: GCC 6.5.0b im Gast (2026-12-19)
+
+- `gcc` startet cc1, as und collect2, collect2 startet ld, jeweils per `SystemTagList` als eigenes `C:QRXOS3`. Die Befehlszeile von collect2 und ld ist über 256 Zeichen lang, und die Shell schneidet sie ab. ld sah dann ein abgeschnittenes `-lnix` als "-" und brach ab, collect2 meldete "ld returned 1".
+- `d_systemtaglist`: Ist die Zeile länger als 200 Zeichen, gehen die Argumente in eine Datei `T:qrxargs.*`, und das Kind wird mit `--argfile` gestartet. QRXOS3 und QRXMorphOS lesen diese Datei einmal und löschen sie dann.
+- `Seek`: ld liest Archive über libnix-stdio, das bei jedem kleinen `fseek` den 8-KB-Puffer neu füllt. Bisher fragte jeder Seek die Größe ab (fflush und fstat), und `Seek(fh, 0, OFFSET_CURRENT)` setzte den Datenstrom neu. Jetzt wird die Größe nur noch beim Vorwärtssuchen geprüft, und die reine Abfrage bewegt nichts.
+- Ergebnis: `gcc -noixemul -o RAM:hello RAM:hello.c` braucht etwa 4 min, das Programm gibt "QRX gcc hello ok" aus. Ein Hello World ohne Linken (`-c`) braucht etwa 1 min.
+
+## QRXOS3: GadgetInfo-Layout und planare AllocBitMap (2026-12-19)
+
+- `struct GadgetInfo` (intuition/cghooks.h) beginnt mit `gi_Screen` (0), dann `gi_Window` (4),
+  `gi_Requester` (8), `gi_RastPort` (12). Die ReAction-Schicht (`qrx_os4_reaction.c`, `win_gi`,
+  `gi_of`) schrieb den Screen an Offset 8. Fremde 68k-Gadgets wie html.gadget 1.2 (Kickdown) lasen
+  an Offset 0 einen Null-Screen, bekamen Tiefe 0 und keine ColorMap und zeichneten nichts. Seit dem
+  Fix rendert die Kickdown-Vorschau.
+- AllocBitMap ohne Friend-Bitmap mit Tiefe 1–8 liefert unter QRXOS3 jetzt eine planare Bitmap mit
+  Planes im Gastspeicher, ein Block mit Struktur und Planes (auch BMF_INTERLEAVED). Bisher waren
+  `Planes[]` 0, und Flashcards kopierte seine IFF-Bilder per CopyMem in die Vektortabelle. Die
+  P96-Brücke fordert ihre 8-Bit-Bitmaps mit BMF_SPECIALFMT weiter als Host-Bitmaps an.
+  `QRX_OS3_HOSTBM=1` schaltet auf das alte Verhalten zurück.
+- Regressionstest: befehl, Monster Smash, Zelda, Arnold, Dune Legacy, nmm14/17, Jake, Image2PDF
+  OS3, Chess MOS/RTG, cdscan, Atari800, FireFront, UniPrefs, PlumagePrefs, LumiFTP, Kickdown,
+  Flashcards: keine Abstürze, Bilder wie vorher.
+
+## ixemul.library als C-Bibliothek für Ports: TeX Live 2025 (2026-12-19)
+
+TeX Live 2025 für MorphOS (Aminet/GitHub `TeXLive2025.lha`, Port von Oliver Urbann) läuft jetzt in
+QRX OS One 64: `tex`, `pdftex`, `luahbtex`, `kpsewhich`, `bibtex`, `makeindex`, `mktexlsr` und
+`tlunpack` sind MorphOS-ixemul-Programme. Bisher kannte die ixemul-Nachbildung in
+`qrx_mos_ixemul.c` nur den Teil der C-Bibliothek, den neatvi braucht (rund 60 Funktionen). Die
+TeX-Programme rufen zusammen 194 verschiedene auf, die Liste stammt aus den Sprungstümpfen im
+Programmcode (`lis r12; lwz r12; lwz r12,(n-1)*4(r12); mtctr; bctr`). Neu sind rund 140, die
+Nummern und Strukturen nach den ixemul-Headern des MorphOS-SDK:
+
+- **stdio auf Dateien.** Ein Gast-`FILE` bleibt leer (`_r = _w = _lbfsize = 0`). Dadurch rufen die
+  Makros `getc` und `putc` immer `__srget` bzw. `__swbuf` auf. Die Daten laufen über einen
+  Host-Stream (Dateien) oder die Konsole (0..2). `feof`, `ferror` und `fileno` sind Makros, deshalb
+  werden `_flags` und `_file` mitgeführt. Neu: `fopen`, `freopen`, `fclose`, `fread`, `fwrite`,
+  `fgets`, `fgetc`, `fputc`, `fputs`, `ungetc`, `fseek(o)`, `ftell(o)`, `fflush`, `tmpfile`,
+  `vfprintf`, `vsprintf`, `fscanf`, `sscanf` und `perror`.
+- **64-Bit-ABI.** `time_t` und `off_t` sind 64 Bit. `time`, `ftello`, `lseek` und `strtoull`
+  liefern r3:r4, `double` kommt in f1. `struct stat` (neue Nummern 763/770/774) ist auf 2 Byte
+  gepackt und 92 Byte groß.
+- **Verzeichnisse und Dateinamen.** `opendir`, `readdir`, `closedir`, `mkdir`, `rmdir`,
+  `remove`, `unlink`, `rename` (ersetzt das Ziel wie unter Unix), `chdir`, `mkstemp`, `mkdtemp`
+  und `utime`.
+- **setjmp/longjmp.** Gesichert werden r1, r2, lr, cr, r13-r31 und f14-f31. `longjmp` setzt die
+  Register und springt über `m->jumped` zurück. TeX bricht damit Fehler ab.
+- **Weitere Gruppen.** `qsort` (Heapsort im Gastspeicher, der Vergleich läuft als PPC-Aufruf),
+  `str*` und `ctype`, `strtod`, `modf`, `ldexp`, `strftime`, `putenv`/`unsetenv` (eine eigene
+  Ebene über `getenv`), `uname`, `getpwnam`, `localeconv`, `mmap` (nur anonym) und `gettimeofday`.
+  Netz und Prozesse antworten mit ENOSYS.
+- **`malloc` liefert gelöschten Speicher.** Das statisch gelinkte `localtime` (tzcode) legt seinen
+  Zeitzonenzustand mit `malloc` an. Findet es `MOSSYS:Data/zoneinfo/localtime` nicht, lässt es
+  den Zustand ungefüllt. Mit Müll in `leapcnt` stürzte pdftex beim ersten Datum ab.
+
+Getestet: Erst `Echo ppc-morphos >TeX:tlpkg/arch` (das macht sonst Install-Packages). Ohne diese
+Datei nimmt `TeX-Assigns` unter QRX die OS4-Programme, weil exec.library Version 50 hat. Danach
+`Execute TeX:S/TeX-Startup`, wie es TeX-Shell tut: `mktexlsr` (6244 Einträge) und `tlunpack -mem auto`
+laufen. `MakeFormats` baut `tex.fmt`, `pdflatex.fmt`, `pdftex.fmt` und `lualatex.fmt`, dazu die
+luaotfload-Schriftliste, zusammen in unter 5 Minuten. Dann `pdflatex hello` und
+`lualatex -jobname=hellolua hello`: je eine PDF-Seite, Text und Formeln stimmen. `bibtex` setzt
+mit `plain.bst` den Eintrag aus `refs.bib`, und `makeindex` sortiert einen Index. Die Beispiele
+`paper`, `thesis` und `unicode` brauchen Pakete aus den Bündeln (fontspec, booktabs, babel-ngerman),
+die das Grundarchiv (scheme-basic) nicht enthält.
+
+![TeX Live 2025 (MorphOS): pdflatex hello.tex im QRX Terminal](compat/screenshots/texlive-2025-mos-qrxdesktop.png)
+
+Das Archiv liegt als `distfiles/QRXMorphOS/texlive-2025-mos` bei. Es enthält auch die Programme
+für AmigaOS 3 und 4.
+
+## MCAmiga 0.9 (MorphOS) und Task-Pool-Speicher (2026-12-19)
+
+- exec.library: `AllocTaskPooled` (-858), `FreeTaskPooled` (-864), `AllocVecTaskPooled` (-870)
+  und `FreeVecTaskPooled` (-876) sind gewöhnliche Belegungen. MorphOS gibt sie mit dem Task frei,
+  hier endet der Speicher mit dem Programm. MCAmiga (Free Pascal) holt so seine Puffer.
+- MCAmiga 0.9 läuft mit der `powerpc-morphos`-Fassung aus dem Aminet-Archiv. Beide Listen
+  funktionieren, Cursor und Return wechseln Verzeichnisse, und „Parent“ zeigt Laufwerke und
+  Assigns. Distfile `distfiles/QRXMorphOS/mcamiga-mos`, Start `QRXMorphOS
+  "%D/powerpc-morphos/MCAmiga"`. Version 1.0 gibt es nur auf blog.alb42.de und MorphOS-Storage,
+  beide sind von hier aus gesperrt.
+
+![MCAmiga 0.9 (MorphOS): Laufwerke und Assigns](compat/screenshots/mcamiga-0.9-mos-qrxdesktop.png)

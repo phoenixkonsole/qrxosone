@@ -984,3 +984,132 @@ Ergebnis:
 
 Beide Spiele melden „AmigaOS 4 erkannt“, weil exec Version 51 meldet, und fragen dann nach der
 Auflösung.
+
+## 68k-Picture-Datatypes: Lumi-Datatypes, pdfpic (2026-12-19)
+
+Bisher dekodierte QRXOS3s `datatypes.library` nur PNG, JPEG und IFF ILBM selbst. 68k-Datatype-Klassen
+wurden nicht geladen. Jetzt kann `NewDTObjectA` jede 68k-Picture-Klasse nutzen
+(`qrx_os3_dt68.c`):
+
+- **Deskriptoren:** In `SYS:Devs/DataTypes68k/` (und `PROGDIR:Devs/DataTypes/`) wird jede Datei
+  `FORM DTYP` gelesen; berücksichtigt wird nur die Gruppe `pict`. Aus `DTHD` kommen Basisname,
+  Maske, Flags (`DTF_CASE`) und Priorität.
+- **Erkennungscode:** Ein `DTCD`-Chunk ist eine eigene HUNK-Datei. Sie wird geladen und mit
+  einem `DTHookContext` aufgerufen (SysBase, DOSBase, IFFParse, Utility, Lock, FIB, Dateihandle,
+  die ersten 1024 Bytes). pdfpic liest dabei selbst mit `Seek`/`Read` in der Datei.
+- **Klasse:** Die Klasse kommt aus `datatypes/<basename>.datatype`, also aus `SYS:Classes68k/DataTypes/`
+  über `qrx_os3_open68`. `ObtainEngine` (-30) gibt die Klasse, `NewObjectA` erhält `DTA_SourceType`,
+  `DTA_Handle` und `DTA_Name` (bzw. `DTA_SourceAddress`/`DTA_SourceSize` für `DTST_MEMORY`).
+- **picture.datatype:** eine eingebaute BOOPSI-Klasse (`B_PICDT` in `qrx_os4_boopsi.c`) unter
+  gadgetclass. Sie ist auch eine HLE-Library `picture.datatype` (Version 45): `ObtainEngine` und
+  `cl_Class` liefern die Klasse, `MakeClass(…, "picture.datatype", …)` findet sie öffentlich.
+  - Sie verwaltet BitMapHeader, ColorRegisters/CRegs/GRegs und die Quelle.
+  - Sie nimmt `PDTM_WRITEPIXELARRAY` in allen V43-Formaten an (RGB, RGBA, ARGB, LUT8, GREY8).
+  - Eine planare `PDTA_BitMap` mit bis zu 8 Ebenen wird über die Farbregister gewandelt.
+- **Aufrufe der Unterklasse:** `GetDTAttrsA`, `SetDTAttrsA` und `DoDTMethodA` auf ihrem eigenen
+  Objekt werden zu `OM_GET`, `OM_SET` bzw. zur Methode über die Klassenkette.
+- **Ergebnis:** Fertige Bilder werden zu einem gewöhnlichen Bildobjekt von `qrx_os4_gfx.c` (ARGB),
+  das 68k-Objekt wird verworfen. Alles Weitere (`PDTA_DestBitMap`, `PDTM_READPIXELARRAY`, Zeichnen)
+  läuft deshalb wie bei PNG.
+
+Mit einem 68k-Testprogramm (`NewDTObjectA` + `GetDTAttrsA(PDTA_BitMapHeader)`) auf dem Host
+geprüft, die erste Pixelfarbe stimmt jeweils:
+
+- **Lumi-Datatypes 47.x (Aminet util/dtype):** BMP, GIF, PCX, TGA, TIFF, WebP und SVG.
+- **pdfpic.datatype (PDFDatatype 1.12):** eine PDF-Seite, die nur aus einem Flate-Bild besteht.
+  Seiten mit JPEG-Bild (DCTDecode) lehnt pdfpics Erkennungscode ab.
+
+`fetch-libs68.sh` legt die zwölf Lumi-Klassen (68020) und pdfpic nach `Classes68k/DataTypes`, ihre
+Deskriptoren nach `DataTypes68k` (→ `SYS:Devs/DataTypes68k`) und die Readmes nach
+`Libs68k/Licenses`.
+
+Text-Datatypes (`text.datatype`-Unterklassen wie `pdf.datatype` und `markdown.datatype`) gehen
+noch nicht.
+
+**DTView2 1.7 im Gast:** zeigt WebP (LumiWebP bzw. webpdt 45.4), GIF (LumiGIF) und eine PDF-Bildseite
+(pdfpic). Dafür kamen dazu:
+
+- **ObtainDataTypeA:** liefert einen `struct DataType`. Zuerst werden die eingebauten Formate geprüft
+  (PNG, JPEG, ILBM, 8SVX), dann die 68k-Deskriptoren mit Maske und Erkennungscode. Der Eintrag
+  hat `dtn_Header` mit Name, Basisname, Gruppe und ID. `ReleaseDataType` gibt ihn frei.
+- **AddDTObject:** zeichnet das Bild sofort in die Box des Gadgets. Die Box kommt aus GA_Left/Top/
+  Width/Height bzw. GA_Rel…; die Tags werden bei `NewDTObjectA` und `SetDTAttrsA` gelesen. Danach
+  schickt `AddDTObject` `IDCMP_IDCMPUPDATE` mit `DTA_Busy` 0 und `DTA_Sync` 1
+  (`qrx_mos_gui_post`); DTView2 wartet auf diese Meldung.
+- **RefreshDTObjectA, DrawDTObjectA, RemoveDTObject:** `RemoveDTObject` liegt auf demselben Vektor
+  (-96) wie der h_Entry der Bildklasse. Unterschieden wird über A0: Steht dort die Klasse, ist es
+  ein Methodenaufruf.
+- **DTA_NominalVert:** ist `DTA_Dummy+124`, nicht +126. DTView2 teilte durch die falsche 0.
+  `DTA_VisibleVert/Horiz` und `DTA_TotalVert/Horiz` liefern jetzt die Bildgröße.
+- **Reihenfolge der Deskriptoren:** bei gleicher Priorität gilt die Lesereihenfolge.
+  `PROGDIR:Devs/DataTypes` wird zuerst gelesen, ein Programm kann also eigene Datatypes
+  mitbringen.
+
+**Screen.FirstGadget:** Der Spiegel eines Bildschirms für 68k-Programme hat jetzt in
+`FirstGadget` (Offset 326) eine Kopie des Tiefen-Gadgets (`GTYP_SDEPTH`, Größe vom echten
+Gadget). DTView2 sucht in dieser Liste nach der Größe der Titelleiste und lief vorher in einer
+Endlosschleife.
+
+## Blits zwischen eigenen planaren Bitmaps und Truecolor-Bildschirmen: ATcadMax (2026-12-19)
+
+ATcadMax 3.35 (gfx/edit, 2D-CAD) bittet um einen 8-Bit-Bildschirm (UAE 1280x720). QRXOS3 öffnet
+dafür den eigenen 24-Bit-Modus des Displays. Seine Symbolleisten lädt das Programm aus `.bar`-Dateien in
+eigene planare 3-Bit-Bitmaps (`InitBitMap`, Planes im Chip-RAM) und kopiert sie mit `ClipBlit` in
+die Fenster. Den Hintergrund unter seinen Dialogen sichert es mit `ClipBlit` in eine solche Bitmap
+und stellt ihn danach wieder her.
+
+- **Pens über die Palette (`pl_blit`):** AROS nimmt beim Blit zwischen einer planaren Bitmap und
+  einer Truecolor-Bitmap die Pen-Nummer als Pixelwert bzw. die unteren Bits des Pixelwerts als Pen.
+  Unter AmigaOS sind beide Seiten Pens. `ClipBlit` und `BltBitMapRastPort` rechnen jetzt selbst um,
+  wenn eine Seite eine planare Bitmap des Programms ist und die andere ein Bildschirm mit mehr als
+  8 Bit: Pens werden über die Farbtabelle des Bildschirms zu Farben und Farben zum nächstgelegenen
+  Pen. Der Minterm wird Bit für Bit auf die Pens angewendet. Gelesen und geschrieben wird über eine
+  Hilfs-Bitmap mit graphics' eigenen Blits, damit auch verdeckte Teile von Smart-Refresh-Fenstern
+  stimmen. Vorher blieb nach dem Schließen des Versionsdialogs ein rotes Rechteck stehen
+  (Navy 0x000026 → Pen 6 = Rot).
+- **Backfill der Bildschirme von Programmen:** Was ein geschlossenes Fenster auf dem Bildschirm
+  selbst freilegt, füllt AROS jetzt mit Farbe 0 (`InstallLayerInfoHook(LAYERS_BACKFILL)`) statt mit
+  der Akzentfarbe von QRX OS One.
+
+Offen: Die Symbole der Leisten fehlen weiterhin, man sieht nur die Rahmen. Der Bildschirm ist ein
+emulierter planarer Bildschirm (`planar_open`). Fenster an der Bildschirmecke zeichnen in die Planes,
+Fenster mit Versatz (die Leisten bei y=12) direkt auf den Host. `planar_show` malt bei jeder Änderung
+der Planes das ganze Bild über den Bildschirm-RastPort und überschreibt dabei die direkt gezeichneten
+Fensterinhalte. Ein Versuch mit eigenen Layern pro Fenster auf den Planes hat das nicht gelöst; ohne
+Planar-Emulation (`QRX_OS3_NOPLANAR`) bleibt ATcadMax nach `OpenScreen` stehen.
+
+## FireFront: all Picasso96 BitMaps through graphics (2026-12-19)
+
+The QRXOS3 bridge kept at most 64 BitMaps from `p96AllocBitMap` (8 bits, CLUT) as graphics
+BitMaps. FireFront allocates about 190: a frame of each unit and of each explosion gets its own
+(87x87, 111x111...). From the 65th on, a BitMap became an ARGB BitMap of `qrx_os4_gfx.c`.
+`p96WritePixelArray` wrote grey into it, and ReadPixel then did not read back the pens the game
+had written. The game's check after writing failed, so it set the picture again pixel by pixel
+with `WritePixel` (tileset 28 s, explosions 20 s). The table now holds 1024 BitMaps
+(`P96_MAXBM`). The QRXMorphOS session made the same change at the same time (d64d0fe5). Its
+version also forgets the ARGB BitMaps of `qrx_os4_gfx.c` once they are freed.
+
+In a traced run, all 192 BitMaps and 108 `p96WritePixelArray` calls go to graphics BitMaps, with
+no `WritePixel` at all (before: about 255,000 calls). In QRX OS One 64 the game is on screen about
+95 s after the start, boot included (before: about 160 s). The magenta loading phase and HUD
+background came from the same limit (pen 0 of the ARGB BitMaps); the HUD now shows its dark colours.
+
+## Verschachtelte PushMethod in Notifys: LumiSMB (2026-12-19)
+
+LumiSMB meldet Zustandswechsel mit
+`MUIM_Notify(attr, val, app, 6, MUIM_Application_PushMethod, app, 3, MUIM_CallHook, hook, arg)`.
+`method_to_host` übersetzte nur die äußere Methode (PushMethod); der Hook der geschobenen
+`MUIM_CallHook`-Nachricht blieb ein roher 68k-Zeiger. Feuerte der Notify, rief Zunes
+`Notify__MUIM_CallHook` → `CallHookPkt` ein `h_Entry` aus Gastspeicher im Host-Layout auf
+(Bus-Error an einer Müll-Adresse wie 0x436b06157c). Jetzt übersetzt `method_to_host` eine
+PushMethod rekursiv: Ziel, Anzahl, dann die geschobene Methode mit ihren eigenen Regeln
+(CallHook-Hook → `host_hook`). LumiSMB startet danach seinen Server (Port 445, WS-Discovery,
+mDNS, NetBIOS).
+
+Fehlersuche bei Host-Abstürzen von QRXOS3 (Software Failure mit Task „C:QRXOS3“): den Kernel
+mit `faultdump` in der Kommandozeile starten (`--cmdline "econsole-startup faultdump"` statt der
+von run.sh), dann stehen Register und der ganze Task-Stack auf der Debug-Konsole (stdout von
+qrx_ec64_run). QRXOS3 mit `--heartbeat 60` schreibt `QRXBT anchor` und `[libmap]`-Zeilen ins
+Log; mit `llvm-nm` des Binaries (Anker `qrx_bt_anchor`) bzw. der Bibliothek (Vektor 1 =
+`*_1_*OpenLib`, Offset in `.text`) lassen sich die Rücksprungadressen auf dem Stack Funktionen
+zuordnen.

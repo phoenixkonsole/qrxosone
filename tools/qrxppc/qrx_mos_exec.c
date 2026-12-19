@@ -316,6 +316,13 @@ static uint32_t f_freevec(qrx_mos_t *m)
     return 0;
 }
 
+/* MorphOS task-pooled memory (AllocTaskPooled/AllocVecTaskPooled d0 = size, the Free calls a1):
+ * freed with the task on MorphOS; here plain allocations, the program's memory ends with it */
+static uint32_t f_alloctaskpooled(qrx_mos_t *m)
+{
+    return QRX_D(0) ? qrx_mos_alloc(m, QRX_D(0), 0) : 0;
+}
+
 static uint32_t f_availmem(qrx_mos_t *m)
 {
     uint32_t flags = QRX_D(1), total, largest = 0, v;
@@ -866,7 +873,11 @@ static uint32_t open_lib(qrx_mos_t *m, uint32_t name_ptr, uint32_t version)
     base = qrx_mos_find_lib(m, name, version);
     if (base) {
         qrx_mos_wr16(m, base + 32, (uint16_t)(qrx_mos_rd16(m, base + 32) + 1));
-    } else if ((base = qrx_mos_native_open(m, name, version)) == 0) {
+    } else if ((base = qrx_mos_native_open(m, name, version)) == 0
+#ifdef __AROS__
+               && (base = qrx_mos_mui_mcc_open(m, name, version)) == 0
+#endif
+               ) {
         qrx_mos_log(m, "OpenLibrary(\"%s\", %u): not available in QRXMorphOS",
                     name, version);
     }
@@ -1695,6 +1706,16 @@ static void do_io(qrx_mos_t *m, uint32_t io)
         return;
     if (dev && dev == null_device_find(m, "clipboard.device") && qrx_mos_clipdev_io(m, io))
         return;
+    if (dev && dev == null_device_find(m, "audio.device") && cmd >= 0x20 && cmd <= 0x23) {
+        /* ADCMD_ALLOCATE: the first choice of ioa_Data's channel masks (Atari800-RTG takes all
+         * four, then writes Paula itself); ADCMD_FREE, SETPREC, LOCK: done */
+        if (cmd == 0x20) {
+            uint32_t data = RD32(io + 34), len = RD32(io + 38);
+            WR32(io + 24, data && len ? (qrx_mos_rd8(m, data) & 0x0Fu) : 0x0Fu);
+            qrx_mos_wr16(m, io + 32, 1);         /* ioa_AllocKey */
+        }
+        return;
+    }
     qrx_mos_wr8(m, io + 31, (uint8_t)-3); /* IOERR_NOCMD */
 }
 
@@ -2643,6 +2664,10 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -678, "ObtainSemaphoreShared", f_obtainsemaphoreshared, 0 },
     { -684, "AllocVec", f_allocvec, 0 },
     { -690, "FreeVec", f_freevec, 0 },
+    { -858, "AllocTaskPooled", f_alloctaskpooled, 0 },
+    { -864, "FreeTaskPooled", f_freevec, 0 },
+    { -870, "AllocVecTaskPooled", f_alloctaskpooled, 0 },
+    { -876, "FreeVecTaskPooled", f_freevec, 0 },
     { -696, "CreatePool", f_createpool, 0 },
     { -702, "DeletePool", f_deletepool, 0 },
     { -708, "AllocPooled", f_allocpooled, 0 },

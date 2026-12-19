@@ -158,8 +158,10 @@ Nicht im Gast geprüft: ASL-Requester, Drag&Drop, Vollbild, Tastatur und Maus (d
 4. **collect-aros:** Mit `-Wl,--gc-sections` sieht es undefinierte Symbole nicht mehr – configure hält dann jede
    Funktion für vorhanden. Der Port linkt ohne.
 5. **prebuilt-toolchains:** Im LLVM-Archiv zeigen die Links `clang`, `clang++`, `ld.lld`, `llvm-ranlib`, `llvm-strip`,
-   `llvm-readelf` ins Leere (relativer Pfad mit doppeltem Verzeichnis); `collect-aros` sucht den Linker fest unter
-   `/opt/qrx-os-one/aros64/tc/bin`. `env.sh` legt beides an.
+   `llvm-readelf` ins Leere (relativer Pfad mit doppeltem Verzeichnis); `collect-aros` sucht `ld.lld`, `llvm-nm`,
+   `llvm-strip` und `llvm-objdump` unter einem fest eingebauten Pfad, der je nach Bau anders ist
+   (`/opt/qrx-os-one/aros64/tc/bin`, im Archiv ab 5684e57 `/opt/qrx-build/work/tc/bin`). `env.sh` repariert die
+   Links und liest den Pfad aus `collect-aros` selbst, um dort einen Link auf das LLVM anzulegen.
 
 ## Name und Marke: KittyPlay
 
