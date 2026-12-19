@@ -1473,7 +1473,9 @@ static const qd_objc_method_t m_NSView[] = {
 static int title_h(int style) { return style & 1 ? 22 : 0; }     /* NSTitledWindowMask */
 /* the toolbar strip sits between the title bar and the content view (qd_controls.inc lays it out) */
 #define TOOLBAR_H 36
-static int toolbar_h(qd_t *q, ak_t *a) { return a->toolbar && akx(a->toolbar) && akx(a->toolbar)->visible ? TOOLBAR_H : 0; }
+/* toolbar height by display mode (cell_type): icon only 36, label only 28, icon and label 56 (small size 46) */
+static int toolbar_mode_h(ak_t *t) { return t->cell_type == 2 ? TOOLBAR_H : t->cell_type == 3 ? 28 : t->align == 2 ? 46 : 56; }
+static int toolbar_h(qd_t *q, ak_t *a) { return a->toolbar && akx(a->toolbar) && akx(a->toolbar)->visible ? toolbar_mode_h(akx(a->toolbar)) : 0; }
 static int frame_top(qd_t *q, ak_t *a) { return title_h(a->style) + toolbar_h(q, a); }
 static void win_toolbar_layout(qd_t *q, uint32_t w);
 static void win_apply_frame(qd_t *q, uint32_t w)
@@ -2014,16 +2016,22 @@ static void draw_view(qd_t *q, uint32_t v, uint32_t ctx)
     qd_cg_grestore(q, ctx);
 }
 static int displaying;
+static uint32_t displaying_win;
 static void display_window(qd_t *q, uint32_t w, int force)
 {
     ak_t *a = ak(q, w);
-    if (!a->visible || displaying) return;
+    if (!a->visible || displaying) {
+        if (getenv("QRX_DARWIN_TRACE_UI") && a->visible) fprintf(stderr, "qrx-darwin: display_window %08x skipped: already displaying %08x\n", w, displaying_win);
+        return;
+    }
     (void)force;
     win_ensure_ref(q, w);
     uint32_t port = qd_window_port(q, a->wref);
     uint32_t ctx = port ? qd_cg_context_for_port(q, port) : 0;
-    if (!ctx) return;
+    if (!ctx) { if (getenv("QRX_DARWIN_TRACE_UI")) fprintf(stderr, "qrx-darwin: display_window %08x: no context (port %08x)\n", w, port); return; }
+    if (getenv("QRX_DARWIN_TRACE_UI")) fprintf(stderr, "qrx-darwin: display_window %08x\n", w);
     displaying = 1;
+    displaying_win = w;
     a->views_dirty = 0;
     double bg[4] = { .91, .91, .91, 1 };
     if (a->bg) color_rgba(q, a->bg, bg);
@@ -2032,7 +2040,7 @@ static void display_window(qd_t *q, uint32_t w, int force)
     if (a->tbview && toolbar_h(q, a)) {
         float tw = a->wfr[2], ty = a->wfr[3] - frame_top(q, a);
         qd_cg_set_fill(q, ctx, .80, .80, .80, 1);
-        qd_cg_fill_rect(q, ctx, 0, ty, tw, TOOLBAR_H);
+        qd_cg_fill_rect(q, ctx, 0, ty, tw, toolbar_h(q, a));
         qd_cg_set_fill(q, ctx, .55, .55, .55, 1);
         qd_cg_fill_rect(q, ctx, 0, ty, tw, 1);
         draw_view(q, a->tbview, ctx);
@@ -2228,12 +2236,20 @@ static int key_matches(qd_t *q, uint32_t it, uint32_t e)
 static int menu_key(qd_t *q, uint32_t m, uint32_t e)
 {
     uint32_t items = menu_items(q, m);
+    if (getenv("QRX_DARWIN_TRACE_MENU")) {
+        uint32_t d = ak(q, m)->mdelegate;
+        fprintf(stderr, "qrx-darwin: menu \"%s\" %u items delegate %s\n", S(q, ak(q, m)->mtitle), arr_n(q, items), d ? qd_objc_class_name(q, d) : "-");
+    }
     for (uint32_t i = 0, n = arr_n(q, items); i < n; i++) {
         uint32_t it = arr_at(q, items, i);
         ak_t *a = ak(q, it);
         if (a->submenu) {
             send0(q, a->submenu, "update");
             if (menu_key(q, a->submenu, e)) return 1;
+        } else if (getenv("QRX_DARWIN_TRACE_MENU") && a->key_equiv && *S(q, a->key_equiv)) {
+            fprintf(stderr, "qrx-darwin: menu key '%s' mods %x on \"%s\" action %s disabled %d matches %d\n", S(q, a->key_equiv),
+                    (unsigned)a->mods, S(q, a->mtitle), sel_name(q, a->action), a->disabled, key_matches(q, it, e));
+            if (key_matches(q, it, e) && validate_item(q, it)) { perform_item(q, it); return 1; }
         } else if (key_matches(q, it, e) && validate_item(q, it)) {
             perform_item(q, it);
             return 1;
@@ -2658,7 +2674,9 @@ static uint32_t make_event(qd_t *q, const qd_tb_event_t *ev)
         }
         uint32_t w = key_win;
         ak_t *a = w ? ak(q, w) : NULL;
-        uint32_t e = event_new(q, ev->kind, a ? mouse_gx - a->wfr[0] : 0, a ? screen_h() - mouse_gy - a->wfr[1] : 0, mods, w);
+        int kind = ev->kind;
+        if (ev->code >= 0x37 && ev->code <= 0x3E) { kind = 12; chars = str(q, ""); u[0] = 0; ch = 0; }   /* modifier keys: NSFlagsChanged */
+        uint32_t e = event_new(q, kind, a ? mouse_gx - a->wfr[0] : 0, a ? screen_h() - mouse_gy - a->wfr[1] : 0, mods, w);
         qd_w32(q, e + EV_CHARS, retain(q, chars));
         char lo[8];
         snprintf(lo, sizeof lo, "%s", u);
@@ -2685,6 +2703,7 @@ static uint32_t next_event(qd_t *q, uint32_t mask, double until, int dequeue)
     for (;;) {
         sync_menus(q);
         display_all(q);
+        if (nposted) qd_host_pump(q);       /* a program that keeps posting its own events still gets its screen shown */
         for (int i = 0; i < nposted; i++) {
             uint32_t e = posted_events[i];
             if (mask & (1u << (qd_r32(q, e + EV_TYPE) & 31))) {
@@ -2733,11 +2752,25 @@ static void app_sendEvent(qd_t *q)
     uint32_t old = current_event;
     current_event = retain(q, e);
     int type = (int)qd_r32(q, e + EV_TYPE);
+    if (type == 10 && getenv("QRX_DARWIN_TRACE_KEYS"))
+        fprintf(stderr, "qrx-darwin: keyDown \"%s\" mods %x\n", S(q, send0(q, e, "charactersIgnoringModifiers")), qd_r32(q, e + EV_MODS));
     if (type == 10 && (qd_r32(q, e + EV_MODS) & (1u << 20))) {
         uint32_t w = key_win;
         int done = 0;
         if (w && ak(q, w)->content) done = send1(q, ak(q, w)->content, "performKeyEquivalent:", e) & 0xFF;
+        if (getenv("QRX_DARWIN_TRACE_KEYS")) fprintf(stderr, "qrx-darwin: key equivalent: window %d, main menu %08x\n", done, main_menu);
         if (!done && main_menu) done = menu_key(q, main_menu, e);
+        if (!done) {                                    /* toolbox menus (a Carbon menu bar in a Cocoa program) */
+            uint32_t nm = qd_r32(q, e + EV_MODS), mref, cmd;
+            uint32_t cm = 0x100 | (nm & (1u << 17) ? 0x200 : 0) | (nm & (1u << 19) ? 0x800 : 0) | (nm & (1u << 18) ? 0x1000 : 0);
+            const char *c = S(q, send0(q, e, "charactersIgnoringModifiers"));
+            int idx;
+            if (*c && qd_menu_match_key(q, (uint8_t)*c, cm, &mref, &idx, &cmd)) {
+                qd_menu_update_status(q, cmd, mref, idx);
+                if (qd_menu_item_enabled(q, mref, idx)) qd_send_menu_command(q, cmd, mref, idx, 0);
+                done = 1;
+            }
+        }
         if (!done && w) send1(q, w, "sendEvent:", e);
     } else if (type == 10 || type == 11 || type == 12) {
         if (key_win) send1(q, key_win, "sendEvent:", e);
@@ -2813,29 +2846,66 @@ static void app_isRunning(qd_t *q) { RET(app_running); }
 static void app_isActive(qd_t *q) { RET(app_active); }
 static void app_activate(qd_t *q) { app_active = 1; }
 static void app_updateWindows(qd_t *q) { display_all(q); }
-static int modal_running;
-static uint32_t modal_code;
+/* modal sessions nest: -stopModal ends the innermost; while one runs, mouse events for other windows are dropped */
+static struct { uint32_t win; int running; uint32_t code; } modal_stack[16];
+static int modal_depth;
+static int modal_push(uint32_t w)
+{
+    if (modal_depth >= 16) return -1;
+    modal_stack[modal_depth].win = w;
+    modal_stack[modal_depth].running = 1;
+    modal_stack[modal_depth].code = 0;
+    return modal_depth++;
+}
+static int modal_find(uint32_t w) { for (int i = modal_depth - 1; i >= 0; i--) if (modal_stack[i].win == w) return i; return -1; }
+static void modal_pop(int lvl) { if (lvl >= 0 && lvl < modal_depth) modal_depth = lvl; }
+static void modal_dispatch(qd_t *q, uint32_t e, uint32_t w)
+{
+    uint32_t t = qd_r32(q, e + EV_TYPE), ew = qd_r32(q, e + EV_WIN);
+    int mouse = (t >= 1 && t <= 9) && t != 5;          /* down/up/dragged of any button, not mouse moved */
+    if (mouse && ew && ew != w && !(send0(q, ew, "worksWhenModal") & 0xFF)) return;
+    send1(q, nsapp, "sendEvent:", e);
+}
 static void app_runModalForWindow(qd_t *q)
 {
     uint32_t w = ARG(0);
     send1(q, w, "makeKeyAndOrderFront:", 0);
-    modal_running = 1;
-    modal_code = 0;
-    while (modal_running && !q->exited) {
-        uint32_t e = next_event(q, 0xFFFFFFFFu, now_ref() + 0.05, 1);
-        if (e) send1(q, nsapp, "sendEvent:", e);
+    int lvl = modal_push(w);
+    if (getenv("QRX_DARWIN_TRACE_ACTIONS")) {
+        ak_t *wa = ak(q, w);
+        fprintf(stderr, "qrx-darwin: runModalForWindow %08x (%s \"%s\" %.0f,%.0f %.0fx%.0f visible %d wref %08x front %08x) level %d thread %08x\n", w,
+                qd_objc_class_name(q, w), S(q, wa->title), wa->wfr[0], wa->wfr[1], wa->wfr[2], wa->wfr[3], wa->visible, wa->wref, qd_tb_front_window(), lvl, qd_thread_self(q));
     }
-    RET(modal_code);
+    if (lvl < 0) { RET((uint32_t)-1001); return; }
+    while (modal_depth > lvl && modal_stack[lvl].running && !q->exited) {
+        uint32_t e = next_event(q, 0xFFFFFFFFu, now_ref() + 0.05, 1);
+        if (e) modal_dispatch(q, e, w);
+    }
+    uint32_t code = modal_stack[lvl].code;
+    if (getenv("QRX_DARWIN_TRACE_ACTIONS")) fprintf(stderr, "qrx-darwin: runModalForWindow %08x ends with %d\n", w, (int)code);
+    modal_pop(lvl);
+    RET(code);
 }
-static void app_stopModal(qd_t *q) { modal_running = 0; modal_code = (uint32_t)-1000; }
-static void app_stopModalWithCode(qd_t *q) { modal_running = 0; modal_code = ARG(0); }
-static void app_beginModalSession(qd_t *q) { send1(q, ARG(0), "makeKeyAndOrderFront:", 0); RET(ARG(0)); }
+static void modal_stop(uint32_t code)
+{
+    if (getenv("QRX_DARWIN_TRACE_ACTIONS")) fprintf(stderr, "qrx-darwin: stopModal %d at depth %d\n", (int)code, modal_depth);
+    for (int i = modal_depth - 1; i >= 0; i--)
+        if (modal_stack[i].running) { modal_stack[i].running = 0; modal_stack[i].code = code; return; }
+}
+static void app_stopModal(qd_t *q) { modal_stop((uint32_t)-1000); }
+static void app_stopModalWithCode(qd_t *q) { modal_stop(ARG(0)); }
+static void app_abortModal(qd_t *q) { modal_stop((uint32_t)-1001); }
+static void app_beginModalSession(qd_t *q) { send1(q, ARG(0), "makeKeyAndOrderFront:", 0); modal_push(ARG(0)); RET(ARG(0)); }
 static void app_runModalSession(qd_t *q)
 {
+    int lvl = modal_find(ARG(0));
     uint32_t e = next_event(q, 0xFFFFFFFFu, now_ref(), 1);
-    if (e) send1(q, nsapp, "sendEvent:", e);
-    RET(modal_running ? (uint32_t)-1002 : modal_code);
+    if (e) modal_dispatch(q, e, ARG(0));
+    if (lvl < 0) { RET((uint32_t)-1000); return; }
+    RET(modal_stack[lvl].running ? (uint32_t)-1002 : modal_stack[lvl].code);
 }
+static void app_endModalSession(qd_t *q) { modal_pop(modal_find(ARG(0))); }
+static void app_modalWindow(qd_t *q) { RET(modal_depth ? modal_stack[modal_depth - 1].win : 0); }
 static void app_beginSheet(qd_t *q)       /* beginSheet:modalForWindow:modalDelegate:didEndSelector:contextInfo: */
 {
     uint32_t sheet = ARG(0);
@@ -2888,9 +2958,9 @@ static const qd_objc_method_t m_NSApplication[] = {
     { "-unhideWithoutActivation", noop }, { "-isHidden", nil_ret }, { "-hideOtherApplications:", noop },
     { "-unhideAllApplications:", noop }, { "-updateWindows", app_updateWindows }, { "-setWindowsNeedUpdate:", noop },
     { "-preventWindowOrdering", noop }, { "-runModalForWindow:", app_runModalForWindow }, { "-stopModal", app_stopModal },
-    { "-stopModalWithCode:", app_stopModalWithCode }, { "-abortModal", app_stopModal },
+    { "-stopModalWithCode:", app_stopModalWithCode }, { "-abortModal", app_abortModal },
     { "-beginModalSessionForWindow:", app_beginModalSession }, { "-runModalSession:", app_runModalSession },
-    { "-endModalSession:", noop }, { "-modalWindow", nil_ret },
+    { "-endModalSession:", app_endModalSession }, { "-modalWindow", app_modalWindow },
     { "-beginSheet:modalForWindow:modalDelegate:didEndSelector:contextInfo:", app_beginSheet },
     { "-endSheet:", app_endSheet }, { "-endSheet:returnCode:", app_endSheet },
     { "-applicationIconImage", app_iconImage }, { "-setApplicationIconImage:", noop },
@@ -2993,6 +3063,8 @@ static void wt_initWithCoder(qd_t *q)
     if (title) send1(q, w, "setTitle:", title);
     uint32_t view = send1(q, coder, "decodeObjectForKey:", str(q, "NSWindowView"));
     if (view) send1(q, w, "setContentView:", view);
+    uint32_t tb = send1(q, coder, "decodeObjectForKey:", str(q, "NSViewClass"));   /* Interface Builder keeps the toolbar here */
+    if (tb && qd_objc_is_kind(q, tb, C(q, "NSToolbar"))) send1(q, w, "setToolbar:", tb);
     float mn[2];
     uint32_t ms = send1(q, coder, "decodeObjectForKey:", str(q, "NSMinSize"));
     if (ms) { scan_rect(S(q, ms), mn, 2); ak(q, w)->minsz[0] = mn[0]; ak(q, w)->minsz[1] = mn[1]; }
@@ -3054,7 +3126,8 @@ static void od_initWithCoder(qd_t *q)
     a->extra[2] = retain(q, send1(q, coder, "decodeObjectForKey:", str(q, "NSObjectsValues")));
     a->extra[3] = retain(q, send1(q, coder, "decodeObjectForKey:", str(q, "NSConnections")));
     a->items = retain(q, send1(q, coder, "decodeObjectForKey:", str(q, "NSVisibleWindows")));
-    send1(q, coder, "decodeObjectForKey:", str(q, "NSNamesKeys"));
+    ak(q, SELF)->cell = send1(q, coder, "decodeObjectForKey:", str(q, "NSNamesKeys"));
+    ak(q, SELF)->label = send1(q, coder, "decodeObjectForKey:", str(q, "NSNamesValues"));
     RET(SELF);
 }
 static const qd_objc_method_t m_NSCustomObject[] = { { "-initWithCoder:", co_initWithCoder }, { NULL } };
@@ -3101,6 +3174,23 @@ static int load_nib(qd_t *q, const char *path, uint32_t owner, uint32_t tops)
         if (owner && responds(q, owner, "awakeFromNib")) send0(q, owner, "awakeFromNib");
         uint32_t vis = send0(q, a->items, "allObjects");
         for (uint32_t i = 0, n = arr_n(q, vis); i < n; i++) send1(q, arr_at(q, vis, i), "orderFront:", 0);
+        /* the object named "MainMenu" (or "Main Menu") in the names table becomes the application's main menu */
+        a = ak(q, od);
+        for (uint32_t i = 0, nk = arr_n(q, a->cell), nv = arr_n(q, a->label); i < nk && i < nv; i++) {
+            uint32_t m = arr_at(q, ak(q, od)->cell, i), nm = arr_at(q, ak(q, od)->label, i);
+            if ((!strcmp(S(q, nm), "MainMenu") || !strcmp(S(q, nm), "Main Menu")) && m && qd_objc_is_kind(q, m, C(q, "NSMenu")) && owner == nsapp && !main_menu) {
+                if (getenv("QRX_DARWIN_TRACE_NIB")) fprintf(stderr, "qrx-darwin: nib: main menu %08x\n", m);
+                send1(q, nsapp, "setMainMenu:", m);
+            }
+        }
+        /* the object data stays (our arrays keep their elements for good), but a nib does not own its owner: take
+           the owner out of the decoded lists, or a controller that releases itself would never be deallocated */
+        if (owner && owner != nsapp) {
+            a = ak(q, od);
+            uint32_t lists[3] = { a->extra[1], a->extra[2], a->cell };
+            for (int i = 0; i < 3; i++)
+                if (lists[i] && responds(q, lists[i], "removeObjectIdenticalTo:")) send1(q, lists[i], "removeObjectIdenticalTo:", owner);
+        }
         release(q, u);
         return 1;
     }

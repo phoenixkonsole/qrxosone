@@ -257,6 +257,7 @@ static uint32_t key_focus_window(qd_t *q);
 static uint32_t ev_mods(void);
 static int appkit_mouse;
 extern void (*qd_appkit_menu_hook)(qd_t *q, uint32_t cmd, uint32_t menu, int index);
+int qd_objc_is_object(qd_t *q, uint32_t o);
 extern void (*qd_appkit_menu_open_hook)(qd_t *q, uint32_t menu);
 static void get_rect(qd_t *q, uint32_t a, int *t, int *l, int *b, int *r);
 static int title_height(qd_t *q, uint32_t w);
@@ -335,7 +336,7 @@ static uint32_t next_event(qd_t *q)
         uint32_t e = new_event(q, FOURCC('k', 'e', 'y', 'b'), down ? 1 : 3);   /* raw key down / up */
         qd_w32(q, e + EV_KCOD, (uint32_t)code);
         qd_w32(q, e + EV_KCHR, (uint32_t)ch);
-        qd_w32(q, e + EV_KMOD, ev_mods() & ~0x80u);
+        qd_w32(q, e + EV_KMOD, (ev_mods() & ~0x1B80u) | qd_host_key_mods());
         uint32_t fw = key_focus_window(q);
         if (fw) qd_w32(q, e + EV_TARGET, fw ^ 0x80000000u);
         return e;
@@ -675,7 +676,8 @@ static uint32_t dispatch_event(qd_t *q, uint32_t e, uint32_t target)
 /* a menu command (key equivalent or menu bar choice): kEventCommandProcess with an HICommand from the menu */
 void qd_send_menu_command(qd_t *q, uint32_t cmd, uint32_t menu, int index, uint32_t target)
 {
-    if (qd_appkit_menu_hook) { qd_appkit_menu_hook(q, cmd, menu, index); return; }
+    /* items of the Cocoa main menu carry their NSMenuItem; toolbox menus of a Cocoa program take the Carbon path */
+    if (qd_appkit_menu_hook && cmd && qd_objc_is_object(q, cmd)) { qd_appkit_menu_hook(q, cmd, menu, index); return; }
     uint32_t c = new_event(q, FOURCC('c', 'm', 'd', 's'), 1);
     qd_w32(q, c + EV_CMD, cmd);
     qd_w32(q, c + EV_KCOD, menu);
@@ -842,6 +844,7 @@ static int classic_event(qd_t *q, uint32_t rec)
     qd_w16(q, rec + 12, (uint16_t)x);
     qd_w16(q, rec + 14, (uint16_t)ev_mods());
     if (qd_host_next_key(&down, &code, &ch)) {
+        qd_w16(q, rec + 14, (uint16_t)((ev_mods() & ~0x1B00u) | qd_host_key_mods()));
         qd_w16(q, rec, down ? 3 : 4);
         qd_w32(q, rec + 2, (uint32_t)code << 8 | (uint32_t)ch);
         return 1;
@@ -2535,10 +2538,82 @@ static uint8_t *tiff_decode(const uint8_t *f, size_t len, int *w, int *h)
     #undef T16
     #undef T32
 }
+/* icns: the biggest picture it has. PNG entries (ic07..ic14) go to the PNG decoder; the classic ones are
+ * 24-bit RGB, each channel packed (n < 0x80: n+1 literal bytes, else repeat the next byte n-125 times),
+ * with an 8-bit mask beside them. JPEG 2000 entries are skipped. */
+static int icns_unpack(const uint8_t *s, size_t n, uint8_t *rgba, int px)
+{
+    size_t o = 0;
+    for (int ch = 0; ch < 3; ch++) {
+        int k = 0;
+        while (k < px) {
+            if (o >= n) return 0;
+            int b = s[o++];
+            if (b < 0x80) {
+                for (int i = 0; i <= b && k < px; i++) { if (o >= n) return 0; rgba[4 * k++ + ch] = s[o++]; }
+            } else {
+                if (o >= n) return 0;
+                uint8_t v = s[o++];
+                for (int i = 0; i < b - 125 && k < px; i++) rgba[4 * k++ + ch] = v;
+            }
+        }
+    }
+    return 1;
+}
+static uint8_t *icns_decode(const uint8_t *d, size_t len, int *w, int *h)
+{
+    static const struct { char rgb[5], mask[5]; int size, skip; } classic[] = {
+        { "it32", "t8mk", 128, 4 }, { "ih32", "h8mk", 48, 0 }, { "il32", "l8mk", 32, 0 }, { "is32", "s8mk", 16, 0 },
+    };
+    const uint8_t *best_png = NULL;
+    size_t best_png_n = 0;
+    int best_png_side = 0;
+    for (size_t o = 8; o + 8 <= len;) {
+        uint32_t n = (uint32_t)d[o + 4] << 24 | (uint32_t)d[o + 5] << 16 | (uint32_t)d[o + 6] << 8 | d[o + 7];
+        if (n < 8 || o + n > len) break;
+        if (n > 16 && !memcmp(d + o + 8, "\x89PNG", 4)) {
+            int side = (int)((uint32_t)d[o + 24] << 24 | (uint32_t)d[o + 25] << 16 | (uint32_t)d[o + 26] << 8 | d[o + 27]);
+            if (side > best_png_side && side <= 1024) { best_png = d + o + 8; best_png_n = n - 8; best_png_side = side; }
+        }
+        o += n;
+    }
+    if (best_png) {
+        int c;
+        uint8_t *px = stbi_load_from_memory(best_png, (int)best_png_n, w, h, &c, 4);
+        if (px) return px;
+    }
+    for (unsigned t = 0; t < sizeof classic / sizeof *classic; t++) {
+        const uint8_t *rgb = NULL, *mask = NULL;
+        size_t rgb_n = 0, mask_n = 0;
+        for (size_t o = 8; o + 8 <= len;) {
+            uint32_t n = (uint32_t)d[o + 4] << 24 | (uint32_t)d[o + 5] << 16 | (uint32_t)d[o + 6] << 8 | d[o + 7];
+            if (n < 8 || o + n > len) break;
+            if (!memcmp(d + o, classic[t].rgb, 4)) { rgb = d + o + 8; rgb_n = n - 8; }
+            if (!memcmp(d + o, classic[t].mask, 4)) { mask = d + o + 8; mask_n = n - 8; }
+            o += n;
+        }
+        int side = classic[t].size, px = side * side;
+        if (!rgb || rgb_n <= (size_t)classic[t].skip) continue;
+        uint8_t *out = malloc((size_t)px * 4);
+        if (!out) return NULL;
+        for (int i = 0; i < px; i++) out[4 * i + 3] = mask && mask_n >= (size_t)px ? mask[i] : 255;
+        const uint8_t *src = rgb + classic[t].skip;
+        size_t sn = rgb_n - (size_t)classic[t].skip;
+        int ok = 1;
+        if (sn == (size_t)px * 3)                       /* stored unpacked */
+            for (int i = 0; i < px; i++) { out[4 * i] = src[3 * i]; out[4 * i + 1] = src[3 * i + 1]; out[4 * i + 2] = src[3 * i + 2]; }
+        else ok = icns_unpack(src, sn, out, px);
+        if (!ok) { free(out); continue; }
+        *w = *h = side;
+        return out;
+    }
+    return NULL;
+}
 static uint8_t *decode_image(const uint8_t *data, size_t len, int *w, int *h)
 {
     if (len > 4 && ((data[0] == 'M' && data[1] == 'M') || (data[0] == 'I' && data[1] == 'I')))
         return tiff_decode(data, len, w, h);
+    if (len > 16 && !memcmp(data, "icns", 4)) return icns_decode(data, len, w, h);
     int c;
     return stbi_load_from_memory(data, (int)len, w, h, &c, 4);
 }
