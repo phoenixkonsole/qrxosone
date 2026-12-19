@@ -713,6 +713,9 @@ void qd_exit(qd_t *q, int code)
 
 void qd_set_errno(qd_t *q, int e)
 {
+    static int watch = -2;
+    if (watch == -2) watch = getenv("QRX_DARWIN_TRACE_ERRNO") ? atoi(getenv("QRX_DARWIN_TRACE_ERRNO")) : -1;
+    if (watch >= 0 && e == watch) fprintf(stderr, "qrx-darwin: errno %d (lr %08x)\n", e, q->p.cpu.lr);
     if (q->errno_addr)
         qd_w32(q, q->errno_addr, (uint32_t)e);   /* Linux and Darwin numbers agree below 35 */
 }
@@ -863,7 +866,13 @@ static void run(qd_t *q, int until_depth)
         if (st == QRX_PPC_HALT) {
             fprintf(stderr, "qrx-darwin: jump to 0 (from lr %08x)\n", q->p.cpu.lr);
         } else if (st == QRX_PPC_FAULT) {
-            fprintf(stderr, "qrx-darwin: bad access at %08x, pc %08x, lr %08x\n", q->p.fault_addr, q->p.cpu.pc, q->p.cpu.lr);
+            fprintf(stderr, "qrx-darwin: bad access at %08x, pc %08x, lr %08x%s\n", q->p.fault_addr, q->p.cpu.pc, q->p.cpu.lr, q->exited ? " (after exit)" : "");
+            if (getenv("QRX_DARWIN_FAULT_CHAIN")) {   /* the PowerPC return addresses up the stack */
+                uint32_t sp = q->p.cpu.gpr[1];
+                fprintf(stderr, "qrx-darwin: chain:");
+                for (int d = 0; d < 24 && sp && sp < QD_SPACE; d++) { sp = qd_r32(q, sp); if (!sp || sp >= QD_SPACE) break; fprintf(stderr, " %x", qd_r32(q, sp + 8)); }
+                fputc('\n', stderr);
+            }
         } else {
             uint32_t pc = st == QRX_PPC_TRAP ? q->p.cpu.srr0 : q->p.cpu.pc;
             fprintf(stderr, "qrx-darwin: %s at %08x: %08x", st == QRX_PPC_TRAP ? "trap" : "unknown instruction",
@@ -1080,8 +1089,14 @@ static void thread_main(void)
     th->result = q->p.cpu.gpr[3];
     th->done = 1;
     nthreads_live--;
-    for (;;)
-        qd_yield(q, 0);                 /* never comes back here */
+    for (;;) {                          /* never comes back here: hand over even to the last live thread */
+        int n = pick(0, 0);
+        if (n >= 0) {
+            if (threads[n].coop) coop_owner = n;
+            switch_to(q, n);
+        } else
+            usleep(500);
+    }
 }
 
 uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg)

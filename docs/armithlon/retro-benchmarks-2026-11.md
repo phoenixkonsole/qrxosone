@@ -1418,9 +1418,43 @@ Fehler, die diese Demos aufgedeckt haben:
   Bilder des Büros (je 1600×720 Pixel) im Speicher.
 
 Noch offen: Five Nights at Freddy's skaliert sein 1280×720-Bild auf das 1024×768-Fenster, am
-linken Rand fehlen dabei etwa 64 Pixel. Kettou Danmaku und das Laden der Unity-Level brauchen
-einen schnelleren 32-Bit-Kern. Der neue JIT von qrx64 übersetzt nur x86-64-Code und läuft nur auf
-AArch64, die 32-Bit-Demos haben davon noch nichts.
+linken Rand fehlen dabei etwa 64 Pixel. Kettou Danmaku und das Laden der Unity-Level sind
+im Interpreter (x86-64-Host) langsam. Auf AArch64 übernimmt das der 32-Bit-Host-JIT, siehe den nächsten Abschnitt.
+
+## 32-Bit-JIT im Host-Build: Messung und Ergänzung (Stand 2026-12-19)
+
+Für die 32-Bit-Titel (PE32, `qrx-win32`) gibt es keinen zweiten JIT: Der x86→AArch64-JIT aus
+`full68k/qrx86_hostjit.c` (siehe oben, „x86-JIT für den Host“) deckt Ganzzahl, x87 und SSE bereits
+nativ ab. Er ist nur im AArch64-Build aktiv. Auf einem x86-64-Rechner läuft immer der Interpreter;
+dort bekommt man den JIT nur als AArch64-Build unter qemu:
+
+```
+CC=aarch64-linux-gnu-gcc QRX_OPT="-O3 -static" bash tools/qrx86/retrobench/build-host.sh OUT
+qemu-aarch64 OUT/qrx-win32-hg spiel.exe            # JIT
+QRX86_NOJIT=1 qemu-aarch64 OUT/qrx-win32-hg ...    # Interpreter
+QRX86_JIT_STATS=1 ...                              # am Ende: Blöcke und interpretierte Opcodes
+```
+
+`QRX86_JIT_STATS=1` gibt die Statistik jetzt auch im Host-Build aus (vorher nur hinter der Tür).
+
+Neu nativ: `FILD m16`, `FIST/FISTP m16` und `FISTP m64` (Audio-Mixer, `_ftol` alter Compiler), in
+jedem Rundungsmodus; NaN, Überlauf und ein von `FILD m64` exakt gefülltes Register gehen weiter an
+den Interpreter. `fist-test.c` vergleicht 22 Werte × 4 Rundungsmodi, JIT = Interpreter.
+
+`tools/qrx86/retrobench/bench32.sh` baut alles, prüft JIT gegen Interpreter und misst. Unter
+qemu-aarch64 (beide Seiten emuliert; auf dem Pi sind die absoluten Zeiten andere):
+
+| Test (`bench32.c`) | JIT | Interpreter | Faktor |
+| --- | --- | --- | --- |
+| Paeth-Filter (libpng, 4 Bytes/Pixel) | 0,72 s | 51,2 s | 71 |
+| N-Body (x87 double) | 0,98 s | 12,6 s | 13 |
+| Mandelbrot (x87) | 0,36 s | 5,3 s | 15 |
+| Ganzzahl-Mix | 0,13 s | 5,3 s | 42 |
+| Float-Mixer (x87 + `fistp m16`) | 0,52 s (vorher 1,94 s) | 11,0 s | 21 |
+| memcpy/strlen/memcmp | 2,86 s | 2,98 s | 1 (läuft in msvcrt des Hosts) |
+
+Die Ausgaben sind in allen Fällen gleich. Auf dem Pi 4:
+`sudo apt install -y gcc gcc-mingw-w64-i686 && bash tools/qrx86/retrobench/bench32.sh`.
 
 ## Nächste Schritte
 

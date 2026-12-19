@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
@@ -584,6 +585,27 @@ static void f_FSRenameUnicode(qd_t *q)
     if (A(4)) make_ref(q, A(4), dst);
     RET(noErr);
 }
+/* FSExchangeObjects(ref, destRef): the two files swap their contents, the names (and refs) stay;
+ * iTunes saves its library like this. Atomic through renameat2(RENAME_EXCHANGE), else three renames. */
+static void f_FSExchangeObjects(qd_t *q)
+{
+    const char *pa = ref_path(q, A(0)), *pb;
+    if (!pa) { RET(paramErr); return; }
+    char a[4096], b[4096], t[4200];
+    snprintf(a, sizeof a, "%s", pa);
+    pb = ref_path(q, A(1));
+    if (!pb) { RET(paramErr); return; }
+    snprintf(b, sizeof b, "%s", pb);
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: FSExchangeObjects %s <-> %s\n", a, b);
+#ifdef RENAME_EXCHANGE
+    if (!renameat2(AT_FDCWD, a, AT_FDCWD, b, RENAME_EXCHANGE)) { RET(noErr); return; }
+#endif
+    snprintf(t, sizeof t, "%s.qrx-exchange", a);
+    if (rename(a, t)) { RET(oserr(errno)); return; }
+    if (rename(b, a)) { int e = errno; rename(t, a); RET(oserr(e)); return; }
+    if (rename(t, b)) { RET(oserr(errno)); return; }
+    RET(noErr);
+}
 /* FNNotify(const FSRef *, FNMessage, OptionBits): nobody watches folders here */
 static void f_FNNotify(qd_t *q) { RET(noErr); }
 
@@ -1020,6 +1042,12 @@ static int resolve_alias(qd_t *q, const char *from_dir, uint32_t alias, char *ou
         uint16_t len = (uint16_t)(r[o + 2] << 8 | r[o + 3]);
         if (tag == -1) break;
         if (tag == 2) mac_name(r + o + 4, len, path, sizeof path);
+        if (tag == 18 && len < size) {   /* the POSIX path, as written by FSNewAlias */
+            struct stat ps;
+            memcpy(out, r + o + 4, len);
+            out[len] = 0;
+            if (!stat(out, &ps)) return noErr;
+        }
         o += 4 + ((len + 1) & ~1u);
     }
     struct stat st;
@@ -1042,6 +1070,78 @@ static int resolve_alias(qd_t *q, const char *from_dir, uint32_t alias, char *ou
     }
     return fnfErr;
 }
+/* a version 2 alias record for a host path: the leaf name at 50, then tag 2 (the Mac path "Volume:a:b")
+ * and tag 18 (the POSIX path), as the Alias Manager writes them */
+static uint32_t alias_new(qd_t *q, const char *path)
+{
+    const char *leaf = strrchr(path, '/');
+    leaf = leaf && leaf[1] ? leaf + 1 : path;
+    size_t pl = strlen(path), ll = strlen(leaf);
+    if (pl > 1000) pl = 1000;
+    if (ll > 63) ll = 63;
+    char mac[1100];
+    snprintf(mac, sizeof mac, "QRX%.*s", (int)pl, path);
+    for (char *c = mac + 3; *c; c++) if (*c == '/') *c = ':';
+    size_t ml = strlen(mac);
+    uint32_t size = 150 + 4 + (uint32_t)((ml + 1) & ~1u) + 4 + (uint32_t)((pl + 1) & ~1u) + 4;
+    uint32_t h = qd_new_handle(q, size);
+    if (!h) return 0;
+    uint8_t *r = qd_ptr(q, qd_r32(q, h));
+    memset(r, 0, size);
+    struct stat st;
+    int dir = !stat(path, &st) && S_ISDIR(st.st_mode);
+    r[4] = (uint8_t)(size >> 8); r[5] = (uint8_t)size; r[7] = 2; r[9] = (uint8_t)dir;
+    r[10] = 3; memcpy(r + 11, "QRX", 3);
+    r[50] = (uint8_t)ll; memcpy(r + 51, leaf, ll);
+    uint32_t o = 150;
+    r[o] = 0; r[o + 1] = 2; r[o + 2] = (uint8_t)(ml >> 8); r[o + 3] = (uint8_t)ml; memcpy(r + o + 4, mac, ml); o += 4 + (uint32_t)((ml + 1) & ~1u);
+    r[o] = 0; r[o + 1] = 18; r[o + 2] = (uint8_t)(pl >> 8); r[o + 3] = (uint8_t)pl; memcpy(r + o + 4, path, pl); o += 4 + (uint32_t)((pl + 1) & ~1u);
+    r[o] = 0xFF; r[o + 1] = 0xFF;
+    return h;
+}
+/* FSNewAlias(const FSRef *fromFile, const FSRef *target, AliasHandle *) and FSNewAliasMinimal(target, AliasHandle *) */
+static void alias_out(qd_t *q, uint32_t target, uint32_t out)
+{
+    const char *p = target ? ref_path(q, target) : NULL;
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: FSNewAlias %s\n", p ? p : "(null)");
+    if (!p || !out) { if (out) qd_w32(q, out, 0); RET(paramErr); return; }
+    uint32_t h = alias_new(q, p);
+    qd_w32(q, out, h);
+    RET(h ? noErr : memFullErr);
+}
+static void f_FSNewAlias(qd_t *q) { alias_out(q, A(1), A(2)); }
+static void f_FSNewAliasMinimal(qd_t *q) { alias_out(q, A(0), A(1)); }
+/* FSNewAliasFromPath(const char *fromFilePath, const char *targetPath, OptionBits, AliasHandle *, Boolean *isDirectory) */
+static void f_FSNewAliasFromPath(qd_t *q)
+{
+    char b[4096];
+    const char *p = A(1) ? qd_host_path(q, qd_str(q, A(1)), b, sizeof b) : NULL;
+    struct stat st;
+    if (!p || stat(p, &st)) { if (A(3)) qd_w32(q, A(3), 0); RET(fnfErr); return; }
+    if (A(3)) qd_w32(q, A(3), alias_new(q, p));
+    if (A(4)) *qd_ptr(q, A(4)) = S_ISDIR(st.st_mode);
+    RET(noErr);
+}
+/* FSUpdateAlias(fromFile, target, AliasHandle, Boolean *wasChanged): rewrite the record in place */
+static void f_FSUpdateAlias(qd_t *q)
+{
+    const char *p = A(1) ? ref_path(q, A(1)) : NULL;
+    uint32_t h = A(2);
+    if (!p || !h) { RET(paramErr); return; }
+    uint32_t n = alias_new(q, p);
+    if (!n) { RET(memFullErr); return; }
+    uint32_t old = qd_r32(q, h);
+    qd_w32(q, h, qd_r32(q, n));   /* take over the new block; the old one is left to the allocator */
+    qd_w32(q, n, old);
+    if (A(3)) *qd_ptr(q, A(3)) = 1;
+    RET(noErr);
+}
+static void f_GetAliasSize(qd_t *q)
+{
+    uint32_t h = A(0), p = h ? qd_r32(q, h) : 0;
+    RET(p ? (uint32_t)(qd_ptr(q, p)[4] << 8 | qd_ptr(q, p)[5]) : 0);
+}
+
 /* ResolveAlias(const FSSpec *fromFile, AliasHandle, FSSpec *target, Boolean *wasChanged) */
 static void f_ResolveAlias(qd_t *q)
 {
@@ -1851,7 +1951,9 @@ const qd_export_t qd_carbon_files[] = {
     { "_FSGetCatalogInfo", f_FSGetCatalogInfo }, { "_FSGetVolumeInfo", f_FSGetVolumeInfo }, { "_FSGetVolumeParms", f_FSGetVolumeParms }, { "_FSOpenIterator", f_FSOpenIterator }, { "_FSCloseIterator", f_FSCloseIterator }, { "_FSGetCatalogInfoBulk", f_FSGetCatalogInfoBulk }, { "_FSCreateFileUnicode", f_FSCreateFileUnicode },
     { "_FSCreateDirectoryUnicode", f_FSCreateDirectoryUnicode }, { "_FSDeleteObject", f_FSDeleteObject },
     { "_FSMoveObject", f_FSMoveObject }, { "_FNNotify", f_FNNotify }, { "_FSRenameUnicode", f_FSRenameUnicode },
-    { "_FSResolveAlias", f_FSResolveAlias },
+    { "_FSExchangeObjects", f_FSExchangeObjects },
+    { "_FSResolveAlias", f_FSResolveAlias }, { "_FSNewAlias", f_FSNewAlias }, { "_FSNewAliasMinimal", f_FSNewAliasMinimal },
+    { "_FSNewAliasFromPath", f_FSNewAliasFromPath }, { "_FSUpdateAlias", f_FSUpdateAlias }, { "_GetAliasSize", f_GetAliasSize },
 #define P(n) { "_" #n, f_##n }
     P(PBReadSync), P(PBReadAsync), P(PBWriteSync), P(PBWriteAsync), P(PBCloseSync), P(PBGetEOFSync), P(PBGetEOFAsync),
     P(PBSetEOFSync), P(PBSetEOFAsync), P(PBSetFPosSync), P(PBSetFPosAsync), P(HOpenDF), P(PBHOpenDFSync),

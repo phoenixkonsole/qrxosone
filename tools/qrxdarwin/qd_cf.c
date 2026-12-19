@@ -553,6 +553,8 @@ static int dict_find(qd_t *q, uint32_t d, uint32_t key);
 int qd_cf_type(qd_t *q, uint32_t o) { return (int)type_of(q, o); }
 int qd_cf_equal(qd_t *q, uint32_t a, uint32_t b) { return cf_equal(q, a, b); }
 uint32_t qd_cf_new(qd_t *q, uint32_t tid, uint32_t size) { return new_obj(q, tid, size); }
+static uint32_t err_new(qd_t *q, uint32_t domain, int32_t code, uint32_t info);
+uint32_t qd_cf_error(qd_t *q, const char *domain, int code) { return err_new(q, qd_cf_string(q, domain), code, 0); }
 uint32_t qd_cf_string_n(qd_t *q, const char *s, size_t n) { return cf_string_n(q, s, n); }
 uint32_t qd_cf_string_len(qd_t *q, uint32_t s) { return type_of(q, s) == TID_STRING ? str_len(q, s) : 0; }
 /* the text of a string object, replaced in place (NSMutableString, -init... of a string from +alloc) */
@@ -1359,6 +1361,7 @@ static const qrx_syslocale_t *sys_locale(void)
     }
     return &l;
 }
+const qrx_syslocale_t *qd_sys_locale(void) { return sys_locale(); }
 static const char *user_lang(char *b, size_t n)
 {
     snprintf(b, n, "%s", sys_locale()->iso);
@@ -1401,6 +1404,10 @@ static void f_CFLocaleCopyCurrent(qd_t *q)
             { "locale:grouping separator", sl->group }, { "kCFLocaleGroupingSeparatorKey", sl->group },
             { "locale:currency symbol", sign }, { "kCFLocaleCurrencySymbolKey", sign },
             { "locale:currency code", sl->currency }, { "kCFLocaleCurrencyCodeKey", sl->currency },
+            /* the exported constants' own spellings (kCFLocaleDecimalSeparator and friends) */
+            { "kCFLocaleIdentifier", id }, { "kCFLocaleLanguageCode", b }, { "kCFLocaleCountryCode", cc },
+            { "kCFLocaleDecimalSeparator", sl->decimal }, { "kCFLocaleGroupingSeparator", sl->group },
+            { "kCFLocaleCurrencySymbol", sign }, { "kCFLocaleCurrencyCode", sl->currency },
         };
         for (size_t i = 0; i < sizeof kv / sizeof kv[0]; i++)
             qd_cf_dict_set(q, d, qd_cf_string(q, kv[i][0]), qd_cf_string(q, kv[i][1]));
@@ -1412,6 +1419,8 @@ static void f_CFLocaleCopyCurrent(qd_t *q)
 static void f_CFLocaleGetValue(qd_t *q)
 {
     const char *k = qd_cf_cstr(q, A(1));
+    if (getenv("QRX_DARWIN_TRACE_LOCALE"))
+        fprintf(stderr, "qrx-darwin: CFLocaleGetValue %s (lr %08x)\n", k ? k : "?", q->p.cpu.lr);
     RET(A(0) && k ? qd_cf_dict_get(q, A(0), k) : 0);
 }
 static void f_CFLocaleGetIdentifier(qd_t *q) { RET(A(0) ? qd_cf_dict_get(q, A(0), "locale:id") : 0); }
@@ -1442,6 +1451,19 @@ static void f_CFDateFormatterCreateStringWithAbsoluteTime(qd_t *q)   /* (alloc, 
     RET(qd_cf_string(q, out));
 }
 static void f_CFDateFormatterSetFormat(qd_t *q) { (void)q; }
+/* the Unicode (ICU) pattern of the formatter's date and time styles */
+static void f_CFDateFormatterGetFormat(qd_t *q)
+{
+    uint32_t f = A(0);
+    int ds = f ? (int)qd_r32(q, f + 8) : 2, ts = f ? (int)qd_r32(q, f + 12) : 2;
+    static const char *dp[] = { "", "M/d/yy", "MMM d, y", "MMMM d, y", "EEEE, MMMM d, y" };
+    static const char *tp[] = { "", "h:mm a", "h:mm:ss a", "h:mm:ss a z", "h:mm:ss a zzzz" };
+    if (ds < 0 || ds > 4) ds = 2;
+    if (ts < 0 || ts > 4) ts = 2;
+    char b[64];
+    snprintf(b, sizeof b, "%s%s%s", dp[ds], ds && ts ? " " : "", tp[ts]);
+    RET(qd_cf_string(q, b));
+}
 static void f_CFPreferencesSetAppValue(qd_t *q) { (void)q; }
 static void f_CFPreferencesAppSynchronize(qd_t *q) { RET(1); }
 static void f_CFPreferencesGetAppBooleanValue(qd_t *q) { if (A(2)) *qd_ptr(q, A(2)) = 0; RET(0); }
@@ -1593,6 +1615,7 @@ static void f_CFReadStreamCreateWithFile(qd_t *q)
 }
 static void f_CFReadStreamOpen(qd_t *q)
 {
+    if (qd_cfhttp_dispatch(q, "Open")) return;
     uint32_t o = A(0);
     if (type_of(q, o) != TID_RSTREAM) { RET(0); return; }
     int fd = open(qd_str(q, qd_r32(q, o + 8)), O_RDONLY);
@@ -1602,6 +1625,7 @@ static void f_CFReadStreamOpen(qd_t *q)
 }
 static void f_CFReadStreamRead(qd_t *q)
 {
+    if (qd_cfhttp_dispatch(q, "Read")) return;
     uint32_t o = A(0);
     if (type_of(q, o) != TID_RSTREAM || (int32_t)qd_r32(q, o + 12) < 0) { RET((uint32_t)-1); return; }
     ssize_t n = read((int)qd_r32(q, o + 12), qd_ptr(q, A(1)), A(2));
@@ -1610,21 +1634,248 @@ static void f_CFReadStreamRead(qd_t *q)
 }
 static void f_CFReadStreamClose(qd_t *q)
 {
+    if (qd_cfhttp_dispatch(q, "Close")) return;
     uint32_t o = A(0);
     if (type_of(q, o) != TID_RSTREAM) return;
     if ((int32_t)qd_r32(q, o + 12) >= 0) close((int)qd_r32(q, o + 12));
     qd_w32(q, o + 12, (uint32_t)-1);
     qd_w32(q, o + 16, 6);                  /* kCFStreamStatusClosed */
 }
-static void f_CFReadStreamGetStatus(qd_t *q) { RET(type_of(q, A(0)) == TID_RSTREAM ? qd_r32(q, A(0) + 16) : 7); }
-static void f_CFReadStreamHasBytesAvailable(qd_t *q) { RET(type_of(q, A(0)) == TID_RSTREAM && qd_r32(q, A(0) + 16) == 2); }
-static void f_CFReadStreamGetError(qd_t *q) { uint32_t r = A(0); qd_w32(q, r, 0); qd_w32(q, r + 4, 0); }
-static void f_CFReadStreamSetProperty(qd_t *q) { RET(1); }
-static void f_CFReadStreamCopyProperty(qd_t *q) { RET(0); }
-static void f_CFReadStreamSetClient(qd_t *q) { RET(0); }
+static void f_CFReadStreamGetStatus(qd_t *q) { if (qd_cfhttp_dispatch(q, "GetStatus")) return; RET(type_of(q, A(0)) == TID_RSTREAM ? qd_r32(q, A(0) + 16) : 7); }
+static void f_CFReadStreamHasBytesAvailable(qd_t *q) { if (qd_cfhttp_dispatch(q, "HasBytesAvailable")) return; RET(type_of(q, A(0)) == TID_RSTREAM && qd_r32(q, A(0) + 16) == 2); }
+static void f_CFReadStreamGetError(qd_t *q) { if (qd_cfhttp_dispatch(q, "GetError")) return; uint32_t r = A(0); qd_w32(q, r, 0); qd_w32(q, r + 4, 0); }
+static void f_CFReadStreamSetProperty(qd_t *q) { if (qd_cfhttp_dispatch(q, "SetProperty")) return; RET(1); }
+static void f_CFReadStreamCopyProperty(qd_t *q) { if (qd_cfhttp_dispatch(q, "CopyProperty")) return; RET(0); }
+static void f_CFReadStreamSetClient(qd_t *q) { if (qd_cfhttp_dispatch(q, "SetClient")) return; RET(0); }
 static void f_CFReadStreamScheduleWithRunLoop(qd_t *q) { (void)q; }
 static void f_CFReadStreamUnscheduleFromRunLoop(qd_t *q) { (void)q; }
 static void f_CFReadStreamGetTypeID(qd_t *q) { RET(TID_RSTREAM); }
+
+
+/* ---- CFXMLParser's tree: CFXMLTreeCreateFromData(alloc, data, sourceURL, options, version) ----
+ * A CFTree (node, children, parent) of CFXMLNodes (type code, string, info). Elements carry a
+ * CFXMLElementInfo { attributes, attributeOrder, isEmpty }, the document a CFXMLDocumentInfo
+ * { sourceURL, encoding }, processing instructions { dataString }. Entities (&lt; &#38; ...) are replaced. */
+enum { TID_TREE = 46, TID_XMLNODE = 47 };
+enum { XN_DOCUMENT = 1, XN_ELEMENT = 2, XN_PI = 4, XN_COMMENT = 5, XN_TEXT = 6, XN_CDATA = 7, XN_DOCTYPE = 11, XN_WHITESPACE = 12 };
+static uint32_t xml_node(qd_t *q, int type, uint32_t str, uint32_t info)
+{
+    uint32_t n = new_obj(q, TID_XMLNODE, 20);
+    qd_w32(q, n + 8, (uint32_t)type);
+    qd_w32(q, n + 12, str);
+    qd_w32(q, n + 16, info);
+    return n;
+}
+static uint32_t xml_tree(qd_t *q, uint32_t node, uint32_t parent)
+{
+    uint32_t t = new_obj(q, TID_TREE, 20);
+    qd_w32(q, t + 8, node);
+    qd_w32(q, t + 12, qd_cf_array(q));
+    qd_w32(q, t + 16, parent);
+    if (parent) qd_cf_array_append(q, qd_r32(q, parent + 12), t);
+    return t;
+}
+/* text with the five entities and character references replaced, as UTF-8 */
+static uint32_t xml_text(qd_t *q, const char *s, size_t n)
+{
+    char *o = malloc(n * 4 + 1);
+    size_t k = 0;
+    for (size_t i = 0; i < n; ) {
+        if (s[i] == '&') {
+            const char *e = memchr(s + i, ';', n - i);
+            if (e && e - (s + i) < 12) {
+                size_t l = (size_t)(e - (s + i)) + 1;
+                uint32_t c = 0;
+                if (s[i + 1] == '#') c = s[i + 2] == 'x' ? (uint32_t)strtoul(s + i + 3, NULL, 16) : (uint32_t)strtoul(s + i + 2, NULL, 10);
+                else if (!strncmp(s + i, "&lt;", 4)) c = '<';
+                else if (!strncmp(s + i, "&gt;", 4)) c = '>';
+                else if (!strncmp(s + i, "&amp;", 5)) c = '&';
+                else if (!strncmp(s + i, "&quot;", 6)) c = '"';
+                else if (!strncmp(s + i, "&apos;", 6)) c = '\'';
+                if (c) {
+                    if (c < 0x80) o[k++] = (char)c;
+                    else if (c < 0x800) { o[k++] = (char)(0xC0 | c >> 6); o[k++] = (char)(0x80 | (c & 63)); }
+                    else if (c < 0x10000) { o[k++] = (char)(0xE0 | c >> 12); o[k++] = (char)(0x80 | (c >> 6 & 63)); o[k++] = (char)(0x80 | (c & 63)); }
+                    else { o[k++] = (char)(0xF0 | c >> 18); o[k++] = (char)(0x80 | (c >> 12 & 63)); o[k++] = (char)(0x80 | (c >> 6 & 63)); o[k++] = (char)(0x80 | (c & 63)); }
+                    i += l;
+                    continue;
+                }
+            }
+        }
+        o[k++] = s[i++];
+    }
+    uint32_t r = qd_cf_string_n(q, o, k);
+    free(o);
+    return r;
+}
+static int xml_name_char(char c) { return isalnum((unsigned char)c) || c == '_' || c == ':' || c == '-' || c == '.' || (c & 0x80); }
+static void f_CFXMLTreeCreateFromData(qd_t *q)
+{
+    uint32_t data = A(1), opts = A(3);
+    if (!data || type_of(q, data) != TID_DATA) { RET(0); return; }
+    uint32_t len = qd_cf_data_len(q, data);
+    char *buf = malloc(len + 1);
+    memcpy(buf, qd_ptr(q, qd_cf_data_ptr(q, data)), len);
+    buf[len] = 0;
+    const char *s = buf, *end = buf + len;
+    if (len >= 3 && (uint8_t)s[0] == 0xEF && (uint8_t)s[1] == 0xBB && (uint8_t)s[2] == 0xBF) s += 3;
+    uint32_t dinfo = qd_malloc(q, 8);
+    qd_w32(q, dinfo, A(2));
+    qd_w32(q, dinfo + 4, 0x08000100);                  /* kCFStringEncodingUTF8 */
+    uint32_t root = xml_tree(q, xml_node(q, XN_DOCUMENT, 0, dinfo), 0), cur = root;
+    int depth = 0, bad = 0;
+    while (s < end && !bad) {
+        if (*s != '<') {
+            const char *t = s;
+            while (s < end && *s != '<') s++;
+            int ws = 1;
+            for (const char *p = t; p < s; p++) if (!isspace((unsigned char)*p)) { ws = 0; break; }
+            if (ws && (depth == 0 || (opts & 8))) continue;     /* kCFXMLParserSkipWhitespace */
+            xml_tree(q, xml_node(q, ws ? XN_WHITESPACE : XN_TEXT, xml_text(q, t, (size_t)(s - t)), 0), cur);
+            continue;
+        }
+        if (!strncmp(s, "<?", 2)) {
+            const char *e = strstr(s + 2, "?>");
+            if (!e) { bad = 1; break; }
+            const char *n = s + 2, *ne = n;
+            while (ne < e && xml_name_char(*ne)) ne++;
+            if (!(ne - n == 3 && !strncmp(n, "xml", 3))) {       /* the XML declaration is not a node */
+                const char *d = ne;
+                while (d < e && isspace((unsigned char)*d)) d++;
+                uint32_t pi = qd_malloc(q, 4);
+                qd_w32(q, pi, qd_cf_string_n(q, d, (size_t)(e - d)));
+                xml_tree(q, xml_node(q, XN_PI, qd_cf_string_n(q, n, (size_t)(ne - n)), pi), cur);
+            }
+            s = e + 2;
+        } else if (!strncmp(s, "<!--", 4)) {
+            const char *e = strstr(s + 4, "-->");
+            if (!e) { bad = 1; break; }
+            xml_tree(q, xml_node(q, XN_COMMENT, qd_cf_string_n(q, s + 4, (size_t)(e - s - 4)), 0), cur);
+            s = e + 3;
+        } else if (!strncmp(s, "<![CDATA[", 9)) {
+            const char *e = strstr(s + 9, "]]>");
+            if (!e) { bad = 1; break; }
+            xml_tree(q, xml_node(q, XN_CDATA, qd_cf_string_n(q, s + 9, (size_t)(e - s - 9)), 0), cur);
+            s = e + 3;
+        } else if (!strncmp(s, "<!", 2)) {                      /* DOCTYPE and other declarations */
+            const char *p = s + 2;
+            int br = 0;
+            while (p < end && (br || *p != '>')) { if (*p == '[') br++; else if (*p == ']') br--; p++; }
+            if (!strncmp(s, "<!DOCTYPE", 9)) {
+                const char *n = s + 9;
+                while (n < p && isspace((unsigned char)*n)) n++;
+                const char *ne = n;
+                while (ne < p && xml_name_char(*ne)) ne++;
+                uint32_t di = qd_malloc(q, 12);
+                memset(qd_ptr(q, di), 0, 12);
+                xml_tree(q, xml_node(q, XN_DOCTYPE, qd_cf_string_n(q, n, (size_t)(ne - n)), di), cur);
+            }
+            s = p < end ? p + 1 : end;
+        } else if (s[1] == '/') {
+            const char *e = memchr(s, '>', (size_t)(end - s));
+            if (!e || !depth) { bad = 1; break; }
+            cur = qd_r32(q, cur + 16);
+            depth--;
+            s = e + 1;
+        } else {
+            const char *n = s + 1, *ne = n;
+            while (ne < end && xml_name_char(*ne)) ne++;
+            if (ne == n) { bad = 1; break; }
+            uint32_t attrs = qd_cf_dict(q), order = qd_cf_array(q);
+            const char *p = ne;
+            int empty = 0;
+            for (;;) {
+                while (p < end && isspace((unsigned char)*p)) p++;
+                if (p >= end) { bad = 1; break; }
+                if (*p == '>') { p++; break; }
+                if (*p == '/' && p + 1 < end && p[1] == '>') { empty = 1; p += 2; break; }
+                const char *an = p;
+                while (p < end && xml_name_char(*p)) p++;
+                if (p == an) { bad = 1; break; }
+                uint32_t key = qd_cf_string_n(q, an, (size_t)(p - an));
+                while (p < end && isspace((unsigned char)*p)) p++;
+                uint32_t val = qd_cf_string(q, "");
+                if (p < end && *p == '=') {
+                    p++;
+                    while (p < end && isspace((unsigned char)*p)) p++;
+                    char qc = p < end ? *p : 0;
+                    if (qc != '"' && qc != '\'') { bad = 1; break; }
+                    const char *v = ++p;
+                    while (p < end && *p != qc) p++;
+                    val = xml_text(q, v, (size_t)(p - v));
+                    if (p < end) p++;
+                }
+                qd_cf_dict_set(q, attrs, key, val);
+                qd_cf_array_append(q, order, key);
+            }
+            if (bad) break;
+            uint32_t ei = qd_malloc(q, 12);
+            qd_w32(q, ei, attrs);
+            qd_w32(q, ei + 4, order);
+            qd_w32(q, ei + 8, empty ? 0x01000000u : 0);        /* Boolean isEmpty, then padding */
+            uint32_t t = xml_tree(q, xml_node(q, XN_ELEMENT, qd_cf_string_n(q, n, (size_t)(ne - n)), ei), cur);
+            if (!empty) { cur = t; depth++; }
+            s = p;
+        }
+    }
+    if (getenv("QRX_DARWIN_TRACE_XML"))
+        fprintf(stderr, "qrx-darwin: CFXMLTreeCreateFromData %u bytes%s: %.80s\n", len, bad || depth ? " (malformed)" : "", buf);
+    free(buf);
+    RET(bad || depth ? 0 : root);
+}
+static void f_CFXMLTreeCreateWithDataFromURL(qd_t *q) { RET(0); }
+static void f_CFXMLTreeGetNode(qd_t *q) { RET(type_of(q, A(0)) == TID_TREE ? qd_r32(q, A(0) + 8) : 0); }
+static void f_CFTreeGetChildCount(qd_t *q) { RET(type_of(q, A(0)) == TID_TREE ? qd_cf_array_count(q, qd_r32(q, A(0) + 12)) : 0); }
+static void f_CFTreeGetChildAtIndex(qd_t *q)
+{
+    if (type_of(q, A(0)) != TID_TREE) { RET(0); return; }
+    uint32_t a = qd_r32(q, A(0) + 12);
+    RET(A(1) < qd_cf_array_count(q, a) ? qd_cf_array_get(q, a, A(1)) : 0);
+}
+static void f_CFTreeGetParent(qd_t *q) { RET(type_of(q, A(0)) == TID_TREE ? qd_r32(q, A(0) + 16) : 0); }
+static void f_CFTreeGetFirstChild(qd_t *q)
+{
+    if (type_of(q, A(0)) != TID_TREE) { RET(0); return; }
+    uint32_t a = qd_r32(q, A(0) + 12);
+    RET(qd_cf_array_count(q, a) ? qd_cf_array_get(q, a, 0) : 0);
+}
+static void f_CFTreeGetNextSibling(qd_t *q)
+{
+    uint32_t t = A(0), p = type_of(q, t) == TID_TREE ? qd_r32(q, t + 16) : 0;
+    if (!p) { RET(0); return; }
+    uint32_t a = qd_r32(q, p + 12), n = qd_cf_array_count(q, a);
+    for (uint32_t i = 0; i + 1 < n; i++) if (qd_cf_array_get(q, a, i) == t) { RET(qd_cf_array_get(q, a, i + 1)); return; }
+    RET(0);
+}
+static void f_CFTreeFindRoot(qd_t *q)
+{
+    uint32_t t = A(0);
+    while (type_of(q, t) == TID_TREE && qd_r32(q, t + 16)) t = qd_r32(q, t + 16);
+    RET(t);
+}
+static void f_CFXMLNodeGetTypeCode(qd_t *q) { RET(type_of(q, A(0)) == TID_XMLNODE ? qd_r32(q, A(0) + 8) : 0); }
+static void f_CFXMLNodeGetString(qd_t *q) { RET(type_of(q, A(0)) == TID_XMLNODE ? qd_r32(q, A(0) + 12) : 0); }
+static void f_CFXMLNodeGetInfoPtr(qd_t *q) { RET(type_of(q, A(0)) == TID_XMLNODE ? qd_r32(q, A(0) + 16) : 0); }
+static void f_CFXMLNodeGetVersion(qd_t *q) { RET(1); }
+/* (alloc, string, entitiesDictionary): & < > " ' as entities */
+static void f_CFXMLCreateStringByEscapingEntities(qd_t *q)
+{
+    const char *t = qd_cf_cstr(q, A(1));
+    if (!t) { RET(0); return; }
+    size_t n = strlen(t), k = 0;
+    char *o = malloc(n * 6 + 1);
+    for (size_t i = 0; i < n; i++) {
+        const char *r = t[i] == '&' ? "&amp;" : t[i] == '<' ? "&lt;" : t[i] == '>' ? "&gt;" : t[i] == '"' ? "&quot;" : t[i] == '\'' ? "&apos;" : NULL;
+        if (r) { memcpy(o + k, r, strlen(r)); k += strlen(r); } else o[k++] = t[i];
+    }
+    RET(qd_cf_string_n(q, o, k));
+    free(o);
+}
+static void f_CFXMLCreateStringByUnescapingEntities(qd_t *q)
+{
+    const char *t = qd_cf_cstr(q, A(1));
+    RET(t ? xml_text(q, t, strlen(t)) : 0);
+}
 
 /* ---- more strings and URLs ---- */
 static void f_CFStringCreateWithFormatAndArguments(qd_t *q)
@@ -3035,6 +3286,7 @@ static void f_CFReadStreamCreateWithData(qd_t *q) { RET(rs_from_bytes(q, qd_cf_d
 static void f_CFReadStreamCreate(qd_t *q) { RET(0); }     /* streams with custom callbacks are not offered */
 static void f_CFReadStreamCopyError(qd_t *q)
 {
+    if (qd_cfhttp_dispatch(q, "CopyError")) return;
     uint32_t o = A(0);
     RET(type_of(q, o) == TID_RSTREAM && qd_r32(q, o + 16) == 7 ? err_new(q, qd_cf_string(q, "NSPOSIXErrorDomain"), 2, 0) : 0);
 }
@@ -3293,6 +3545,13 @@ static void f_CFBundleCopyLocalizedString(qd_t *q)
     const char *t = qd_cf_cstr(q, A(3));
     uint32_t d = bundle_path(q, A(0), bp, sizeof bp) ? strings_table(q, bp, t && *t ? t : "Localizable") : 0;
     int i = d && key ? qd_cf_dict_find(q, d, key) : -1;
+    const char *want = getenv("QRX_DARWIN_TRACE_LOCKEY");   /* debug: who asks for this string */
+    if (want && key && !strcmp(qd_cf_cstr(q, key) ? qd_cf_cstr(q, key) : "", want)) {
+        uint32_t sp = q->p.cpu.gpr[1];
+        fprintf(stderr, "qrx-darwin: localized string %s asked from %x:", want, q->p.cpu.lr);
+        for (int k = 0; k < 16 && sp && sp < QD_SPACE; k++) { sp = qd_r32(q, sp); if (!sp || sp >= QD_SPACE) break; fprintf(stderr, " %x", qd_r32(q, sp + 8)); }
+        fputc('\n', stderr);
+    }
     if (i >= 0) { RET(qd_cf_dict_value(q, d, (uint32_t)i)); return; }
     const char *v = qd_cf_cstr(q, val);
     RET(v && *v ? val : key);
@@ -3548,6 +3807,10 @@ const qd_export_t qd_corefoundation[] = {
     X(CFNotificationCenterRemoveEveryObserver), X(CFNotificationCenterPostNotification), X(CFNotificationCenterPostNotificationWithOptions), X(CFNotificationCenterGetTypeID), X(CFPreferencesCopyValue),
     X(CFPreferencesAppValueIsForced), X(CFPreferencesSetValue), X(CFPreferencesSynchronize), X(CFPreferencesCopyKeyList), X(CFPreferencesCopyMultiple),
     X(CFRunLoopRun), X(CFRunLoopStop), X(CFRunLoopCopyCurrentMode), X(CFRunLoopIsWaiting), X(CFRunLoopSourceGetContext),
+    X(CFDateFormatterGetFormat), X(CFXMLTreeCreateFromData), X(CFXMLTreeCreateWithDataFromURL), X(CFXMLTreeGetNode), X(CFTreeGetChildCount),
+    X(CFTreeGetChildAtIndex), X(CFTreeGetParent), X(CFTreeGetFirstChild), X(CFTreeGetNextSibling), X(CFTreeFindRoot),
+    X(CFXMLNodeGetTypeCode), X(CFXMLNodeGetString), X(CFXMLNodeGetInfoPtr), X(CFXMLNodeGetVersion),
+    X(CFXMLCreateStringByEscapingEntities), X(CFXMLCreateStringByUnescapingEntities),
     X(CFReadStreamCreateWithBytesNoCopy), X(CFReadStreamCreateWithData), X(CFReadStreamCreate), X(CFReadStreamCopyError), X(CFReadStreamGetBuffer),
     X(CFReadStreamSignalEvent), X(CFWriteStreamCopyError), X(CFWriteStreamGetError), X(CFWriteStreamSetClient), X(CFWriteStreamScheduleWithRunLoop),
     X(CFWriteStreamUnscheduleFromRunLoop), X(CFPropertyListWriteToStream), X(CFPropertyListCreateXMLData), X(CFPropertyListCreateDeepCopy), X(CFBundleGetInfoDictionary),

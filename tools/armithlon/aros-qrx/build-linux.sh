@@ -86,6 +86,9 @@ grep -q GadgetsOnLeft "$SRC/workbench/c/Decoration/config.h" ||
 # have no m68k64 build: a target of their own, -qrx (the Locale editor and locale.library need them)
 grep -q workbench-locale-languages-qrx "$SRC/workbench/locale/languages/mmakefile.src" ||
   patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-locale-languages.patch"
+# console.device: the ANSI colour and cursor sequences of terminal programs (nextvi)
+grep -q 'QRX: the extended colours' "$SRC/rom/devs/console/consoleclass.c" ||
+  patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-console-ansi.patch"
 AHI_NEW=0
 grep -q m68k64 "$SRC/workbench/devs/AHI/config.sub" ||
   { patch -d "$SRC" -p1 --forward < "$HERE/aros-5b5fd4c-qrx-ahi-m68k64.patch"; AHI_NEW=1; }

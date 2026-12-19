@@ -65,7 +65,11 @@
 #define QRX_PPCD_GLLIM     720   /* guest address of qgl_lim, its end */
 /* and QRXOS4's exec interface: FindTask(NULL) and the semaphores, as for QRXMorphOS */
 #define QRX_PPCD_EXPC      728   /* the high half of the interface's call window, 0: none */
-#define QRX_PPCD_EXSLOT    732   /* QRX_MOS_FAST_EX halfwords: the slot of each function, 0xFFFF none */
-#define QRX_PPCD_SIZE      744
+#define QRX_PPCD_EXSLOT    732   /* QRX_MOS_FAST_EX_V1 halfwords: the slot of each function, 0xFFFF none */
+/* with QRX_MOS_FAST_MAGIC3: the slots of the mutex calls (QRX_MOS_FAST_EX_V1 on) */
+#define QRX_PPCD_EXSLOT2   744
+#define QRX_PPCD_UTPC      760   /* QRXOS4's utility interface: its call window, 0: none */
+#define QRX_PPCD_UTSLOT    764   /* MoveMem, SetMem (QRX_MOS_FAST_UT halfwords) */
+#define QRX_PPCD_SIZE      768
 
 #endif /* QRX_PPC_DOOR_H */
