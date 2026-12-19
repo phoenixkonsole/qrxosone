@@ -1647,13 +1647,26 @@ static uint8_t vk2dik(int vk)
     switch (vk) {
     case 0x1B: return 0x01; case 0x0D: return 0x1C; case 0x20: return 0x39; case 0x09: return 0x0F; case 0x08: return 0x0E;
     case 0x10: case 0xA0: return 0x2A; case 0xA1: return 0x36; case 0x11: case 0xA2: return 0x1D; case 0xA3: return 0x9D;
-    case 0x12: case 0xA4: return 0x38; case 0x26: return 0xC8; case 0x28: return 0xD0; case 0x25: return 0xCB; case 0x27: return 0xCD;
+    case 0x12: case 0xA4: return 0x38; case 0xA5: return 0xB8; case 0x26: return 0xC8; case 0x28: return 0xD0; case 0x25: return 0xCB; case 0x27: return 0xCD;
     case 0x2D: return 0xD2; case 0x2E: return 0xD3; case 0x24: return 0xC7; case 0x23: return 0xCF; case 0x21: return 0xC9; case 0x22: return 0xD1;
     case 0x7A: return 0x57; case 0x7B: return 0x58; case 0x13: return 0xC5;
     case 0xBD: return 0x0C; case 0xBB: return 0x0D; case 0xDB: return 0x1A; case 0xDD: return 0x1B; case 0xBA: return 0x27; case 0xDE: return 0x28;
     case 0xC0: return 0x29; case 0xDC: return 0x2B; case 0xBC: return 0x33; case 0xBE: return 0x34; case 0xBF: return 0x35;
-    default: return 0;
+    case 0x6A: return 0x37; case 0x6B: return 0x4E; case 0x6D: return 0x4A; case 0x6E: return 0x53; case 0x6F: return 0xB5;
+    default:
+        if (vk >= 0x60 && vk <= 0x69) {                                   /* keypad 0..9 */
+            static const uint8_t pad[10] = { 0x52, 0x4F, 0x50, 0x51, 0x4B, 0x4C, 0x4D, 0x47, 0x48, 0x49 };
+            return pad[vk - 0x60];
+        }
+        return 0;
     }
+}
+/* The Amiga backend and scripts name Shift, Ctrl and Alt without a side (VK_SHIFT, VK_CONTROL,
+ * VK_MENU): DirectInput sees both keys, so a game bound to the right one still gets it (Tomb
+ * Raider IV's setup puts jump on right Alt, DIK_RMENU). */
+static uint8_t vk2dik_other(int vk)
+{
+    switch (vk) { case 0x10: return 0x36; case 0x11: return 0x9D; case 0x12: return 0xB8; default: return 0; }
 }
 /* Every key change, in order, as DirectInput's buffer holds them: comparing states between two
  * polls loses a key pressed and let go in between (a shot, a tap on the arrows). */
@@ -1663,11 +1676,16 @@ static uint32_t g_kq_write;
 static uint64_t now_ms(qwin *w);
 void qw_dinput_key(qwin *w, int vk, int down)
 {
-    uint8_t d = vk2dik(vk);
+    uint8_t d = vk2dik(vk), d2 = vk2dik_other(vk);
     uint32_t i = g_kq_write % KQ_SIZE;
     if (!d) return;
     g_kq[i].dik = d; g_kq[i].state = down ? 0x80 : 0; g_kq[i].time = (uint32_t)now_ms(w);
     g_kq_write++;
+    if (d2) {
+        i = g_kq_write % KQ_SIZE;
+        g_kq[i].dik = d2; g_kq[i].state = down ? 0x80 : 0; g_kq[i].time = (uint32_t)now_ms(w);
+        g_kq_write++;
+    }
 }
 /* Mouse buttons the same way: a click (down and up) between two reads is still two events,
  * and GetDeviceState shows a button pressed since the last read as held (Gish's menu). */
@@ -1686,7 +1704,7 @@ static void kbd_state(qwin *w, uint8_t *k)
 {
     int vk;
     memset(k, 0, 256);
-    for (vk = 1; vk < 256; vk++) if (w->keystate[vk] & 0x80) { uint8_t d = vk2dik(vk); if (d) k[d] = 0x80; }
+    for (vk = 1; vk < 256; vk++) if (w->keystate[vk] & 0x80) { uint8_t d = vk2dik(vk), d2 = vk2dik_other(vk); if (d) k[d] = 0x80; if (d2) k[d2] = 0x80; }
 }
 /* IDirectInputA's vtable already has FindDevice and CreateDeviceEx: it answers for IDirectInput2
  * and 7 as well (Tomb Raider IV asks for IDirectInput2A) */
