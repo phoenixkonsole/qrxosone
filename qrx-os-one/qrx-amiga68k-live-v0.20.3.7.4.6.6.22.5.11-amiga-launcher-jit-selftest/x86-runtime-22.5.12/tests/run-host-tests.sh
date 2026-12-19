@@ -142,6 +142,13 @@ for seed in 21 22; do
   [[ -n "$n" && "$n" == "$(./qrx-x64 ./fl$seed | od -An -tx8)" && "$n" == "$(QRX_X64_BLK=0 ./qrx-x64 ./fl$seed | od -An -tx8)" ]] || flow_ok=0
 done
 [[ $flow_ok == 1 ]] && ok "x86-64 flow test (2 seeds x 3000 ops) == native, with and without block cache" || ko "x86-64 flow test"
+simd_ok=1
+for seed in 31 32; do
+  python3 "$HERE/tests/gen-sse-test64.py" $seed 3000 > sv$seed.S && gcc -nostdlib -static -o sv$seed sv$seed.S || simd_ok=0
+  n="$(./sv$seed | od -An -tx8)"
+  [[ -n "$n" && "$n" == "$(./qrx-x64 ./sv$seed | od -An -tx8)" && "$n" == "$(QRX_X64_BLK=0 ./qrx-x64 ./sv$seed | od -An -tx8)" ]] || simd_ok=0
+done
+[[ $simd_ok == 1 ]] && ok "x86-64 SSE test (moves, integer SIMD, shifts, shuffles; 2 seeds x 3000 ops) == native" || ko "x86-64 SSE test"
 gcc -O1 -static -o repstr64 "$HERE/tests/x64/repstr.c"
 n="$(./repstr64)"
 [[ -n "$n" && "$n" == "$(./qrx-x64 ./repstr64)" && "$n" == "$(QRX_X64_BLK=0 ./qrx-x64 ./repstr64)" ]] && ok "x86-64 rep movs/stos (overlaps, page crossings, backwards) == native" || ko "x86-64 rep movs/stos"

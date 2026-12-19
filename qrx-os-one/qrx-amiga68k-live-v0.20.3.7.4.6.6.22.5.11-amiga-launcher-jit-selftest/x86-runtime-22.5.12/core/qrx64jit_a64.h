@@ -40,6 +40,7 @@ static const uint32_t *jit_exit;       /* restores the host registers and return
 static int g_jit_on = -1;
 static uint32_t jit_hot = JIT_HOT;     /* QRX_X64_JIT_HOT=n (tests: 1 translates every block at once) */
 static uint64_t jit_blocks, jit_runs, jit_resets, jit_fail, jit_links, jit_traces, jit_loops;
+static int jit_simd = 1, jit_simd_now; /* QRX_X64_JIT_SIMD=0: SSE through the interpreter; _now: and this cpu takes them */
 static int jit_trace_segs = 1;         /* QRX_X64_JIT_TRACE=n: blocks a translation follows (1: none) */
 static uint32_t jit_arena_gen;         /* g_blk_gen the arena's code was translated under */
 static uint32_t *jit_link_site;        /* the last linkable exit taken, and its target: one arena for all threads */
@@ -190,6 +191,14 @@ enum { C_EQ = 0, C_NE, C_HS, C_LO, C_MI, C_PL, C_VS, C_VC, C_HI, C_LS, C_GE, C_L
 
 #define OFF(f) ((unsigned)offsetof(x64cpu, f))
 
+/* NEON: q register vt at [rn + off] (off a multiple of 16 below 65536), or at [rn + rm] */
+static void a_vmem(jw *w, int st, int vt, unsigned off) { E(w, (st ? 0x3D800000u : 0x3DC00000u) | (off / 16u) << 10 | (uint32_t)RC << 5 | (uint32_t)vt); }
+static void a_vmem_r(jw *w, int st, int vt, int rn, int rm) { E(w, (st ? 0x3CA06800u : 0x3CE06800u) | (uint32_t)rm << 16 | (uint32_t)rn << 5 | (uint32_t)vt); }
+static void a_v3(jw *w, uint32_t op, int rd, int rn, int rm) { E(w, op | (uint32_t)rm << 16 | (uint32_t)rn << 5 | (uint32_t)rd); }
+static void a_v2(jw *w, uint32_t op, int rd, int rn) { E(w, op | (uint32_t)rn << 5 | (uint32_t)rd); }
+static void a_vins_s(jw *w, int rd, int di, int rn, int si) { E(w, 0x6E000400u | ((uint32_t)di << 3 | 4u) << 16 | ((uint32_t)si << 2) << 11 | (uint32_t)rn << 5 | (uint32_t)rd); }
+static void a_vext(jw *w, int rd, int rn, int rm, unsigned n) { E(w, 0x6E000000u | (uint32_t)rm << 16 | n << 11 | (uint32_t)rn << 5 | (uint32_t)rd); }
+static void a_vzero(jw *w, int rd) { E(w, 0x6F00E400u | (uint32_t)rd); }
 /* ---------------------------------------------------------------- helpers the translation calls */
 #ifdef QRX_JIT_PROF
 static uint64_t prof_gen[1 << 20], prof_kind[64], prof_ld, prof_st;
@@ -237,11 +246,14 @@ static uint64_t jh_slow(x64cpu *c, const uint32_t *d, uint64_t a, uint64_t v, co
     c->eip = pc + (f & 255u);
     c->blk_run = NULL;
     if (rem) c->jit_refund = rem;
-    if ((f >> 20) & 1u) {
-        switch ((f >> 16) & 15u) { case 1: jh_st8(c, a, v); break; case 2: jh_st16(c, a, v); break; case 4: jh_st32(c, a, v); break; default: jh_st64(c, a, v); }
+    if ((f >> 21) & 1u) {
+        switch ((f >> 16) & 31u) { case 1: jh_st8(c, a, v); break; case 2: jh_st16(c, a, v); break; case 4: jh_st32(c, a, v); break;
+        case 16: jh_st64(c, a, c->jit_vq[0]); jh_st64(c, a + 8, c->jit_vq[1]); break; default: jh_st64(c, a, v); }
     } else {
-        switch ((f >> 16) & 15u) { case 1: v = jh_ld8(c, a); break; case 2: v = jh_ld16(c, a); break; case 4: v = jh_ld32(c, a); break; default: v = jh_ld64(c, a); }
-        if ((f >> 21) & 1u) v = (uint64_t)(int64_t)(int32_t)v;
+        switch ((f >> 16) & 31u) { case 1: v = jh_ld8(c, a); break; case 2: v = jh_ld16(c, a); break; case 4: v = jh_ld32(c, a); break;
+        case 16: { uint64_t lo = jh_ld64(c, a), hi = jh_ld64(c, a + 8); c->jit_vq[0] = lo; c->jit_vq[1] = hi; break; }
+        default: v = jh_ld64(c, a); }
+        if ((f >> 22) & 1u) v = (uint64_t)(int64_t)(int32_t)v;
     }
     if (rem) c->jit_refund = 0;
     return v;
@@ -262,7 +274,7 @@ typedef struct {
     uint64_t pc;                       /* the op's address, and the next one's */
     uint64_t next;
     int idx;
-    struct { uint32_t *br1, *br2, *ret; int write, bytes, ra, rv, sign, rem; uint64_t pc, next; uint16_t dirty; } slow[JIT_TRACE_OPS * 3];
+    struct { uint32_t *br1, *br2, *ret; int write, bytes, ra, rv, sign, rem, vec; uint64_t pc, next; uint16_t dirty; } slow[JIT_TRACE_OPS * 3];
     struct { uint32_t *br; uint64_t rip; uint16_t dirty; } xit[JIT_TRACE_OPS + 2 * JIT_TRACE_SEGS];   /* exits kept out of the straight path */
     int nxit;
     int segend, seam;                  /* the current block of the trace ends before this op index; its last op runs on into the next */
@@ -274,9 +286,11 @@ typedef struct {
     uint8_t nzp[JIT_TRACE_OPS + 1];    /* NZ_* the host flags hold before op i */
     const blkop *ops;                  /* the block's ops, copied in front of its code */
     int nslow;
+    int simd_live;                     /* c->simd_live is set on this path */
 } jc;
 
 static int jit_native(const blkop *o);
+static int rm_load(jc *j, const blkop *o, int s, int rv);
 /* a guest register for reading: its host register (or a scratch loaded from c->r) */
 static int g_rd(jc *j, int g, int scratch)
 {
@@ -364,7 +378,37 @@ static void mem_access(jc *j, int write, int bytes, int ra, int rv, int sign)
     if (j->nslow < (int)(sizeof j->slow / sizeof j->slow[0])) {
         int k = j->nslow++;
         j->slow[k].br1 = miss1; j->slow[k].br2 = miss2; j->slow[k].ret = w->p;
-        j->slow[k].write = write; j->slow[k].bytes = bytes; j->slow[k].ra = ra; j->slow[k].rv = rv; j->slow[k].sign = sign;
+        j->slow[k].write = write; j->slow[k].bytes = bytes; j->slow[k].ra = ra; j->slow[k].rv = rv; j->slow[k].sign = sign; j->slow[k].vec = 0;
+        j->slow[k].pc = j->pc; j->slow[k].next = j->next; j->slow[k].dirty = j->dirty;
+        j->slow[k].rem = j->segend - j->idx - 1;
+    } else w->fail = 1;
+}
+/* a 16-byte operand: NEON register v at [ra] */
+static void mem_access_v(jc *j, int write, int ra, int v)
+{
+    jw *w = &j->w;
+    uint32_t enc;
+    unsigned tag = write ? OFF(tlb_wtag) : OFF(tlb_rtag), ptr = write ? OFF(tlb_wptr) : OFF(tlb_rptr);
+    uint32_t *miss1, *miss2;
+    a_ubfm(w, 64, IP0, ra, 12, 19);
+    a_add_lsl(w, IP0, RC, IP0, 3);
+    a_ldr_x(w, IP1, IP0, tag);
+    (void)a_logimm(~(uint64_t)X86_PAGE_MASK, 64, &enc);
+    a_logi(w, OPL_AND, 64, T8, ra, enc);
+    (void)a_logimm(1, 64, &enc);
+    a_logi(w, OPL_ORR, 64, T8, T8, enc);
+    a_rrr(w, OP_EOR, 64, IP1, IP1, T8);
+    miss1 = a_cbnz_fix(w, IP1, 1);
+    (void)a_logimm(X86_PAGE_MASK, 32, &enc);
+    a_logi(w, OPL_AND, 32, T8, ra, enc);
+    a_rri(w, OPI_ADD, 32, IP1, T8, 15u);
+    miss2 = a_tbnz_fix(w, IP1, 12);
+    a_ldr_x(w, IP0, IP0, ptr);
+    a_vmem_r(w, write, v, IP0, T8);
+    if (j->nslow < (int)(sizeof j->slow / sizeof j->slow[0])) {
+        int k = j->nslow++;
+        j->slow[k].br1 = miss1; j->slow[k].br2 = miss2; j->slow[k].ret = w->p;
+        j->slow[k].write = write; j->slow[k].bytes = 16; j->slow[k].ra = ra; j->slow[k].rv = v; j->slow[k].sign = 0; j->slow[k].vec = 1;
         j->slow[k].pc = j->pc; j->slow[k].next = j->next; j->slow[k].dirty = j->dirty;
         j->slow[k].rem = j->segend - j->idx - 1;
     } else w->fail = 1;
@@ -381,15 +425,17 @@ static void emit_slow(jc *j)
         fix_to(j->slow[k].br2, w->p);
         for (g = 0; g < 16; g++) if ((j->slow[k].dirty >> g) & 1u) m |= (uint64_t)(16u | (unsigned)g) << (5 * (j->host[g] - 20));
         a_mov(w, IP0, ra, 64);
-        if (j->slow[k].write) a_mov(w, IP1, rv, 64);
+        if (j->slow[k].vec) { if (j->slow[k].write) a_vmem(w, 1, rv, OFF(jit_vq)); }
+        else if (j->slow[k].write) a_mov(w, IP1, rv, 64);
         E(w, 0x94000000u | ((uint32_t)(jit_slow - w->p) & 0x03FFFFFFu));   /* bl jit_slow: x30 = the words below */
         E(w, (uint32_t)j->slow[k].pc);
         E(w, (uint32_t)(j->slow[k].pc >> 32));
         E(w, (uint32_t)(j->slow[k].next - j->slow[k].pc) | (uint32_t)j->slow[k].rem << 8 | (uint32_t)j->slow[k].bytes << 16 |
-             (uint32_t)j->slow[k].write << 20 | (uint32_t)j->slow[k].sign << 21);
+             (uint32_t)j->slow[k].write << 21 | (uint32_t)j->slow[k].sign << 22);
         E(w, (uint32_t)(m & 0x3FFFFFFFu));
         E(w, (uint32_t)(m >> 30));
-        if (!j->slow[k].write) a_mov(w, rv, IP0, 64);
+        if (j->slow[k].vec) { if (!j->slow[k].write) a_vmem(w, 0, rv, OFF(jit_vq)); }
+        else if (!j->slow[k].write) a_mov(w, rv, IP0, 64);
         a_b_to(w, j->slow[k].ret);
     }
 }
@@ -655,6 +701,197 @@ static int lo8(const blkop *o, int reg, int rm)
     if (rm && o->isreg && o->rm >= 4 && o->rm < 8) return 0;
     return 1;
 }
+/* SSE forms the translation does itself with NEON and plain loads/stores on c->xmm: moves, bitwise ops,
+ * integer arithmetic, shifts and shuffles of the xmm registers. No FP arithmetic (rounding mode, NaN results
+ * and the MXCSR flags stay with the interpreter's engine), no MMX. None of them touches the arithmetic
+ * flags; v0-v2 are scratch. j NULL: only asks whether o is one of them. */
+#define XO(n) (OFF(xmm) + 16u * (unsigned)(n))
+static void simd_mark(jc *j) { if (!j->simd_live) { a_movz(&j->w, IP1, 1, 0, 0); a_str_w(&j->w, IP1, RC, OFF(simd_live)); j->simd_live = 1; } }
+static void v_src(jc *j, const blkop *o, int v)        /* the xmm/m128 operand into v */
+{
+    if (o->isreg) a_vmem(&j->w, 0, v, XO(o->rm));
+    else { ea(j, o, T3); mem_access_v(j, 0, T3, v); }
+}
+static void x_zero(jc *j, int x) { a_str_x(&j->w, XZR, RC, XO(x)); a_str_x(&j->w, XZR, RC, XO(x) + 8u); }
+static int simd_do(jc *j, const blkop *o)
+{
+    static const struct { uint8_t op; uint32_t enc; } t3[] = {      /* 66 0F op: xmm = xmm OP xmm/m128, one NEON op */
+        { 0xFC, 0x4E208400u }, { 0xFD, 0x4E608400u }, { 0xFE, 0x4EA08400u }, { 0xD4, 0x4EE08400u },     /* padd b w d q */
+        { 0xF8, 0x6E208400u }, { 0xF9, 0x6E608400u }, { 0xFA, 0x6EA08400u }, { 0xFB, 0x6EE08400u },     /* psub */
+        { 0x74, 0x6E208C00u }, { 0x75, 0x6E608C00u }, { 0x76, 0x6EA08C00u },                           /* pcmpeq */
+        { 0x64, 0x4E203400u }, { 0x65, 0x4E603400u }, { 0x66, 0x4EA03400u },                           /* pcmpgt */
+        { 0xD5, 0x4E609C00u },                                                                         /* pmullw */
+        { 0xDA, 0x6E206C00u }, { 0xDE, 0x6E206400u }, { 0xEA, 0x4E606C00u }, { 0xEE, 0x4E606400u },     /* pminub pmaxub pminsw pmaxsw */
+        { 0xDC, 0x6E200C00u }, { 0xDD, 0x6E600C00u }, { 0xD8, 0x6E202C00u }, { 0xD9, 0x6E602C00u },     /* paddus, psubus b w */
+        { 0xEC, 0x4E200C00u }, { 0xED, 0x4E600C00u }, { 0xE8, 0x4E202C00u }, { 0xE9, 0x4E602C00u },     /* padds, psubs b w */
+        { 0xE0, 0x6E201400u }, { 0xE3, 0x6E601400u },                                                   /* pavg b w */
+        { 0x60, 0x4E003800u }, { 0x61, 0x4E403800u }, { 0x62, 0x4E803800u }, { 0x6C, 0x4EC03800u },     /* punpckl */
+        { 0x68, 0x4E007800u }, { 0x69, 0x4E407800u }, { 0x6A, 0x4E807800u }, { 0x6D, 0x4EC07800u } };   /* punpckh */
+    jw *w = j ? &j->w : NULL;
+    unsigned pf = o->aop & 7u, op = o->cc, op3 = (unsigned)o->imm & 255u, ib = (unsigned)(o->imm >> 8) & 255u, n, k;
+    int W = (o->rex & 8) != 0, r = o->reg, m = o->rm, a, s;
+#define Q do { if (!j) return 1; simd_mark(j); } while (0)
+    if (pf != 0 && pf != 1 && pf != 2 && pf != 4) return 0;
+    switch (op) {
+    case 0x10: case 0x28: case 0x6F:                    /* movups/movaps/movdqa/movdqu xmm, xmm/m128; movss/movsd */
+        if (op == 0x10 && (pf & 6)) {
+            s = pf == 4 ? 32 : 64; Q;
+            if (o->isreg) {                             /* the low element only */
+                if (s == 32) { a_ldr_w(w, T0, RC, XO(m)); a_str_w(w, T0, RC, XO(r)); }
+                else { a_ldr_x(w, T0, RC, XO(m)); a_str_x(w, T0, RC, XO(r)); }
+            } else { ea(j, o, T3); mem_access(j, 0, s / 8, T3, T0, 0); a_str_x(w, T0, RC, XO(r)); a_str_x(w, XZR, RC, XO(r) + 8u); }
+            return 1;
+        }
+        if (op == 0x6F) { if (pf != 1 && pf != 4) return 0; } else if (pf & 6) return 0;
+        Q; v_src(j, o, 0); a_vmem(w, 1, 0, XO(r)); return 1;
+    case 0x11: case 0x29: case 0x7F: case 0x2B: case 0xE7:   /* the stores; movntps/movntdq */
+        if (op == 0x11 && (pf & 6)) {
+            s = pf == 4 ? 32 : 64; Q;
+            if (o->isreg) {
+                if (s == 32) { a_ldr_w(w, T0, RC, XO(r)); a_str_w(w, T0, RC, XO(m)); }
+                else { a_ldr_x(w, T0, RC, XO(r)); a_str_x(w, T0, RC, XO(m)); }
+            } else { ea(j, o, T3); if (s == 32) a_ldr_w(w, T1, RC, XO(r)); else a_ldr_x(w, T1, RC, XO(r)); mem_access(j, 1, s / 8, T3, T1, 0); }
+            return 1;
+        }
+        if (op == 0x7F) { if (pf != 1 && pf != 4) return 0; } else if (op == 0xE7) { if (pf != 1) return 0; } else if (pf & 6) return 0;
+        if ((op == 0x2B || op == 0xE7) && o->isreg) return 0;
+        Q;
+        if (o->isreg) { a_vmem(w, 0, 0, XO(r)); a_vmem(w, 1, 0, XO(m)); }
+        else { ea(j, o, T3); a_vmem(w, 0, 0, XO(r)); mem_access_v(j, 1, T3, 0); }
+        return 1;
+    case 0x6E:                                          /* movd/movq xmm, r/m */
+        if (pf != 1) return 0;
+        Q; s = W ? 64 : 32;
+        a = rm_load(j, o, s, T0);
+        if (s == 32) { a_mov(w, T0, a, 32); a = T0; }
+        a_str_x(w, a, RC, XO(r)); a_str_x(w, XZR, RC, XO(r) + 8u);
+        return 1;
+    case 0x7E:
+        if (pf == 1) {                                  /* movd/movq r/m, xmm */
+            Q; s = W ? 64 : 32;
+            if (o->isreg) { int d = g_dst(j, m, T0); if (s == 64) a_ldr_x(w, d, RC, XO(r)); else a_ldr_w(w, d, RC, XO(r)); g_wr(j, m, d, 64); }
+            else { ea(j, o, T3); if (s == 64) a_ldr_x(w, T1, RC, XO(r)); else a_ldr_w(w, T1, RC, XO(r)); mem_access(j, 1, s / 8, T3, T1, 0); }
+            return 1;
+        }
+        if (pf != 4) return 0;                          /* movq xmm, xmm/m64 */
+        Q;
+        if (o->isreg) a_ldr_x(w, T0, RC, XO(m)); else { ea(j, o, T3); mem_access(j, 0, 8, T3, T0, 0); }
+        a_str_x(w, T0, RC, XO(r)); a_str_x(w, XZR, RC, XO(r) + 8u);
+        return 1;
+    case 0xD6:                                          /* movq xmm/m64, xmm */
+        if (pf != 1) return 0;
+        Q;
+        if (o->isreg) { a_ldr_x(w, T1, RC, XO(r)); a_str_x(w, T1, RC, XO(m)); a_str_x(w, XZR, RC, XO(m) + 8u); }
+        else { ea(j, o, T3); a_ldr_x(w, T1, RC, XO(r)); mem_access(j, 1, 8, T3, T1, 0); }
+        return 1;
+    case 0x12: case 0x16:                               /* movlps/movhps xmm, m64; movhlps/movlhps xmm, xmm */
+        if ((pf & 6) || (o->isreg && pf)) return 0;
+        Q;
+        if (o->isreg) a_ldr_x(w, T0, RC, XO(m) + (op == 0x12 ? 8u : 0u));
+        else { ea(j, o, T3); mem_access(j, 0, 8, T3, T0, 0); }
+        a_str_x(w, T0, RC, XO(r) + (op == 0x16 ? 8u : 0u));
+        return 1;
+    case 0x13: case 0x17:                               /* movlps/movhps m64, xmm */
+        if ((pf & 6) || o->isreg) return 0;
+        Q; ea(j, o, T3); a_ldr_x(w, T1, RC, XO(r) + (op == 0x17 ? 8u : 0u)); mem_access(j, 1, 8, T3, T1, 0);
+        return 1;
+    case 0x54: case 0x55: case 0x56: case 0x57:         /* andps andnps orps xorps (and the pd forms) */
+    case 0xDB: case 0xDF: case 0xEB: case 0xEF:         /* pand pandn por pxor */
+        if (op < 0x60 ? (pf & 6) != 0 : pf != 1) return 0;
+        Q;
+        if ((op == 0x57 || op == 0xEF) && o->isreg && r == m) { x_zero(j, r); return 1; }
+        v_src(j, o, 1); a_vmem(w, 0, 0, XO(r));
+        switch (op) {
+        case 0x54: case 0xDB: a_v3(w, 0x4E201C00u, 0, 0, 1); break;
+        case 0x55: case 0xDF: a_v3(w, 0x4E601C00u, 0, 1, 0); break;      /* bic: source and not destination */
+        case 0x56: case 0xEB: a_v3(w, 0x4EA01C00u, 0, 0, 1); break;
+        default: a_v3(w, 0x6E201C00u, 0, 0, 1); break;
+        }
+        a_vmem(w, 1, 0, XO(r));
+        return 1;
+    case 0xF4:                                          /* pmuludq */
+        if (pf != 1) return 0;
+        Q; v_src(j, o, 1); a_vmem(w, 0, 0, XO(r));
+        a_v2(w, 0x0EA12800u, 0, 0); a_v2(w, 0x0EA12800u, 1, 1); a_v3(w, 0x2EA0C000u, 0, 0, 1);
+        a_vmem(w, 1, 0, XO(r));
+        return 1;
+    case 0x63: case 0x67: case 0x6B:                    /* packsswb packuswb packssdw */
+        if (pf != 1) return 0;
+        Q; v_src(j, o, 1); a_vmem(w, 0, 0, XO(r));
+        {   uint32_t e1 = op == 0x67 ? 0x2E212800u : op == 0x63 ? 0x0E214800u : 0x0E614800u;
+            a_v2(w, e1, 2, 0); a_v2(w, e1 | 0x40000000u, 2, 1); }
+        a_vmem(w, 1, 2, XO(r));
+        return 1;
+    case 0xD7:                                          /* pmovmskb r32, xmm */
+        if (pf != 1 || !o->isreg) return 0;
+        Q; a_vmem(w, 0, 0, XO(m));
+        E(w, 0x6F090400u); E(w, 0x6F191400u); E(w, 0x6F321400u); E(w, 0x6F641400u);   /* ushr b #7; usra h #7, s #14, d #28 */
+        E(w, 0x0E013C00u | (uint32_t)T0); E(w, 0x0E113C00u | (uint32_t)T1);           /* umov w0, v0.b[0]; umov w1, v0.b[8] */
+        E(w, 0x2A002000u | (uint32_t)T1 << 16 | (uint32_t)T0 << 5 | (uint32_t)T0);    /* orr w0, w0, w1, lsl #8 */
+        g_wr(j, r, T0, 64);
+        return 1;
+    case 0x70:                                          /* pshufd */
+        if (pf != 1) return 0;
+        Q; v_src(j, o, 1);
+        for (k = 0; k < 4; k++) a_vins_s(w, 0, (int)k, 1, (int)((ib >> (2 * k)) & 3u));
+        a_vmem(w, 1, 0, XO(r));
+        return 1;
+    case 0xC6:                                          /* shufps */
+        if (pf != 0) return 0;
+        Q; v_src(j, o, 1); a_vmem(w, 0, 0, XO(r));
+        a_vins_s(w, 2, 0, 0, (int)(ib & 3u)); a_vins_s(w, 2, 1, 0, (int)((ib >> 2) & 3u));
+        a_vins_s(w, 2, 2, 1, (int)((ib >> 4) & 3u)); a_vins_s(w, 2, 3, 1, (int)((ib >> 6) & 3u));
+        a_vmem(w, 1, 2, XO(r));
+        return 1;
+    case 0x71: case 0x72: case 0x73: {                  /* shifts by imm8 of the xmm register in rm */
+        unsigned es = op == 0x71 ? 16u : op == 0x72 ? 32u : 64u, sub = (unsigned)r & 7u;
+        if (pf != 1 || !o->isreg) return 0;
+        if (op == 0x73 && (sub == 3 || sub == 7)) {     /* psrldq, pslldq: by bytes */
+            Q;
+            if (ib > 15) { x_zero(j, m); return 1; }
+            if (!ib) return 1;
+            a_vmem(w, 0, 0, XO(m)); a_vzero(w, 1);
+            if (sub == 3) a_vext(w, 0, 0, 1, ib); else a_vext(w, 0, 1, 0, 16u - ib);
+            a_vmem(w, 1, 0, XO(m));
+            return 1;
+        }
+        if (sub != 2 && sub != 6 && !(sub == 4 && op != 0x73)) return 0;
+        Q; n = ib;
+        if (sub == 4) { if (n >= es) n = es - 1u; }
+        else if (n >= es) { x_zero(j, m); return 1; }
+        if (!n) return 1;
+        a_vmem(w, 0, 0, XO(m));
+        E(w, sub == 2 ? 0x6F000400u | (2u * es - n) << 16 : sub == 4 ? 0x4F000400u | (2u * es - n) << 16 : 0x4F005400u | (es + n) << 16);
+        a_vmem(w, 1, 0, XO(m));
+        return 1; }
+    case 0x38:                                          /* pshufb */
+        if (pf != 1 || op3 != 0x00) return 0;
+        Q; v_src(j, o, 1); a_vmem(w, 0, 0, XO(r));
+        E(w, 0x4F04E5E2u);                              /* movi v2.16b, #0x8f: an index with bit 7 gives zero */
+        a_v3(w, 0x4E201C00u, 1, 1, 2);
+        a_v3(w, 0x4E000000u, 0, 0, 1);                  /* tbl: an index above 15 gives zero */
+        a_vmem(w, 1, 0, XO(r));
+        return 1;
+    case 0x3A:                                          /* palignr */
+        if (pf != 1 || op3 != 0x0F) return 0;
+        Q;
+        if (ib > 31) { if (!o->isreg) { v_src(j, o, 1); } x_zero(j, r); return 1; }   /* the operand is still read (it may fault) */
+        v_src(j, o, 1); a_vmem(w, 0, 0, XO(r));
+        if (ib < 16) a_vext(w, 0, 1, 0, ib); else { a_vzero(w, 2); a_vext(w, 0, 0, 2, ib - 16u); }
+        a_vmem(w, 1, 0, XO(r));
+        return 1;
+    default: break;
+    }
+    if (pf != 1) return 0;
+    for (k = 0; k < sizeof t3 / sizeof t3[0]; k++) if (t3[k].op == op) {
+        Q; v_src(j, o, 1); a_vmem(w, 0, 0, XO(r));
+        a_v3(w, t3[k].enc, 0, 0, 1);
+        a_vmem(w, 1, 0, XO(r));
+        return 1;
+    }
+    return 0;
+#undef Q
+}
 /* the ops the translation does itself (32 and 64 bits; the rest go through jh_gen) */
 static int jit_native(const blkop *o)
 {
@@ -669,6 +906,7 @@ static int jit_native(const blkop *o)
     case FC_ALU_ACC: return o->s >= 32 || plain;
     case FC_MOV_RM_IMM: return o->s >= 16 || lo8(o, 0, 1);
     case FC_MOVZX: return 1;
+    case FC_SIMD: return jit_simd_now && simd_do(NULL, o);
     case FC_MOVSX: return o->sz >= 32 && lo8(o, 0, 1);
     case FC_MOV_RM_R: case FC_MOV_R_RM: return lo8(o, 1, 1);   /* 8 and 16 bits (32/64 are MOV_RR/LD/ST) */
     case FC_NOTNEG: case FC_IMUL: case FC_CONV: case FC_MULDIV: case FC_CMOV: return o->s >= 32;
@@ -724,6 +962,7 @@ static int jit_op(jc *j, const blkop *o, int live_after, int remaining)
     if (!jit_native(o)) { gen_op(j, o, remaining); return 1; }
     switch (o->kind) {
     case FC_NOP: return 1;
+    case FC_SIMD: return simd_do(j, o);
     case FC_MOV_RR:
         a = g_rd(j, o->rm, T0);
         g_wr(j, o->reg, a, s);
@@ -1085,6 +1324,8 @@ static int jit_init(void)
     {   const char *e = getenv("QRX_X64_JIT"), *h = getenv("QRX_X64_JIT_HOT");
         g_jit_on = !(e && !strcmp(e, "0"));
         if (h && atoi(h) > 0) jit_hot = (uint32_t)atoi(h);
+        h = getenv("QRX_X64_JIT_SIMD");
+        if (h && !strcmp(h, "0")) jit_simd = 0;
         h = getenv("QRX_X64_JIT_TRACE");
         if (h && atoi(h) > 0) jit_trace_segs = atoi(h) > JIT_TRACE_SEGS ? JIT_TRACE_SEGS : atoi(h);
         if (g_jit_on && getenv("QRX_X64_JIT_STATS")) atexit(jit_report); }
@@ -1164,6 +1405,7 @@ static int jit_compile(x64cpu *c, blk *e)
     if (jit_arena_gen != g_blk_gen) jit_flush(c);       /* code was written since: the old translations are void */
     else if (jit_end - jit_ptr < 65536) { jit_reset(c); e->gen = g_blk_gen; }   /* full (a trace's worst case is well below 256 KiB) */
     memset(j, 0, sizeof *j);
+    jit_simd_now = jit_simd && !c->cpu_level && OFF(xmm) % 16u == 0 && OFF(jit_vq) % 16u == 0 && OFF(jit_vq) < 65536u;
     j->c = c; j->e = e;
     /* the trace: e, then the block after its last op (the fall-through of a conditional jump, the target of a
        jump) while the cache has it decoded, it is not yet in the trace and it fits */
@@ -1232,6 +1474,7 @@ static int jit_compile(x64cpu *c, blk *e)
         if (!jit_native(o)) continue;
         if (o->base != FC_NOREG && !o->isreg && !o->ripr) use[o->base] += 2;
         if (o->index != FC_NOREG && !o->isreg) use[o->index] += 2;
+        if (o->kind == FC_SIMD) continue;               /* reg and rm are xmm registers */
         switch (o->kind) {
         case FC_PUSH: case FC_POP: case FC_CALL: case FC_RET: case FC_PUSH_RM: case FC_CALL_IND: use[X64_RSP] += 3; break;
         default: break;
@@ -1264,7 +1507,7 @@ static int jit_compile(x64cpu *c, blk *e)
         uint32_t *b1, *b2;
         uint16_t ever = j->ever;
         w->p = start; w->end = jit_end; w->fail = 0;
-        j->nslow = 0; j->nxit = 0; j->nz = NZ_NONE; j->ever = 0;
+        j->nslow = 0; j->nxit = 0; j->nz = NZ_NONE; j->ever = 0; j->simd_live = 0;
         /* the chain entry: another translation jumps here; it ends there when chaining is off or the budget
            is short (c->eip is already this block's), else it charges the block as blk_step does */
         a_ldr_w(w, T0, RC, OFF(jit_break));

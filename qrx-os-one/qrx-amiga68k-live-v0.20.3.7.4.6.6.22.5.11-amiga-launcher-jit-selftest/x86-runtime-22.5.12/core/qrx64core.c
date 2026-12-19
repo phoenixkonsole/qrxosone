@@ -1744,6 +1744,27 @@ static void simd_fill(blkop *e, const uint8_t *B, uint8_t i2, uint8_t pf, uint8_
                op2 == 0xC2 || op2 == 0xC4 || op2 == 0xC5 || op2 == 0xC6 || op2 == 0x3A) ? 8 : 0));
     e->len = len;
     e->kind = op2 >= 0x18 && op2 <= 0x1F ? FC_NOP : FC_SIMD; /* prefetch, hint nops (endbr64 = F3 0F 1E FA), nop r/m */
+    {   /* the operands, for the AArch64 JIT's own SSE forms (the interpreter decodes them itself):
+         * imm = op3 of a 0F38/0F3A | the trailing imm8 << 8 */
+        uint8_t i = (uint8_t)(i2 + 1), mb, mod;
+        e->base = e->index = FC_NOREG;
+        if (op2 == 0x38 || op2 == 0x3A) { if (i >= len) return; e->imm = B[i++]; }
+        if (i >= len) return;
+        mb = B[i++]; mod = (uint8_t)(mb >> 6);
+        e->isreg = mod == 3; e->reg = (uint8_t)(((mb >> 3) & 7) | ((rex & 4) << 1)); e->rm = (uint8_t)((mb & 7) | ((rex & 1) << 3));
+        if (!e->isreg) {
+            if ((mb & 7) == 4) { uint8_t sib, ix; if (i >= len) return; sib = B[i++]; e->scale = (uint8_t)(sib >> 6);
+                ix = (uint8_t)(((sib >> 3) & 7) | ((rex & 2) << 2));
+                e->index = (uint8_t)(ix == 4 ? FC_NOREG : ix);
+                if ((sib & 7) == 5 && mod == 0) { if (i + 4 > len) return; e->disp = (int32_t)ld32(B + i); i += 4; }
+                else e->base = (uint8_t)((sib & 7) | ((rex & 1) << 3)); }
+            else if ((mb & 7) == 5 && mod == 0) { if (i + 4 > len) return; e->ripr = 1; e->disp = (int32_t)ld32(B + i); i += 4; }
+            else e->base = e->rm;
+            if (mod == 1) { if (i >= len) return; e->disp = (int8_t)B[i++]; }
+            else if (mod == 2) { if (i + 4 > len) return; e->disp = (int32_t)ld32(B + i); i += 4; }
+        }
+        if (e->aop & 8) e->imm |= (int64_t)B[len - 1] << 8;
+    }
 }
 /* the instruction without legacy prefixes (B starts at REX or the opcode); p66: an operand-size prefix
  * came before (16-bit forms). e->kind FC_UNSUP when it is not one for the fast path. */

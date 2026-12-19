@@ -84,6 +84,11 @@ struct x64cpu {
     uint32_t jit_refund;
     void *jit_link;
     void *jit_ibt;              /* its table of translations by rip, for returns and indirect jumps */
+#if defined(__GNUC__)
+    uint64_t jit_vq[2] __attribute__((aligned(16)));   /* a 16-byte operand on its way through the memory miss path */
+#else
+    uint64_t jit_vq[2];
+#endif
 };
 
 void     x64_init(x64cpu *c);
