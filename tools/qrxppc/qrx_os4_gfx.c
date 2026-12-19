@@ -31,6 +31,7 @@
 uint8_t *qrx_os4_png_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
 uint8_t *qrx_os4_jpeg_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
 uint8_t *qrx_os4_ilbm_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
+uint8_t *qrx_os4_gif_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
 
 /* RGBFTYPE */
 enum { RGBFB_NONE, RGBFB_CLUT, RGBFB_R8G8B8, RGBFB_B8G8R8, RGBFB_R5G6B5PC, RGBFB_R5G5B5PC,
@@ -745,6 +746,8 @@ static uint32_t new_dtobject(qrx_mos_t *m, qrx_os4_t *o, uint32_t name, uint32_t
         pix = qrx_os4_jpeg_decode(data, n, &w, &h);
     if (!pix)
         pix = qrx_os4_ilbm_decode(data, n, &w, &h);
+    if (!pix && !qrx_mos_env_on("QRX_NOGIFDT"))
+        pix = qrx_os4_gif_decode(data, n, &w, &h);   /* (QRX_NOGIFDT=1: GIF to a 68k datatype instead) */
     free(data);
     if (!pix) {
         uint32_t r68 = qrx_os4_dt68_hook ? qrx_os4_dt68_hook(m, o, name, tags) : 0;
@@ -753,7 +756,7 @@ static uint32_t new_dtobject(qrx_mos_t *m, qrx_os4_t *o, uint32_t name, uint32_t
                 qrx_mos_log(m, "NewDTObject(\"%s\") -> %08x (68k datatype)", nm, r68);
             return r68;
         }
-        qrx_mos_log(m, "NewDTObject(\"%s\"): not a picture QRXOS4 can read (PNG, JPEG and IFF ILBM)", nm);
+        qrx_mos_log(m, "NewDTObject(\"%s\"): not a picture QRXOS4 can read (PNG, JPEG, IFF ILBM and GIF)", nm);
         return 0;
     }
     i = qrx_os4_dt_from_argb(m, pix, w, h, alpha);
