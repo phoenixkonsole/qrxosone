@@ -133,6 +133,18 @@ EOF2
 gcc -m32 -static -O3 -msse2 -mssse3 -mfpmath=sse -o vec32 vec.c -lm
 gcc -static -O3 -mssse3 -o vec64 vec.c -lm
 [[ "$(./vec64)" == "$(./qrx-x64 ./vec64)" ]] && ok "vectorised x86-64 program (SSE2/SSSE3) == native" || ko "vectorised x86-64 program"
+# straight-line flow test (flags dead and consumed through setcc/cmovcc/jcc/adc/sbb, 8..64 bits, mul/div,
+# shifts by CL, rotates) and rep movs/stos with overlaps and page crossings: with and without the block cache
+flow_ok=1
+for seed in 21 22; do
+  python3 "$HERE/tests/gen-flow-test64.py" $seed 3000 > fl$seed.S && gcc -nostdlib -static -o fl$seed fl$seed.S || flow_ok=0
+  n="$(./fl$seed | od -An -tx8)"
+  [[ -n "$n" && "$n" == "$(./qrx-x64 ./fl$seed | od -An -tx8)" && "$n" == "$(QRX_X64_BLK=0 ./qrx-x64 ./fl$seed | od -An -tx8)" ]] || flow_ok=0
+done
+[[ $flow_ok == 1 ]] && ok "x86-64 flow test (2 seeds x 3000 ops) == native, with and without block cache" || ko "x86-64 flow test"
+gcc -O1 -static -o repstr64 "$HERE/tests/x64/repstr.c"
+n="$(./repstr64)"
+[[ -n "$n" && "$n" == "$(./qrx-x64 ./repstr64)" && "$n" == "$(QRX_X64_BLK=0 ./qrx-x64 ./repstr64)" ]] && ok "x86-64 rep movs/stos (overlaps, page crossings, backwards) == native" || ko "x86-64 rep movs/stos"
 n="$(./vec32)"; e="$(./qrx-i386 ./vec32)"
 [[ "$n" == "$e" ]] && ok "vectorised SSE2/SSSE3 i386 program == native" || ko "vectorised program: '$n' vs '$e'"
 if command -v i686-w64-mingw32-gcc >/dev/null; then

@@ -460,7 +460,7 @@ qrx-win64 nativ auf dem Pi, und die Tür (Dienst 21) auf einem AArch64-Host.
 | Register | `x19` zeigt auf die CPU. `x20`–`x28` halten die 9 meistgenutzten Gastregister eines Blocks |
 | Speicher | TLB-Prüfung inline, ohne die Flags anzufassen. Fehlgriffe und seitenübergreifende Zugriffe gehen über Stubs außerhalb des Hauptpfads an die Zugriffsfunktionen des Kerns |
 | Flags | Lebendigkeitsanalyse rückwärts. Lazy Flags werden nur gespeichert, wo sie gelesen werden. Für `Jcc` nach `add`/`sub`/`and`/`inc`/`dec` gilt direkt NZCV |
-| Nativ übersetzt | mov (Register, Laden, Speichern, imm32/imm64, auch 8 und 16 Bit), lea, movsxd, movzx, movsx, ALU ohne adc/sbb (32/64 Bit), test, inc/dec, not/neg, imul mit 2 und 3 Operanden (ohne gelesene Flags; sonst die Routine des Interpreters), cbw/cwde/cdqe und cwd/cdq/cqo, leave, Shift um imm, push/pop, call/ret/jmp/jcc, indirekte Sprünge. Mit FS/GS-Präfix (TLS) direkt |
+| Nativ übersetzt | mov (alle Größen), lea, movsxd, movzx, movsx, ALU in 8 bis 64 Bit einschließlich adc/sbb (32/64), test, inc/dec, not/neg, imul, mul/div/idiv (Sonderfälle wie Division durch 0 macht der Interpreter), cbw…cqo, leave, Shifts und Rotationen um imm oder CL, setcc, cmovcc, push/pop, call/ret/jmp/jcc, indirekte Sprünge. Mit FS/GS-Präfix (TLS) direkt |
 | Rest | Geht über `fc_exec` des Interpreters innerhalb des übersetzten Blocks, also ohne Abbruch |
 | Verkettung | Statische Sprünge werden nach der ersten Ausführung direkt gepatcht. `ret` und indirekte Sprünge gehen über eine Tabelle mit 65536 Einträgen |
 | Invalidierung | Über dieselbe Blockgeneration wie der Interpreter. Ein Arena-Überlauf (64 MiB) verwirft alles |
@@ -502,9 +502,7 @@ Offen:
 
 - Viel kalter Code verliert unter qemu. Ob das auf dem Pi auch so ist, muss eine Messung auf echter
   Hardware zeigen. Danach wird die Standardschwelle festgelegt.
-- Nativ fehlen noch: 8/16-Bit-ALU, mul/div, adc/sbb, Rotationen und Shifts um CL. Bei gzip betritt der
-  Kern den übersetzten Code nur noch rund 11 000 Mal, die Verkettung trägt also. Die übrige Zeit
-  liegt in den Befehlen, die der Interpreter übernimmt (vor allem 16-Bit-ALU).
+- Nativ fehlen noch: SSE (geht über den Interpreter), 8/16-Bit-Shifts, rcl/rcr, bt/bsf/bsr, xchg, cmpxchg.
 
 ## Reihenfolge
 
