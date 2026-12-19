@@ -458,6 +458,29 @@ static uint32_t screen_mirror(qrx_mos_t *m, struct Screen *s)
         sync_bm(m, g + 184, s->RastPort.BitMap);
     }
     sync_rp(m, g + 84, &s->RastPort);  /* Screen.RastPort */
+    {
+        /* Screen.FirstGadget (326): the screen's depth gadget, as a copy of the real one (its
+         * size); DTView2 walks this list for it to know the title bar's gadget size and looped
+         * forever on an empty list */
+        uint32_t gg = qrx_mos_alloc(m, 44, MEMF_CLEAR);
+        struct Gadget *hg;
+        UWORD gw = 0, gh = 0;
+        for (hg = s->FirstGadget; hg; hg = hg->NextGadget)
+            if ((hg->GadgetType & GTYP_SYSTYPEMASK) == GTYP_SDEPTH) {
+                gw = (UWORD)hg->Width;
+                gh = (UWORD)hg->Height;
+                break;
+            }
+        if (gg) {
+            WR16(gg + 4, s->Width - (gw ? gw : 23));        /* LeftEdge */
+            WR16(gg + 8, gw ? gw : 23);
+            WR16(gg + 10, gh ? gh : s->BarHeight + 1);
+            WR16(gg + 12, 0x0010);                          /* GFLG_RELRIGHT */
+            WR16(gg + 14, 0x0001);                          /* GACT_RELVERIFY */
+            WR16(gg + 16, 0x8000 | 0x4000 | 0x0040);        /* GTYP_SYSGADGET | SCRGADGET | SDEPTH */
+            WR32(g + 326, gg);
+        }
+    }
     o = add_obj(m, K_SCR, g, s);
     if (o) {
         o->a = g + 84;
@@ -784,6 +807,35 @@ static void deliver(qrx_mos_t *m, gobj_t *o, struct IntuiMessage *im)
                     im->MouseX, im->MouseY, o->guest);
     guest_add_tail(m, port + 20, msg);
     qrx_mos_signal(m, RD32(port + 16), 1u << (qrx_mos_rd8(m, port + 15) & 31u));
+}
+
+/* A message intuition did not send, to a guest window's port: IDCMP_IDCMPUPDATE of a datatype
+ * object (QRXOS3's AddDTObject: DTA_Sync when the picture is laid out). IAddress is a copy of
+ * tags (n tag/value pairs plus TAG_DONE) in the message's own memory. */
+int qrx_mos_gui_post(qrx_mos_t *m, uint32_t gwin, uint32_t cls, uint16_t code, const uint32_t *tags, unsigned n)
+{
+    gui_t *g = gui(m);
+    gobj_t *o = g ? find_guest(m, K_WIN, gwin) : NULL;
+    uint32_t port, msg, i;
+    if (!o || !(port = o->b))
+        return 0;
+    msg = qrx_mos_alloc(m, 52 + 8 * (n + 1), MEMF_CLEAR);
+    if (!msg)
+        return 0;
+    WR8(msg + 8, 5);                 /* NT_MESSAGE */
+    WR32(msg + 14, g->reply_port);
+    WR16(msg + 18, 52);
+    WR32(msg + 20, cls);
+    WR16(msg + 24, code);
+    for (i = 0; i < 2 * n; i++)
+        WR32(msg + 52 + 4 * i, tags[i]);
+    WR32(msg + 28, n ? msg + 52 : 0);
+    WR32(msg + 44, gwin);
+    if (m->trace)
+        qrx_mos_log(m, "IDCMP 0x%08x (posted) to window 0x%08x", (unsigned)cls, gwin);
+    guest_add_tail(m, port + 20, msg);
+    qrx_mos_signal(m, RD32(port + 16), 1u << (qrx_mos_rd8(m, port + 15) & 31u));
+    return 1;
 }
 
 /* QRX_MOS_GUIDEBUG: the windows' host messages and state in the log (read once: getenv goes through
@@ -5994,6 +6046,7 @@ static uint32_t g_asksoftstyle(qrx_mos_t *m)
 #else /* no display on this host */
 
 int qrx_mos_gui_pump(qrx_mos_t *m) { (void)m; return 0; }
+int qrx_mos_gui_post(qrx_mos_t *m, uint32_t gwin, uint32_t cls, uint16_t code, const uint32_t *tags, unsigned n) { (void)m; (void)gwin; (void)cls; (void)code; (void)tags; (void)n; return 0; }
 void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port) { (void)m; (void)guest_window; (void)port; }
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo) { (void)m; (void)fb; (void)gfxmode; (void)modulo; }
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h) { (void)m; (void)buf; (void)w; (void)h; }

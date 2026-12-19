@@ -601,6 +601,26 @@ diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Main/Main
  #if defined(FC_OS_LINUX) || defined(FC_OS_BSD)
      setlocale(LC_ALL, "");       // use native environment settings
      setlocale(LC_NUMERIC, "C");  // except for numbers to not break XML import
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/Assembly/Preferences.py b/src/Mod/Assembly/Preferences.py
+--- a/src/Mod/Assembly/Preferences.py
++++ b/src/Mod/Assembly/Preferences.py
+@@ -22,7 +22,6 @@
+ # **************************************************************************/
+ 
+ import FreeCAD
+-import FreeCADGui
+ 
+ translate = FreeCAD.Qt.translate
+ 
+@@ -33,6 +32,8 @@
+ 
+ class PreferencesPage:
+     def __init__(self, parent=None):
++        import FreeCADGui  # QRX: only here, so that JointObject also loads in console mode
++
+         self.form = FreeCADGui.PySideUic.loadUi(":preferences/Assembly.ui")
+ 
+     def saveSettings(self):
 diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/src/Mod/BIM/nativeifc/ifc_observer.py b/src/Mod/BIM/nativeifc/ifc_observer.py
 --- a/src/Mod/BIM/nativeifc/ifc_observer.py
 +++ b/src/Mod/BIM/nativeifc/ifc_observer.py
