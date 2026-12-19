@@ -561,8 +561,15 @@ static struct BitMap *wrap_planar(qrx_mos_t *m, uint32_t gbm)
     return bm;
 }
 
+/* the pens of the last WriteChunkyPixels (g_readpixel); gfx_ops counts the uses of its BitMap
+ * since, through a RastPort or directly: the copy holds only while nothing else drew there */
+static struct { uint32_t gbm, stamp; int32_t x0, y0, w, h; uint8_t *pen; } wcp;
+static uint32_t gfx_ops;
+
 static struct BitMap *host_bm(qrx_mos_t *m, uint32_t gbm)
 {
+    if (gbm && gbm == wcp.gbm)
+        gfx_ops++;
     gobj_t *o = find_guest(m, K_BM, gbm);
     if (o && (o->flags & OF_PLANAR)) {
         /* the program may swap or allocate its planes at any time */
@@ -629,6 +636,8 @@ static struct RastPort *planar_rp(qrx_mos_t *m, uint32_t grp, struct RastPort *h
 static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
 {
     gui_t *g = gui(m);
+    if (!nobm && grp && wcp.gbm && qrx_mos_valid(m, grp, 8) && RD32(grp + 4) == wcp.gbm)
+        gfx_ops++;
     uint32_t i;
     struct BitMap *bm;
     struct RastPort *rp;
@@ -2989,10 +2998,26 @@ static uint32_t g_writepixel(qrx_mos_t *m)
     return (uint32_t)WritePixel(rp, (WORD)QRX_D(0), (WORD)QRX_D(1));
 }
 
+/* The pens of the last WriteChunkyPixels. On an 8-bit screen the host's bitmaps hold colours,
+ * and ReadPixel gives back the first pen of that colour; a palette with the same colour twice
+ * then reads another pen than was written (FireFront reads samples back after
+ * p96WritePixelArray, and set each picture pixel by pixel when they differed). Until anything
+ * else draws, ReadPixel answers from this copy. */
+
 static uint32_t g_readpixel(qrx_mos_t *m)
 {
+    uint32_t before = gfx_ops;
+    int32_t x = (int16_t)QRX_D(0), y = (int16_t)QRX_D(1);
     RP_OR_RET(rp);
-    return (uint32_t)ReadPixel(rp, (WORD)QRX_D(0), (WORD)QRX_D(1));
+    if (m->trace)
+        qrx_mos_log(m, "ReadPixel: bm %08x copy %08x %s, %ux%u at %d,%d", QRX_A(1) ? RD32(QRX_A(1) + 4) : 0, wcp.gbm,
+                    before == wcp.stamp ? "unchanged" : "drawn on", wcp.w, wcp.h, wcp.x0, wcp.y0);
+    if (wcp.pen && before == wcp.stamp && QRX_A(1) && RD32(QRX_A(1) + 4) == wcp.gbm &&
+        x >= wcp.x0 && y >= wcp.y0 && x < wcp.x0 + wcp.w && y < wcp.y0 + wcp.h) {
+        wcp.stamp = gfx_ops;
+        return wcp.pen[(uint32_t)(y - wcp.y0) * (uint32_t)wcp.w + (uint32_t)(x - wcp.x0)];
+    }
+    return (uint32_t)ReadPixel(rp, (WORD)x, (WORD)y);
 }
 
 /* ReadPixelArray8(A0 rp, D0 xstart, D1 ystart, D2 xstop, D3 ystop, A1 array, A2 temprp) and
@@ -3590,9 +3615,23 @@ static uint32_t g_getrpattrs(qrx_mos_t *m)
 static uint32_t g_writechunkypixels(qrx_mos_t *m)
 {
     struct RastPort *rp = host_rp(m, QRX_A(0));
-    if (rp)
-        WriteChunkyPixels(rp, QRX_D(0), QRX_D(1), QRX_D(2), QRX_D(3),
-                          (UBYTE *)G(QRX_A(2)), QRX_D(4));
+    int32_t x0 = (int16_t)QRX_D(0), y0 = (int16_t)QRX_D(1), w = (int16_t)QRX_D(2) - x0 + 1,
+            h = (int16_t)QRX_D(3) - y0 + 1, y;
+    uint32_t src = QRX_A(2), mod = QRX_D(4);
+    if (!rp)
+        return 0;
+    WriteChunkyPixels(rp, QRX_D(0), QRX_D(1), QRX_D(2), QRX_D(3), (UBYTE *)G(src), mod);
+    free(wcp.pen);
+    wcp.pen = NULL;
+    if (w > 0 && h > 0 && (uint64_t)w * (uint64_t)h <= 4u << 20 && src &&
+        qrx_mos_valid(m, src, mod * (uint32_t)(h - 1) + (uint32_t)w) &&
+        (wcp.pen = malloc((size_t)w * (size_t)h)) != NULL) {
+        for (y = 0; y < h; y++)
+            memcpy(wcp.pen + (size_t)y * (size_t)w, m->mem + src + (uint32_t)y * mod, (size_t)w);
+        wcp.gbm = RD32(QRX_A(0) + 4);
+        wcp.x0 = x0; wcp.y0 = y0; wcp.w = w; wcp.h = h;
+        wcp.stamp = gfx_ops;
+    }
     return 0;
 }
 

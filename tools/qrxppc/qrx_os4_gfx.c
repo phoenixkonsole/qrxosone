@@ -465,6 +465,9 @@ static int p96(qrx_mos_t *m, const char *name, uint32_t *r)
         *r = 0;
         if (!ri || !w || !h || w > 8192 || h > 8192)
             return 1;
+        if (qrx_mos_tracefn("p96WritePixelArray"))
+            qrx_mos_log(m, "p96WritePixelArray: format %u, BitMap %08x%s", RD32(ri + 8), ARG(4) ? RD32(ARG(4) + 4) : 0,
+                        ARG(4) && soft(RD32(ARG(4) + 4)) ? " (soft)" : "");
         if (RD32(ri + 8) == RGBFB_CLUT && !(ARG(4) && soft(RD32(ARG(4) + 4)))) {
             /* pens into a screen's RastPort: the indices themselves, not grey (FireFront's
              * tiles on its 8-bit screen) */
