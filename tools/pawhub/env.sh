@@ -1,5 +1,6 @@
 # Environment of the PawHub port (GitHub Desktop 3.7.1 for QRX OS One 64), sourced by the scripts.
-# QRX_OPT:     the prebuilt toolchains unpacked by prebuilt-toolchains/unpack.sh (default /opt/qrx-os-one)
+# QRX_OPT:     the prebuilt toolchains unpacked by prebuilt-toolchains/unpack.sh (default /opt/qrx-os-one;
+#              PawHub 1.0 Rev 2 is built with prebuilt-toolchains 5684e57)
 # PAWHUB_WORK: work directory: unpacked sources, build trees, the package (default /opt/src/pawhub)
 # The product name lives in one place: PAWHUB_NAME (and branding/product.json for the UI).
 QRX_OPT=${QRX_OPT:-/opt/qrx-os-one}
@@ -27,8 +28,10 @@ export QRX_OPT QRX_LLVM QRX_SDK QRX_CFLAGS PAWHUB_WORK PAWHUB_HERE PAWHUB_REPO
 qrx_fix_llvm() {
     (cd "$QRX_LLVM/bin" && for l in clang clang++ clang-cpp; do ln -sf clang-22 $l; done && ln -sf lld ld.lld &&
         ln -sf llvm-ar llvm-ranlib && ln -sf llvm-readobj llvm-readelf && ln -sf llvm-objcopy llvm-strip)
-    if [ ! -e /opt/qrx-os-one/aros64/tc/bin/ld.lld ]; then
-        mkdir -p /opt/qrx-os-one/aros64/tc && ln -sfn "$QRX_LLVM/bin" /opt/qrx-os-one/aros64/tc/bin
-    fi
+    # the linker path built into collect-aros: /opt/qrx-os-one/aros64/tc/bin (toolchains up to
+    # f5fa148) or /opt/qrx-build/work/tc/bin (from 5684e57 on)
+    for d in /opt/qrx-os-one/aros64/tc /opt/qrx-build/work/tc; do
+        if [ ! -e "$d/bin/ld.lld" ]; then mkdir -p "$d" && ln -sfn "$QRX_LLVM/bin" "$d/bin"; fi
+    done
     export PATH="$QRX_OPT/linux-x86_64/tools:$PATH"
 }

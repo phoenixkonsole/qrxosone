@@ -44,3 +44,30 @@ user_pref("browser.tabs.warnOnClose", false);
 user_pref("dom.events.asyncClipboard.clipboardItem", true);
 // WebAssembly is not needed (ThunderCat has none on the 68100EC64; PawHub uses none)
 user_pref("javascript.options.wasm", false);
+// No helper processes: in the desktop system test Gecko aborted ("IPC I/O Parent", MOZ_CRASH in
+// ipc_channel_posix.cc) about a minute after PawHub's page had loaded. AROS cannot start child
+// processes; these features start one after a page has loaded (translations' language detection
+// and the ML engine: the inference process) or for media (RDD, utility, GMP), network and GPU.
+user_pref("browser.translations.enable", false);
+user_pref("browser.translations.automaticallyPopup", false);
+user_pref("browser.ml.enable", false);
+user_pref("browser.ml.chat.enabled", false);
+user_pref("browser.ml.linkPreview.enabled", false);
+user_pref("browser.tabs.groups.smart.enabled", false);
+user_pref("extensions.ml.enabled", false);
+user_pref("media.rdd-process.enabled", false);
+user_pref("media.utility-process.enabled", false);
+user_pref("media.gmp-provider.enabled", false);
+user_pref("media.gmp-manager.updateEnabled", false);
+user_pref("media.gmp-gmpopenh264.enabled", false);
+user_pref("media.eme.enabled", false);
+user_pref("network.process.enabled", false);
+user_pref("layers.gpu-process.enabled", false);
+user_pref("dom.ipc.processPrelaunch.enabled", false);
+// nothing PawHub needs from Mozilla's servers (region, experiments, add-on and remote settings)
+user_pref("browser.region.update.enabled", false);
+user_pref("browser.region.network.url", "");
+user_pref("messaging-system.rsexperimentloader.enabled", false);
+user_pref("extensions.systemAddon.update.enabled", false);
+user_pref("browser.newtabpage.enabled", false);
+user_pref("browser.newtabpage.activity-stream.feeds.topsites", false);

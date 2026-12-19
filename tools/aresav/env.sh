@@ -42,9 +42,15 @@ export ARES_TOOLS QRX_REPO QRX_OPT QRX_LLVM QRX_CXXRT QRX_AROS64 QRX_SDK QRX_HOS
   OPENSSL_VERSION ARES_VERSION ARES_WORK CLAMAV_SRC OPENSSL_SRC ARES_OUT ARES_STAGE ARES_OPT_CFLAGS ARES_RUST_TARGET_DIR
 export PATH="$QRX_REPO/tools/gimp/cross:$QRX_HOSTTOOLS:$QRX_RUST/bin:$PATH"
 
-# collect-aros looks for the linker at /opt/qrx-os-one/aros64/tc/bin/ld.lld (built in)
+# collect-aros looks for the linker (ld.lld, llvm-nm, ...) in a tc/bin directory whose path is built into
+# it, and that path differs between toolchain builds (/opt/qrx-os-one/aros64/tc/bin, /opt/qrx-build/work/tc/bin):
+# read it from collect-aros and link it to this LLVM's bin directory
 ares_link_lld() {
-  if [ ! -e /opt/qrx-os-one/aros64/tc/bin/ld.lld ]; then
-    mkdir -p /opt/qrx-os-one/aros64/tc && ln -sfn "$QRX_LLVM/bin" /opt/qrx-os-one/aros64/tc/bin
+  local d
+  d=$(strings "$QRX_HOSTTOOLS/collect-aros" 2>/dev/null | grep -oE '^/[^ ]*/tc/bin' | head -1)
+  [ -n "$d" ] || d=/opt/qrx-os-one/aros64/tc/bin
+  # a real directory there (an AROS build's own toolchain) stays; only a missing one or a link is set
+  if [ ! -e "$d" ] || { [ -L "$d" ] && [ "$(readlink -f "$d")" != "$(readlink -f "$QRX_LLVM/bin")" ]; }; then
+    mkdir -p "$(dirname "$d")" && rm -f "$d" && ln -sfn "$QRX_LLVM/bin" "$d"
   fi
 }

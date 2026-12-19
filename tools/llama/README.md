@@ -26,18 +26,28 @@ festen SHA-256), der Zeichenstil des App Store und die Pfade und Konventionen de
 
 ## Bauen
 
-Voraussetzungen wie beim GIMP-Port ([docs/armithlon/gimp-qrx64.md](../../docs/armithlon/gimp-qrx64.md)):
-
-- der m68k64-clang mit Hardware-FPU (`tools/armithlon/ec64-llvm/build.sh`), `QRX_LLVM` (Vorgabe `/opt/qrx-os-one/ec64llvm-fpu/build`)
-- AROS 64 aus `tools/armithlon/aros-qrx/build-linux.sh` mit `QRX_BUILD_PTHREAD=1`, `QRX_AROS64`
-- libc++ mit Lokalisierung (`std::regex` des Tokenizers), `QRX_CXXRT` (Vorgabe `/opt/qrx-os-one/cxxrt-loc`)
-- `libqrxaroscompat` (`tools/armithlon/rust/compat/build-compat.sh`)
-- auf dem Bauhost: cmake, ninja, Python 3
+Am einfachsten mit den fertigen Compilern aus dem Zweig `prebuilt-toolchains` (ab 5684e57: LLVM mit Hardware-FPU
+und den Korrekturen für Divisionen und Tail-Calls, AROS 64 mit den SMP-, pthread- und Speicherkorrekturen), so
+gebaut und getestet am 18.12.2026:
 
 ```sh
+P=/opt/qrx-os-one/pt                                   # ein Verzeichnis nach Wahl
+../qrx-prebuilt/unpack.sh $P                           # oder nur LLVM und AROS 64 auspacken
+mkdir -p /opt/qrx-build/work/tc && ln -sfn $P/ec64-llvm-22.1.2/bin /opt/qrx-build/work/tc/bin   # dort sucht collect-aros ld.lld
+export PATH=$P/linux-x86_64/tools:$PATH
+tools/armithlon/rust/compat/build-compat.sh $P/ec64-llvm-22.1.2 $P/native-m68k64/AROS/Development
+# libc++ mit Lokalisierung (std::regex des Tokenizers); die vorgebaute ist ohne:
+tools/armithlon/ec64-llvm/build-runtimes-loc.sh $P/ec64-llvm-22.1.2 <llvm-project-22.1.2.src mit den Patches> \
+    $P/native-m68k64/AROS/Development <arbeitsverzeichnis> $P/cxxrt-loc
+export QRX_LLVM=$P/ec64-llvm-22.1.2 QRX_CXXRT=$P/cxxrt-loc QRX_AROS64=$P/native-m68k64
 tools/llama/fetch.sh          # Archiv aus upstream/llama.cpp prüfen, auspacken, Patch anwenden
 tools/llama/build.sh          # ggml, libllama, aura-llm und Aura nach $LLAMA_OUT (SYS:Aura)
 ```
+
+Ohne den Zweig: den FPU-Compiler mit `tools/armithlon/ec64-llvm/build.sh` und AROS 64 mit
+`tools/armithlon/aros-qrx/build-linux.sh` (`QRX_BUILD_PTHREAD=1`) selbst bauen. Auf dem Bauhost: cmake, ninja,
+Python 3. Aura muss gegen das `libpthread.a` mit dem Fix für statische Mutexe gelinkt sein (siehe „Bekannte
+Probleme“).
 
 `build.sh configure|libs|progs` macht einzelne Schritte. Zum Ändern von llama.cpp: im entpackten Baum
 (`$LLAMA_WORK/src/llama.cpp-b12843`) ändern, `tools/llama/make-patches.sh` schreibt den Patch neu.
@@ -100,32 +110,50 @@ Im System liegt alles in `SYS:Aura`:
 
 ### Messungen
 
-Gemessen am 29.11.2026 auf der x86-64-Referenzmaschine dieser Umgebung (`qrx_ec64_run`, **Interpreter ohne JIT**,
-2 EC64-Kerne, 2048 MB, Host mit 4 Kernen), `aura-llm … --temp 0`, Antwortlänge 64 bzw. 48 Tokens. Auf ARMithlon
-(Mac M1, Raspberry Pi 4) läuft der Gast mit dem Long-Mode-JIT; dort ist es noch nicht gemessen.
+Auf der x86-64-Referenzmaschine dieser Umgebung (`qrx_ec64_run`, 2 EC64-Kerne, 2048 MB, Xeon mit 4 Kernen).
+**Korrektur:** Frühere Fassungen dieser Seite nannten die Messungen „Interpreter ohne JIT“; das stimmte nicht. Die
+Engine übersetzt auch auf x86-64 mit dem Long-Mode-JIT (sein AArch64-Code wird nach x86-64 übertragen). Ohne JIT
+(`QRX_EC64_JIT=0`) schafft SmolLM2 135M nur 1,6 Token/s statt 9,9.
 
-| Schritt (SmolLM2 135M Q8_0) | Prompt | Antwort |
+Der Weg dorthin (SmolLM2 135M Q8_0, `--temp 0`, 64 Tokens; bis zur vorletzten Zeile mit dem JIT vom November):
+
+| Schritt | Prompt | Antwort |
 | --- | --- | --- |
 | nur Gast, Soft-Float-`m.library` (`GGML_QRX_DOOR=0`) | 0,46 Token/s | 0,34 Token/s |
 | + Host-Tür (Matrixprodukte nativ) | 2,7 Token/s | 1,4 Token/s |
 | + eigene FPU-`expf`/`sinf`/`cosf`/`logf` | 5,1 Token/s | 3,6 Token/s |
 | + FPU-`roundf` (Quantisieren der Aktivierungen) | 15,5 Token/s | 6,9 Token/s |
-| + Host quantisiert die Aktivierungen (Tür Version 2) | 15,5 Token/s | **7,5 Token/s** |
+| + Host quantisiert die Aktivierungen (Tür Version 2) | 15,5 Token/s | 7,5 Token/s |
+| neuer JIT (01.12.2026), Toolchain `prebuilt-toolchains` 5684e57 (18.12.2026) | 19,3 Token/s | **9,9 Token/s** |
 
-| Modell | Prompt | Antwort | |
+Stand 18.12.2026 (neue Toolchain mit den LLVM-Korrekturen für Divisionen und Tail-Calls, AROS 64 mit den SMP-,
+pthread- und Speicherkorrekturen, neuer JIT), deutscher Prompt mit Wissen, `--temp 0.3`, je zwei Fragen:
+
+| Modell | Prompt | Antwort vorher | Antwort |
 | --- | --- | --- | --- |
-| Qwen2.5 0.5B Q4_0, 2 Kerne | 6,6 Token/s | **3,2 Token/s** | „Hallo! Ich bin Aura, ein AI-Assistent für QRX OS One …“ |
-| Qwen2.5 0.5B Q4_0, 4 Kerne auf 4 Host-Kernen | 2,7 Token/s | 0,5 Token/s | überbucht: die Host-CPUs fehlen |
+| SmolLM2 135M Q8_0 | 19 Token/s | 7,5 Token/s | **9,9 Token/s** |
+| Qwen2.5 0.5B Q4_0 | 6,3–7,2 Token/s | 3,2 Token/s | **4,0–4,3 Token/s** |
+| Gemma 3 1B Q4_0 | 4,0 Token/s | 2,0 Token/s | **2,5–2,75 Token/s** |
+
+Der größte Gewinn für Gemma und Qwen kam zuletzt nicht vom JIT, sondern vom Sampling: Die Wiederholungsstrafe sah
+bei jedem Token alle Einträge des Vokabulars in ihrer Tabelle nach, bei Gemma 262 144, und brauchte damit über die
+Hälfte der Zeit (Profil). Sie senkt aber nur die Werte von höchstens `repeat_last_n` verschiedenen Tokens; die
+besten K danach liegen immer unter den besten K + `repeat_last_n` davor. Aura schneidet deshalb erst auf diese
+Menge, straft dann und schneidet auf K (`make_sampler`). Das Ergebnis ist bitgleich (auf dem Host mit Gemma
+geprüft, gierig und mit `--temp 0.7`), Gemma antwortet damit fast dreimal so schnell (0,95 → 2,75 Token/s).
+
+Das Lesen des Prompts kostet bei den größeren Modellen am meisten Wartezeit: Gemma liest etwa 4 Token/s, eine
+erste Frage mit System-Prompt und Wissen (gut 200 Tokens) braucht also knapp eine Minute, jede weitere Frage nur
+ihren eigenen Teil.
 
 Die Ausgabe ist mit und ohne Tür und mit beiden Tür-Versionen dieselbe; gegen natives llama.cpp auf dem Host
 stimmt sie über die ersten ~45 Tokens wortgleich überein (danach kleine Abweichungen durch die SIMD-Summierung des
-Hosts). Mehr EC64-Kerne als freie Host-Kerne machen es langsamer: höchstens Host-Kerne − 1 (auf dem Pi
-`cores64=2`, die Vorgabe).
+Hosts). Mehr EC64-Kerne als freie Host-Kerne machen es langsamer (Qwen2.5 mit 4 EC64-Kernen auf 4 Host-Kernen:
+0,5 Token/s): höchstens Host-Kerne − 1 (auf dem Pi `cores64=2`, die Vorgabe). Auf ARMithlon (Mac M1,
+Raspberry Pi 4) ist noch nicht gemessen.
 
-Was im Gast die Zeit kostete, zeigten Profile (`qrx_ec64_run --profile`, `tools/armithlon/ec64prof.py`;
-`run-guest.sh` mit `PROFILE=datei`): zuerst die Soft-Float-Mathebibliothek (`m.library`, vor allem `roundf`
-beim Quantisieren jeder Aktivierung und `expf` in Softmax und SiLU), jetzt die Barrieren zwischen den
-ggml-Operationen (die Threads warten aufeinander, während die eigentliche Rechnung auf dem Host läuft).
+Profile: `qrx_ec64_run --profile`, `tools/armithlon/ec64prof.py`; `run-guest.sh` mit `PROFILE=datei` und
+`Set QRX_PROFILE_ANCHOR 1` vor `aura-llm`.
 
 ## Aura
 
@@ -183,8 +211,8 @@ auf dem Host mit denselben drei Fragen und dem deutschen Prompt: Qwen2.5 0.5B ma
 („ein KI-Assistentin“, „kompatiert“), Qwen2.5 1.5B und Llama 3.2 1B erfinden mehr Fakten und schreiben holprig,
 **Gemma 3 1B** schreibt korrektes, natürliches Deutsch und ist mit 688 MB kleiner als die beiden. Im Gast mit
 Gemma 3 1B: „Ein Prozessor (CPU) ist das ‚Gehirn‘ deines Computers. Er führt Anweisungen aus, die dein System
-steuern …“, 2,0 Tokens/s Antwort, 3,8 Tokens/s Prompt (Interpreter, 2 Kerne; alle Gewichte Q4_0/Q4_1/Q8_0 über
-die Host-Tür). Emojis, die Gemma gern anhängt, kann die Schrift nicht zeigen; Aura lässt sie weg.
+steuern …“, heute 2,5–2,75 Tokens/s Antwort und 4 Tokens/s Prompt (2 Kerne; alle Gewichte Q4_0/Q4_1/Q8_0
+über die Host-Tür). Emojis, die Gemma gern anhängt, kann die Schrift nicht zeigen; Aura lässt sie weg.
 
 **Wissen über Amiga, AROS und QRX OS One** (`aura/knowledge.tsv`, `SYS:Aura/knowledge.tsv`): 42 kurze Einträge auf
 Deutsch und Englisch, von Amiga-Modellen, Spezialchips, Chip- und Fast-RAM, AmigaOS, Exec, Shell-Befehlen,
@@ -197,9 +225,19 @@ möglich; stattdessen sucht die Engine zu jeder Frage die passenden Einträge (S
 zu zwei besten als „Nutze diese Fakten für deine Antwort:“ vor der Frage mit. Das Fenster zeigt nur die Frage;
 `aura-llm -k datei` nennt die benutzten Einträge. Abschaltbar unter Persönlichkeit („Wissen über Amiga, AROS und
 QRX“); die Datei ist eine Textdatei und lässt sich erweitern. Kosten: etwa 60 bis 90 Prompt-Tokens je Frage
-(im Interpreter rund 20 Sekunden). Mit Gemma 3 1B getestet: App Store, Shell-Befehle, QRX OS One 64, Windows-
+(im Gast rund 20 Sekunden). Mit Gemma 3 1B getestet: App Store, Shell-Befehle, QRX OS One 64, Windows-
 Programme und AROS werden jetzt richtig beantwortet; ein 1B-Modell vertauscht aber noch Details (etwa welcher
 Spezialchip den Ton liefert).
+
+**Speicher:** Aura lädt kein Modell, das nicht in den freien Arbeitsspeicher passt (Schätzung: Datei, KV-Cache
+für den eingestellten Kontext, 96 MB Arbeitspuffer). Die Engine prüft das nach dem Freigeben eines vorher
+geladenen Modells, für das Fenster wie für `aura-llm`; das Fenster zeigt den Grund und rät zu einem kleineren
+Modell oder Kontext. Modelle, die den Speicher des ganzen Systems übersteigen, werden gar nicht erst
+heruntergeladen (den früheren Knopf „Trotzdem laden“ gibt es nicht mehr). Getestet mit 512 MB und Gemma 3 1B
+(braucht etwa 914 MB): Ablehnung mit Meldung, die Maschine läuft weiter.
+
+**Markdown:** Kleine Modelle formatieren gern mit `**fett**` und `*`-Aufzählungen; das Fenster zeigt Text ohne
+Auszeichnungen, also nimmt es die Sternchen heraus und macht Aufzählungen zu „- “.
 
 **Der Katalog** (`aura/models.tsv`, Größen und Hashes von der Hugging-Face-API, 29.11.2026):
 

@@ -3,6 +3,32 @@
 Ein Image, das man auf eine SD-Karte schreibt. Der Pi 4 startet damit direkt in QRX OS One,
 wie früher Amithlon: Linux ist nur der Unterbau.
 
+## Stand 2026-12-18: Snapshot `2026-12-18`
+
+- **Dateien:**
+  - `dist/pi4/QRX-ARMithlon-Pi4-2026-12-18.img.xz.part00` bis `part44`: zusammenfügen mit `cat …part* > QRX-ARMithlon-Pi4-2026-12-18.img.xz`, prüfen mit der `.sha256`-Datei.
+  - Gepackt 4,2 GB, entpackt 13,8 GB; **die SD-Karte braucht 32 GB**.
+  - QRX OS One 64 für Linux x86-64: `dist/qrx64/QRX-OS-One-64-x86_64-linux-2026-12-18.tar.xz.part*` (44 Teile, 3,9 GB).
+  - Release-Text: `dist/snapshot-2026-12-18.md`.
+- **Neu:**
+  - alle Ports vorinstalliert, jetzt auch ThunderRaven und GIMP (öffnet Bilder dank systemweitem Shared Memory);
+  - 273 mitgelieferte Programme, darunter 89 Windows-Demos und Shareware-Titel;
+  - Engines und Komponenten aus dem Stand vom 18.12.
+- **Bau:** `mkimage.sh` schreibt das ext4 jetzt direkt in das Kartenimage (`mkfs.ext4 -E offset`). `respin.py --qrx64-move` verschiebt System64, statt es zu kopieren. Damit passt der Bau auf eine Platte mit etwa 13 GB frei. Partitionstabelle und Dateisystem des Images sind geprüft.
+- **Geprüft:** auf der x86-Engine (bootet ohne Guru). Auf einem echten Pi 4 noch nicht.
+
+## Stand 2026-12-16: Snapshot `2026-12-16`
+
+- **Dateien:**
+  - `dist/pi4/QRX-ARMithlon-Pi4-2026-12-16.img.xz.part00` bis `part18`: zusammenfügen mit `cat …part* > QRX-ARMithlon-Pi4-2026-12-16.img.xz`, prüfen mit der `.sha256`-Datei. Gepackt 1,7 GB, entpackt 9,5 GB; die SD-Karte braucht mindestens 16 GB.
+  - QRX OS One 64 für Linux x86-64: `dist/qrx64/QRX-OS-One-64-x86_64-linux-2026-12-16.tar.xz.part*` (18 Teile).
+  - Release-Text: `dist/snapshot-2026-12-16.md`. Das GitHub-Release legt der Nutzer an.
+- **Neu:**
+  - 179 getestete Programme aller Plattformen in `APPS:<Plattform>` (auf dem Pi aus `System64/AppsShipped` eingebunden);
+  - der Reiter „All Apps“ im Startmenü;
+  - vorinstalliert im Apps64 des Nutzers: ThunderCat, PawOffice, PawCAD, PawSlic3 Rev. 2, QRXCode, PawCast, PawHub, KittyPlay und ARES AV, dazu Blender (32 Bit).
+- **Geprüft:** auf der x86-Engine (bootet ohne Guru, „All Apps (188)“). Auf einem echten Pi 4 noch nicht, auch nicht das Einbinden der Plattform-Ordner.
+
 ## Stand 2026-12-15: Snapshot `2026-12-15`
 
 - **Dateien:**

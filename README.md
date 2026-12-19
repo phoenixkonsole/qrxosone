@@ -20,7 +20,7 @@ FS-UAE’s separate host m68k JIT now works using the
 
 **Raspberry Pi 4 SD card image** (QRX OS One 64 by default, with Aura, ARES AV, users with encrypted homes,
 fail-safe updates from the App Store, remote control from a Mac, the jack and a mixer in the taskbar; the App
-Store ports ThunderCat, KittyPlay, PawHub, ARES AV, PawCast and Blender installed): `dist/pi4/QRX-ARMithlon-Pi4-2026-12-15.img.xz.part*` (snapshot 2026-12-15, on the base of `pi4-2026.12.14-pre1`; QRX OS One 64 for Linux x86-64: `dist/qrx64/`; with QRXOS4, Windows programs installed by their setup listed under "Windows Software" in the QRX start menu, signed App Store catalog for app updates),
+Store ports ThunderCat, ThunderRaven, GIMP, PawOffice, PawCAD, PawSlic3, QRXCode, KittyPlay, PawHub, ARES AV, PawCast and Blender installed, 273 tested programs of all platforms in the start menu's "All Apps"): `dist/pi4/QRX-ARMithlon-Pi4-2026-12-18.img.xz.part*` (snapshot 2026-12-18, release text `dist/snapshot-2026-12-18.md`, 32 GB card, on the base of `pi4-2026.12.14-pre1`; QRX OS One 64 for Linux x86-64: `dist/qrx64/`; with QRXOS4, Windows programs installed by their setup listed under "Windows Software" in the QRX start menu, signed App Store catalog for app updates),
 what changed against the black screen of the 21d image, the boot logs on the card and how to build it:
 [docs/armithlon/raspberry-pi-image.md](docs/armithlon/raspberry-pi-image.md).
 
