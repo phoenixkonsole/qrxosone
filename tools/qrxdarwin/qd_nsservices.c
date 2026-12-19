@@ -220,6 +220,188 @@ static const qd_objc_method_t m_NSCalendarDate[] = {
     { NULL }
 };
 
+/* ---- NSFormatter / NSNumberFormatter: isa, +4 format, +8 minimum, +12 maximum, +16 flags (1 allows floats,
+ * 2 set), +20 max fraction digits (-1 from the format), +24 min fraction digits, +28 number style ---- */
+#define NF_FORMAT 4
+#define NF_MIN 8
+#define NF_MAX 12
+#define NF_FLAGS 16
+#define NF_MAXFRAC 20
+#define NF_MINFRAC 24
+#define NF_STYLE 28
+static uint32_t snd(qd_t *q, uint32_t o, const char *s, int n, uint32_t a, uint32_t b)
+{
+    uint32_t args[2] = { a, b };
+    return o ? qd_objc_send(q, o, s, n, args) : 0;
+}
+static void fmt_stringFor(qd_t *q) { uint32_t v = ARG(0); RET(v ? (qd_cf_type(q, v) == QD_TID_STRING ? v : snd(q, v, "description", 0, 0, 0)) : 0); }
+static void fmt_editingString(qd_t *q) { RET(snd(q, SELF, "stringForObjectValue:", 1, ARG(0), 0)); }
+static void fmt_getObject(qd_t *q) { if (ARG(0)) qd_w32(q, ARG(0), ARG(1)); RET(1); }
+static void fmt_copy(qd_t *q) { RET(retain(q, SELF)); }
+static const qd_objc_method_t m_NSFormatter[] = {
+    { "-stringForObjectValue:", fmt_stringFor }, { "-editingStringForObjectValue:", fmt_editingString },
+    { "-attributedStringForObjectValue:withDefaultAttributes:", nil_ret },
+    { "-getObjectValue:forString:errorDescription:", fmt_getObject },
+    { "-isPartialStringValid:newEditingString:errorDescription:", yes_ret },
+    { "-initWithCoder:", self_ret }, { "-encodeWithCoder:", noop }, { "-copyWithZone:", fmt_copy },
+    { NULL }
+};
+static void nf_defaults(qd_t *q, uint32_t o)
+{
+    qd_w32(q, o + NF_FLAGS, 1);
+    qd_w32(q, o + NF_MAXFRAC, (uint32_t)-1);
+}
+static void nf_init(qd_t *q) { nf_defaults(q, SELF); RET(SELF); }
+static void nf_set_obj(qd_t *q, uint32_t o, uint32_t off, uint32_t v)
+{
+    uint32_t old = qd_r32(q, o + off);
+    qd_w32(q, o + off, retain(q, v));
+    release(q, old);
+}
+static void nf_initWithCoder(qd_t *q)
+{
+    uint32_t self = SELF, coder = ARG(0);
+    nf_defaults(q, self);
+    if (snd(q, coder, "containsValueForKey:", 1, str(q, "NS.allowsfloats"), 0) & 0xFF)
+        qd_w32(q, self + NF_FLAGS, (snd(q, coder, "decodeBoolForKey:", 1, str(q, "NS.allowsfloats"), 0) & 0xFF) ? 1 : 0);
+    uint32_t f = snd(q, coder, "decodeObjectForKey:", 1, str(q, "NS.positiveformat"), 0);
+    uint32_t mn = snd(q, coder, "decodeObjectForKey:", 1, str(q, "NS.min"), 0), mx = snd(q, coder, "decodeObjectForKey:", 1, str(q, "NS.max"), 0);
+    if (f) nf_set_obj(q, self, NF_FORMAT, f);
+    if (mn) nf_set_obj(q, self, NF_MIN, mn);
+    if (mx) nf_set_obj(q, self, NF_MAX, mx);
+    RET(self);
+}
+static void nf_dealloc(qd_t *q)
+{
+    uint32_t self = SELF;
+    release(q, qd_r32(q, self + NF_FORMAT)); release(q, qd_r32(q, self + NF_MIN)); release(q, qd_r32(q, self + NF_MAX));
+    qd_w32(q, self + NF_FORMAT, 0); qd_w32(q, self + NF_MIN, 0); qd_w32(q, self + NF_MAX, 0);
+}
+static void nf_format(qd_t *q) { uint32_t f = qd_r32(q, SELF + NF_FORMAT); RET(f ? f : str(q, "")); }
+static void nf_setFormat(qd_t *q) { nf_set_obj(q, SELF, NF_FORMAT, ARG(0)); }
+static void nf_minimum(qd_t *q) { RET(qd_r32(q, SELF + NF_MIN)); }
+static void nf_setMinimum(qd_t *q) { nf_set_obj(q, SELF, NF_MIN, ARG(0)); }
+static void nf_maximum(qd_t *q) { RET(qd_r32(q, SELF + NF_MAX)); }
+static void nf_setMaximum(qd_t *q) { nf_set_obj(q, SELF, NF_MAX, ARG(0)); }
+static void nf_allowsFloats(qd_t *q) { RET(qd_r32(q, SELF + NF_FLAGS) & 1); }
+static void nf_setAllowsFloats(qd_t *q) { uint32_t f = qd_r32(q, SELF + NF_FLAGS); qd_w32(q, SELF + NF_FLAGS, (ARG(0) & 0xFF) ? f | 1 : f & ~1u); }
+static void nf_style(qd_t *q) { RET(qd_r32(q, SELF + NF_STYLE)); }
+static void nf_setStyle(qd_t *q) { qd_w32(q, SELF + NF_STYLE, ARG(0)); }
+static void nf_maxFrac(qd_t *q) { int32_t m = (int32_t)qd_r32(q, SELF + NF_MAXFRAC); RET(m < 0 ? 3 : m); }
+static void nf_setMaxFrac(qd_t *q) { qd_w32(q, SELF + NF_MAXFRAC, ARG(0)); }
+static void nf_minFrac(qd_t *q) { RET(qd_r32(q, SELF + NF_MINFRAC)); }
+static void nf_setMinFrac(qd_t *q) { qd_w32(q, SELF + NF_MINFRAC, ARG(0)); }
+static double nf_num(qd_t *q, uint32_t v)
+{
+    if (!v) return 0;
+    int t = qd_cf_type(q, v);
+    if (t == QD_TID_NUMBER) return qd_cf_number_value(q, v);
+    if (t == QD_TID_STRING) return atof(S(q, v));
+    return (double)(int32_t)snd(q, v, "intValue", 0, 0, 0);
+}
+/* fraction digits: max/min set explicitly, else from the format ("0.00" -> 2), else none without floats */
+static void nf_digits(qd_t *q, uint32_t o, int *mn, int *mx)
+{
+    int32_t m = (int32_t)qd_r32(q, o + NF_MAXFRAC);
+    *mn = (int)qd_r32(q, o + NF_MINFRAC);
+    if (m >= 0) { *mx = m; return; }
+    uint32_t f = qd_r32(q, o + NF_FORMAT);
+    const char *s = f ? S(q, f) : "", *dot = strchr(s, '.');
+    *mx = 0;
+    if (dot) {
+        int k = 0;
+        for (const char *p = dot + 1; *p == '0' || *p == '#'; p++) { k++; if (*p == '0') (*mn)++; }
+        *mx = k;
+    } else if (!*s && (qd_r32(q, o + NF_FLAGS) & 1)) *mx = 6;
+}
+static void nf_stringFor(qd_t *q)
+{
+    uint32_t self = SELF, v = ARG(0);
+    if (!v) { RET(0); return; }
+    if (qd_cf_type(q, v) == QD_TID_STRING) { RET(v); return; }
+    double d = nf_num(q, v);
+    int mn, mx;
+    nf_digits(q, self, &mn, &mx);
+    if (!(qd_r32(q, self + NF_FLAGS) & 1)) mx = mn = 0;
+    char b[64];
+    snprintf(b, sizeof b, "%.*f", mx, d);
+    if (mx > mn && strchr(b, '.')) {   /* drop optional trailing zeros */
+        char *e = b + strlen(b) - 1, *dot = strchr(b, '.');
+        while (e > dot + mn && *e == '0') *e-- = 0;
+        if (e == dot) *e = 0;
+    }
+    RET(str(q, b));
+}
+static void nf_stringFromNumber(qd_t *q) { nf_stringFor(q); }
+static int nf_parse(qd_t *q, uint32_t self, const char *s, double *out, const char **err)
+{
+    while (*s == ' ') s++;
+    char *end;
+    double d = strtod(s, &end);
+    while (*end == ' ') end++;
+    if (!*s || *end) { *err = "Invalid number"; return 0; }
+    if (!(qd_r32(q, self + NF_FLAGS) & 1) && d != floor(d)) { *err = "Floating point numbers are not allowed"; return 0; }
+    uint32_t mn = qd_r32(q, self + NF_MIN), mx = qd_r32(q, self + NF_MAX);
+    if (mn && d < nf_num(q, mn)) { *err = "Value too small"; return 0; }
+    if (mx && d > nf_num(q, mx)) { *err = "Value too large"; return 0; }
+    *out = d;
+    return 1;
+}
+static void nf_getObject(qd_t *q)
+{
+    uint32_t self = SELF, out = ARG(0), s = ARG(1), errp = ARG(2);
+    double d;
+    const char *err = NULL;
+    if (!nf_parse(q, self, S(q, s), &d, &err)) {
+        if (errp) qd_w32(q, errp, ar(q, str(q, err)));
+        RET(0);
+        return;
+    }
+    if (out) qd_w32(q, out, ar(q, qd_cf_number(q, d)));
+    RET(1);
+}
+static void nf_numberFromString(qd_t *q)
+{
+    double d;
+    const char *err;
+    RET(nf_parse(q, SELF, S(q, ARG(0)), &d, &err) ? ar(q, qd_cf_number(q, d)) : 0);
+}
+static const qd_objc_method_t m_NSNumberFormatter[] = {
+    { "-init", nf_init }, { "-initWithCoder:", nf_initWithCoder }, { "-dealloc", nf_dealloc },
+    { "-format", nf_format }, { "-setFormat:", nf_setFormat }, { "-positiveFormat", nf_format }, { "-setPositiveFormat:", nf_setFormat },
+    { "-setNegativeFormat:", noop }, { "-minimum", nf_minimum }, { "-setMinimum:", nf_setMinimum },
+    { "-maximum", nf_maximum }, { "-setMaximum:", nf_setMaximum }, { "-allowsFloats", nf_allowsFloats },
+    { "-setAllowsFloats:", nf_setAllowsFloats }, { "-numberStyle", nf_style }, { "-setNumberStyle:", nf_setStyle },
+    { "-maximumFractionDigits", nf_maxFrac }, { "-setMaximumFractionDigits:", nf_setMaxFrac },
+    { "-minimumFractionDigits", nf_minFrac }, { "-setMinimumFractionDigits:", nf_setMinFrac },
+    { "-setFormatterBehavior:", noop }, { "-formatterBehavior", nil_ret }, { "-setGeneratesDecimalNumbers:", noop },
+    { "-setLocalizesFormat:", noop }, { "-setHasThousandSeparators:", noop }, { "-setLenient:", noop },
+    { "-setUsesGroupingSeparator:", noop }, { "-setLocale:", noop }, { "-setRoundingMode:", noop },
+    { "-stringForObjectValue:", nf_stringFor }, { "-stringFromNumber:", nf_stringFromNumber },
+    { "-getObjectValue:forString:errorDescription:", nf_getObject }, { "-numberFromString:", nf_numberFromString },
+    { NULL }
+};
+/* ---- NSDecimalNumber: the values are plain CFNumbers (doubles) ---- */
+static void dn_mantissa(qd_t *q)   /* +decimalNumberWithMantissa:(unsigned long long) exponent:(short) isNegative:(BOOL) */
+{
+    double m = (double)((uint64_t)ARG(0) << 32 | ARG(1));
+    int e = (int16_t)ARG(2);
+    double v = m * pow(10, e);
+    RET(ar(q, qd_cf_number(q, (ARG(3) & 0xFF) ? -v : v)));
+}
+static void dn_string(qd_t *q) { RET(ar(q, qd_cf_number(q, ARG(0) ? atof(S(q, ARG(0))) : 0))); }
+static void dn_zero(qd_t *q) { RET(ar(q, qd_cf_number(q, 0))); }
+static void dn_one(qd_t *q) { RET(ar(q, qd_cf_number(q, 1))); }
+static void dn_nan(qd_t *q) { RET(ar(q, qd_cf_number(q, NAN))); }
+static void dn_max(qd_t *q) { RET(ar(q, qd_cf_number(q, 1e300))); }
+static void dn_min(qd_t *q) { RET(ar(q, qd_cf_number(q, -1e300))); }
+static const qd_objc_method_t m_NSDecimalNumber[] = {
+    { "+decimalNumberWithMantissa:exponent:isNegative:", dn_mantissa }, { "+decimalNumberWithString:", dn_string },
+    { "+decimalNumberWithString:locale:", dn_string }, { "+zero", dn_zero }, { "+one", dn_one }, { "+notANumber", dn_nan },
+    { "+maximumDecimalNumber", dn_max }, { "+minimumDecimalNumber", dn_min },
+    { NULL }
+};
+
 /* ---- NSProcessInfo ---- */
 static void pic_processInfo(qd_t *q) { static uint32_t p; if (!p) p = retain(q, obj_new(q, "NSProcessInfo", 0)); RET(p); }
 static void pi_processName(qd_t *q)
@@ -1917,6 +2099,8 @@ static const qd_objc_method_t m_NSPropertyListSerialization[] = {
 const qd_objc_ncls_t qd_foundation_classes2[] = {
     { "NSDate", "NSObject", 12, m_NSDate }, { "NSCalendarDate", "NSDate", 12, m_NSCalendarDate },
     { "NSProcessInfo", "NSObject", 4, m_NSProcessInfo },
+    { "NSFormatter", "NSObject", 4, m_NSFormatter }, { "NSNumberFormatter", "NSFormatter", 64, m_NSNumberFormatter },
+    { "NSDecimalNumber", "NSNumber", 4, m_NSDecimalNumber },
     { "NSBundle", "NSObject", 16, m_NSBundle },
     { "NSUserDefaults", "NSObject", 4, m_NSUserDefaults },
     { "NSNotification", "NSObject", 16, m_NSNotification },

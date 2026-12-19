@@ -110,7 +110,7 @@ typedef struct ak {
     double dextra[4];
     /* controls (qd_controls.inc) */
     uint32_t placeholder, formatter, tracking;
-    int ctl_size, line_break, continuous, allows_mixed, bg_style, refuses_first, secure, search, sel_index, pulls_down;
+    int ctl_size, line_break, continuous, allows_mixed, bg_style, refuses_first, secure, search, combo, sel_index, pulls_down;
     int bezel_style, image_pos, transparent, indeterminate, displayed_stopped, animating, spinning, box_type, border_type;
     int title_pos, vertical, has_v, has_h, autohides, posts_bounds, tracking_mode;
     double dmin, dmax;

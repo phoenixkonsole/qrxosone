@@ -608,6 +608,10 @@ static uint32_t cell_string(qd_t *q, uint32_t c)
     if (!v || depth > 4) return str(q, "");
     if (qd_cf_type(q, v) == QD_TID_STRING) return v;
     depth++;
+    if (a->formatter && responds(q, a->formatter, "stringForObjectValue:")) {   /* numbers shown through the formatter */
+        r = send1(q, a->formatter, "stringForObjectValue:", v);
+        if (r) { depth--; return r; }
+    }
     if (responds(q, v, "string") && !responds(q, v, "stringValue")) r = send0(q, v, "string");   /* attributed */
     else if (responds(q, v, "stringValue")) r = send0(q, v, "stringValue");
     else r = send0(q, v, "description");
@@ -1407,8 +1411,13 @@ static void tfc_drawWithFrame(qd_t *q)
         t = bul;
     }
     if (!*t && a->placeholder) { t = S(q, a->placeholder); col[0] = col[1] = col[2] = .6f; }
-    double lead = a->search ? 18 : 0;
-    text_in_rect(q, t, x + in + 1 + lead, y, w - 2 * in - 2 - lead, h, a->font, col, natural_align(a->align));
+    double lead = a->search ? 18 : 0, trail = a->combo ? 18 : 0;
+    text_in_rect(q, t, x + in + 1 + lead, y, w - 2 * in - 2 - lead - trail, h, a->font, col, natural_align(a->align));
+    if (a->combo) {   /* the arrow button */
+        fill_rgba(q, .3, .45, .8, 1, x + w - 18, y + 1, 17, h - 2);
+        double cy = y + h / 2 - 2;
+        for (int i = 0; i < 4; i++) fill_rgba(q, 1, 1, 1, 1, x + w - 13 + i, cy + (flipped_now() ? i : 3 - i), 7 - 2 * i, 1);
+    }
     /* the insertion point at the end of the text while the field is being edited */
     ak_t *va = view ? akx(view) : NULL;
     if (va && va->window && ak(q, va->window)->first == view && a->editable && key_win == va->window
@@ -1623,6 +1632,181 @@ static const qd_objc_method_t m_NSSearchField[] = {
     { "-sendsWholeSearchString", ctl_fwd }, { "-setSendsWholeSearchString:", ctl_fwd },
     { "-maximumRecents", ctl_fwd }, { "-setMaximumRecents:", ctl_fwd },
     { "-sendsSearchStringImmediately", ctl_fwd }, { "-setSendsSearchStringImmediately:", ctl_fwd },
+    { NULL }
+};
+
+/* ================= NSComboBox ================= */
+/* NSComboBoxCell: a text field cell with a list of values (items, or the data source when usesDataSource);
+ * sel_index the selected item, extra[0] data source, extra[1] uses data source, extra[2] visible items.
+ * The arrow at the right steps through the values, like our pop-up buttons. */
+static uint32_t cbc_items(qd_t *q, uint32_t c) { ak_t *a = ak(q, c); if (!a->items) a->items = arr_new(q); return ak(q, c)->items; }
+static uint32_t cbc_owner(qd_t *q, uint32_t c) { uint32_t v = ak(q, c)->control_view; return v ? v : c; }
+static uint32_t cbc_count(qd_t *q, uint32_t c)
+{
+    ak_t *a = ak(q, c);
+    if (a->extra[1] && a->extra[0]) {
+        uint32_t ds = a->extra[0], o = cbc_owner(q, c), n = 0;
+        if (o != c && responds(q, ds, "numberOfItemsInComboBox:")) n = send1(q, ds, "numberOfItemsInComboBox:", o);
+        else if (responds(q, ds, "numberOfItemsInComboBoxCell:")) n = send1(q, ds, "numberOfItemsInComboBoxCell:", c);
+        return n > 100000 ? 0 : n;
+    }
+    return arr_n(q, cbc_items(q, c));
+}
+static uint32_t cbc_item(qd_t *q, uint32_t c, uint32_t i)
+{
+    ak_t *a = ak(q, c);
+    if (a->extra[1] && a->extra[0]) {
+        uint32_t ds = a->extra[0], o = cbc_owner(q, c);
+        if (o != c && responds(q, ds, "comboBox:objectValueForItemAtIndex:")) return send2(q, ds, "comboBox:objectValueForItemAtIndex:", o, i);
+        if (responds(q, ds, "comboBoxCell:objectValueForItemAtIndex:")) return send2(q, ds, "comboBoxCell:objectValueForItemAtIndex:", c, i);
+        return 0;
+    }
+    uint32_t it = cbc_items(q, c);
+    return i < arr_n(q, it) ? arr_at(q, it, i) : 0;
+}
+static void cbc_setup(qd_t *q, uint32_t c) { ak_t *a = ak(q, c); a->combo = 1; a->sel_index = -1; a->extra[2] = 5; }
+static void cbc_initTextCell(qd_t *q) { uint32_t self = SELF; tfc_initTextCell(q); cbc_setup(q, self); ak(q, self)->bezeled = 1; ak(q, self)->editable = 1; RET(self); }
+static void cbc_initWithCoder(qd_t *q)
+{
+    uint32_t self = SELF, coder = ARG(0);
+    tfc_initWithCoder(q);
+    cbc_setup(q, self);
+    uint32_t list = dec_obj(q, coder, "NSPopUpListData"), ds = dec_obj(q, coder, "NSDataSource");
+    for (uint32_t i = 0, n = arr_n(q, list); i < n; i++) send1(q, cbc_items(q, self), "addObject:", arr_at(q, list, i));
+    ak_t *a = ak(q, self);
+    a->extra[1] = dec_bool(q, coder, "NSUsesDataSource");
+    if (ds && !qd_objc_is_kind(q, ds, C(q, "NSString"))) ak(q, self)->extra[0] = ds;
+    if (dec_has(q, coder, "NSVisibleItemCount")) ak(q, self)->extra[2] = dec_int(q, coder, "NSVisibleItemCount");
+    RET(self);
+}
+static void cbc_add(qd_t *q) { send1(q, cbc_items(q, SELF), "addObject:", ARG(0)); }
+static void cbc_addMany(qd_t *q)
+{
+    uint32_t self = SELF, v = ARG(0);
+    for (uint32_t i = 0, n = arr_n(q, v); i < n; i++) send1(q, cbc_items(q, self), "addObject:", arr_at(q, v, i));
+}
+static void cbc_insert(qd_t *q)
+{
+    uint32_t it = cbc_items(q, SELF), i = ARG(1);
+    if (i <= arr_n(q, it)) send2(q, it, "insertObject:atIndex:", ARG(0), i);
+}
+static void cbc_removeAll(qd_t *q) { send0(q, cbc_items(q, SELF), "removeAllObjects"); ak(q, SELF)->sel_index = -1; }
+static void cbc_removeAt(qd_t *q)
+{
+    uint32_t self = SELF, it = cbc_items(q, self), i = ARG(0);
+    if (i >= arr_n(q, it)) return;
+    send1(q, it, "removeObjectAtIndex:", i);
+    ak_t *a = ak(q, self);
+    if (a->sel_index == (int)i) a->sel_index = -1; else if (a->sel_index > (int)i) a->sel_index--;
+}
+static int cbc_index_of(qd_t *q, uint32_t c, uint32_t v)
+{
+    for (uint32_t i = 0, n = cbc_count(q, c); v && i < n; i++) {
+        uint32_t x = cbc_item(q, c, i);
+        if (x == v || (x && (send1(q, x, "isEqual:", v) & 0xFF))) return (int)i;
+    }
+    return -1;
+}
+static void cbc_removeValue(qd_t *q)
+{
+    uint32_t self = SELF;
+    int i = cbc_index_of(q, self, ARG(0));
+    if (i >= 0) send1(q, cbc_items(q, self), "removeObjectAtIndex:", (uint32_t)i);
+}
+static void cbc_objectValues(qd_t *q) { RET(cbc_items(q, SELF)); }
+static void cbc_numberOfItems(qd_t *q) { RET(cbc_count(q, SELF)); }
+static void cbc_itemAt(qd_t *q) { RET(cbc_item(q, SELF, ARG(0))); }
+static void cbc_indexOfValue(qd_t *q) { RET((uint32_t)cbc_index_of(q, SELF, ARG(0))); }
+static void cbc_select_index(qd_t *q, uint32_t c, int i, int notify)
+{
+    uint32_t n = cbc_count(q, c);
+    if (i >= (int)n) i = -1;
+    ak(q, c)->sel_index = i;
+    if (i >= 0) {
+        uint32_t v = cbc_item(q, c, (uint32_t)i);
+        cell_set_value(q, c, v ? v : str(q, ""));
+    }
+    uint32_t o = cbc_owner(q, c);
+    if (notify && o != c) {
+        uint32_t d = ak(q, o)->mdelegate;
+        qd_ns_post(q, "NSComboBoxSelectionDidChangeNotification", o, 0);
+        if (d && responds(q, d, "comboBoxSelectionDidChange:")) {
+            uint32_t nt = send2(q, C(q, "NSNotification"), "notificationWithName:object:", str(q, "NSComboBoxSelectionDidChangeNotification"), o);
+            send1(q, d, "comboBoxSelectionDidChange:", nt);
+        }
+    }
+    if (ak(q, c)->control_view) dirty(q, ak(q, c)->control_view);
+}
+static void cbc_selectIndex(qd_t *q) { cbc_select_index(q, SELF, (int)ARG(0), 0); }
+static void cbc_selectValue(qd_t *q) { uint32_t self = SELF; cbc_select_index(q, self, cbc_index_of(q, self, ARG(0)), 0); }
+static void cbc_deselect(qd_t *q) { ak_t *a = ak(q, SELF); if (a->sel_index == (int)ARG(0)) a->sel_index = -1; }
+static void cbc_selected(qd_t *q) { RET((uint32_t)ak(q, SELF)->sel_index); }
+static void cbc_selectedValue(qd_t *q) { int i = ak(q, SELF)->sel_index; RET(i >= 0 ? cbc_item(q, SELF, (uint32_t)i) : 0); }
+static void cbc_dataSource(qd_t *q) { RET(ak(q, SELF)->extra[0]); }
+static void cbc_setDataSource(qd_t *q) { ak(q, SELF)->extra[0] = ARG(0); }
+static void cbc_usesDataSource(qd_t *q) { RET(ak(q, SELF)->extra[1]); }
+static void cbc_setUsesDataSource(qd_t *q) { ak(q, SELF)->extra[1] = ARG(0) & 0xFF; }
+static void cbc_visible(qd_t *q) { RET(ak(q, SELF)->extra[2]); }
+static void cbc_setVisible(qd_t *q) { ak(q, SELF)->extra[2] = ARG(0); }
+static void cbc_itemHeight(qd_t *q) { qd_fret(q, 16); }
+static void cbc_completedString(qd_t *q)
+{
+    uint32_t self = SELF;
+    const char *p = S(q, ARG(0));
+    size_t k = strlen(p);
+    for (uint32_t i = 0, n = cbc_count(q, self); k && i < n; i++) {
+        uint32_t v = cbc_item(q, self, i);
+        const char *s = v ? S(q, qd_cf_type(q, v) == QD_TID_STRING ? v : send0(q, v, "description")) : "";
+        if (!strncasecmp(s, p, k)) { RET(qd_cf_type(q, v) == QD_TID_STRING ? v : str(q, s)); return; }
+    }
+    RET(0);
+}
+#define COMBO_SELECTORS(F) \
+    { "-addItemWithObjectValue:", F(cbc_add) }, { "-addItemsWithObjectValues:", F(cbc_addMany) }, \
+    { "-insertItemWithObjectValue:atIndex:", F(cbc_insert) }, { "-removeAllItems", F(cbc_removeAll) }, \
+    { "-removeItemAtIndex:", F(cbc_removeAt) }, { "-removeItemWithObjectValue:", F(cbc_removeValue) }, \
+    { "-objectValues", F(cbc_objectValues) }, { "-numberOfItems", F(cbc_numberOfItems) }, \
+    { "-itemObjectValueAtIndex:", F(cbc_itemAt) }, { "-indexOfItemWithObjectValue:", F(cbc_indexOfValue) }, \
+    { "-selectItemAtIndex:", F(cbc_selectIndex) }, { "-selectItemWithObjectValue:", F(cbc_selectValue) }, \
+    { "-deselectItemAtIndex:", F(cbc_deselect) }, { "-indexOfSelectedItem", F(cbc_selected) }, \
+    { "-objectValueOfSelectedItem", F(cbc_selectedValue) }, { "-dataSource", F(cbc_dataSource) }, \
+    { "-setDataSource:", F(cbc_setDataSource) }, { "-usesDataSource", F(cbc_usesDataSource) }, \
+    { "-setUsesDataSource:", F(cbc_setUsesDataSource) }, { "-numberOfVisibleItems", F(cbc_visible) }, \
+    { "-setNumberOfVisibleItems:", F(cbc_setVisible) }, { "-completedString:", F(cbc_completedString) }, \
+    { "-hasVerticalScroller", yes_ret }, { "-setHasVerticalScroller:", noop }, { "-completes", nil_ret }, \
+    { "-setCompletes:", noop }, { "-isButtonBordered", yes_ret }, { "-setButtonBordered:", noop }, \
+    { "-reloadData", noop }, { "-noteNumberOfItemsChanged", noop }, { "-scrollItemAtIndexToTop:", noop }, \
+    { "-scrollItemAtIndexToVisible:", noop }, { "-itemHeight", cbc_itemHeight }, { "-setItemHeight:", noop }, \
+    { "-setIntercellSpacing:", noop }
+#define CBC_SELF(f) f
+#define CB_FWD(f) ctl_fwd
+static const qd_objc_method_t m_NSComboBoxCell[] = {
+    { "-initTextCell:", cbc_initTextCell }, { "-init", cbc_initTextCell }, { "-initWithCoder:", cbc_initWithCoder },
+    COMBO_SELECTORS(CBC_SELF),
+    { NULL }
+};
+static void cbcc_cellClass(qd_t *q) { RET(C(q, "NSComboBoxCell")); }
+/* a click on the arrow selects the next value and sends the action */
+static void cb_mouseDown(qd_t *q)
+{
+    uint32_t self = SELF, e = ARG(0), c = ctl_cell(q, self);
+    double x, y;
+    pt_in_view(q, self, e, &x, &y);
+    ak_t *a = ak(q, self);
+    if (c && !a->disabled && x >= a->b[2] - 18) {
+        uint32_t n = cbc_count(q, c);
+        if (!n) return;
+        int i = ak(q, c)->sel_index;
+        cbc_select_index(q, c, (i + 1) % (int)n, 1);
+        a = ak(q, self);
+        if (ak(q, c)->action) send_action(q, ak(q, c)->action, ak(q, c)->target, self);
+        return;
+    }
+    tf_mouseDown(q);
+}
+static const qd_objc_method_t m_NSComboBox[] = {
+    { "+cellClass", cbcc_cellClass }, { "-mouseDown:", cb_mouseDown },
+    COMBO_SELECTORS(CB_FWD),
     { NULL }
 };
 
@@ -5654,6 +5838,8 @@ static const qd_objc_method_t m_NSPreferencesModule[] = {
     { "NSSecureTextField", "NSTextField", 100, m_NSSecureTextField }, \
     { "NSSearchFieldCell", "NSTextFieldCell", 96, m_NSSearchFieldCell }, \
     { "NSSearchField", "NSTextField", 116, m_NSSearchField }, \
+    { "NSComboBoxCell", "NSTextFieldCell", 96, m_NSComboBoxCell }, \
+    { "NSComboBox", "NSTextField", 116, m_NSComboBox }, \
     { "NSImageCell", "NSCell", 44, m_NSImageCell }, \
     { "NSImageView", "NSControl", 104, m_NSImageView }, \
     { "NSMenuItemCell", "NSButtonCell", 104, m_NSMenuItemCell }, \
