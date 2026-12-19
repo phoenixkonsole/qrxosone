@@ -493,8 +493,11 @@ static uint32_t enum_display_settings(qwin *w, uint32_t *a, uint32_t off, uint32
 {
     static const int modes[][3] = { { 640, 480, 16 }, { 640, 480, 8 }, { 320, 200, 8 }, { 320, 240, 8 }, { 800, 600, 16 }, { 800, 600, 8 },
                                     { 640, 480, 32 }, { 800, 600, 32 }, { 1024, 768, 16 }, { 1024, 768, 32 } };
-    uint32_t i = a[1] == 0xFFFFFFFFu || a[1] == 0xFFFFFFFEu ? 0 : a[1];
-    if (i >= n) return 0;
+    /* ENUM_CURRENT_SETTINGS / ENUM_REGISTRY_SETTINGS: the desktop as GetSystemMetrics and
+       GetMonitorInfo give it, 1024x768 at 32 bits. Allegro 5 centres its window on this mode;
+       with 640x480 the 1000x650 window of Factorio sat at -180,-85. */
+    uint32_t i = a[1] == 0xFFFFFFFFu || a[1] == 0xFFFFFFFEu ? 9 : a[1];
+    if (i >= n && i != 9) return 0;
     uint32_t o2 = off * 2;
     x86_wr16(C, a[2] + 36 + off, (uint16_t)(156 + o2));
     WR32(a[2] + 40 + off, 0x00040000u | 0x00080000u | 0x00100000u | 0x00400000u);

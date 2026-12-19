@@ -1184,8 +1184,8 @@ Offen: Iconoclasts (Testversion) brauchte `SearchPathA`; das liefert inzwischen 
 | Wretcher (Adventure Game Studio 3.21) | Zip, `configuration.exe` | Filter „3x nearest“ gespeichert, „Save and Run“ startet das Spiel | spielbar: neues Spiel, erster Raum, die Figur läuft mit den Pfeiltasten. Im Interpreter langsam (etwa 3 Bilder/s): das Spiel skaliert und färbt sein Bild mit eigenen, nicht optimierten Schleifen. Mit dem JIT auf dem Zielgerät läuft es schneller |
 | Freedom Planet (Demo 1.3, Multimedia Fusion 2, Direct3D 9) | Zip, `Settings.exe` | „Window 1x“ gewählt, „Apply“ schreibt das Profil | spielbar: Logo, Titel, Figurenwahl (Lilac), Stufenwahl, Dragon Valley mit Steuerung |
 | Emerald Ties (Multimedia Fusion 2) | Zip ohne Setup; die exe entpackt ihre Laufzeit selbst und startet sie als Kindprozess | – | spielbar: Titel, Spielstandwahl, Sparkling Seaside Zone Act 1 |
-| A Mystery Snowing Valley (Tomb Raider Level Editor, `tomb4.exe`) | Zip, eigener Setup-Dialog des Spiels | Einstellungen gespeichert | startet nicht ganz: Titel-Level wird geladen, danach wartet ein Thread auf ein Signal, das nie kommt; offen |
-| Cloudface (Unity 4.3, Mono) | Zip | – | startet nicht ganz: Fenster, Grafikgerät und Mono-Laufzeit starten, dann `NullReferenceException` im Spielcode und Absturzdialog von Unity; offen |
+| A Mystery Snowing Valley (Tomb Raider Level Editor, `tomb4.exe`) | Zip, eigener Setup-Dialog des Spiels | Einstellungen gespeichert | Titel mit Kameraflug, Musik und Menü; „New Game“ lädt das Schneetal: Lara rutscht den Hang hinab, eine Felskugel folgt ihr; mit einem Sprung (Alt) entkommt sie und steht im Tal. Spielbar (siehe Stand 2026-12-19) |
+| Cloudface (Unity 4.3, Mono) | Zip | – | Einstellungsdialog, „Play!“, Mono lädt Skripte und die erste Szene; das Spielbild erscheint in 1024×768 mit Herzen, HUD, Plattformen und Spielfigur. Mit Software-Renderer auf dem Testrechner nur etwa 0,3 Bilder/s (siehe Stand 2026-12-19) |
 
 ![Wretcher](screenshots/wretcher-qrxwin32.png)
 ![Freedom Planet](screenshots/freedomplanet-qrxwin32.png)
@@ -1231,11 +1231,12 @@ Eine sechste Demo, Undertale (Demo vom Mai 2013, GameMaker 8.1, Zip ohne Install
 bis zur Namenseingabe: Ladebild, Intro mit Bildern und Text, Titel, Anleitung und „Name the fallen
 human“ mit Eingabe über Z. Beim Start meldet sie „No sound device detected“ (ihre Audio-Erweiterung
 Caster findet über OpenAL kein Gerät); nach OK geht es weiter, Soundeffekte laufen über DirectSound.
-Ob die Pfeiltasten im Spiel wirken, ist noch nicht geprüft.
+Ob die Pfeiltasten im Spiel wirken, ist noch nicht geprüft. Nachtrag 2026-12-18: Die Meldung ist
+weg, Musik und Klänge laufen, die Pfeiltasten wirken (siehe unten).
 
 Factorio startet die Kampagne: Die Oberfläche (Schnellleiste, Inventarplätze, Lebensbalken) ist zu
 sehen, die Karte bleibt aber auch nach zehn Minuten schwarz, bei unter einem Bild pro Sekunde. Das
-ist noch offen.
+ist noch offen. Nachtrag 2026-12-18: Ursache gefunden und behoben (siehe unten).
 
 ![Richard & Alice](screenshots/richardalice-qrxwin32.png)
 ![Factorio, Ladebild](screenshots/factorio-loading-qrxwin32.png)
@@ -1302,6 +1303,158 @@ Fehler, die diese Demos aufgedeckt haben:
 
 Hinweis zum Testen: AGS-Spiele mit DirectInput-Maus bekommen ihre Klicks relativ. Das Skript
 schiebt die Maus erst mit `move -2000 -2000` in die Ecke und dann um den gewünschten Abstand.
+
+## Offene Demos 2012/2013 nachgearbeitet (Stand 2026-12-18)
+
+| Demo | vorher | jetzt |
+|---|---|---|
+| Undertale (GameMaker 8.1) | „No sound device detected“, Pfeiltasten ungeprüft | ohne Meldung; Musik und Klänge (OpenAL über DirectSound, dazu MCI-WAV), Pfeiltasten im Spiel geprüft |
+| Factorio 0.2.10 (Allegro 5, OpenGL) | Karte schwarz, unter 1 Bild/s | spielbar: Laden, Hauptmenü und Spielmenü mit 41 Bildern/s (Programmzeit), die Kampagne zeigt die Karte mit Wasser, Erz, Bäumen, Wrack und Spielfigur (6–9 Bilder/s) sowie den Einführungstext. Rechts und unten liegt der Rand der Demo-Karte |
+| A Mystery Snowing Valley (TRLE/TRNG) | Thread wartet ewig auf ein Signal | spielbar: Titel mit Kameraflug, Musik und Menü; „New Game“ lädt `Valley.TR4`. Lara rutscht den Hang hinab, eine Felskugel rollt hinterher; mit einem Sprung (Alt) entkommt sie (siehe Nachtrag 2026-12-19) |
+| Cloudface (Unity 4.3) | `NullReferenceException`, dann „Thread … is not registered with the GC“ | spielbar: Einstellungsdialog, „Play!“, das Spielbild mit HUD, Plattformen und Spielfigur in 1024×768 (nach `IDirect3DDevice9::Reset`, siehe unten). Langsam: etwa 0,3 Bilder/s mit dem Software-Renderer des Testrechners |
+| You Still Won't Make It | Spielfigur nicht zu sehen | unverändert offen: Die Textur der Figur (512×1024) wird angelegt, in den aufgezeichneten Bildern aber nie gezeichnet |
+
+![A Mystery Snowing Valley, Titel](screenshots/snowingvalley-title-qrxwin32.png)
+![Factorio, Karte](screenshots/factorio-map-qrxwin32.png)
+
+Behobene Fehler:
+
+- DirectMusic: `CLSID_DirectMusicPerformance` und `CLSID_DirectMusicLoader` liefern schlichte
+  Objekte (`InitAudio` gelingt, der Loader findet nichts). Der GameMaker-Runner von Undertale
+  zeigte sonst „No sound device detected“. `IDirectSound8::GetDeviceID` ist dazugekommen.
+- Threads:
+  - `DllMain` bekommt `DLL_THREAD_ATTACH`/`DLL_THREAD_DETACH`, außer nach
+    `DisableThreadLibraryCalls`. Mono meldet neue Threads so bei seinem GC an.
+  - `GetExitCodeThread` meldet für den Hauptthread `STILL_ACTIVE` (259). Monos GC hielt ihn
+    sonst für beendet und brach mit „Collecting from unknown thread“ ab.
+  - `OpenThread`, `GetThreadContext`, `SetThreadContext`.
+  - TLS-Slots von `TlsAlloc` liegen wie unter Windows bei TEB+0xE10.
+- Alertable Waits (`WaitForSingleObjectEx`, `WaitForMultipleObjectsEx`, `SleepEx`): APCs, die
+  während des Wartens mit `QueueUserAPC` ankommen, laufen sofort, und der Wait endet mit
+  `WAIT_IO_COMPLETION`. Vorher liefen sie nur beim Eintritt; `bass.dll` in Snowing Valley wartete
+  so endlos.
+- Raw Input (`RegisterRawInputDevices`, `GetRawInputData`, `WM_INPUT`) für Tastatur und Maus
+  (Unity 4).
+- OpenGL:
+  - `GL_EXT_framebuffer_object` über das Render-Target des Host-Renderers. Allegro 5 zeichnet
+    seine Bitmaps in Texturen; ohne FBO sperrte es sie und las sie mit `glGetTexImage`
+    zurück, das nichts tat. Daher war die Karte von Factorio schwarz.
+  - `glGetTexImage`, `glGetTexLevelParameteriv`, `glCopyTexSubImage2D`, `glRasterPos`/`glDrawPixels`,
+    `glPushClientAttrib`/`glPopClientAttrib`.
+  - `wglGetProcAddress` gibt Funktionen zurück, die der Host-GL kennt. `QRX_GL_EXTENSIONS`
+    überschreibt die Liste der Erweiterungen.
+  - `glScissor` begrenzt `glClear` (Allegro löscht mit `al_clear_to_color` nur den Clip-Bereich).
+    `QRX_GL_FBLOG=1` protokolliert Framebuffer-Wechsel; `QRX_GL_FBDUMP=<Verzeichnis>` schreibt die
+    Framebuffer-Texturen einmal als PPM.
+  - `glGetIntegerv` meldet `GL_UNPACK_ALIGNMENT`/`GL_PACK_ALIGNMENT`. Das `glu32.dll` aus
+    ReactOS teilt durch diesen Wert, und Lugaru stürzte beim Laden seiner Schrift mit einer
+    Division durch null ab.
+- msvcrt `__p__environ`.
+- `EnumDisplaySettings(ENUM_CURRENT_SETTINGS)` meldet den Desktop mit 1024×768 bei 32 Bit, wie
+  `GetSystemMetrics`. Allegro 5 zentriert sein Fenster daran; mit 640×480 lag das 1000×650-Fenster
+  von Factorio bei −180,−85.
+- `QRX_D3D_TEXLOG=1` protokolliert jede angelegte Direct3D-Textur, `QRX_NO_THREAD_ATTACH=1`
+  schaltet die Thread-Benachrichtigungen ab.
+
+Gegengeprüft: Land of Zombies (`tomb4.exe`), World of Goo, Lugaru und Gish laufen wie vorher.
+
+## Nachtrag (Stand 2026-12-19)
+
+- Cloudface: Unity legt das Direct3D-9-Gerät im kleinen ersten Fenster an (314×215) und ruft
+  dann `IDirect3DDevice9::Reset` mit 1024×768 auf. `Reset` war bisher ein leerer Stub, deshalb
+  war nur die linke obere Ecke des Spielbilds zu sehen (vorher wirkte das Bild schwarz, weil
+  nur die Einstellungsphase aufgezeichnet wurde). `Reset` (Direct3D 8 und 9) übernimmt jetzt die
+  neue Backbuffer-Größe, setzt Viewport und Render-Target zurück und liest
+  `EnableAutoDepthStencil` neu.
+- A Mystery Snowing Valley: Lara starb bisher gleich nach der Landung im Schnee. Der Grund ist
+  die erste Falle des Levels: Unter Laras Startpunkt liegt ein Trigger, der eine Felskugel
+  oben am Hang loslässt. Lara rutscht den Hang hinab, springt über die Kante am Ende
+  (die Leveldatei zeigt dort eine Stufe von etwa 1000 Einheiten), und die Kugel fällt auf sie
+  (`RollingBallCollision`, Lebenspunkte bis dahin unverändert 1000). Entkommen lässt sich nur
+  mit einem Sprung während der Rutschpartie. Die gespeicherte Tastenbelegung legt Springen auf
+  die rechte Alt-Taste (`DIK_RMENU`). Das Amiga-Backend und die Testskripte kennen aber nur
+  `VK_MENU` ohne Seite, und DirectInput meldete daraus nur die linke Alt-Taste. Jetzt meldet
+  DirectInput bei `VK_SHIFT`, `VK_CONTROL` und `VK_MENU` beide Tasten, `VK_RMENU` wird zu
+  `DIK_RMENU`, und der Ziffernblock (`VK_NUMPAD0`–`9`, `*`, `+`, `-`, `,`, `/`) hat seine
+  DirectInput-Codes. Mit Alt springt Lara, entkommt der Kugel und steht im Tal.
+- You Still Won't Make It: Der Selbstentpacker entpackt und startet das Spiel weiterhin. Im
+  Testlauf beendete aber das Testskript den Entpacker (und damit das Spiel), weil die
+  Programmzeit des wartenden Prozesses schneller ablief; mit direkt gestartetem Spiel
+  laufen Vorspann, Titel, Weltauswahl und Levelauswahl. Die Maskottchen-Figur ist in der
+  Levelauswahl zu sehen. Ins erste Level kam das Skript diesmal nicht; ob die Spielfigur dort
+  gezeichnet wird, ist weiter offen.
+
+![Cloudface, Spielbild](screenshots/cloudface-game-qrxwin32.png)
+![A Mystery Snowing Valley, im Level](screenshots/snowingvalley-level-qrxwin32.png)
+
+## Windows-Spieledemos 2014 (Stand 2026-12-19)
+
+| Demo (2014) | Setup | Installation | Spiel |
+|---|---|---|---|
+| Mini Metro alpha 12 (Unity) | Zip, Unity-Konfigurationsdialog „MiniMetro Configuration“ | Auflösung gewählt, „Play!“ | spielbar: Hinweis „Warning: Prerelease!“, Karte mit Fluss und Stationen, Fahrgäste, die Wochentage laufen, am Ende „Game Over“ wegen überfüllter Station. Die Registerkarten im Konfigurationsdialog bleiben leer (nur Darstellung) |
+| Five Nights at Freddy's (Demo 1.13, Clickteam Fusion 2.5, Direct3D 9) | Clickteam Install Creator | Willkommen, Ziel (Verzeichnis anlegen), Bestätigung, Installation (221 MB), „successfully installed“ | spielbar: Menü mit Rauschen, Zeitungsintro, Nacht 1 im Büro mit Türen, Licht, Stromanzeige und Uhr (12 → 1 AM); die Ansicht folgt der Maus |
+| Liberation '71 (Unity, frei) | Zip ohne Installer | – | Hauptmenü; „Start Game“ lädt das erste Level (im Interpreter sehr langsam) |
+| Rocket Club (Demo) | WISE-artiger Selbstentpacker | alle Seiten, 15 MB nach `C:\games\RocketClub`, „successfully installed“ | startet nicht: `Rocket.exe` braucht `MFC80.DLL` (Visual C++ 2005), die weder das Setup noch das System mitbringt |
+| 決闘弾幕 (Kettou Danmaku, C86-Probeversion, DX Library) | von der CD-ISO | – | startet ohne Absturz, lädt aber im Interpreter zu langsam: das Dekodieren der PNG-Bilder aus `Img.dat` (61 MB) dauert länger als der Testlauf |
+
+![Mini Metro, Spiel](screenshots/minimetro-game-qrxwin32.png)
+![Five Nights at Freddy's, Setup](screenshots/fnaf-setup-qrxwin32.png)
+![Five Nights at Freddy's, Menü](screenshots/fnaf-menu-qrxwin32.png)
+![Five Nights at Freddy's, Nacht 1](screenshots/fnaf-office-qrxwin32.png)
+![Liberation '71, Hauptmenü](screenshots/liberation71-menu-qrxwin32.png)
+![Rocket Club, Setup](screenshots/rocketclub-setup-qrxwin32.png)
+
+Fehler, die diese Demos aufgedeckt haben:
+
+- `getaddrinfo`/`freeaddrinfo` (Mini Metro, Unity): nur IPv4, Namen über denselben Resolver wie
+  `gethostbyname`.
+- `AddFontMemResourceEx`, `AddFontResourceExA/W` und die Remove-Gegenstücke (DX Library).
+- Bis zu 64 Threads statt 32: DX Library startet 32 Lade-Threads neben dem Hauptthread.
+- `CoCreateInstance` mit `CLSID_DirectDraw7`.
+- `GetModuleHandleExA`, `GetGlyphOutlineA/W` (Metriken, 1-Bit- und Graustufen-Glyphen).
+- msvcrt `wcsncat`, `_wchdir`, `_wmkdir` (Clickteam-Runtime).
+- Große Blöcke, die nicht mehr in den 512-MB-Heap des Programms passen, kommen in den
+  Oberflächenbereich über 2 GB statt zu scheitern: Five Nights at Freddy's hält rund 700 MB
+  Bilder des Büros (je 1600×720 Pixel) im Speicher.
+
+Noch offen: Five Nights at Freddy's skaliert sein 1280×720-Bild auf das 1024×768-Fenster, am
+linken Rand fehlen dabei etwa 64 Pixel. Kettou Danmaku und das Laden der Unity-Level sind
+im Interpreter (x86-64-Host) langsam. Auf AArch64 übernimmt das der 32-Bit-Host-JIT, siehe den nächsten Abschnitt.
+
+## 32-Bit-JIT im Host-Build: Messung und Ergänzung (Stand 2026-12-19)
+
+Für die 32-Bit-Titel (PE32, `qrx-win32`) gibt es keinen zweiten JIT: Der x86→AArch64-JIT aus
+`full68k/qrx86_hostjit.c` (siehe oben, „x86-JIT für den Host“) deckt Ganzzahl, x87 und SSE bereits
+nativ ab. Er ist nur im AArch64-Build aktiv. Auf einem x86-64-Rechner läuft immer der Interpreter;
+dort bekommt man den JIT nur als AArch64-Build unter qemu:
+
+```
+CC=aarch64-linux-gnu-gcc QRX_OPT="-O3 -static" bash tools/qrx86/retrobench/build-host.sh OUT
+qemu-aarch64 OUT/qrx-win32-hg spiel.exe            # JIT
+QRX86_NOJIT=1 qemu-aarch64 OUT/qrx-win32-hg ...    # Interpreter
+QRX86_JIT_STATS=1 ...                              # am Ende: Blöcke und interpretierte Opcodes
+```
+
+`QRX86_JIT_STATS=1` gibt die Statistik jetzt auch im Host-Build aus (vorher nur hinter der Tür).
+
+Neu nativ: `FILD m16`, `FIST/FISTP m16` und `FISTP m64` (Audio-Mixer, `_ftol` alter Compiler), in
+jedem Rundungsmodus; NaN, Überlauf und ein von `FILD m64` exakt gefülltes Register gehen weiter an
+den Interpreter. `fist-test.c` vergleicht 22 Werte × 4 Rundungsmodi, JIT = Interpreter.
+
+`tools/qrx86/retrobench/bench32.sh` baut alles, prüft JIT gegen Interpreter und misst. Unter
+qemu-aarch64 (beide Seiten emuliert; auf dem Pi sind die absoluten Zeiten andere):
+
+| Test (`bench32.c`) | JIT | Interpreter | Faktor |
+| --- | --- | --- | --- |
+| Paeth-Filter (libpng, 4 Bytes/Pixel) | 0,72 s | 51,2 s | 71 |
+| N-Body (x87 double) | 0,98 s | 12,6 s | 13 |
+| Mandelbrot (x87) | 0,36 s | 5,3 s | 15 |
+| Ganzzahl-Mix | 0,13 s | 5,3 s | 42 |
+| Float-Mixer (x87 + `fistp m16`) | 0,52 s (vorher 1,94 s) | 11,0 s | 21 |
+| memcpy/strlen/memcmp | 2,86 s | 2,98 s | 1 (läuft in msvcrt des Hosts) |
+
+Die Ausgaben sind in allen Fällen gleich. Auf dem Pi 4:
+`sudo apt install -y gcc gcc-mingw-w64-i686 && bash tools/qrx86/retrobench/bench32.sh`.
 
 ## Nächste Schritte
 

@@ -19,7 +19,7 @@ everything that changed since comes from the repository or the arguments:
     bluez-alsa-utils, libasound2-plugin-bluez, util-linux, dropbear,
     sftp-server, rsync, gdbserver, f2fs-tools with libblkid and libuuid) with the libraries they load that BASE lacks
 
-  respin.py --base BASE.img.xz --engine32 E32 --engine64 E64 --qrx64 DIR [--extra64-c DIR]
+  respin.py --base BASE.img.xz --engine32 E32 --engine64 E64 --qrx64 DIR [--qrx64-move] [--extra64-c DIR]
             [--apps DIR] [--debs DIR] [--system32 DIR] [--update-pub PEM] [--slot-out DIR]
             --version TEXT --out OUT.img
 Needs mtools, debugfs, mkfs.ext4, mkfs.vfat, sfdisk, xz and aarch64-linux-gnu-gcc (and -readelf).
@@ -98,6 +98,8 @@ def main():
         ap.add_argument(a, required=True)
     ap.add_argument('--extra64-c')
     ap.add_argument('--apps')
+    ap.add_argument('--qrx64-move', action='store_true',
+                    help='move --qrx64 DIR/System64 into the image instead of copying it (saves its size on disk)')
     ap.add_argument('--debs')
     ap.add_argument('--system32', help='a 32-bit system to use instead of the base image\'s: '
                     'a directory with System/, aros-rom.bin, aros-ext.bin, boot.adf')
@@ -215,7 +217,10 @@ def main():
         (boot / 'QRXOS64.img').unlink(missing_ok=True)
         shutil.rmtree(root / 'data/qrx64', ignore_errors=True)
         s64 = slot / 'System64'
-        shutil.copytree(q / 'System64', s64, symlinks=True)
+        if o.qrx64_move:      # the tree is used up (a build host short of disk): moved, not copied
+            shutil.move(str(q / 'System64'), str(s64))
+        else:
+            shutil.copytree(q / 'System64', s64, symlinks=True)
         ss = s64 / 'S/Startup-Sequence'
         if 'qrx-booted' not in ss.read_text(errors='replace'):
             with open(ss, 'a') as f:

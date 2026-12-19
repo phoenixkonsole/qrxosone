@@ -1557,7 +1557,7 @@ static uint32_t fdo(qrx_mos_t *m, robj_t *f, uint32_t msg)
     return r;
 }
 
-/* struct GadgetInfo: Requester 0, Window 4, Screen 8, RastPort 12, Layer 16, Domain 20 (IBox),
+/* struct GadgetInfo (intuition/cghooks.h): Screen 0, Window 4, Requester 8, RastPort 12, Layer 16, Domain 20 (IBox),
  * Pens 28 (Detail, Block), DrInfo 30 */
 static uint32_t drawinfo_of(qrx_mos_t *m, uint32_t scr)
 {
@@ -1580,7 +1580,7 @@ static uint32_t win_gi(qrx_mos_t *m, robj_t *w)
     }
     scr = RD32(win + 46);
     WR32(w->gi + 4, win);
-    WR32(w->gi + 8, scr);
+    WR32(w->gi + 0, scr);
     WR32(w->gi + 12, RD32(win + 50));
     WR32(w->gi + 16, RD32(win + 124));
     WR16(w->gi + 20, 0);
@@ -1613,7 +1613,7 @@ static uint32_t gi_of(qrx_mos_t *m, robj_t *f)
         if (qrx_os4_intuition_call(m, ro_os4, "LockPubScreen", -510, a, &scr) && scr) {
             pre_gi = qrx_mos_alloc(m, 64, MEMF_CLEAR);
             if (pre_gi) {
-                WR32(pre_gi + 8, scr);
+                WR32(pre_gi + 0, scr);
                 WR32(pre_gi + 12, scr + 84);        /* Screen.RastPort: for measuring text */
                 WR16(pre_gi + 24, RD16(scr + 12));
                 WR16(pre_gi + 26, RD16(scr + 14));

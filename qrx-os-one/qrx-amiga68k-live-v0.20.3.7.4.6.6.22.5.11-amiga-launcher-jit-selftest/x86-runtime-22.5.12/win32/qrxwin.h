@@ -214,6 +214,7 @@ typedef struct qmod {
     char win[300];                    /* its Windows path (GetModuleFileName) */
     uint32_t base, size, entry, res_rva, exp_rva, exp_size;
     int is_dll, inited;
+    int no_thread_calls;              /* DisableThreadLibraryCalls */
     /* A DLL from LoadLibrary can really go away; another module's import keeps it. */
     int refs, pinned, unloaded;
     uint8_t *snap;                    /* its writable sections as they were before DllMain */
@@ -352,6 +353,7 @@ int qw_find_dll_file(qwin *w, const char *name, char *out, size_t max);   /* Sea
 uint32_t pe_export(qwin *w, qmod *m, const char *name, uint32_t ordinal);   /* 0 if missing */
 void pe_free_dll(qwin *w, qmod *m);                      /* FreeLibrary: DllMain(PROCESS_DETACH) at the last reference */
 void pe_init_dlls(qwin *w);                              /* DllMain(PROCESS_ATTACH) of pending DLLs */
+void pe_thread_dlls(qwin *w, uint32_t reason);           /* DllMain(DLL_THREAD_ATTACH 2 / DETACH 3) on the thread */
 int  qw_is_hle_dll(const char *dll);
 /* find resource; type/name: id if < 0x10000 else guest pointer to string */
 int  res_find(qwin *w, uint32_t type, uint32_t name, uint32_t *data, uint32_t *size);
@@ -459,6 +461,9 @@ uint32_t qw_api_CreateThread(qwin *w, uint32_t *a);
 uint32_t qw_api_ExitThread(qwin *w, uint32_t *a);
 uint32_t qw_api_ResumeThread(qwin *w, uint32_t *a);
 uint32_t qw_api_SuspendThread(qwin *w, uint32_t *a);
+uint32_t qw_api_GetThreadContext(qwin *w, uint32_t *a);
+uint32_t qw_api_OpenThread(qwin *w, uint32_t *a);
+uint32_t qw_api_SetThreadContext(qwin *w, uint32_t *a);
 uint32_t qw_api_TerminateThread(qwin *w, uint32_t *a);
 uint32_t qw_api_GetExitCodeThread(qwin *w, uint32_t *a);
 void qw_env_set(const char *name, const char *value);

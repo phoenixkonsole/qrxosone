@@ -81,7 +81,7 @@ static int sa_run(x86cpu *c, uint32_t stop_eip)
 __attribute__((constructor)) static void sa_install(void)
 {
     const char *e = getenv("QRX86_NOJIT");
-    if (!e || !*e || *e == '0') x86_host_runner = sa_run;
+    if (!e || !*e || *e == '0') { x86_host_runner = sa_run; if (getenv("QRX86_JIT_STATS")) atexit(xj_report); }
 }
 #endif
 #endif
