@@ -295,3 +295,7 @@ sind mit und ohne Block-Cache identisch zum echten Prozessor; `run-host-tests.sh
 verwerfen, Schreibzugriffe des Emulators selbst (`x64_write_mem`, `x64_host_ptr`, das 32-Bit-HLE-Fenster
 von qrx-win64 über `x64_blk_touch`) invalidieren gezielt. Spotify für Linux und Windows erreichen ihre
 Login-Seite.
+
+## x86-64 → AArch64-JIT (Stand 2026-12-19)
+
+Auf AArch64 (Pi 4) übersetzt der Kern heiße Blöcke direkt in AArch64-Code (`core/qrx64jit_a64.h`). Abschalten mit `QRX_X64_JIT=0`, die Schwelle setzt `QRX_X64_JIT_HOT=n`. Aufbau, Prüfungen und Zeiten stehen in `docs/armithlon/qrx64-umstieg.md` unter „x86-64 → AArch64-JIT im Kern“.

@@ -103,6 +103,7 @@ typedef struct {
     int ungot;           /* UnGetC character, -1 if none */
     char *host;          /* the host path of an opened file (malloc), or NULL */
     int delete_on_close; /* DeleteFile while open: deleted with the last Close */
+    int foreign;         /* guest is the program's FileHandle (ACTION_FINDINPUT): not freed */
     char *gname;         /* the full guest name (NameFromFH), malloc, or NULL */
     int past_set;        /* the position lies past the end (past); the stream is at the end */
     int64_t past;
@@ -151,6 +152,7 @@ typedef struct {
     uint64_t wake_ms;
     uint32_t stack;      /* heap block of the PPC stack, 0 for the main task */
     uint32_t forbid;
+    uint32_t tdnest;     /* QRXOS3: the task's TDNestCnt + 1 of exec's 68k Forbid/Permit */
     uint32_t io_err, cur_dir;
     uint32_t death_task, death_sigs;   /* signalled when the task ends (NP_NotifyOnDeathSigTask) */
     uint32_t msgport;    /* MorphOS's TASKINFOTYPE_TASKMSGPORT, made on the first ask */
@@ -258,6 +260,7 @@ typedef struct qrx_mos {
     uint32_t block_arg;
     uint64_t block_until;
     uint32_t forbid;
+    uint32_t tdnest_at;  /* QRXOS3: ExecBase's TDNestCnt, kept by 68k Forbid/Permit (0: unused) */
     uint32_t switches;
     uint32_t slice_used; /* instructions of the running slice */
     uint32_t slice_calls;            /* library calls of the running slice */

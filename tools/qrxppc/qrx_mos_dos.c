@@ -494,7 +494,8 @@ static void fh_close(qrx_mos_t *m, qrx_mos_file_t *f)
         free(f->gname);
         f->gname = NULL;
         WR32(f->guest + 36, 0);
-        qrx_mos_dealloc(m, f->guest);
+        if (!f->foreign)
+            qrx_mos_dealloc(m, f->guest);
         memset(f, 0, sizeof(*f));
         return;
     }
@@ -502,7 +503,8 @@ static void fh_close(qrx_mos_t *m, qrx_mos_file_t *f)
         if (!pipe_close(f->fp))            /* a pipe's file goes with its last end */
             fclose(f->fp);
         WR32(f->guest + 36, 0);
-        qrx_mos_dealloc(m, f->guest);
+        if (!f->foreign)
+            qrx_mos_dealloc(m, f->guest);
     } else {
         fflush(f->fp);
     }
@@ -542,6 +544,9 @@ static uint32_t lock_new(qrx_mos_t *m, const char *host, const char *name,
             break;
     }
     if (i == QRX_MOS_MAX_LOCKS) {
+        static int told;
+        if (!told++)
+            qrx_mos_log(m, "all %u locks in use (a program that never unlocks?)", QRX_MOS_MAX_LOCKS);
         set_err(m, ERROR_NO_FREE_STORE);
         return 0;
     }
@@ -1125,6 +1130,167 @@ uint32_t qrx_mos_dos_open_host(qrx_mos_t *m, const char *host, uint32_t pos)
     return fh;
 }
 
+/* the lock packets to the handler (on the locks of GetDeviceProc and Lock): dp_Arg1 20 the
+ * lock (0 = the current directory's volume), dp_Arg2 24, dp_Arg3 28; the name of
+ * LOCATE_OBJECT is a BSTR relative to the lock, a device part in it means the volume's root */
+static uint32_t d_duplock(qrx_mos_t *m);
+static uint32_t d_examine(qrx_mos_t *m);
+static uint32_t d_exnext(qrx_mos_t *m);
+static uint32_t d_parentdir(qrx_mos_t *m);
+
+/* the Amiga path of a packet's lock and BSTR name: a device part in the name means the
+ * lock's root (the lock of GetDeviceProc on "TeXBin:"), else the name is relative to the lock */
+static int packet_name(qrx_mos_t *m, qrx_mos_lock_t *l, uint32_t bstr, char *name, size_t nsize,
+                       char *full, size_t size)
+{
+    uint32_t b = bstr << 2, n;
+    const char *c;
+    if (!qrx_mos_valid(m, b, 1))
+        return 0;
+    n = qrx_mos_rd8(m, b);
+    if (n >= nsize || !qrx_mos_valid(m, b, n + 1))
+        return 0;
+    memcpy(name, m->mem + b + 1, n);
+    name[n] = 0;
+    c = strchr(name, ':');
+    if (c && c != name) {
+        if (l)
+            snprintf(full, size, "%s%s%s", l->name,
+                     l->name[0] && l->name[strlen(l->name) - 1] != ':' && c[1] ? "/" : "", c + 1);
+        else
+            snprintf(full, size, "%s", name);
+    } else if (l && (!c || !l->name[0])) {
+        size_t k = strlen(l->name);
+        snprintf(full, size, "%s%s%s", l->name,
+                 k && l->name[k - 1] != ':' && name[0] && name[0] != '/' ? "/" : "", name);
+    } else {
+        snprintf(full, size, "%s", name);
+    }
+    return 1;
+}
+
+/* ACTION_FINDINPUT 1005, FINDOUTPUT 1006, FINDUPDATE 1004 (BPTR filehandle, lock, BSTR name):
+ * opened as Open does, the program's FileHandle then stands for the file */
+static uint32_t find_packet(qrx_mos_t *m, uint32_t type, uint32_t dp)
+{
+    char name[QRX_MOS_PATH], full[QRX_MOS_PATH * 2];
+    uint32_t pfh = RD32(dp + 20) << 2, lock = RD32(dp + 24), s, fh, save1, save2;
+    qrx_mos_lock_t *l = lock_get(m, lock);
+    qrx_mos_file_t *f;
+    if ((lock && !l) || !qrx_mos_valid(m, pfh, 44))
+        return set_err(m, 211), 0;
+    if (!packet_name(m, l, RD32(dp + 28), name, sizeof(name), full, sizeof(full)))
+        return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+    s = qrx_mos_alloc(m, (uint32_t)strlen(full) + 1u, 0);
+    if (!s)
+        return set_err(m, ERROR_NO_FREE_STORE), 0;
+    qrx_mos_put(m, s, full, (uint32_t)strlen(full) + 1u);
+    save1 = QRX_D(1);
+    save2 = QRX_D(2);
+    qrx_mos_setreg(m, QRX_MOS_EH_D(1), s);
+    qrx_mos_setreg(m, QRX_MOS_EH_D(2), type == 1005 ? MODE_OLDFILE : type == 1006 ? MODE_NEWFILE : MODE_READWRITE);
+    fh = d_open(m);
+    qrx_mos_setreg(m, QRX_MOS_EH_D(1), save1);
+    qrx_mos_setreg(m, QRX_MOS_EH_D(2), save2);
+    qrx_mos_dealloc(m, s);
+    if (m->trace)
+        qrx_mos_log(m, "  FIND %u \"%s\" -> \"%s\" fh %08x", type, name, full, fh);
+    f = fh_get(m, fh);
+    if (!f)
+        return 0;
+    /* the program's handle takes the file: fh_Type 8, fh_Pos 16, fh_End 20, fh_Args 36 */
+    WR32(pfh + 8, RD32(f->guest + 8));
+    WR32(pfh + 16, RD32(f->guest + 16));
+    WR32(pfh + 20, RD32(f->guest + 20));
+    WR32(pfh + 36, RD32(f->guest + 36));
+    WR32(f->guest + 36, 0);
+    qrx_mos_dealloc(m, f->guest);
+    f->guest = pfh;
+    f->foreign = 1;
+    return DOSTRUE;
+}
+
+static uint32_t lock_packet(qrx_mos_t *m, uint32_t type, uint32_t dp)
+{
+    uint32_t lock = RD32(dp + 20), a2 = RD32(dp + 24);
+    qrx_mos_lock_t *l = lock_get(m, lock);
+    if (lock && !l)
+        return set_err(m, 211), 0;   /* ERROR_INVALID_LOCK */
+    switch (type) {
+    case 8: {
+        char name[QRX_MOS_PATH], full[QRX_MOS_PATH * 2];
+        uint32_t r;
+        if (!packet_name(m, l, a2, name, sizeof(name), full, sizeof(full)))
+            return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+        r = qrx_mos_dos_lock_path(m, full);
+        if (!r)
+            set_err(m, ERROR_OBJECT_NOT_FOUND);
+        if (m->trace)
+            qrx_mos_log(m, "  LOCATE_OBJECT %s + \"%s\" -> \"%s\" %08x", l ? l->name : "-", name, full, r);
+        return r;
+    }
+    case 15:
+        if (lock && lock != m->prog_dir_lock)
+            lock_free(m, lock);
+        return DOSTRUE;
+    case 19:
+        qrx_mos_setreg(m, QRX_MOS_EH_D(1), lock);
+        return d_duplock(m);
+    case 23:
+    case 24:
+        qrx_mos_setreg(m, QRX_MOS_EH_D(1), lock);
+        qrx_mos_setreg(m, QRX_MOS_EH_D(2), a2 << 2);
+        return type == 23 ? d_examine(m) : d_exnext(m);
+    default:
+        qrx_mos_setreg(m, QRX_MOS_EH_D(1), lock);
+        return d_parentdir(m);
+    }
+}
+
+static uint32_t d_rename(qrx_mos_t *m);
+static uint32_t d_createdir(qrx_mos_t *m);
+static uint32_t d_setprotection(qrx_mos_t *m);
+static uint32_t fdbg_deletefile(qrx_mos_t *m);
+static uint32_t d_examinefh(qrx_mos_t *m);
+static uint32_t d_parentoffh(qrx_mos_t *m);
+static uint32_t d_duplockfromfh(qrx_mos_t *m);
+
+/* the name packets (lock and BSTR name at dp_Arg<la> and the next): the dos.library call with the
+ * full names in D1 (and D2 for RENAME_OBJECT), D2/D3 else as given */
+static uint32_t name_packet(qrx_mos_t *m, uint32_t type, uint32_t dp)
+{
+    char name[QRX_MOS_PATH], full[2][QRX_MOS_PATH * 2];
+    uint32_t la = type == 16 || type == 17 || type == 22 ? 20u : 24u, g[2] = { 0, 0 }, r = 0, k;
+    unsigned nn = type == 17 ? 2u : 1u;
+    for (k = 0; k < nn; k++) {
+        uint32_t lock = RD32(dp + la + 8u * k);
+        qrx_mos_lock_t *l = lock_get(m, lock);
+        if ((lock && !l) || !packet_name(m, l, RD32(dp + la + 4u + 8u * k), name, sizeof(name),
+                                         full[k], sizeof(full[k])))
+            return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
+        g[k] = qrx_mos_alloc(m, (uint32_t)strlen(full[k]) + 1u, 0);
+        if (!g[k])
+            goto out;
+        qrx_mos_put(m, g[k], full[k], (uint32_t)strlen(full[k]) + 1u);
+    }
+    qrx_mos_setreg(m, QRX_MOS_EH_D(1), g[0]);
+    switch (type) {
+    case 16: r = fdbg_deletefile(m); break;
+    case 17: qrx_mos_setreg(m, QRX_MOS_EH_D(2), g[1]); r = d_rename(m); break;
+    case 21: qrx_mos_setreg(m, QRX_MOS_EH_D(2), RD32(dp + 32)); r = d_setprotection(m); break;
+    case 22: r = d_createdir(m); break;
+    default: r = DOSTRUE; break;   /* SET_COMMENT, SET_DATE: not kept */
+    }
+    if (m->trace)
+        qrx_mos_log(m, "  DOS packet %u \"%s\"%s%s -> %08x", type, full[0], nn > 1 ? " -> " : "",
+                    nn > 1 ? full[1] : "", r);
+out:
+    for (k = 0; k < 2; k++)
+        if (g[k])
+            qrx_mos_dealloc(m, g[k]);
+    return r;
+}
+
 /* A DOS packet a program sends to a file's handler itself (PutMsg to fh_Type, as overlay
  * loaders and old BCPL-style code do): message 0 (mn_Node.ln_Name 10 = the packet), struct
  * DosPacket dp_Link 0, dp_Port 4, dp_Type 8, dp_Res1 12, dp_Res2 16, dp_Arg1 20...; dp_Arg1 is the
@@ -1152,8 +1318,46 @@ int qrx_mos_dos_packet(qrx_mos_t *m, uint32_t port, uint32_t msg)
     case 82:   res1 = fh ? d_read(m) : (uint32_t)-1; break;            /* ACTION_READ */
     case 87:   res1 = fh ? d_write(m) : (uint32_t)-1; break;           /* ACTION_WRITE */
     case 1008: res1 = fh ? d_seek(m) : (uint32_t)-1; break;            /* ACTION_SEEK */
-    case 1007: res1 = DOSTRUE; break;   /* ACTION_END: the handle stays until Close */
+    case 1007:   /* ACTION_END: the handle stays until Close, but one of FINDINPUT ends here */
+        res1 = DOSTRUE;
+        if (fh) {
+            qrx_mos_file_t *f = fh_get(m, fh);
+            if (f && f->foreign)
+                fh_close(m, f);
+        }
+        break;
     case 27:   res1 = DOSTRUE; break;   /* ACTION_FLUSH: written at once already (EFFECT demos) */
+    case 8:    /* ACTION_LOCATE_OBJECT (lock, BSTR name, mode): ixemul resolves paths so */
+    case 15:   /* ACTION_FREE_LOCK (lock) */
+    case 19:   /* ACTION_COPY_DIR (lock) */
+    case 23:   /* ACTION_EXAMINE_OBJECT (lock, BPTR fib) */
+    case 24:   /* ACTION_EXAMINE_NEXT (lock, BPTR fib) */
+    case 29:   /* ACTION_PARENT (lock) */
+        res1 = lock_packet(m, type, dp);
+        fh = 1;
+        break;
+    case 16: case 17: case 21: case 22: case 28: case 34:
+        /* DELETE_OBJECT, RENAME_OBJECT, SET_PROTECT, CREATE_DIR, SET_COMMENT, SET_DATE */
+        res1 = name_packet(m, type, dp);
+        fh = 1;
+        break;
+    case 40: { /* ACTION_SAME_LOCK */
+        qrx_mos_lock_t *a = lock_get(m, RD32(dp + 20)), *b = lock_get(m, RD32(dp + 24));
+        res1 = a && b && !strcmp(a->path, b->path) ? DOSTRUE : 0;
+        fh = 1;
+        break;
+    }
+    case 1027: res1 = DOSTRUE; fh = 1; break;                          /* ACTION_IS_FILESYSTEM */
+    case 1034:                                                         /* ACTION_EXAMINE_FH */
+        qrx_mos_setreg(m, QRX_MOS_EH_D(2), RD32(dp + 24) << 2);
+        res1 = fh ? d_examinefh(m) : 0;
+        break;
+    case 1030: res1 = fh ? d_duplockfromfh(m) : 0; break;              /* ACTION_COPY_DIR_FH */
+    case 1031: res1 = fh ? d_parentoffh(m) : 0; break;                 /* ACTION_PARENT_FH */
+    case 1004: case 1005: case 1006:
+        res1 = find_packet(m, type, dp);
+        fh = 1;
+        break;
     default:
         res1 = 0;
         m->io_err = 209;                                               /* ERROR_ACTION_NOT_KNOWN */
@@ -2367,8 +2571,17 @@ static uint32_t d_getdeviceproc(qrx_mos_t *m)
     char name[QRX_MOS_PATH], dev[QRX_MOS_PATH];
     const char *c;
     uint32_t dp, lock;
-    if (QRX_D(2))
+    if (QRX_D(2)) {
+        /* the previous DevProc: no further entry, and (as on AmigaOS) it is freed here; ixemul
+         * leaked a lock for every path otherwise, until the lock table ran full (pdflatex.fmt) */
+        uint32_t old = QRX_D(2);
+        if (qrx_mos_valid(m, old, 16)) {
+            if (RD32(old + 4))
+                lock_free(m, RD32(old + 4));
+            qrx_mos_dealloc(m, old);
+        }
         return set_err(m, ERROR_NO_MORE_ENTRIES), 0;
+    }
     qrx_mos_str(m, QRX_D(1), name, sizeof(name));
     c = strchr(name, ':');
     if (c)
@@ -2503,6 +2716,19 @@ static uint32_t d_parentoffh(qrx_mos_t *m)
     else
         return set_err(m, ERROR_OBJECT_NOT_FOUND), 0;
     l = qrx_mos_dos_lock_path(m, name);
+    if (!l)
+        set_err(m, ERROR_OBJECT_NOT_FOUND);
+    return l;
+}
+
+/* DupLockFromFH(D1 fh): a shared lock on the open file itself (ixemul's fstat and fchdir) */
+static uint32_t d_duplockfromfh(qrx_mos_t *m)
+{
+    qrx_mos_file_t *f = fh_get(m, QRX_D(1));
+    uint32_t l;
+    if (!f || !f->gname)
+        return set_err(m, ERROR_OBJECT_WRONG_TYPE), 0;
+    l = qrx_mos_dos_lock_path(m, f->gname);
     if (!l)
         set_err(m, ERROR_OBJECT_NOT_FOUND);
     return l;
@@ -4071,6 +4297,7 @@ static const qrx_mos_func_t dos_funcs[] = {
     { -402, "NameFromLock", d_namefromlock, 0 },
     { -408, "NameFromFH", d_namefromfh, 0 },
     { -384, "ParentOfFH", d_parentoffh, 0 },
+    { -372, "DupLockFromFH", d_duplockfromfh, 0 },
     { -708, "IsFileSystem", d_isfilesystem, 0 },
     { -420, "SameLock", d_samelock, 0 },
     { -456, "SetFileSize", d_setfilesize, 0 },

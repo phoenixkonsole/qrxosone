@@ -841,10 +841,14 @@ static int fetch(qrx_mos_t *m, rg_obj_t *o, uint32_t ch, int16_t f[2])
 }
 
 /* audio.output: tops the ring up; when to look again (0: nothing plays) */
+static int rg_maybe_playing;   /* an output may play: the pump looks (it runs after every call) */
+
 uint64_t qrx_mos_reggae_pump(qrx_mos_t *m)
 {
     static uint32_t buf[2048];
     int i, any = 0;
+    if (!rg_maybe_playing)
+        return 0;
     for (i = 0; i < MAX_RG; i++) {
         rg_obj_t *o = objs[i];
         uint32_t ch = 1, rate = 8000, n, k;
@@ -914,6 +918,8 @@ uint64_t qrx_mos_reggae_pump(qrx_mos_t *m)
         if (ended)
             out_end(m, o);
     }
+    if (!any)
+        rg_maybe_playing = 0;
     return any ? qrx_mos_now_ms() + 10u : 0;
 }
 
@@ -1211,10 +1217,12 @@ int qrx_mos_reggae_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *
     }
     case MMM_Play:
         if (o->kind == K_OUT && o->src) {
+            rg_maybe_playing = 1;
             if (o->paused)
                 o->paused = 0;
             else if (!o->playing) {
                 o->playing = 1;
+                rg_maybe_playing = 1;
                 o->have = 0;
                 o->frac = 0;
                 o->t0 = qrx_mos_now_ms();
