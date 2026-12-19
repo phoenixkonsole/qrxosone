@@ -460,7 +460,7 @@ qrx-win64 nativ auf dem Pi, und die Tür (Dienst 21) auf einem AArch64-Host.
 | Register | `x19` zeigt auf die CPU. `x20`–`x28` halten die 9 meistgenutzten Gastregister eines Blocks |
 | Speicher | TLB-Prüfung inline, ohne die Flags anzufassen. Fehlgriffe und seitenübergreifende Zugriffe gehen über Stubs außerhalb des Hauptpfads an die Zugriffsfunktionen des Kerns |
 | Flags | Lebendigkeitsanalyse rückwärts. Lazy Flags werden nur gespeichert, wo sie gelesen werden. Für `Jcc` nach `add`/`sub`/`and`/`inc`/`dec` gilt direkt NZCV |
-| Nativ übersetzt | mov (Register, Laden, Speichern, imm32/imm64), lea, movsxd, movzx, ALU ohne adc/sbb (32/64 Bit), test, inc/dec, Shift um imm, push/pop, call/ret/jmp/jcc, indirekte Sprünge. Mit FS/GS-Präfix (TLS) direkt |
+| Nativ übersetzt | mov (Register, Laden, Speichern, imm32/imm64, auch 8 und 16 Bit), lea, movsxd, movzx, movsx, ALU ohne adc/sbb (32/64 Bit), test, inc/dec, not/neg, imul mit 2 und 3 Operanden (ohne gelesene Flags; sonst die Routine des Interpreters), cbw/cwde/cdqe und cwd/cdq/cqo, leave, Shift um imm, push/pop, call/ret/jmp/jcc, indirekte Sprünge. Mit FS/GS-Präfix (TLS) direkt |
 | Rest | Geht über `fc_exec` des Interpreters innerhalb des übersetzten Blocks, also ohne Abbruch |
 | Verkettung | Statische Sprünge werden nach der ersten Ausführung direkt gepatcht. `ret` und indirekte Sprünge gehen über eine Tabelle mit 65536 Einträgen |
 | Invalidierung | Über dieselbe Blockgeneration wie der Interpreter. Ein Arena-Überlauf (64 MiB) verwirft alles |
@@ -484,23 +484,27 @@ Geprüft (AArch64-Build unter `qemu-aarch64`, gegen native x86-64-Ergebnisse):
 | Tür-Tests auf x86-64 und AArch64 | 19 von 19 und 19 von 19 |
 | Host-Regression (`tests/run-host-tests.sh`, x86-64, Interpreter mit neuem Decoder) | pass=52 fail=0 skip=3 |
 | m68k64-Build (`cc64`) | übersetzt |
+| Gezielter Test (leave, `%fs:`-Zugriffe, 8/16-Bit-Speichern, neg/not/imul auf Speicher, movsx, cqo/cltq/cwtl, `ah`) | gleiche Prüfsumme nativ, mit JIT (Schwelle 16 und 1), im Interpreter auf AArch64 und im x86-64-Build |
+| Interpreter auf AArch64 (`QRX_X64_JIT=0`) mit derselben Suite | 13 von 13 |
 
 Zeiten unter `qemu-aarch64`. Das ist nur ein grober Ersatz für echte Pi-4-Zahlen, weil qemu jeden
 erzeugten Code selbst noch einmal übersetzt:
 
 | Programm | Interpreter | JIT |
 | --- | --- | --- |
-| Benchmark (CRC32, Sieb, Shellsort, 3 Runden) | 4,5 s | 1,3 s |
-| gzip, 3 MB | 39,3 s | 11,4 s |
-| perl, Schleife mit 300 000 Durchläufen | 9,6 s | 3,9 s |
-| python3, Schleife mit 200 000 Durchläufen | 23,9 s | 14,2 s |
-| python3, nur Start und Import (viel kalter Code) | 5,6 s | 15,8 s (mit Schwelle 64: 10,0 s) |
+| Benchmark (CRC32, Sieb, Shellsort, 3 Runden) | 4,5 s | 0,6 s |
+| gzip, 3 MB | 40,2 s | 10,8 s |
+| perl, Schleife mit 300 000 Durchläufen | 10,2 s | 3,8 s |
+| python3, Schleife mit 200 000 Durchläufen | 22,5 s | 13,5 s |
+| python3, nur Start und Import (viel kalter Code) | 5,9 s | 14,2 s |
 
 Offen:
 
 - Viel kalter Code verliert unter qemu. Ob das auf dem Pi auch so ist, muss eine Messung auf echter
   Hardware zeigen. Danach wird die Standardschwelle festgelegt.
-- Nativ fehlen noch: 16-Bit-Speicherformen, die F7-Gruppe (neg/not/mul/div), cdqe und leave.
+- Nativ fehlen noch: 8/16-Bit-ALU, mul/div, adc/sbb, Rotationen und Shifts um CL. Bei gzip betritt der
+  Kern den übersetzten Code nur noch rund 11 000 Mal, die Verkettung trägt also. Die übrige Zeit
+  liegt in den Befehlen, die der Interpreter übernimmt (vor allem 16-Bit-ALU).
 
 ## Reihenfolge
 
