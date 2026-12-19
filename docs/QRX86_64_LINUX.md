@@ -302,4 +302,4 @@ Login-Seite.
 
 ## x86-64 → AArch64-JIT (Stand 2026-12-19)
 
-Auf AArch64 (Pi 4) übersetzt der Kern heiße Blöcke direkt in AArch64-Code (`core/qrx64jit_a64.h`). Abschalten mit `QRX_X64_JIT=0`, die Schwelle setzt `QRX_X64_JIT_HOT=n` (Standard 256). SSE-Moves und Integer-SIMD übersetzt er nach NEON (`QRX_X64_JIT_SIMD=0` schaltet das ab). Aufbau, Prüfungen und Zeiten stehen in `docs/armithlon/qrx64-umstieg.md` unter „x86-64 → AArch64-JIT im Kern“.
+Auf AArch64 (Pi 4) übersetzt der Kern heiße Blöcke direkt in AArch64-Code (`core/qrx64jit_a64.h`). Abschalten mit `QRX_X64_JIT=0`, die Schwelle setzt `QRX_X64_JIT_HOT=n` (Standard 256). SSE-Moves, Integer-SIMD und SSE-Gleitkomma übersetzt er nach NEON (`QRX_X64_JIT_SIMD=0` schaltet das ab). Auf einem echten Pi 4 baut, prüft und misst `tests/pi4-jit-test.sh` den JIT. Aufbau, Prüfungen und Zeiten stehen in `docs/armithlon/qrx64-umstieg.md` unter „x86-64 → AArch64-JIT im Kern“.

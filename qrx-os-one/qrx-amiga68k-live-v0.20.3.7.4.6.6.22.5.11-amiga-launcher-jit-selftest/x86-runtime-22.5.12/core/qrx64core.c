@@ -70,7 +70,12 @@ static void tlb_flush(x64cpu *c)
  * that also runs when each thread catches up (x64_sync_mem), after every Windows API call and for every
  * page Linux maps on demand, and it threw all decoded blocks away ~360 000 times in a Spotify start.
  * Mapping a new page or changing protections leaves the bytes as they are. */
+#ifdef QRX_JIT_PROF
+static uint64_t g_touch_line[4096], g_prof_build;
+#define BLK_TOUCH(p) do { if ((p)->flags & X86_PG_BLK) { (p)->flags &= ~X86_PG_BLK; g_blk_gen++; g_touch_line[__LINE__ & 4095]++; } } while (0)
+#else
 #define BLK_TOUCH(p) do { if ((p)->flags & X86_PG_BLK) { (p)->flags &= ~X86_PG_BLK; g_blk_gen++; } } while (0)
+#endif
 
 void x64_init(x64cpu *c)
 {
@@ -2049,7 +2054,15 @@ X86_INLINE int fc_exec(x64cpu *c, const blkop *e) { return fc_exec_k(c, e, e->ki
 static int fc_terminator(int kind) { return kind == FC_JCC || kind == FC_JMP || kind == FC_CALL || kind == FC_RET || kind == FC_CALL_IND || kind == FC_JMP_IND; }
 
 /* --------------------------------------------------------------- the block cache */
-#define BLK_N 65536u                            /* hash slots (16384 thrashed on Chromium's code: 4x the rebuilds) */
+/* hash slots: 2^16, or QRX_X64_BLK_BITS=n (14..22). A slot holds one block, so code with more hot blocks than
+ * slots decodes them again and again, and a block that loses its slot loses its translation with it
+ * (a Spotify start rebuilt 4.9 million blocks in two minutes with 2^16). 48 bytes a slot. */
+#ifndef BLK_BITS
+#define BLK_BITS 16
+#endif
+static uint32_t g_blk_mask = (1u << BLK_BITS) - 1u;
+#define BLK_N (g_blk_mask + 1u)
+#define BLK_SLOT(rip) (((rip) ^ ((rip) >> 13) ^ ((rip) >> 29)) & g_blk_mask)
 #define BLK_MAX 64                              /* ops a block at most */
 typedef struct { uint64_t rip, mem_id; uint32_t gen; uint16_t nop, cap; blkop *ops; void *code; uint32_t hits; } blk;   /* code, hits: the AArch64 JIT's */
 static blk *g_blk;
@@ -2060,6 +2073,9 @@ static int blk_build(x64cpu *c, blk *e, uint64_t rip)
     static blkop tmp[BLK_MAX];
     uint64_t pc = rip;
     int n = 0;
+#ifdef QRX_JIT_PROF
+    g_prof_build++;
+#endif
     while (n < BLK_MAX) {
         uint64_t o = pc - c->f_lo;
         uint8_t B[16], lim;
@@ -2118,7 +2134,7 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
         fetch_refill(c); o = rip - c->f_lo;                  /* or every page change ran one instruction the slow way */
     }
     if (o >= c->f_lim) return 0;                             /* the start must be in the window */
-    e = &g_blk[(rip ^ (rip >> 13)) & (BLK_N - 1)];
+    e = &g_blk[BLK_SLOT(rip)];
     if (e->rip != rip || e->gen != g_blk_gen || e->mem_id != c->mem->id) { c->blk_run = NULL; if (!blk_build(c, e, rip)) return 0; }
     else if (!e->nop) return 0;                              /* known: the first instruction needs exec_one */
     n = e->nop;
@@ -2128,6 +2144,10 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
 #ifdef QRX64_JIT
     if ((e->code || ((g_jit_on > 0 || (g_jit_on < 0 && jit_init())) && ++e->hits == jit_hot && jit_compile(c, e))) && jit_run(c, e))
         return 1;
+#ifdef QRX_JIT_PROF
+    prof_iblk++; prof_iops += (uint64_t)n;
+    if (!(prof_iblk & 0xFFFFFu) && getenv("QRX_X64_JIT_STATS")) { uint64_t t = prof_now(); if (t - prof_last > 30000000000ull) { prof_last = t; jit_report(); } }
+#endif
 #endif
 #if defined(__GNUC__) && !defined(QRX_X64_NO_THREADED)
     {   /* direct threading: every handler dispatches the next op itself, so each has its own indirect jump and
@@ -2300,6 +2320,8 @@ static int run_loop(x64cpu *c, uint64_t stop, int single)
 #if !defined(QRX_X64_SHADOW) && !defined(QRX_X64_OPSTAT)
         if (g_blk_on < 0) { const char *e = getenv("QRX_X64_BLK");
             g_blk_on = !(e && !strcmp(e, "0"));              /* on unless QRX_X64_BLK=0 (all hosts since the threaded dispatch) */
+            {   const char *b = getenv("QRX_X64_BLK_BITS"); int n = b ? atoi(b) : 0;
+                if (n >= 14 && n <= 22) g_blk_mask = (1u << n) - 1u; }
             if (g_blk_on && !(g_blk = (blk *)calloc(BLK_N, sizeof(blk)))) g_blk_on = 0; }
         if (g_blk_on) {
             while (c->eip != stop) {

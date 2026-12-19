@@ -205,7 +205,9 @@ static void a_vext(jw *w, int rd, int rn, int rm, unsigned n) { E(w, 0x6E000000u
 static void a_vzero(jw *w, int rd) { E(w, 0x6F00E400u | (uint32_t)rd); }
 /* ---------------------------------------------------------------- helpers the translation calls */
 #ifdef QRX_JIT_PROF
-static uint64_t prof_gen[1 << 20], prof_kind[64], prof_ld, prof_st, prof_fp;
+static uint64_t prof_gen[1 << 20], prof_kind[64], prof_ld, prof_st, prof_fp, prof_iops, prof_iblk, prof_cns, prof_last;
+#include <sys/time.h>
+static uint64_t prof_now(void) { struct timeval t; gettimeofday(&t, NULL); return (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_usec * 1000ull; }
 static void prof_op(x64cpu *c, const blkop *op)
 {   uint8_t b[4]; int i, k = 0; uint32_t key = 0;
     prof_kind[op->kind & 63]++;
@@ -717,7 +719,7 @@ static int flag_use(const blkop *o)
 /* can the flags be read at rip before something sets them? Asks the block decoded there, if there is one */
 static int flags_live_at(x64cpu *c, uint64_t rip)
 {
-    const blk *b = &g_blk[(rip ^ (rip >> 13)) & (BLK_N - 1)];
+    const blk *b = &g_blk[BLK_SLOT(rip)];
     int i;
     if (b->rip != rip || b->gen != g_blk_gen || b->mem_id != c->mem->id) return 1;
     for (i = 0; i < b->nop; i++) {
@@ -1660,7 +1662,11 @@ static void jit_report(void)
     if (getenv("QRX_X64_JIT_DUMP")) { FILE *f = fopen(getenv("QRX_X64_JIT_DUMP"), "wb"); if (f) { fwrite(jit_arena, 4, (size_t)(jit_ptr - jit_arena), f); fclose(f); } }
     {   uint32_t i; uint64_t t = 0;
         for (i = 0; i < 64; i++) if (prof_kind[i]) { fprintf(stderr, "PROFK %u %llu\n", i, (unsigned long long)prof_kind[i]); t += prof_kind[i]; }
-        fprintf(stderr, "PROFT gen=%llu slowld=%llu slowst=%llu fpslow=%llu\n", (unsigned long long)t, (unsigned long long)prof_ld, (unsigned long long)prof_st, (unsigned long long)prof_fp);
+        fprintf(stderr, "PROFT gen=%llu slowld=%llu slowst=%llu fpslow=%llu interp-blocks=%llu interp-ops=%llu compile-ms=%llu\n", (unsigned long long)t, (unsigned long long)prof_ld, (unsigned long long)prof_st, (unsigned long long)prof_fp,
+                (unsigned long long)prof_iblk, (unsigned long long)prof_iops, (unsigned long long)(prof_cns / 1000000u));
+        fprintf(stderr, "PROFB gen=%u builds=%llu touches:", g_blk_gen, (unsigned long long)g_prof_build);
+        for (i = 0; i < 4096; i++) if (g_touch_line[i]) fprintf(stderr, " line%u=%llu", i, (unsigned long long)g_touch_line[i]);
+        fprintf(stderr, "\n");
         for (i = 0; i < (1u << 20); i++) if (prof_gen[i] * 500 > t) fprintf(stderr, "PROFO %05x %llu\n", i, (unsigned long long)prof_gen[i]); }
 #endif
 }
@@ -1789,7 +1795,7 @@ static int jit_compile(x64cpu *c, blk *e)
             if (nseg >= jit_trace_segs || next == e->rip) break;
             for (i = 0; i < nseg && segrip[i] != next; i++) ;
             if (i < nseg) break;
-            b = &g_blk[(next ^ (next >> 13)) & (BLK_N - 1)];
+            b = &g_blk[BLK_SLOT(next)];
             if (b->rip != next || b->gen != g_blk_gen || b->mem_id != c->mem->id || !b->nop || n + b->nop > JIT_TRACE_OPS) break;
             rip = next;
         }
@@ -1927,10 +1933,17 @@ static int jit_compile(x64cpu *c, blk *e)
     return 1;
 }
 /* run e's translation; link the exit that led here, when it was a linkable one */
+#ifdef QRX_JIT_PROF
+static int jit_compile_p(x64cpu *c, blk *e) { uint64_t t = prof_now(); int r = jit_compile(c, e); prof_cns += prof_now() - t; return r; }
+#define jit_compile(c, e) jit_compile_p(c, e)
+#endif
 /* 0: not run (its SSE arithmetic rounds to nearest, MXCSR does not: the interpreter runs the block) */
 static int jit_run(x64cpu *c, blk *e)
 {
     uint32_t *code = (uint32_t *)e->code;
+#ifdef QRX_JIT_PROF
+    if (!(jit_runs & 0xFFFFFu) && getenv("QRX_X64_JIT_STATS")) { uint64_t t = prof_now(); if (t - prof_last > 30000000000ull) { prof_last = t; jit_report(); } }
+#endif
     c->jit_rcbad = c->mxcsr & 0x6000u;
     if (c->jit_rcbad && (code[-JIT_PRO] >> 30) == 3u) return 0;   /* the chain entry loads jit_break and jit_rcbad as one */
     if (c->mem->id != jit_ibt_mem) { jit_ibt_clear(); jit_ibt_mem = c->mem->id; jit_link_site = NULL; }   /* another address space: other code at the same rips */
