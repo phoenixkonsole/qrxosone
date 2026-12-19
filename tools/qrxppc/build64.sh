@@ -82,7 +82,7 @@ fi
 
 # MorphOS PPC programs side by side with native ones (HLE, see docs/QRXMORPHOS.md).
 # Built with the 68100EC64 FPU; checked in the EC64 guest with tools/qrxppc/test_mos_guest.sh.
-EXTRA_CFLAGS="-mhard-float $JPEG_CFLAGS" EXTRA_LIBS="$JPEG_LIBS -l:libz.static.a" build QRXMorphOS $MOS_SRCS qrx_os3_bridge.c qrx_os4_boopsi.c qrx_os4_reaction.c qrx_os4_gfx.c qrx_os4_font.c qrx_os4_png.c qrx_os4_jpeg.c qrx_os4_ilbm.c qrx_ppc.c qrx_ppc_fpu.c qrx-mos.c
+EXTRA_CFLAGS="-mhard-float $JPEG_CFLAGS" EXTRA_LIBS="$JPEG_LIBS -l:libz.static.a" build QRXMorphOS $MOS_SRCS qrx_os3_bridge.c qrx_os3_handler.c qrx_os4_boopsi.c qrx_os4_reaction.c qrx_os4_gfx.c qrx_os4_font.c qrx_os4_png.c qrx_os4_jpeg.c qrx_os4_ilbm.c qrx_ppc.c qrx_ppc_fpu.c qrx-mos.c
 build WBOpen wbopen.c          # test_mos_guest.sh: a Workbench start without Wanderer
 
 # AmigaOS 4 PPC programs (HLE on QRXMorphOS' base, see docs/QRXOS4.md). Needs os4gen/qrx_os4_gen.h
