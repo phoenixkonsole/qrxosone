@@ -111,6 +111,7 @@ int qw_is_hle_dll(const char *dll)
     n[k] = 0;
     if (g_native_crt && !strcmp(n, "msvcrt")) return 0;
     if ((!strcmp(n, "oleaut32") || !strcmp(n, "olepro32")) && qw_native_oleaut()) return 0;
+    if (!strcmp(n, "rpcrt4") && getenv("QRX_NATIVE_RPCRT4") && *getenv("QRX_NATIVE_RPCRT4") == '1') return 0;   /* ncalrpc over named pipes (MSI custom actions) */
     for (i = 0; hle[i]; i++) if (!strcmp(n, hle[i])) return 1;
     return 0;
 }
@@ -379,7 +380,7 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
         if (!ros) ros = "SYS:WINDOWS/ReactOS";
 #endif
         extern int qw_known_dll(const char *dll);
-        if (ros && *ros && !qw_is_hle_dll(want) && (!qw_known_dll(want) || ((!strncasecmp(want, "oleaut32", 8) || !strncasecmp(want, "olepro32", 8)) && qw_native_oleaut()))) { snprintf(dir, sizeof(dir), "%s", ros); continue; }
+        if (ros && *ros && !qw_is_hle_dll(want) && (!qw_known_dll(want) || ((!strncasecmp(want, "oleaut32", 8) || !strncasecmp(want, "olepro32", 8)) && qw_native_oleaut()) || !strncasecmp(want, "rpcrt4", 6))) { snprintf(dir, sizeof(dir), "%s", ros); continue; }
     }
     return 0;
     }
