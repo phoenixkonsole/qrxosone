@@ -447,6 +447,61 @@ Final Reality 1.01 (`retro-benchmarks-2026-11.md`) im QRX-OS-One-64-Gast auf der
   Tür, Host-Interpreter) kam es nicht mehr bis zur Ergebnisseite. Auf AArch64 mit JIT ist das
   schneller. Ein vollständiger Lauf auf dem Pi-Modell steht aus.
 
+## Stand 2026-12-19: x86-64 → AArch64-JIT im Kern (Pi 4)
+
+Bisher gab es einen JIT nur für 32-Bit-x86 (Dienst 17, `qrx86_hostjit.c`). 64-Bit-Code lief auf
+AArch64 im Interpreter mit Blockcache. Jetzt übersetzt `core/qrx64jit_a64.h` heiße Blöcke des
+Blockcaches direkt in AArch64-Code. Das gilt überall, wo der Kern als AArch64 gebaut wird: qrx-x64 und
+qrx-win64 nativ auf dem Pi, und die Tür (Dienst 21) auf einem AArch64-Host.
+
+| Teil | Inhalt |
+| --- | --- |
+| Datei | `x86-runtime-22.5.12/core/qrx64jit_a64.h`, eingebunden von `qrx64core.c` bei `__aarch64__` |
+| Register | `x19` zeigt auf die CPU. `x20`–`x28` halten die 9 meistgenutzten Gastregister eines Blocks |
+| Speicher | TLB-Prüfung inline, ohne die Flags anzufassen. Fehlgriffe und seitenübergreifende Zugriffe gehen über Stubs außerhalb des Hauptpfads an die Zugriffsfunktionen des Kerns |
+| Flags | Lebendigkeitsanalyse rückwärts. Lazy Flags werden nur gespeichert, wo sie gelesen werden. Für `Jcc` nach `add`/`sub`/`and`/`inc`/`dec` gilt direkt NZCV |
+| Nativ übersetzt | mov (Register, Laden, Speichern, imm32/imm64), lea, movsxd, movzx, ALU ohne adc/sbb (32/64 Bit), test, inc/dec, Shift um imm, push/pop, call/ret/jmp/jcc, indirekte Sprünge. Mit FS/GS-Präfix (TLS) direkt |
+| Rest | Geht über `fc_exec` des Interpreters innerhalb des übersetzten Blocks, also ohne Abbruch |
+| Verkettung | Statische Sprünge werden nach der ersten Ausführung direkt gepatcht. `ret` und indirekte Sprünge gehen über eine Tabelle mit 65536 Einträgen |
+| Invalidierung | Über dieselbe Blockgeneration wie der Interpreter. Ein Arena-Überlauf (64 MiB) verwirft alles |
+| Schalter | `QRX_X64_JIT=0` aus, `QRX_X64_JIT_HOT=n` setzt die Schwelle (Standard 16 Durchläufe), `QRX_X64_JIT_STATS=1` gibt einen Bericht aus |
+
+Der gemeinsame Block-Decoder wurde dafür breiter. Das hilft auch dem Interpreter:
+
+- ein 16-Byte-Fenster statt 8 Byte
+- 16-Bit-Formen (`66`-Präfix)
+- FS/GS-Segmentpräfixe
+- `mov r64, imm64`
+- lange NOPs (`66 2E 0F 1F …`)
+- Jeder andere Befehl mit bekannter Länge wird innerhalb des Blocks über `exec_one` ausgeführt (`FC_REPLAY`), statt den Block zu beenden. Eine falsch geschätzte Länge beendet nur den Block: Die Schleife vergleicht, wo `exec_one` RIP hinterlassen hat.
+
+Geprüft (AArch64-Build unter `qemu-aarch64`, gegen native x86-64-Ergebnisse):
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| Integer-Diff (Seeds 64/65), SIMD-Diff, x87-Diff, ls, sort, gzip, bash, python3, perl, pthreads, Signale, mit Schwelle 1 (jeder Block übersetzt) | 13 von 13 |
+| Dasselbe mit Standardschwelle | 13 von 13 |
+| Tür-Tests auf x86-64 und AArch64 | 19 von 19 und 19 von 19 |
+| Host-Regression (`tests/run-host-tests.sh`, x86-64, Interpreter mit neuem Decoder) | pass=52 fail=0 skip=3 |
+| m68k64-Build (`cc64`) | übersetzt |
+
+Zeiten unter `qemu-aarch64`. Das ist nur ein grober Ersatz für echte Pi-4-Zahlen, weil qemu jeden
+erzeugten Code selbst noch einmal übersetzt:
+
+| Programm | Interpreter | JIT |
+| --- | --- | --- |
+| Benchmark (CRC32, Sieb, Shellsort, 3 Runden) | 4,5 s | 1,3 s |
+| gzip, 3 MB | 39,3 s | 11,4 s |
+| perl, Schleife mit 300 000 Durchläufen | 9,6 s | 3,9 s |
+| python3, Schleife mit 200 000 Durchläufen | 23,9 s | 14,2 s |
+| python3, nur Start und Import (viel kalter Code) | 5,6 s | 15,8 s (mit Schwelle 64: 10,0 s) |
+
+Offen:
+
+- Viel kalter Code verliert unter qemu. Ob das auf dem Pi auch so ist, muss eine Messung auf echter
+  Hardware zeigen. Danach wird die Standardschwelle festgelegt.
+- Nativ fehlen noch: 16-Bit-Speicherformen, die F7-Gruppe (neg/not/mul/div), cdqe und leave.
+
 ## Reihenfolge
 
 1. **Classic:** Das 32-Bit-System als eigene Instanz in der 64-Bit-Maschine starten, mit gemeinsamem HostFS und Fenster auf dem Mac. Setzt voraus, dass der EC64 im Emulator läuft. Das ist Sache der AROS-64-Arbeit auf `claude/tor-browser-aros68k-343c56`.
