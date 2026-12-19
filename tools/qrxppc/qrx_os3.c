@@ -1918,6 +1918,7 @@ int qrx_os3_init(qrx_mos_t *m)
     m->time_over = os3_time_over;
     m->no_jit = 1;
     qrx_os3_bridge_init(m);
+    qrx_os3_dt68_init(m);       /* 68k picture datatypes (QRXOS3 only) */
     chipset_init(m, o);
     o->start_us = now_us();
     exec_stubs(m);

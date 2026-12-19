@@ -208,7 +208,10 @@ static const vec_t v_datatypes[] = {
     { -54, "DisposeDTObject", { A(0) }, 1 },
     { -60, "SetDTAttrsA", { A(0), A(1), A(2), A(3) }, 4 },
     { -66, "GetDTAttrsA", { A(0), A(2) }, 2 },
+    { -72, "AddDTObject", { A(0), A(1), A(2), D(0) }, 4 },
+    { -78, "RefreshDTObjectA", { A(0), A(1), A(2), A(3) }, 4 },
     { -90, "DoDTMethodA", { A(0), A(1), A(2), A(3) }, 4 },
+    { -126, "DrawDTObjectA", { A(0), A(1), D(0), D(1), D(2), D(3), D(4), D(5) }, 8 },
     { -96, "#Dispatch", { 0 }, 0 },     /* (no function: the h_Entry of the picture objects' class) */
 };
 
@@ -284,6 +287,9 @@ static const blib_t blibs[] = {
     { "colorwheel.gadget", "colorwheel", V(v_colorwheel), 0 },
     { "gradientslider.gadget", "gradientslider", V(v_getclass), 0 },
     { "datatypes.library", "datatypes", V(v_datatypes), 1 },
+    /* "datatypes/picture.datatype": ObtainEngine (-30) and cl_Class give the built-in picture
+     * class, the superclass of 68k picture datatypes (qrx_os3_dt68.c); QRXOS3 only */
+    { "picture.datatype", "picture", V(v_getclass), 1 },
     { "Picasso96API.library", "Picasso96API", V(v_p96), 1 },
 };
 #define NBLIBS (sizeof(blibs) / sizeof(blibs[0]))
@@ -663,6 +669,19 @@ int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             *r = 0;
             return 1;
         }
+        if (!strcmp(b->short_, "picture")) {
+            *r = lvo == -30 ? qrx_os4_boopsi_picdt_class() : 0;
+            return 1;
+        }
+        if (b->gfx && lvo == -96 && qrx_mos_reg(m, QRX_MOS_EH_A(0)) != qrx_os4_dt_class &&
+            !strcmp(b->short_, "datatypes")) {
+            /* RemoveDTObject(window A0, object A1): the same vector as the class' h_Entry,
+             * which has the class in A0 */
+            static const uint8_t rr[2] = { A(0), A(1) };
+            if (!call4(m, b->short_, "RemoveDTObject", rr, 2, 1, r))
+                *r = (uint32_t)-1;
+            return 1;
+        }
         if (b->gfx && lvo == -96) {
             /* DoMethod() on a datatype object: h_Entry(A0 class, A2 object, A1 message) */
             if (!qrx_os4_dt_dispatch(m, qrx_mos_reg(m, QRX_MOS_EH_A(2)), qrx_mos_reg(m, QRX_MOS_EH_A(1)), r))
@@ -730,7 +749,9 @@ void qrx_os3_bridge_init(qrx_mos_t *m)
     for (i = 0; i < m->nlibs; i++) {
         const blib_t *b = blib_of(m, i);
         uint32_t cl = 0;
-        if (b && b->gfx && !qrx_os4_dt_class) {
+        if (b && !strcmp(b->short_, "picture"))
+            qrx_mos_wr32(m, m->libs[i].base + 36u, qrx_os4_boopsi_picdt_class());
+        if (b && b->gfx && !strcmp(b->short_, "datatypes") && !qrx_os4_dt_class) {
             /* the picture objects' class: a struct Class whose dispatcher hook (h_Entry at 8) is
              * datatypes.library's vector -96, which comes back here */
             uint32_t c = qrx_mos_perm(m, 64, 4);
