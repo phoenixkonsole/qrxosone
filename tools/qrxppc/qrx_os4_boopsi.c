@@ -47,7 +47,7 @@
 #define CL_SIZE 52u
 #define OBJ_HDR 12u          /* struct _Object: MinNode, o_Class */
 
-enum { B_ROOT, B_IMAGE, B_POINTER, B_MUI, B_SYSI, B_GADGET, B_BUTTON, B_REACTION, B_COUNT };
+enum { B_ROOT, B_IMAGE, B_POINTER, B_MUI, B_SYSI, B_GADGET, B_BUTTON, B_REACTION, B_PICDT, B_COUNT };
 #define GA_Dummy (0x80000000u + 0x30000u)
 #define MUIM_Application_Input 0x8042d0f5u
 #define MUIM_Application_NewInput 0x80423ba6u
@@ -136,6 +136,36 @@ static uint32_t new_class(qrx_mos_t *m, const char *id, uint32_t super, uint32_t
 
 static uint32_t entry_base;
 static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t obj, uint32_t msg);
+static uint32_t picdt_cl;
+uint32_t (*qrx_os4_picdt_hook)(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t obj, uint32_t msg);
+
+uint32_t qrx_os4_boopsi_picdt_class(void)
+{
+    return picdt_cl;
+}
+
+/* NewObjectA(cl, NULL, tags) and DisposeObject for C code (QRXOS3's 68k datatypes) */
+static uint32_t msg2(qrx_mos_t *m, uint32_t id, uint32_t a, uint32_t b, uint32_t c);
+uint32_t qrx_os4_boopsi_new(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t tags)
+{
+    uint32_t msg = msg2(m, 0x101u, tags, 0, 0), r = 0;     /* OM_NEW */
+    if (msg && cl) {
+        r = dispatch(m, o, cl, cl, msg);
+        qrx_mos_dealloc(m, msg);
+    }
+    return r;
+}
+
+void qrx_os4_boopsi_dispose(qrx_mos_t *m, qrx_os4_t *o, uint32_t obj)
+{
+    uint32_t msg = msg2(m, 0x102u, 0, 0, 0);                /* OM_DISPOSE */
+    if (msg && is_obj(obj))
+        dispatch(m, o, RD32(obj - 4u), obj, msg);
+    if (msg)
+        qrx_mos_dealloc(m, msg);
+}
+
+static uint32_t dispatch(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t obj, uint32_t msg);
 
 void qrx_os4_boopsi_init(qrx_mos_t *m, qrx_os4_t *o, uint32_t entry0)
 {
@@ -162,6 +192,11 @@ void qrx_os4_boopsi_init(qrx_mos_t *m, qrx_os4_t *o, uint32_t entry0)
      * them (Directory Opus' dopusstrgclass); the AROS window has the real gadgets */
     new_class(m, "strgclass", classes[B_GADGET].cl, 0, entry0 + 4u * B_BUTTON, B_BUTTON);
     new_class(m, "propgclass", classes[B_GADGET].cl, 0, entry0 + 4u * B_BUTTON, B_BUTTON);
+    /* picture.datatype (QRXOS3): the superclass of 68k picture datatypes (LumiPNG...); its
+     * methods go to qrx_os4_picdt_hook (qrx_os3_dt68.c), which collects the picture */
+    picdt_cl = new_class(m, "picture.datatype", classes[B_GADGET].cl, 16, entry0 + 4u * B_PICDT, B_PICDT);
+    if (cls_of(picdt_cl))
+        cls_of(picdt_cl)->pub = 1;
     qrx_os4_reaction_init(m);
 }
 
@@ -554,6 +589,8 @@ static uint32_t builtin(qrx_mos_t *m, qrx_os4_t *o, int b, uint32_t cl, uint32_t
     }
     if (b == B_POINTER)
         return dispatch(m, o, RD32(cl + CL_SUPER), obj, msg);
+    if (b == B_PICDT)
+        return qrx_os4_picdt_hook ? qrx_os4_picdt_hook(m, o, cl, obj, msg) : dispatch(m, o, RD32(cl + CL_SUPER), obj, msg);
     if (b == B_REACTION) {
         cls_t *c = cls_of(cl);
         return qrx_os4_reaction_dispatch(m, o, c ? c->rkind : 0, cl, obj, msg);

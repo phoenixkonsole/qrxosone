@@ -102,7 +102,7 @@ void qrx_ec64_ppcdoor_call(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint8_
     /* QRXMorphOS' simple exec calls are answered here and the code runs on (qrx_mos_fast.h) */
     qrx_mos_fast_t fc;
     uint32_t hle = rd32(q + QRX_PPCD_HLE);
-    int fast = hle == QRX_MOS_FAST_MAGIC || hle == QRX_MOS_FAST_MAGIC2;
+    int fast = hle == QRX_MOS_FAST_MAGIC || hle == QRX_MOS_FAST_MAGIC2 || hle == QRX_MOS_FAST_MAGIC3;
     uint32_t max = rd32(q + QRX_PPCD_MAX), done = 0;
     if (fast) {
         fc.execbase = rd32(q + QRX_PPCD_EXECBASE);
@@ -114,12 +114,21 @@ void qrx_ec64_ppcdoor_call(qec64_cpu *c, uint8_t *ram, uint64_t ram_size, uint8_
         fc.nl_pc = 0;
         fc.gl_pc = 0;
         fc.ex_pc = 0;
+        fc.ut_pc = 0;
         fc.ram = ram;
         fc.ram_size = ram_size;
-        if (hle == QRX_MOS_FAST_MAGIC2) {       /* and QRXOS4's newlib.library and mesa.library */
+        if (hle == QRX_MOS_FAST_MAGIC2 || hle == QRX_MOS_FAST_MAGIC3) {   /* and QRXOS4's newlib and mesa */
             fc.ex_pc = rd32(q + QRX_PPCD_EXPC) & 0xFFFF0000u;
-            for (i = 0; i < QRX_MOS_FAST_EX; i++)
+            for (i = 0; i < QRX_MOS_FAST_EX_V1; i++)
                 fc.ex_slot[i] = (uint16_t)(rd32(q + QRX_PPCD_EXSLOT + 4 * (i / 2)) >> (i & 1 ? 0 : 16));
+            for (i = QRX_MOS_FAST_EX_V1; i < QRX_MOS_FAST_EX; i++)   /* the mutexes: only a "FAS3" block has them */
+                fc.ex_slot[i] = hle != QRX_MOS_FAST_MAGIC3 ? 0xFFFFu :
+                    (uint16_t)(rd32(q + QRX_PPCD_EXSLOT2 + 4 * ((i - QRX_MOS_FAST_EX_V1) / 2)) >> (i & 1 ? 0 : 16));
+            if (hle == QRX_MOS_FAST_MAGIC3) {   /* and its utility interface */
+                fc.ut_pc = rd32(q + QRX_PPCD_UTPC) & 0xFFFF0000u;
+                fc.ut_slot[0] = (uint16_t)(rd32(q + QRX_PPCD_UTSLOT) >> 16);
+                fc.ut_slot[1] = (uint16_t)rd32(q + QRX_PPCD_UTSLOT);
+            }
             fc.gl_pc = rd32(q + QRX_PPCD_GLPC) & 0xFFFF0000u;
             fc.gl_n = rd32(q + QRX_PPCD_GLN);
             fc.gl_tab = (uint64_t)rd32(q + QRX_PPCD_GLTAB) << 32 | rd32(q + QRX_PPCD_GLTAB + 4);
