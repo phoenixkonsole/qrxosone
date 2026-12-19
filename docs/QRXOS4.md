@@ -549,6 +549,60 @@ Fixed in the loader (`qrx_os4.c`) for the OS4Depot uploads:
 - A load segment with only bss (FileSiz 0) may name an offset past the end of the file (Hollywood
   plugins such as `pcx.hwp`). It is no longer refused.
 
+Freeciv 3.2.7 (SDL3 client, OS4Depot `game/strategy/freeciv.zip`) shows its main menu in QRX OS
+One 64 (`compat/screenshots/freeciv-3.2.7-os4-qrxdesktop.png`, about 20 minutes after the start)
+when started as `SetEnv SDL_RENDER_DRIVER software` and `freeciv-sdl3 -P none`. It needs
+`libc.so` and `libgcc.so` in its `SObjs/` (copied from another OS4 program). What was fixed for it:
+
+- minigl.library opens as a library whose calls answer 0 (libauto otherwise aborts at start).
+- newlib `ldexp`, `ldexpf`, `scalbn`, `scalbnf` and `strcoll` were missing.
+- newlib `ungetc` gives the byte back by seeking. AROS' `ungetc` followed by `fread` set the
+  stream error, so bzip2 could not read the compressed data files ("No usable default tileset").
+- dos `ScanVars` calls its hook for each environment variable. SDL3 fills its hint table that way,
+  so `SDL_RENDER_DRIVER` now reaches it.
+
+Its own SDL3 compositing renderer cannot show anything. Freeciv draws into an RGBA8888 texture,
+and that renderer only takes ARGB8888, so SDL converts by locking an ARGB8888 texture. This
+build's `OS4_LockTexture` refuses that format with "Unsupported pixel format" (its check is the
+reverse of the SDL source; the SDL3 of Wesnoth and Mupen64Plus has it the right way round), so
+the window stays black. The software renderer draws through the window framebuffer. The sound
+plugin hangs the program, hence `-P none`. A new game (it starts `freeciv-server`) was not tried.
+
 Still open: Hollywood programs that load their plugins with LoadSeg (Image2PDF, SilkRAW) reject
 them after loading. MegaZoid needs minigl.library, XmasLights the Workbench compositing, and
 KickstartStudio camd.library.
+
+## amiga-news releases up to 18.12. (2026-12-18)
+
+State per app in `docs/compat/apps.tsv`. Run in QRX OS One 64:
+
+- MCAmiga 1.0 shows both of its file lists (`compat/screenshots/mcamiga-1.0-os4-qrxdesktop.png`).
+- Amelinium 2.0.3 (OS4Depot) and 2.0.4 (Aminet) show the language choice on the first start
+  and then the browser window (`compat/screenshots/amelinium-2.0.4-os4-qrxdesktop.png`).
+- iGame 3.0.0 shows its main window with the filter, the games list, the genres and the menus
+  (`compat/screenshots/igame-3.0.0-os4-qrxdesktop.png`).
+- TeX Live 2025: `pdftex -ini` builds `pdflatex.fmt`, then pdfLaTeX sets a one-page PDF
+  (`compat/screenshots/texlive-2025-os4-hello-pdf.png`, the page it wrote).
+- irssi 1.4.5 opens its own terminal window when started from a shell
+  (`compat/screenshots/irssi-1.4.5-os4-qrxdesktop.png`).
+
+markdown.datatype 1.3.1 is a PPC datatype class, which QRXOS4 does not load. Its MarkdownPrefs
+program opens its ReAction window on the host.
+
+Urltext.mcc, render.library and guigfx are missing for iGame, but it does without them. The
+Blackflow full version is sold on itch.io, which cannot be reached from here.
+
+Fixed for these programs:
+
+- A MUI custom class that a program opens as a library (`mui/TextEditor.mcc`,
+  `mui/NListview.mcc` ...) is now a library base when Zune has the class in
+  `SYS:Classes/Zune`. MUI here is the host's Zune, which creates these objects itself.
+- intuition `GadgetBox` gives a gadget's box. irssi's terminal gadget, a class of its own in a
+  ReAction layout, reads its size from it; before that it stayed empty.
+- utility `Strlen` was missing.
+- A `--mem` larger than the largest free block less 256 MB is cut down, with a message.
+  Earlier, iGame and LumiGram stopped without a window after `--mem 1200`, because the
+  `muimaster.library` opened after that could no longer be loaded. A program that names
+  muimaster.library now gets Zune opened before its guest memory is taken.
+- When two DOS handles share one host `FILE` (both ends of a `PIPE:`, irssi), it is closed only
+  once at exit (the host aborted with a double free).

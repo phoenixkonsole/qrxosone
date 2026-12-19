@@ -18,6 +18,14 @@
  * fault (the reason is printed on stderr). */
 #include "qrx_mos.h"
 
+/* --mount: a MorphOS file system handler (a PPC DOS handler such as NG-nfs-handler's) as an AROS
+ * device, with the bridge QRXOS3 has for 68k handlers (qrx_os3_handler.c) */
+int qrx_os3_handler_driver(const char *file, char *handler, size_t hn, char *startup, size_t sn);
+int qrx_os3_handler_setup(qrx_mos_t *m, const char *dev, const char *startup);
+int qrx_os3_handler_poll(qrx_mos_t *m);
+void qrx_os3_handler_end(qrx_mos_t *m);
+extern const char *qrx_hb_prog;
+
 unsigned qrx_os3_bridge_reaction_defs(const qrx_mos_libdef_t **out, unsigned max);
 void qrx_os3_bridge_init(qrx_mos_t *m);
 int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r);
@@ -205,6 +213,8 @@ int main(int argc, char **argv)
     static char self_path[1024];
 #endif
     const char *root = NULL;
+    const char *mount_dev = NULL, *mount_driver = NULL;
+    static char mount_handler[512], mount_startup[1024];
     const char *assigns[QRX_MOS_MAX_ASSIGNS];
     int nassigns = 0;
     const char *path;
@@ -258,7 +268,10 @@ int main(int argc, char **argv)
         else if (strcmp(argv[i], "--assign") == 0 && i + 1 < argc &&
                  nassigns < (int)QRX_MOS_MAX_ASSIGNS)
             assigns[nassigns++] = argv[++i];
-        else if (strcmp(argv[i], "--") == 0) {
+        else if (strcmp(argv[i], "--mount") == 0 && i + 2 < argc) {
+            mount_dev = argv[++i];       /* --mount NFS0: DEVS:DOSDrivers/NFS0 */
+            mount_driver = argv[++i];
+        } else if (strcmp(argv[i], "--") == 0) {
             i++;
             break;
         } else {
@@ -266,6 +279,14 @@ int main(int argc, char **argv)
             return 2;
         }
     }
+    if (mount_driver) {
+        if (!qrx_os3_handler_driver(mount_driver, mount_handler, sizeof(mount_handler), mount_startup,
+                                    sizeof(mount_startup))) {
+            fprintf(stderr, "QRXMorphOS: %s: no Handler in the DOSDriver\n", mount_driver);
+            return 20;
+        }
+        path = mount_handler;
+    } else
 #ifdef __AROS__
     if (foreign)
         path = self_path;     /* its arguments are all the program's */
@@ -395,7 +416,19 @@ int main(int argc, char **argv)
         m.time_over = mos_time_over;
     }
     mos_dos_root(&m);
+    if (mount_dev) {
+        qrx_hb_prog = "QRXMorphOS";
+        if (!qrx_os3_handler_setup(&m, mount_dev, mount_startup)) {
+            fprintf(stderr, "QRXMorphOS: cannot mount %s\n", mount_dev);
+            qrx_mos_free(&m);
+            return 20;
+        }
+        if (!m.idle_pump)
+            m.idle_pump = qrx_os3_handler_poll;   /* AROS' packets while the handler waits */
+    }
     rc = qrx_mos_run(&m, args);
+    if (mount_dev)
+        qrx_os3_handler_end(&m);
     fflush(stdout);
     if (rc < 0) {
         fprintf(stderr, "QRXMorphOS: %s stopped: %s\n", path, m.error);

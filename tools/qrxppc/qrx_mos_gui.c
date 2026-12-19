@@ -458,6 +458,29 @@ static uint32_t screen_mirror(qrx_mos_t *m, struct Screen *s)
         sync_bm(m, g + 184, s->RastPort.BitMap);
     }
     sync_rp(m, g + 84, &s->RastPort);  /* Screen.RastPort */
+    {
+        /* Screen.FirstGadget (326): the screen's depth gadget, as a copy of the real one (its
+         * size); DTView2 walks this list for it to know the title bar's gadget size and looped
+         * forever on an empty list */
+        uint32_t gg = qrx_mos_alloc(m, 44, MEMF_CLEAR);
+        struct Gadget *hg;
+        UWORD gw = 0, gh = 0;
+        for (hg = s->FirstGadget; hg; hg = hg->NextGadget)
+            if ((hg->GadgetType & GTYP_SYSTYPEMASK) == GTYP_SDEPTH) {
+                gw = (UWORD)hg->Width;
+                gh = (UWORD)hg->Height;
+                break;
+            }
+        if (gg) {
+            WR16(gg + 4, s->Width - (gw ? gw : 23));        /* LeftEdge */
+            WR16(gg + 8, gw ? gw : 23);
+            WR16(gg + 10, gh ? gh : s->BarHeight + 1);
+            WR16(gg + 12, 0x0010);                          /* GFLG_RELRIGHT */
+            WR16(gg + 14, 0x0001);                          /* GACT_RELVERIFY */
+            WR16(gg + 16, 0x8000 | 0x4000 | 0x0040);        /* GTYP_SYSGADGET | SCRGADGET | SDEPTH */
+            WR32(g + 326, gg);
+        }
+    }
     o = add_obj(m, K_SCR, g, s);
     if (o) {
         o->a = g + 84;
@@ -504,9 +527,12 @@ static void sync_window(qrx_mos_t *m, uint32_t gw, struct Window *w)
 
 /* A plane pointer of a guest planar bitmap: NULL is a plane of 0 bits and -1 one of 1 bits, as
  * the blitter takes them (DOpus 5 gives its images of few colours 8 planes so) */
+static UBYTE *gp_zeros, *gp_ones;   /* the planes of 0 and of 1 bits: never written */
+
 static PLANEPTR guest_plane(qrx_mos_t *m, uint32_t p, uint32_t size)
 {
-    static UBYTE *zeros, *ones;
+#define zeros gp_zeros
+#define ones gp_ones
     static uint32_t have;
     if (p && p != 0xFFFFFFFFu)
         return (PLANEPTR)G(p);
@@ -523,6 +549,8 @@ static PLANEPTR guest_plane(qrx_mos_t *m, uint32_t p, uint32_t size)
         have = size;
     }
     return (PLANEPTR)(p ? ones : zeros);
+#undef zeros
+#undef ones
 }
 
 /* A guest struct BitMap the host does not know: a planar bitmap the
@@ -561,8 +589,15 @@ static struct BitMap *wrap_planar(qrx_mos_t *m, uint32_t gbm)
     return bm;
 }
 
+/* the pens of the last WriteChunkyPixels (g_readpixel); gfx_ops counts the uses of its BitMap
+ * since, through a RastPort or directly: the copy holds only while nothing else drew there */
+static struct { uint32_t gbm, stamp; int32_t x0, y0, w, h; uint8_t *pen; } wcp;
+static uint32_t gfx_ops;
+
 static struct BitMap *host_bm(qrx_mos_t *m, uint32_t gbm)
 {
+    if (gbm && gbm == wcp.gbm)
+        gfx_ops++;
     gobj_t *o = find_guest(m, K_BM, gbm);
     if (o && (o->flags & OF_PLANAR)) {
         /* the program may swap or allocate its planes at any time */
@@ -629,6 +664,8 @@ static struct RastPort *planar_rp(qrx_mos_t *m, uint32_t grp, struct RastPort *h
 static struct RastPort *host_rp_ex(qrx_mos_t *m, uint32_t grp, int nobm)
 {
     gui_t *g = gui(m);
+    if (!nobm && grp && wcp.gbm && qrx_mos_valid(m, grp, 8) && RD32(grp + 4) == wcp.gbm)
+        gfx_ops++;
     uint32_t i;
     struct BitMap *bm;
     struct RastPort *rp;
@@ -775,6 +812,35 @@ static void deliver(qrx_mos_t *m, gobj_t *o, struct IntuiMessage *im)
                     im->MouseX, im->MouseY, o->guest);
     guest_add_tail(m, port + 20, msg);
     qrx_mos_signal(m, RD32(port + 16), 1u << (qrx_mos_rd8(m, port + 15) & 31u));
+}
+
+/* A message intuition did not send, to a guest window's port: IDCMP_IDCMPUPDATE of a datatype
+ * object (QRXOS3's AddDTObject: DTA_Sync when the picture is laid out). IAddress is a copy of
+ * tags (n tag/value pairs plus TAG_DONE) in the message's own memory. */
+int qrx_mos_gui_post(qrx_mos_t *m, uint32_t gwin, uint32_t cls, uint16_t code, const uint32_t *tags, unsigned n)
+{
+    gui_t *g = gui(m);
+    gobj_t *o = g ? find_guest(m, K_WIN, gwin) : NULL;
+    uint32_t port, msg, i;
+    if (!o || !(port = o->b))
+        return 0;
+    msg = qrx_mos_alloc(m, 52 + 8 * (n + 1), MEMF_CLEAR);
+    if (!msg)
+        return 0;
+    WR8(msg + 8, 5);                 /* NT_MESSAGE */
+    WR32(msg + 14, g->reply_port);
+    WR16(msg + 18, 52);
+    WR32(msg + 20, cls);
+    WR16(msg + 24, code);
+    for (i = 0; i < 2 * n; i++)
+        WR32(msg + 52 + 4 * i, tags[i]);
+    WR32(msg + 28, n ? msg + 52 : 0);
+    WR32(msg + 44, gwin);
+    if (m->trace)
+        qrx_mos_log(m, "IDCMP 0x%08x (posted) to window 0x%08x", (unsigned)cls, gwin);
+    guest_add_tail(m, port + 20, msg);
+    qrx_mos_signal(m, RD32(port + 16), 1u << (qrx_mos_rd8(m, port + 15) & 31u));
+    return 1;
 }
 
 /* QRX_MOS_GUIDEBUG: the windows' host messages and state in the log (read once: getenv goes through
@@ -2989,10 +3055,26 @@ static uint32_t g_writepixel(qrx_mos_t *m)
     return (uint32_t)WritePixel(rp, (WORD)QRX_D(0), (WORD)QRX_D(1));
 }
 
+/* The pens of the last WriteChunkyPixels. On an 8-bit screen the host's bitmaps hold colours,
+ * and ReadPixel gives back the first pen of that colour; a palette with the same colour twice
+ * then reads another pen than was written (FireFront reads samples back after
+ * p96WritePixelArray, and set each picture pixel by pixel when they differed). Until anything
+ * else draws, ReadPixel answers from this copy. */
+
 static uint32_t g_readpixel(qrx_mos_t *m)
 {
+    uint32_t before = gfx_ops;
+    int32_t x = (int16_t)QRX_D(0), y = (int16_t)QRX_D(1);
     RP_OR_RET(rp);
-    return (uint32_t)ReadPixel(rp, (WORD)QRX_D(0), (WORD)QRX_D(1));
+    if (m->trace)
+        qrx_mos_log(m, "ReadPixel: bm %08x copy %08x %s, %ux%u at %d,%d", QRX_A(1) ? RD32(QRX_A(1) + 4) : 0, wcp.gbm,
+                    before == wcp.stamp ? "unchanged" : "drawn on", wcp.w, wcp.h, wcp.x0, wcp.y0);
+    if (wcp.pen && before == wcp.stamp && QRX_A(1) && RD32(QRX_A(1) + 4) == wcp.gbm &&
+        x >= wcp.x0 && y >= wcp.y0 && x < wcp.x0 + wcp.w && y < wcp.y0 + wcp.h) {
+        wcp.stamp = gfx_ops;
+        return wcp.pen[(uint32_t)(y - wcp.y0) * (uint32_t)wcp.w + (uint32_t)(x - wcp.x0)];
+    }
+    return (uint32_t)ReadPixel(rp, (WORD)x, (WORD)y);
 }
 
 /* ReadPixelArray8(A0 rp, D0 xstart, D1 ystart, D2 xstop, D3 ystop, A1 array, A2 temprp) and
@@ -3590,9 +3672,23 @@ static uint32_t g_getrpattrs(qrx_mos_t *m)
 static uint32_t g_writechunkypixels(qrx_mos_t *m)
 {
     struct RastPort *rp = host_rp(m, QRX_A(0));
-    if (rp)
-        WriteChunkyPixels(rp, QRX_D(0), QRX_D(1), QRX_D(2), QRX_D(3),
-                          (UBYTE *)G(QRX_A(2)), QRX_D(4));
+    int32_t x0 = (int16_t)QRX_D(0), y0 = (int16_t)QRX_D(1), w = (int16_t)QRX_D(2) - x0 + 1,
+            h = (int16_t)QRX_D(3) - y0 + 1, y;
+    uint32_t src = QRX_A(2), mod = QRX_D(4);
+    if (!rp)
+        return 0;
+    WriteChunkyPixels(rp, QRX_D(0), QRX_D(1), QRX_D(2), QRX_D(3), (UBYTE *)G(src), mod);
+    free(wcp.pen);
+    wcp.pen = NULL;
+    if (w > 0 && h > 0 && (uint64_t)w * (uint64_t)h <= 4u << 20 && src &&
+        qrx_mos_valid(m, src, mod * (uint32_t)(h - 1) + (uint32_t)w) &&
+        (wcp.pen = malloc((size_t)w * (size_t)h)) != NULL) {
+        for (y = 0; y < h; y++)
+            memcpy(wcp.pen + (size_t)y * (size_t)w, m->mem + src + (uint32_t)y * mod, (size_t)w);
+        wcp.gbm = RD32(QRX_A(0) + 4);
+        wcp.x0 = x0; wcp.y0 = y0; wcp.w = w; wcp.h = h;
+        wcp.stamp = gfx_ops;
+    }
     return 0;
 }
 
@@ -4573,6 +4669,11 @@ static uint32_t open_screen(qrx_mos_t *m, uint32_t ns, uint32_t tags)
         qrx_mos_log(m, "OpenScreenTagList failed on the AROS side (error %lu)", (unsigned long)err);
         return 0;
     }
+    /* what a closed window uncovers on the screen itself (not on a window) is filled with colour 0,
+     * as on the Amiga, not with QRX OS One's accent colour: programs that draw straight into the
+     * screen's RastPort (ATcadMax) redraw only their lines over it */
+    if (LayersBase)
+        InstallLayerInfoHook(&s->LayerInfo, LAYERS_BACKFILL);
     if (qrx_mos_env_on("QRX_MOS_GUIDEBUG")) {
         ULONG k, id = 0, ww = 0, hh = 0;
         for (k = 0; k < n; k++) {
@@ -5191,10 +5292,182 @@ static uint32_t g_bltbitmap(qrx_mos_t *m)
                                (WORD)QRX_D(4), (WORD)QRX_D(5), (UBYTE)QRX_D(6), (UBYTE)QRX_D(7), NULL);
 }
 
+/* -------- blits between a program's own planar bitmap and a true colour screen
+ * The program asked for a screen of up to 256 colours and got one of the display's true colour
+ * modes; its own planar bitmaps (InitBitMap, AllocRaster: toolbar images, a saved background)
+ * hold pens. AROS's blit between the two takes the pens as pixel values and the pixel values'
+ * low bits as pens; on the Amiga both sides are pens. The pens go through the screen's palette
+ * here (ATcadMax's toolbars, the background it restores under its requesters). */
+
+static int pl_guest(qrx_mos_t *m, struct BitMap *b)
+{
+    gobj_t *o = b ? find_host(m, K_BM, b) : NULL;
+    return o && (o->flags & OF_PLANAR) && b->Depth <= 8;
+}
+
+static int pl_palette(qrx_mos_t *m, struct BitMap *tc, ULONG *argb, int *n)
+{
+    gui_t *g = gui(m);
+    struct Screen *sc = NULL;
+    ULONG rgb[3 * 256];
+    uint32_t i;
+    int k, cnt;
+    if (!g)
+        return 0;
+    for (i = 0; i < g->top && !sc; i++)
+        if (g->obj[i].kind == K_SCR && g->obj[i].host && ((struct Screen *)g->obj[i].host)->RastPort.BitMap == tc)
+            sc = (struct Screen *)g->obj[i].host;
+    if (!sc || !sc->ViewPort.ColorMap)
+        return 0;
+    cnt = sc->ViewPort.ColorMap->Count;
+    if (cnt > 256) cnt = 256;
+    if (cnt < 2)
+        return 0;
+    GetRGB32(sc->ViewPort.ColorMap, 0, (ULONG)cnt, rgb);
+    for (k = 0; k < cnt; k++)
+        argb[k] = 0xFF000000u | (rgb[3 * k] >> 24) << 16 | (rgb[3 * k + 1] >> 24) << 8 | rgb[3 * k + 2] >> 24;
+    *n = cnt;
+    return 1;
+}
+
+static int pl_pen(const ULONG *pal, int n, ULONG c)
+{
+    int k, best = 0;
+    long bd = 0x7FFFFFFF;
+    c |= 0xFF000000u;
+    for (k = 0; k < n; k++) {
+        long dr, dg, db, d;
+        if (pal[k] == c)
+            return k;
+        dr = (long)((pal[k] >> 16) & 255) - (long)((c >> 16) & 255);
+        dg = (long)((pal[k] >> 8) & 255) - (long)((c >> 8) & 255);
+        db = (long)(pal[k] & 255) - (long)(c & 255);
+        d = dr * dr + dg * dg + db * db;
+        if (d < bd) { bd = d; best = k; }
+    }
+    return best;
+}
+
+static unsigned pl_get(struct BitMap *b, int x, int y)
+{
+    unsigned p = 0, i;
+    for (i = 0; i < b->Depth; i++)
+        if (b->Planes[i] && (b->Planes[i][(size_t)y * b->BytesPerRow + (x >> 3)] & (0x80 >> (x & 7))))
+            p |= 1u << i;
+    return p;
+}
+
+static void pl_put(struct BitMap *b, int x, int y, unsigned p)
+{
+    unsigned i;
+    for (i = 0; i < b->Depth; i++) {
+        UBYTE *q;
+        if (!b->Planes[i] || b->Planes[i] == (PLANEPTR)-1 || b->Planes[i] == gp_zeros || b->Planes[i] == gp_ones)
+            continue;
+        q = &b->Planes[i][(size_t)y * b->BytesPerRow + (x >> 3)];
+        if (p & (1u << i)) *q |= (UBYTE)(0x80 >> (x & 7));
+        else *q &= (UBYTE)~(0x80 >> (x & 7));
+    }
+}
+
+/* the blitter's minterm with A all ones, bit by bit over the pens: B the source, C the destination */
+static unsigned pl_minterm(unsigned b, unsigned c, unsigned mt, unsigned depth)
+{
+    unsigned r = 0, i;
+    for (i = 0; i < depth; i++) {
+        unsigned bb = (b >> i) & 1, cc = (c >> i) & 1;
+        r |= ((mt >> (4 + (bb << 1 | cc))) & 1u) << i;
+    }
+    return r;
+}
+
+/* 1: done here (one side a program's planar bitmap, the other a true colour screen's) */
+static int pl_blit(qrx_mos_t *m, struct RastPort *srp, int sx, int sy, struct RastPort *drp, int dx, int dy,
+                   int w, int h, unsigned mt)
+{
+    struct BitMap *sb = srp ? srp->BitMap : NULL, *db = drp ? drp->BitMap : NULL;
+    ULONG pal[256], *t;
+    struct BitMap *tb;
+    struct RastPort trp;
+    int n = 0, x, y, sp, dp;
+    if (!sb || !db || w <= 0 || h <= 0 || !CyberGfxBase)
+        return 0;
+    sp = pl_guest(m, sb);
+    dp = pl_guest(m, db);
+    if (sp == dp)
+        return 0;
+    if (sp ? GetBitMapAttr(db, BMA_DEPTH) <= 8 : GetBitMapAttr(sb, BMA_DEPTH) <= 8)
+        return 0;
+    if (!pl_palette(m, sp ? db : sb, pal, &n))
+        return 0;
+    if (sp && (sx < 0 || sy < 0 || (sx + w + 7) / 8 > sb->BytesPerRow || sy + h > sb->Rows))
+        return 0;
+    if (dp && (dx < 0 || dy < 0 || (dx + w + 7) / 8 > db->BytesPerRow || dy + h > db->Rows))
+        return 0;
+    t = (ULONG *)malloc((size_t)w * h * 4);
+    if (!t)
+        return 0;
+    /* through a bitmap of the screen's kind and graphics' own blits: they reach the parts of a
+     * smart refresh window that others cover (the layer's saved bitmaps), the pixel array calls
+     * on the window only what is shown */
+    tb = AllocBitMap((ULONG)w, (ULONG)h, (ULONG)GetBitMapAttr(sp ? db : sb, BMA_DEPTH), BMF_MINPLANES, sp ? db : sb);
+    if (tb) {
+        InitRastPort(&trp);
+        trp.BitMap = tb;
+    }
+    if (sp) {   /* pens onto the screen: its colours, the minterm over the pens */
+        if ((mt & 0xF0) != 0xC0) {
+            if (tb) {
+                ClipBlit(drp, (WORD)dx, (WORD)dy, &trp, 0, 0, (WORD)w, (WORD)h, 0xC0);
+                ReadPixelArray(t, 0, 0, (UWORD)(w * 4), &trp, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+            } else
+                ReadPixelArray(t, 0, 0, (UWORD)(w * 4), drp, (UWORD)dx, (UWORD)dy, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+        }
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                unsigned b = pl_get(sb, sx + x, sy + y), c = 0, r;
+                if ((mt & 0xF0) != 0xC0)
+                    c = (unsigned)pl_pen(pal, n, t[y * w + x]);
+                r = (mt & 0xF0) == 0xC0 ? b : pl_minterm(b, c, mt, sb->Depth);
+                t[y * w + x] = pal[r < (unsigned)n ? r : 0];
+            }
+        if (tb) {
+            WritePixelArray(t, 0, 0, (UWORD)(w * 4), &trp, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+            BltBitMapRastPort(tb, 0, 0, drp, (WORD)dx, (WORD)dy, (WORD)w, (WORD)h, 0xC0);
+        } else
+            WritePixelArray(t, 0, 0, (UWORD)(w * 4), drp, (UWORD)dx, (UWORD)dy, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+    } else {    /* the screen's colours into pens */
+        if (tb) {
+            ClipBlit(srp, (WORD)sx, (WORD)sy, &trp, 0, 0, (WORD)w, (WORD)h, 0xC0);
+            ReadPixelArray(t, 0, 0, (UWORD)(w * 4), &trp, 0, 0, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+        } else
+            ReadPixelArray(t, 0, 0, (UWORD)(w * 4), srp, (UWORD)sx, (UWORD)sy, (UWORD)w, (UWORD)h, RECTFMT_ARGB);
+        for (y = 0; y < h; y++)
+            for (x = 0; x < w; x++) {
+                unsigned b = (unsigned)pl_pen(pal, n, t[y * w + x]) & ((1u << db->Depth) - 1);
+                pl_put(db, dx + x, dy + y, (mt & 0xF0) == 0xC0 ? b : pl_minterm(b, pl_get(db, dx + x, dy + y), mt, db->Depth));
+            }
+    }
+    free(t);
+    if (tb) {
+        WaitBlit();
+        FreeBitMap(tb);
+    }
+    return 1;
+}
+
 static uint32_t g_bltbitmaprastport(qrx_mos_t *m)
 {
     struct BitMap *s = host_bm(m, QRX_A(0));
     RP_OR_RET(rp);
+    if (s && pl_guest(m, s)) {
+        struct RastPort t;
+        InitRastPort(&t);
+        t.BitMap = s;
+        if (pl_blit(m, &t, (WORD)QRX_D(0), (WORD)QRX_D(1), rp, (WORD)QRX_D(2), (WORD)QRX_D(3),
+                    (WORD)QRX_D(4), (WORD)QRX_D(5), (UBYTE)QRX_D(6)))
+            return 0;
+    }
     if (s)
         BltBitMapRastPort(s, (WORD)QRX_D(0), (WORD)QRX_D(1), rp, (WORD)QRX_D(2), (WORD)QRX_D(3),
                           (WORD)QRX_D(4), (WORD)QRX_D(5), (UBYTE)QRX_D(6));
@@ -5216,7 +5489,14 @@ static uint32_t g_clipblit(qrx_mos_t *m)
 {
     struct RastPort *s = host_rp(m, QRX_A(0));
     RP_OR_RET(rp);
-    if (s)
+    if (m->trace)
+        qrx_mos_log(m, "  ClipBlit %d,%d -> %d,%d size %dx%d minterm %02x: src %p (bitmap %p depth %d) dst bitmap %p depth %d",
+                    (int)(WORD)QRX_D(0), (int)(WORD)QRX_D(1), (int)(WORD)QRX_D(2), (int)(WORD)QRX_D(3),
+                    (int)(WORD)QRX_D(4), (int)(WORD)QRX_D(5), (unsigned)(UBYTE)QRX_D(6), (void *)s,
+                    s ? (void *)s->BitMap : NULL, s && s->BitMap ? (int)GetBitMapAttr(s->BitMap, BMA_DEPTH) : 0,
+                    (void *)rp->BitMap, rp->BitMap ? (int)GetBitMapAttr(rp->BitMap, BMA_DEPTH) : 0);
+    if (s && !pl_blit(m, s, (WORD)QRX_D(0), (WORD)QRX_D(1), rp, (WORD)QRX_D(2), (WORD)QRX_D(3),
+                      (WORD)QRX_D(4), (WORD)QRX_D(5), (UBYTE)QRX_D(6)))
         ClipBlit(s, (WORD)QRX_D(0), (WORD)QRX_D(1), rp, (WORD)QRX_D(2), (WORD)QRX_D(3),
                  (WORD)QRX_D(4), (WORD)QRX_D(5), (UBYTE)QRX_D(6));
     return 0;
@@ -5955,6 +6235,7 @@ static uint32_t g_asksoftstyle(qrx_mos_t *m)
 #else /* no display on this host */
 
 int qrx_mos_gui_pump(qrx_mos_t *m) { (void)m; return 0; }
+int qrx_mos_gui_post(qrx_mos_t *m, uint32_t gwin, uint32_t cls, uint16_t code, const uint32_t *tags, unsigned n) { (void)m; (void)gwin; (void)cls; (void)code; (void)tags; (void)n; return 0; }
 void qrx_mos_gui_window_port(qrx_mos_t *m, uint32_t guest_window, uint32_t port) { (void)m; (void)guest_window; (void)port; }
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo) { (void)m; (void)fb; (void)gfxmode; (void)modulo; }
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h) { (void)m; (void)buf; (void)w; (void)h; }
@@ -6676,6 +6957,34 @@ static uint32_t i_rethinkdisplay(qrx_mos_t *m)
     return 0;
 }
 
+/* MakeClass: the program's own BOOPSI classes; only sub classes of Reggae's multimedia.class
+ * (qrx_mos_reggae.c), others are logged and get 0 as before */
+static uint32_t i_makeclass(qrx_mos_t *m)
+{
+    char id[64] = "", sup[64] = "";
+    uint32_t c = qrx_mos_reggae_makeclass(m);
+    if (c)
+        return c;
+    if (QRX_A(0))
+        qrx_mos_str(m, QRX_A(0), id, sizeof(id));
+    if (QRX_A(1))
+        qrx_mos_str(m, QRX_A(1), sup, sizeof(sup));
+    qrx_mos_log(m, "MakeClass(\"%s\", super \"%s\" / 0x%08x): not supported", id, sup, QRX_A(2));
+    return 0;
+}
+
+/* AddClass: the class stays private to the program (NewObject finds it by pointer) */
+static uint32_t i_addclass(qrx_mos_t *m)
+{
+    (void)m;
+    return 0;
+}
+
+static uint32_t i_freeclass(qrx_mos_t *m)
+{
+    return qrx_mos_reggae_is_class(QRX_A(0)) ? 1u : 0u;
+}
+
 static const qrx_mos_func_t intuition_funcs[] = {
     { -558, "ObtainGIRPort", i_obtaingirport, 0 },
     { -564, "ReleaseGIRPort", any_nop, 0 },
@@ -6753,6 +7062,9 @@ static const qrx_mos_func_t intuition_funcs[] = {
     { -660, "SetGadgetAttrsA", i_setgadgetattrs, 0 },
     { -654, "GetAttr", qrx_mos_boopsi_getattr, 0 },
     { -666, "NextObject", i_nextobject, 0 },
+    { -678, "MakeClass", i_makeclass, 0 },
+    { -684, "AddClass", i_addclass, 0 },
+    { -714, "FreeClass", i_freeclass, 0 },
     { -690, "GetScreenDrawInfo", i_getscreendrawinfo, 0 },
     { -696, "FreeScreenDrawInfo", i_freescreendrawinfo, 0 },
     { -936, "GetDrawInfoAttr", i_getdrawinfoattr, 0 },

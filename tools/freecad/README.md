@@ -39,10 +39,11 @@ tools/freecad/build.sh                      # alles nach /opt/qrx-os-one/freecad
 tools/freecad/package-appstore.sh OUT 1     # OUT/pawcad-1.1.3-qrx64-1.tar.xz, Größe, SHA-256
 ```
 
-Das Paket von 2026-12-01: 128 682 648 Bytes, installiert 928 040 235 Bytes, SHA-256
-`556487d007288113a5c842d361a1f509482c9aac03d5eb7b0966e0731728aa95`; im Katalog des App Store
-(`tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv`, Kategorie Create). Es muss noch an das GitHub-Release
-`appstore-pawcad-1.1.3-1` gehängt werden; bis dahin schlägt der Download fehl und es wird nichts installiert.
+Das Paket Revision 2 vom 2026-12-19 (mit Assembly): 130 002 472 Bytes, installiert 937 955 435 Bytes, SHA-256
+`7f1613f28ce5729372770b060e0b6cc05f6a4fb69f384a05b0ff53a8db79cce7`; im Katalog des App Store
+(`tools/armithlon/pi/image/rootfs/qrx/appstore/catalog.tsv`, Kategorie Create) und für die Distribution in
+`dist/appstore/pawcad-1.1.3-qrx64-2.tar.xz.part00`/`.part01` (zusammen per `cat`). Es muss noch an das GitHub-Release
+`appstore-pawcad-1.1.3-2` gehängt werden; bis dahin schlägt der Download fehl und es wird nichts installiert.
 
 `build.sh -f PAKET` baut ein Paket neu. Name und App-ID stehen in `env.sh` (`FC_APP_NAME`, `FC_APP_ID`).
 
@@ -82,9 +83,9 @@ baut Netgens Formobjekte jetzt selbst auf (`OCCGeometry::BuildShapes`, Patch an 
 seine Geometrie mit.
 
 **Enthalten:** Part, PartDesign, Sketcher, Surface, Mesh, MeshPart, Points, Spreadsheet, Measure, Material, TechDraw,
-Draft, BIM (ohne IFC), CAM (mit libarea und Simulator), FEM (Netgen + Z88), Import/Export (STEP, IGES, STL, OBJ,
+Draft, BIM (ohne IFC), CAM (mit libarea und Simulator), FEM (Netgen + Z88), Assembly (OndselSolver), Import/Export (STEP, IGES, STL, OBJ,
 BREP, E57), Start.
-**Nicht enthalten:** Assembly, OpenSCAD, Plot, Addon Manager, IFC (IfcOpenShell), FEM-Löser in Fortran
+**Nicht enthalten:** OpenSCAD, Plot, Addon Manager, IFC (IfcOpenShell), FEM-Löser in Fortran
 (CalculiX, Elmer), VTK aus Python (Ergebnis-Filter der FEM).
 
 ## Stand und Tests
@@ -123,6 +124,19 @@ laufen auf dem AROS 64 mit der SMP-Korrektur (Commit 87ebaa4); auf dem älteren 
 
   Dafür nötig waren: der pthread-Fehler unter SMP (Befund 8), Coins Abfrage des aktuellen GL-Kontexts (Befund 10)
   und BIM ohne Addon-Manager und IfcOpenShell (`ifc_openshell.py`, `ifc_observer.py`).
+- **Assembly** (`FreeCAD -c test/asmtest.py`): FreeCADs eigene Kerntests der Workbench (6 von 6, darunter das Lösen
+  einer Baugruppe) und ein Fest-Gelenk zwischen zwei Quadern, gelöst von OndselSolver:
+
+  ```
+  ASMTEST: core tests 6 run, 0 failures, 0 errors
+  ASMTEST: solved in 0.4 s, corner distance 0.000000 mm, rotations equal True
+  ASMTEST: time 74.7 s
+  ASMTEST-OK
+  ```
+
+  OndselSolver kommt aus Ubuntus eigenem Quellpaket (`ondselsolver_0~2024.11.27`, Debians FreeCAD-Archiv enthält
+  das Git-Submodul nicht) und wird statisch gebaut (`pkgs/ondselsolver.sh`). `Preferences.py` der Workbench lädt
+  `FreeCADGui` erst für die Einstellungsseite, sonst ließe sich die Workbench im Konsolenmodus nicht laden.
 - **Workbenches in Python** (`FreeCAD -c test/wbtest.py`): PySide6, Draft, BIM, CAM und MeshPart laden und
   rechnen; `WBTEST-OK`.
 - **NumPy** (`test/nptest.py`): Summe, Skalarprodukt, `linalg.det`, FFT und Zufallszahlen wie auf dem Host;
@@ -176,7 +190,8 @@ harmlos), OCCT ruft das nicht vorhandene `times()` auf (Meldung, ohne Folgen).
    das spätere Freigeben fand ein kaputtes Semaphor, und `ReleaseSemaphore` löste sein Alert aus, während es selbst
    den Spinlock der Semaphore hielt. Behoben in `tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-m68k64.patch` (einmalige
    Initialisierung unter Sperre; `build-pthread.sh`, Programme nur neu linken). Gefunden über einen RAM-Abzug am Ende
-   (`QRX_EC64_DUMP`) und die Task-Listen von AROS. Offen in exec: Alerts unter gehaltenem Spinlock.
+   (`QRX_EC64_DUMP`) und die Task-Listen von AROS. Dass `ReleaseSemaphore` sein Alert unter dem gehaltenen Spinlock
+   auslöste, ist seit dem 1.12.2026 in exec behoben (das Alert kommt jetzt nach dem Freigeben).
 9. **Netgen 6.2.2404 und FreeCADs NETGENPlugin** passen nicht mehr zusammen: Netgen vernetzt über eigene
    Kanten-/Flächenobjekte, die das Plugin nie anlegte (Absturz in `OCCSetLocalMeshSize`), und erwartet die Geometrie
    am Netz (`bad_cast` in `OCCFace::GetBoundary`). Behoben in `patches/netgen` und `patches/freecad`. Gilt auch für

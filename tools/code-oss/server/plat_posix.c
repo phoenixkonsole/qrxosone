@@ -200,12 +200,16 @@ int64_t plat_now_ms(void)
     return (int64_t)ts.tv_sec * 1000 + ts.tv_nsec / 1000000;
 }
 
-int plat_launch(const char *cmdline)
+int plat_launch(const char *cmdline, const char *log)
 {
     pid_t p = fork();
     if (p < 0) return -errno;
     if (p == 0) {
         setsid();
+        if (log) {
+            int fd = open(log, O_WRONLY | O_CREAT | O_TRUNC, 0644);
+            if (fd >= 0) { dup2(fd, 1); dup2(fd, 2); close(fd); }
+        }
         execl("/bin/sh", "sh", "-c", cmdline, (char *)NULL);
         _exit(127);
     }
