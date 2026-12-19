@@ -1,0 +1,14 @@
+diff -ruN --no-dereference -x '*.orig' -x '*.rej' -x __pycache__ a/CMakeLists.txt b/CMakeLists.txt
+--- a/CMakeLists.txt	2024-11-27 22:07:28.000000000 +0000
++++ b/CMakeLists.txt	2026-12-18 19:29:31.798206212 +0000
+@@ -10,7 +10,9 @@
+ 
+ include(GNUInstallDirs)
+ 
+-if( UNIX )
++# QRX: settable from the command line (AROS has no shared libraries)
++if( DEFINED ONDSELSOLVER_BUILD_SHARED )
++elseif( UNIX )
+     set( ONDSELSOLVER_BUILD_SHARED ON )
+ ELSEIF ( APPLE )
+     set( ONDSELSOLVER_BUILD_SHARED ON )

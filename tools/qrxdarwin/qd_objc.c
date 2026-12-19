@@ -401,12 +401,14 @@ static rcent_t *rc_slot(uint32_t o, int make)
 }
 /* extra references beyond the first: absent = 1 reference */
 uint32_t qd_objc_retain_count(uint32_t o) { rcent_t *e = rc_slot(o, 0); return e && e->rc ? e->rc : 1; }
+/* QRX_DARWIN_TRACE_RC=Class: reports each retain and release of that class's instances */
+static void rc_trace(qd_t *q, uint32_t o, const char *what, uint32_t rc);
 uint32_t qd_objc_retain(qd_t *q, uint32_t o)
 {
-    (void)q;
     if (!o) return 0;
     rcent_t *e = rc_slot(o, 1);
     e->rc = (e->rc ? e->rc : 1) + 1;
+    rc_trace(q, o, "retain", e->rc);
     return o;
 }
 /* returns 1 when the last reference went away */
@@ -557,6 +559,29 @@ static void m_forward(qd_t *q)
     qd_free(q, buf);
 }
 
+/* QRX_DARWIN_OBJC=1 traces every message; any other value is a comma-separated list of words, and only messages
+   whose class or selector contains one of them are traced */
+static int trace_match(const char *cls, const char *sel)
+{
+    const char *f = getenv("QRX_DARWIN_OBJC");
+    if (!f || !strcmp(f, "1")) return 1;
+    while (*f) {
+        const char *e = strchr(f, ',');
+        size_t n = e ? (size_t)(e - f) : strlen(f);
+        if (n && n < 64) {
+            char w[64];
+            memcpy(w, f, n);
+            w[n] = 0;
+            char *sp = strchr(w, ' ');               /* "Class sel": that class and a selector containing sel */
+            if (sp) { *sp = 0; if (cls && sel && !strcmp(cls, w) && strstr(sel, sp + 1)) return 1; }
+            else if ((cls && strstr(cls, w)) || (sel && strstr(sel, w))) return 1;
+        }
+        if (!e) break;
+        f = e + 1;
+    }
+    return 0;
+}
+
 /* the implementation of a message, or 0 */
 static uint32_t resolve(qd_t *q, uint32_t self, uint32_t cls, uint32_t sel)
 {
@@ -569,7 +594,7 @@ static uint32_t resolve(qd_t *q, uint32_t self, uint32_t cls, uint32_t sel)
     if (is_meta(q, cls) && cls == isa_of(q, self) && cls_get(self) && !cls_get(self)->initialized)
         class_initialize(q, self);
     uint32_t imp = imp_lookup(q, cls, sel);
-    if (trace_msgs)
+    if (trace_msgs && trace_match(cname(q, cls), sel_name(q, sel)))
         fprintf(stderr, "[%c[%s %s] %08x lr %08x]\n", is_meta(q, cls) ? '+' : '-', cname(q, cls), sel_name(q, sel), self, q->p.cpu.lr);
     if (!imp && can_forward(q, cls, sel)) return fwd_stub;
     if (!imp) unknown(q, cls, sel, self);
@@ -1151,9 +1176,17 @@ static void o_superclass(qd_t *q) { RET(super_of(q, isa_of(q, SELF))); }
 static void oc_superclass(qd_t *q) { RET(super_of(q, SELF)); }
 static void o_retain(qd_t *q) { RET(qd_objc_retain(q, SELF)); }
 static void o_retainCount(qd_t *q) { RET(qd_objc_retain_count(SELF)); }
+static void rc_trace(qd_t *q, uint32_t o, const char *what, uint32_t rc)
+{
+    static const char *want;
+    if (!want) { want = getenv("QRX_DARWIN_TRACE_RC"); if (!want) want = ""; }
+    if (*want && !strcmp(cname(q, isa_of(q, o)), want))
+        fprintf(stderr, "qrx-darwin: %s %08x %s -> %u (lr %08x)\n", want, o, what, rc, q->p.cpu.lr);
+}
 static void o_release(qd_t *q)
 {
     uint32_t o = SELF;
+    rc_trace(q, o, "release", qd_objc_retain_count(o) - 1);
     if (rc_release(o)) {
         uint32_t imp = imp_lookup(q, isa_of(q, o), s_dealloc);
         if (imp) { uint32_t a[2] = { o, s_dealloc }; qd_call(q, imp, 2, a); }

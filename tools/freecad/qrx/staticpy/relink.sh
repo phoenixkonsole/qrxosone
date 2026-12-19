@@ -61,7 +61,8 @@ for l in $(find "$B" \( -name 'libarea-native.a' -o -name 'libSMESH*.a' -o -name
 done
 # FEM: VTK, Netgen, MED, HDF5 (pkgs/vtk9.sh, netgen.sh, med-fichier.sh, hdf5.sh), when built
 for l in "$FC_STAGE"/lib/libvtk*.a "$FC_STAGE"/lib/libnglib.a "$FC_STAGE"/lib/libngcore.a "$FC_STAGE"/lib/libmedC.a \
-         "$FC_STAGE"/lib/libhdf5_hl.a "$FC_STAGE"/lib/libhdf5.a "$FC_STAGE"/lib/liblz4.a; do
+         "$FC_STAGE"/lib/libhdf5_hl.a "$FC_STAGE"/lib/libhdf5.a "$FC_STAGE"/lib/liblz4.a \
+         "$FC_STAGE"/lib/libOndselSolver.a; do   # Assembly's solver (pkgs/ondselsolver.sh)
   [ -f "$l" ] && DEPS="$DEPS $l"
 done
 PYSIDE_LIBS=; [ ${#PYSIDE_MODS[@]} -gt 0 ] && PYSIDE_LIBS="-lpyside6uiplugin -lpyside6.cpython-313 -lshiboken6.cpython-313"

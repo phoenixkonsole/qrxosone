@@ -27,6 +27,9 @@
  */
 #include "qrx_os3.h"
 
+/* the program's name in the messages: QRXMorphOS sets its own (qrx-mos.c) */
+const char *qrx_hb_prog = "QRXOS3";
+
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,6 +60,7 @@ static struct {
     uint32_t gvol;                 /* the handler's volume DosList (guest) */
     uint32_t gport;                /* the guest port the handler replies to */
     uint32_t gsp;                  /* the guest StandardPacket (68 bytes) */
+    uint32_t gdn;                  /* the guest DeviceNode */
     int busy;                      /* a packet is with the handler */
     int startup;                   /* the startup packet is with the handler */
     int dead;                      /* the handler ended (or refused to start) */
@@ -69,6 +73,14 @@ static struct {
     char devname[64];
     int log;                       /* QRX_OS3_MOUNTLOG: every packet */
 } hb;
+
+/* where the handler takes its packets: the port it put into dn_Task after the startup packet
+ * (NG-nfs-handler's own port), else its process' pr_MsgPort (AmiNFSv3) */
+static uint32_t hb_target(qrx_mos_t *m)
+{
+    uint32_t t = hb.gdn ? RD32(hb.gdn + 8) : 0;
+    return t && qrx_mos_valid(m, t, 34) ? t : m->process + 92;
+}
 
 static uint32_t temp(qrx_mos_t *m, uint32_t size)
 {
@@ -446,7 +458,7 @@ static void dispatch(qrx_mos_t *m)
         WR32(msg + 14, hb.gport);                /* mn_ReplyPort */
         hb.cur = dp;
         hb.busy = 1;
-        qrx_mos_put_msg(m, m->process + 92, msg);
+        qrx_mos_put_msg(m, hb_target(m), msg);
     }
 }
 
@@ -461,10 +473,10 @@ static int hb_put(qrx_mos_t *m, uint32_t port, uint32_t msg)
     if (hb.startup) {
         hb.startup = 0;
         if (!RD32(gdp + 12)) {
-            fprintf(stderr, "QRXOS3: the handler refused to start (error %u)\n", RD32(gdp + 16));
+            fprintf(stderr, "%s: the handler refused to start (error %u)\n", qrx_hb_prog, RD32(gdp + 16));
             hb.dead = 1;
         } else {
-            printf("QRXOS3: %s: mounted\n", hb.devname);
+            printf("%s: %s: mounted\n", qrx_hb_prog, hb.devname);
             fflush(stdout);
         }
         dispatch(m);
@@ -549,7 +561,7 @@ int qrx_os3_handler_poll(qrx_mos_t *m)
         WR32(hb.gsp + 14, hb.gport);
         hb.cur = NULL;
         hb.busy = 1;
-        qrx_mos_put_msg(m, m->process + 92, hb.gsp);
+        qrx_mos_put_msg(m, hb_target(m), hb.gsp);
         got = 1;
     }
     if (got)
@@ -579,7 +591,7 @@ int qrx_os3_handler_setup(qrx_mos_t *m, const char *dev, const char *startup)
     LockDosList(LDF_DEVICES | LDF_WRITE);
     if (!AddDosEntry(hb.dev)) {
         UnLockDosList(LDF_DEVICES | LDF_WRITE);
-        fprintf(stderr, "QRXOS3: %s: is mounted already\n", hb.devname);
+        fprintf(stderr, "%s: %s: is mounted already\n", qrx_hb_prog, hb.devname);
         FreeDosEntry(hb.dev);
         DeleteMsgPort(hb.port);
         return 0;
@@ -613,6 +625,8 @@ int qrx_os3_handler_setup(qrx_mos_t *m, const char *dev, const char *startup)
     WR32(gdp + 20, RD32(dn + 40));               /* the device's name */
     WR32(gdp + 24, RD32(dn + 28));               /* dn_Startup */
     WR32(gdp + 28, dn >> 2);                     /* the DeviceNode */
+    hb.gdn = dn;
+    m->hb_devnode = dn;
     hb.startup = 1;
     hb.log = getenv("QRX_OS3_MOUNTLOG") != NULL;
     hb.on = 1;
@@ -650,7 +664,9 @@ void qrx_os3_handler_end(qrx_mos_t *m)
     hb.on = 0;
     m->hb_put = NULL;
     m->hb_dosentry = NULL;
-    printf("QRXOS3: %s: dismounted\n", hb.devname);
+    m->hb_devnode = 0;
+    hb.gdn = 0;
+    printf("%s: %s: dismounted\n", qrx_hb_prog, hb.devname);
 }
 
 
@@ -759,7 +775,7 @@ int qrx_os3_handler_poll(qrx_mos_t *m)
 int qrx_os3_handler_setup(qrx_mos_t *m, const char *dev, const char *startup)
 {
     (void)m; (void)dev; (void)startup;
-    fprintf(stderr, "QRXOS3: --mount needs AROS (QRX OS One 64)\n");
+    fprintf(stderr, "%s: --mount needs AROS (QRX OS One 64)\n", qrx_hb_prog);
     return 0;
 }
 

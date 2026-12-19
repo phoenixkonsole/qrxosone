@@ -490,6 +490,38 @@ Wiedergabelisten) und die untere Leiste. Ohne Netz meldet iTunes danach korrekt 
 Store“. Offen sind ein Fehlerdialog „An unknown error occurred (-50)“ beim Anlegen der Mediathek (die Ursache liegt
 in iTunes' asynchroner Fehlerwarteschlange) und NSTableView für die Titelliste.
 
+#### iTunes-Einstellungen und NSTableView (2026-12-19)
+- **NSTableView/NSTableColumn/NSTableHeaderView** (`qd_controls.inc`, Präfix `tbl_`/`tc_`/`th_`): Datenquelle
+  (`numberOfRowsInTableView:`, `tableView:objectValueForTableColumn:row:`), Delegate-Zellen
+  (`dataCellForTableColumn:row:`, `willDisplayCell:`), Auswahl mit Cmd/Shift, Checkboxen über
+  `tableView:setObjectValue:forTableColumn:row:`, Doppelklick, Pfeiltasten, Gitter, Wechselfarben, Kopfzeile mit
+  Klick an den Delegate. `NSScrollView` legt Kopf-Clip und Eckview dazu. Aus Nibs werden `NSTag` (iTunes findet
+  Tabellen per `viewWithTag:`) sowie eingebettete `NSDelegate`/`NSDataSource` gelesen. Dazu **NSIndexSet** und
+  **NSMutableIndexSet**.
+- **Modale Sitzungen als Stapel:** `runModalForWindow:`, `beginModalSessionForWindow:`/`runModalSession:`/
+  `endModalSession:`, `stopModal`, `stopModalWithCode:`, `abortModal`; während einer Sitzung gehen Mausklicks nur
+  an das modale Fenster.
+- **Hauptmenü aus dem Nib:** das Objekt „MainMenu“ bzw. „Main Menu“ der Namenstabelle wird `setMainMenu:`; der
+  Nib-Owner wird nach dem Laden aus den Objektlisten entfernt (vorher blieb er für immer festgehalten, und iTunes'
+  Dialog-Controller wurde nie freigegeben). Tastenkürzel fallen auf Carbon-Menüs zurück; Modifier werden je
+  Taste festgehalten, Modifier-Tasten selbst sind `flagsChanged`.
+- **Toolbars aus Nibs:** `NSToolbar`/`NSToolbarItem` werden dekodiert (`NSWindowTemplate` legt die Toolbar unter
+  „NSViewClass“ ab). Einträge ohne eigene View zeigen Symbol und Beschriftung (`_QRXToolbarItemView`), auswählbare
+  Einträge bleiben markiert; die Höhe richtet sich nach dem Anzeigemodus (Symbol+Text 56, nur Symbol 36,
+  nur Text 28).
+- **CGColor-Freigabe:** `CGColorRelease`/`CFRelease` geben Farben frei. iTunes erzeugt tausende; vorher lief die
+  CG-Objekttabelle (8192) voll, danach bekam kein Fenster mehr einen Zeichenkontext (leeres Einstellungsfenster,
+  fehlendes LCD). Läuft die Tabelle voll, meldet `qrx-darwin` einmal, welche Objektart sie füllt.
+- **icns-Decoder** (`qd_toolbox.c`): PNG-Einträge und die klassischen RLE-Formate `is32`/`il32`/`ih32`/`it32` mit
+  Masken; `NSBitmapImageRep initWithCGImage:` behält das Bild (iTunes lädt so seine Einstellungssymbole).
+- Debug: `QRX_DARWIN_OBJC=Wort,Wort` filtert die Nachrichten-Trace nach Klasse oder Selektor („Klasse sel“ für
+  beides), `QRX_DARWIN_TRACE_RC=Klasse` zeigt retain/release mit Zähler, `QRX_DARWIN_DEBUG_2D=1` die
+  2D-Komposition, `QRX_DARWIN_SHOT_LAST` holt einen gedrosselten letzten Frame nach.
+
+Stand: Cmd+, öffnet iTunes' Einstellungen; alle sieben Bereiche (Allgemein, Wiedergabe, Freigabe, Store,
+Kindersicherung, Geräte, Erweitert) lassen sich umschalten, das Fenster passt seine Größe an, und unter „Freigabe“
+zeigt die NSTableView die 14 Wiedergabelisten mit Checkboxen.
+
 ## Fahrplan
 
 1. **M1 (erledigt):** Lader, Binden, JIT, libSystem, erstes echtes Programm.

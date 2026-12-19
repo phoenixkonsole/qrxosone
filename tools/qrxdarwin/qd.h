@@ -249,6 +249,7 @@ void qd_host_mouse(int *x, int *y, int *down);
 void qd_host_warp(int x, int y);
 int qd_host_quit_requested(void);
 int qd_host_next_key(int *down, int *code, int *ch);
+uint32_t qd_host_key_mods(void);
 void qd_host_screen(int *w, int *h);
 void qd_host_set_screen(int w, int h);
 int qd_port_size(qd_t *q, uint32_t port, int *w, int *h);
