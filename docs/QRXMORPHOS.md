@@ -1455,3 +1455,10 @@ Archiv läuft so unter QRXOS3. Dafür geändert:
 - Abhilfe (2026-12-19): `WriteChunkyPixels` behält eine Kopie der geschriebenen Stifte. `ReadPixel` antwortet aus dieser Kopie, solange niemand sonst auf diese BitMap gezeichnet hat (Zähler in `host_rp_ex`/`host_bm`). Ergebnis bei FireFront: Gegnergrafiken laden in 5,4 statt 17,4 s, das Spiel beginnt etwa 10 s früher.
 - Tabelle auf 1024 Einträge erweitert (`P96_MAXBM`). Neue Bitmaps aus graphics löschen einen veralteten Softbitmap-Eintrag an derselben Adresse (`qrx_os4_gfx_forget`). Ergebnis: Das HUD hat seine richtigen Farben, jede Ladephase dauert unter 1 s (vorher Tileset 28 s, Explosionen 20 s), und das Spiel beginnt im Batch-Lauf nach etwa 100 s statt 170 s.
 - `QRX_MOS_TRACEFN` gilt jetzt auch für die Picasso96-Aufrufe der QRXOS3-Brücke (`bridge Picasso96API/...`).
+
+## QRXOS3: GCC 6.5.0b im Gast (2026-12-19)
+
+- `gcc` startet cc1, as und collect2, collect2 startet ld, jeweils per `SystemTagList` als eigenes `C:QRXOS3`. Die Befehlszeile von collect2 und ld ist über 256 Zeichen lang, und die Shell schneidet sie ab. ld sah dann ein abgeschnittenes `-lnix` als "-" und brach ab, collect2 meldete "ld returned 1".
+- `d_systemtaglist`: Ist die Zeile länger als 200 Zeichen, gehen die Argumente in eine Datei `T:qrxargs.*`, und das Kind wird mit `--argfile` gestartet. QRXOS3 und QRXMorphOS lesen diese Datei einmal und löschen sie dann.
+- `Seek`: ld liest Archive über libnix-stdio, das bei jedem kleinen `fseek` den 8-KB-Puffer neu füllt. Bisher fragte jeder Seek die Größe ab (fflush und fstat), und `Seek(fh, 0, OFFSET_CURRENT)` setzte den Datenstrom neu. Jetzt wird die Größe nur noch beim Vorwärtssuchen geprüft, und die reine Abfrage bewegt nichts.
+- Ergebnis: `gcc -noixemul -o RAM:hello RAM:hello.c` braucht etwa 4 min, das Programm gibt "QRX gcc hello ok" aus. Ein Hello World ohne Linken (`-c`) braucht etwa 1 min.

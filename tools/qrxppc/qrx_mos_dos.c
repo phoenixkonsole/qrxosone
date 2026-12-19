@@ -970,6 +970,8 @@ static int f_seek(qrx_mos_file_t *f, int64_t pos, int whence, off_t *old)
         target = (whence == SEEK_CUR ? o : 0) + (off_t)pos;
     if (target < 0)
         return -1;
+    if (!f->past_set && target == o)       /* where it is (Seek(fh, 0, OFFSET_CURRENT) asks the position) */
+        return 0;
     if (!f->past_set && target <= o) {      /* backwards: inside the file */
         f->past_set = 0;
         return fseeko(f->fp, target, SEEK_SET);
@@ -1087,8 +1089,14 @@ static uint32_t d_seek(qrx_mos_t *m)
     if (m->cpu68_run) {
         /* AmigaOS 3 (FFS, OFS, SFS): a position past the end is an error and the position stays;
          * bebbossh seeks +1 in an empty known_hosts and then writes at 0 */
-        off_t cur = f_pos(f), size = f_size(f), target;
-        if (cur >= 0 && size >= 0) {
+        off_t cur = f_pos(f), size = -1, target;
+        /* (the size only when the target may lie past the end: f_size flushes and asks the file
+         * system, and libnix' stdio seeks for every few bytes it reads, ld in an archive) */
+        if (whence != SEEK_END && cur >= 0 && (whence == SEEK_CUR ? (off_t)pos <= 0 : (off_t)pos <= cur)) {
+            target = (whence == SEEK_SET ? 0 : cur) + (off_t)pos;
+            if (target < 0)
+                return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
+        } else if (cur >= 0 && (size = f_size(f)) >= 0) {
             target = (whence == SEEK_SET ? 0 : whence == SEEK_END ? size : cur) + (off_t)pos;
             if (target < 0 || target > size)
                 return set_err(m, ERROR_SEEK_ERROR), (uint32_t)-1;
@@ -3380,6 +3388,22 @@ static uint32_t d_systemtaglist(qrx_mos_t *m)
             snprintf(lim, sizeof(lim), " --seconds %u", (unsigned)((m->deadline_ms - now + 999u) / 1000u));
         snprintf(line, sizeof(line), "C:%s --mem %u%s \"%s\"%s", kind == 1 ? "QRXMorphOS" : "QRXOS3",
                  (unsigned)(m->mem_size >> 20), lim, host, rest);
+        if (strlen(line) > 200) {
+            /* the shell cuts a command line at 256 characters (collect2's call of ld is longer):
+             * the arguments go to the child in a file */
+            static unsigned seq;
+            char af[64];
+            FILE *f;
+            while (*rest == ' ' || *rest == '\t')
+                rest++;
+            snprintf(af, sizeof(af), "T:qrxargs.%lx.%u", (unsigned long)(uintptr_t)m, seq++);
+            if ((f = fopen(af, "wb")) != NULL) {
+                fputs(rest, f);
+                fclose(f);
+                snprintf(line, sizeof(line), "C:%s --mem %u%s --argfile %s \"%s\"", kind == 1 ? "QRXMorphOS" : "QRXOS3",
+                         (unsigned)(m->mem_size >> 20), lim, af, host);
+            }
+        }
     }
     else
         snprintf(line, sizeof(line), "%s", cmd);

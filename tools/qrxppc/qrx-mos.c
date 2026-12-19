@@ -220,6 +220,7 @@ int main(int argc, char **argv)
     const char *path;
     char args[4096];
     size_t alen = 0;
+    const char *argfile = NULL;
     uint8_t *data;
     uint32_t size;
     qrx_mos_status_t st;
@@ -261,6 +262,8 @@ int main(int argc, char **argv)
             nojit = 1;
         else if (strcmp(argv[i], "--stats") == 0)
             stats = 1;
+        else if (strcmp(argv[i], "--argfile") == 0 && i + 1 < argc)
+            argfile = argv[++i];   /* the program's arguments from a file (SystemTagList: long lines) */
         else if (strcmp(argv[i], "--mem") == 0 && i + 1 < argc)
             mem_mb = (uint32_t)strtoul(argv[++i], NULL, 10);
         else if (strcmp(argv[i], "--root") == 0 && i + 1 < argc)
@@ -300,6 +303,19 @@ int main(int argc, char **argv)
         path = argv[i++];
     }
     args[0] = 0;
+    if (argfile) {
+        /* written by a parent's SystemTagList whose line was too long for the shell; read once */
+        FILE *af = fopen(argfile, "rb");
+        size_t n = af ? fread(args, 1, sizeof(args) - 1, af) : 0;
+        if (af)
+            fclose(af);
+        remove(argfile);
+        while (n && (args[n - 1] == '\n' || args[n - 1] == '\r'))
+            n--;
+        args[n] = 0;
+        alen = n;
+        i = argc;
+    }
     for (; i < argc; i++) {
         const char *a = argv[i];
         int quote = strchr(a, ' ') != NULL || a[0] == 0;
