@@ -1577,3 +1577,13 @@ Mit `QRX_MOS_TRACEFN=ReadPixelLine8,WritePixelLine8` protokolliert QRXMorphOS di
   Neu: `sigaction` (138), `chmod` (22), `umask` (202), `__obsolete_utime` (206).
 - cabextract listet und entpackt eine CAB-Datei samt Unterverzeichnis; neatvi liest und
   schreibt weiter (`:wq`). test_mos, test_mos_guest, test_mos_mui und test_os3: 0 Fehler.
+
+## GIF in den Picture-Datatypes (2026-12-19)
+
+`qrx_os4_gif_decode` (in `qrx_os4_ilbm.c`, neben dem ILBM-Decoder) liest GIF 87a/89a und liefert
+ARGB wie die anderen Decoder. Er nimmt das erste Bild auf dem logischen Screen, die globale oder
+lokale Farbtabelle, Interlace und die transparente Farbe der Graphic Control Extension (Alpha 0).
+`NewDTObject` von QRXOS3 und QRXOS4 (`qrx_os4_gfx.c`) sowie von QRXMorphOS (`qrx_mos_datatypes.c`)
+nutzt ihn nach PNG, JPEG und ILBM. Mit `QRX_NOGIFDT=1` geht GIF unter QRXOS3 wie bisher an einen
+68k-Datatype. Gegen PIL geprüft: Zufallsbild 400x300 mit 12-Bit-Codes, Interlace, Transparenz und
+boing.gif, ohne Abweichung. Ergebnis: Kickdown zeigt das Bild aus Example.md in der HTML-Vorschau.
