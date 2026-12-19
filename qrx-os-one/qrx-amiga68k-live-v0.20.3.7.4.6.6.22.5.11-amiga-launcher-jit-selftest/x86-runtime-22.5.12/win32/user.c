@@ -1511,7 +1511,7 @@ uint32_t user_message_box(qwin *w, uint32_t owner, const wchar16 *text, const wc
     n = kinds[kind].n;
     {   char tt[160], tx[600];
         w2a(tt, title, sizeof(tt)); w2a(tx, text, sizeof(tx));
-        qw_log(w, "MessageBox \"%s\": %s", tt, tx);
+        qw_log(w, "MessageBox \"%s\": %s (thread %u)", tt, tx, qw_thread_current_id());
         if (getenv("QRX_WIN_MSGBOX_AUTO")) return (uint32_t)kinds[kind].b[0].id;   /* unattended runs: the first button */
     }
     if (def >= n) def = 0;
@@ -1843,6 +1843,125 @@ static qwnd *active_top(qwin *w)
     return t;
 }
 
+/* ====================================================================== Raw Input
+ * One keyboard and one mouse. A program that registers for them (RegisterRawInputDevices) gets
+ * WM_INPUT for every key and mouse event besides the usual messages (none with RIDEV_NOLEGACY);
+ * GetRawInputData hands out the RAWINPUT of the handle in lParam. Unity 4 reads its keyboard and
+ * mouse this way. */
+#define RI_KBD 0x005A0001u
+#define RI_MOUSE 0x005A0002u
+#define RI_NBUF 64u
+static uint32_t g_ri_kbd_hwnd, g_ri_mouse_hwnd, g_ri_kbd_flags, g_ri_mouse_flags;
+static int g_ri_kbd, g_ri_mouse, g_ri_lastx, g_ri_lasty, g_ri_havelast;
+static struct { uint32_t type; uint8_t d[24]; } g_ri_buf[RI_NBUF];
+static uint32_t g_ri_next;
+static uint32_t ri_store(uint32_t type, const uint8_t *d, int n)
+{
+    uint32_t k = g_ri_next++ % RI_NBUF;
+    g_ri_buf[k].type = type; memset(g_ri_buf[k].d, 0, sizeof(g_ri_buf[k].d)); memcpy(g_ri_buf[k].d, d, (size_t)n);
+    return 0x5B000000u + (g_ri_next - 1u) % 0x10000u;   /* % RI_NBUF finds the slot */
+}
+static void ri_post(qwin *w, uint32_t hwnd, uint32_t h)
+{
+    qwnd *t = W(w, hwnd);
+    if (!t) t = W(w, w->focus);
+    if (t && win_top(w, t) != active_top(w)) t = active_top(w);
+    if (!t) t = active_top(w);
+    if (t) win_post(w, t->h, 0x00FF /* WM_INPUT */, 0, h);
+}
+static int ri_key(qwin *w, int vk, int down, uint32_t scan_bits)
+{
+    uint8_t d[16];
+    uint16_t make = (uint16_t)((scan_bits >> 16) & 0xFF), fl = (uint16_t)((down ? 0 : 1) | ((scan_bits & 0x01000000u) ? 2 : 0));
+    uint32_t m = down ? 0x0100u : 0x0101u;
+    if (!g_ri_kbd) return 0;
+    memset(d, 0, sizeof(d));
+    memcpy(d, &make, 2); memcpy(d + 2, &fl, 2); d[6] = (uint8_t)vk; memcpy(d + 8, &m, 4);
+    ri_post(w, g_ri_kbd_hwnd, ri_store(1, d, 16));
+    return (g_ri_kbd_flags & 0x30u) == 0x30u;     /* RIDEV_NOLEGACY: no WM_KEYDOWN */
+}
+static void ri_mouse(qwin *w, int type, int x, int y, int button)
+{
+    uint8_t d[24];
+    uint16_t bf = 0;
+    int32_t dx = 0, dy = 0;
+    if (!g_ri_mouse) return;
+    if (g_ri_havelast) { dx = x - g_ri_lastx; dy = y - g_ri_lasty; }
+    g_ri_lastx = x; g_ri_lasty = y; g_ri_havelast = 1;
+    if (type == QE_MOUSEDOWN) bf = button == 2 ? 0x0004 : button == 3 ? 0x0010 : 0x0001;
+    if (type == QE_MOUSEUP) bf = button == 2 ? 0x0008 : button == 3 ? 0x0020 : 0x0002;
+    if (type == QE_MOUSEMOVE && !dx && !dy) return;
+    memset(d, 0, sizeof(d));
+    memcpy(d + 4, &bf, 2); memcpy(d + 12, &dx, 4); memcpy(d + 16, &dy, 4);   /* MOUSE_MOVE_RELATIVE */
+    ri_post(w, g_ri_mouse_hwnd, ri_store(0, d, 24));
+}
+FN(u_RegisterRawInputDevices) {      /* (RAWINPUTDEVICE *, n, cbSize) */
+    uint32_t i;
+    for (i = 0; i < a[1]; i++) {
+        uint32_t r = a[0] + i * 12u, pu = RD32(r), fl = RD32(r + 4), hw = RD32(r + 8);
+        int on = !(fl & 1u);                                     /* RIDEV_REMOVE */
+        if ((pu & 0xFFFF) != 1) continue;
+        if ((pu >> 16) == 6 || (pu >> 16) == 7) { g_ri_kbd = on; g_ri_kbd_hwnd = hw; g_ri_kbd_flags = fl; }
+        if ((pu >> 16) == 2) { g_ri_mouse = on; g_ri_mouse_hwnd = hw; g_ri_mouse_flags = fl; g_ri_havelast = 0; }
+        if (w->verbose) qw_log(w, "RegisterRawInputDevices: usage %u/%u flags %x hwnd %x", pu & 0xFFFF, pu >> 16, fl, hw);
+    }
+    return 1;
+}
+FN(u_GetRawInputDeviceList) {        /* (RAWINPUTDEVICELIST *, UINT *n, cbSize) */
+    if (!a[1]) return 0xFFFFFFFFu;
+    if (!a[0]) { WR32(a[1], 2); return 0; }
+    if (RD32(a[1]) < 2) { WR32(a[1], 2); w->last_error = 122; return 0xFFFFFFFFu; }
+    WR32(a[0], RI_KBD); WR32(a[0] + 4, 1); WR32(a[0] + 8, RI_MOUSE); WR32(a[0] + 12, 0);
+    return 2;
+}
+static uint32_t ri_devinfo(qwin *w, uint32_t *a, int wide) {   /* (hDevice, command, pData, UINT *size) */
+    uint32_t need, i;
+    const char *name = a[0] == RI_MOUSE ? "\\\\?\\QRX#Mouse#0#{378de44c-56ef-11d1-bc8c-00a0c91405dd}" : "\\\\?\\QRX#Keyboard#0#{884b96c3-56ef-11d1-bc8c-00a0c91405dd}";
+    if (!a[3] || (a[0] != RI_KBD && a[0] != RI_MOUSE)) return 0xFFFFFFFFu;
+    if (a[1] == 0x20000007u) need = (uint32_t)strlen(name) + 1u;          /* RIDI_DEVICENAME: characters */
+    else if (a[1] == 0x2000000Bu) need = 32;                              /* RIDI_DEVICEINFO */
+    else if (a[1] == 0x20000005u) { WR32(a[3], 0); return 0; }            /* RIDI_PREPARSEDDATA: none */
+    else return 0xFFFFFFFFu;
+    if (!a[2]) { WR32(a[3], need); return 0; }
+    if (RD32(a[3]) < need) { WR32(a[3], need); w->last_error = 122; return 0xFFFFFFFFu; }
+    if (a[1] == 0x20000007u) {
+        for (i = 0; i < need; i++) { if (wide) x86_wr16(C, a[2] + i * 2u, (uint8_t)name[i]); else x86_wr8(C, a[2] + i, (uint8_t)name[i]); }
+        return need;
+    }
+    for (i = 0; i < 32; i += 4) WR32(a[2] + i, 0);
+    WR32(a[2], 32);
+    if (a[0] == RI_KBD) { WR32(a[2] + 4, 1); WR32(a[2] + 8, 4); WR32(a[2] + 12, 0); WR32(a[2] + 16, 1); WR32(a[2] + 20, 12); WR32(a[2] + 24, 3); WR32(a[2] + 28, 101); }
+    else { WR32(a[2] + 4, 0); WR32(a[2] + 8, 1); WR32(a[2] + 12, 3); WR32(a[2] + 16, 100); WR32(a[2] + 20, 0); }
+    return 32;
+}
+FN(u_GetRawInputDeviceInfoA) { return ri_devinfo(w, a, 0); }
+FN(u_GetRawInputDeviceInfoW) { return ri_devinfo(w, a, 1); }
+FN(u_GetRawInputData) {              /* (HRAWINPUT, command, pData, UINT *size, cbSizeHeader) */
+    uint32_t k = (a[0] - 0x5B000000u) % RI_NBUF, need, i, n;
+    int kb;
+    if (a[0] < 0x5B000000u || a[0] >= 0x5C000000u || !a[3]) return 0xFFFFFFFFu;
+    kb = g_ri_buf[k].type == 1;
+    n = kb ? 16u : 24u;
+    need = a[1] == 0x10000005u ? 16u : 16u + n;                           /* RID_HEADER / RID_INPUT */
+    if (!a[2]) { WR32(a[3], need); return 0; }
+    if (RD32(a[3]) < need) { w->last_error = 122; return 0xFFFFFFFFu; }
+    WR32(a[2], g_ri_buf[k].type); WR32(a[2] + 4, 16u + n); WR32(a[2] + 8, kb ? RI_KBD : RI_MOUSE); WR32(a[2] + 12, 0);
+    if (need > 16) for (i = 0; i < n; i++) x86_wr8(C, a[2] + 16 + i, g_ri_buf[k].d[i]);
+    return need;
+}
+/* Device-change notifications (USB devices coming and going): accepted, none ever arrive. */
+FN(u_RegisterDeviceNotification) { UNUSED; return 0x5C000001u; }
+FN(u_ok1_rdn) { UNUSED; return 1; }
+FN(u_GetRawInputBuffer) { UNUSED; if (a[1]) WR32(a[1], 0); return 0; }
+FN(u_GetRegisteredRawInputDevices) {  /* (RAWINPUTDEVICE *, UINT *n, cbSize) */
+    uint32_t n = (uint32_t)(g_ri_kbd + g_ri_mouse), o = 0;
+    if (!a[1]) return 0xFFFFFFFFu;
+    if (!a[0] || RD32(a[1]) < n) { WR32(a[1], n); if (a[0]) { w->last_error = 122; return 0xFFFFFFFFu; } return 0; }
+    if (g_ri_kbd) { WR32(a[0] + o, 1u | 6u << 16); WR32(a[0] + o + 4, g_ri_kbd_flags); WR32(a[0] + o + 8, g_ri_kbd_hwnd); o += 12; }
+    if (g_ri_mouse) { WR32(a[0] + o, 1u | 2u << 16); WR32(a[0] + o + 4, g_ri_mouse_flags); WR32(a[0] + o + 8, g_ri_mouse_hwnd); }
+    return n;
+}
+
 static void mouse_event(qwin *w, qwnd *top, int type, int x, int y, int button)
 {
     qwnd *tgt;
@@ -1878,6 +1997,8 @@ static void mouse_event(qwin *w, qwnd *top, int type, int x, int y, int button)
         }
     }
     if (w->verbose > 1 && type != QE_MOUSEMOVE) qw_log(w, "mouse %x -> %x (capture %x) at %d,%d", msg, tgt->h, w->capture, lx, ly);
+    ri_mouse(w, type, w->mouse_x, w->mouse_y, button);
+    if (g_ri_mouse && (g_ri_mouse_flags & 0x30u) == 0x30u) return;          /* RIDEV_NOLEGACY */
     win_post(w, tgt->h, msg, mk, ((uint32_t)(uint16_t)ly << 16) | (uint16_t)lx);
 }
 
@@ -1977,6 +2098,7 @@ static void key_event(qwin *w, int type, int vk, int ch)
     /* Engines such as SciTech MGL read the scan code in lParam, not the virtual key. */
     {
         uint32_t scan = key_scan_bits(vk);
+        if ((type == QE_KEYDOWN || type == QE_KEYUP) && ri_key(w, vk, type == QE_KEYDOWN, scan)) return;
         if (type == QE_KEYDOWN) win_post(w, tgt->h, WM_KEYDOWN, (uint32_t)vk, 1u | scan | (was_down ? 0x40000000u : 0));
         else if (type == QE_KEYUP) win_post(w, tgt->h, WM_KEYUP, (uint32_t)vk, 0xC0000001u | scan);
     }
@@ -4315,6 +4437,9 @@ const qhle qw_user32[] = {
     U("GetWindowTextLengthA", u_GetWindowTextLengthW, 1), U("SetWindowsHookExA", u_SetWindowsHookEx, 4),
     U("GetWindowLongPtrW", u_GetWindowLongW, 2), U("SetWindowLongPtrW", u_SetWindowLongW, 3),
     U("GetClassLongW", u_GetClassLongW, 2), U("SetClassLongW", u_SetClassLongW, 3),
+    U("RegisterRawInputDevices", u_RegisterRawInputDevices, 3), U("GetRawInputDeviceList", u_GetRawInputDeviceList, 3),
+    U("GetRawInputDeviceInfoA", u_GetRawInputDeviceInfoA, 4), U("GetRawInputDeviceInfoW", u_GetRawInputDeviceInfoW, 4),
+    U("GetRawInputData", u_GetRawInputData, 5), U("RegisterDeviceNotificationA", u_RegisterDeviceNotification, 3), U("RegisterDeviceNotificationW", u_RegisterDeviceNotification, 3), U("UnregisterDeviceNotification", u_ok1_rdn, 1), U("GetRawInputBuffer", u_GetRawInputBuffer, 3), U("GetRegisteredRawInputDevices", u_GetRegisteredRawInputDevices, 3),
     U("TrackMouseEvent", u_TrackMouseEvent, 1), { "comctl32", "_TrackMouseEvent", 1, u_TrackMouseEvent },
     U("CreateDialogParamW", u_CreateDialogParamW, 5), U("CreateDialogIndirectParamW", u_CreateDialogIndirectParamW, 5), U("CreateDialogIndirectParamA", u_CreateDialogIndirectParamW, 5), U("DialogBoxIndirectParamA", u_DialogBoxIndirectParamW, 5),
     U("DialogBoxParamW", u_DialogBoxParamW, 5), U("DialogBoxIndirectParamW", u_DialogBoxIndirectParamW, 5), U("EndDialog", u_EndDialog, 2),

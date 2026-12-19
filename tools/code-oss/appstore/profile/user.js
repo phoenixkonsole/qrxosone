@@ -40,3 +40,31 @@ user_pref("ui.key.menuAccessKeyFocuses", false);
 // the window without tab and address bar
 user_pref("toolkit.legacyUserProfileCustomizations.stylesheets", true);
 user_pref("browser.tabs.warnOnClose", false);
+// Firefox's background services: they look for the network (remote settings, experiments, add-on
+// and blocklist updates, new tab feeds, captive portal and connectivity checks) and cost the
+// emulated core time while the editor starts; the editor needs none of them
+user_pref("browser.newtabpage.enabled", false);
+user_pref("browser.newtabpage.activity-stream.feeds.topsites", false);
+user_pref("browser.newtabpage.activity-stream.feeds.system.topstories", false);
+user_pref("browser.newtabpage.activity-stream.feeds.section.topstories", false);
+user_pref("browser.newtabpage.activity-stream.telemetry", false);
+user_pref("browser.ping-centre.telemetry", false);
+user_pref("messaging-system.rsexperimentloader.enabled", false);
+user_pref("nimbus.rollouts.enabled", false);
+user_pref("services.settings.poll_interval", 2147483647);
+user_pref("extensions.systemAddon.update.enabled", false);
+user_pref("extensions.getAddons.cache.enabled", false);
+user_pref("extensions.blocklist.enabled", false);
+user_pref("security.remote_settings.crlite_filters.enabled", false);
+user_pref("security.remote_settings.intermediates.enabled", false);
+user_pref("browser.search.update", false);
+user_pref("browser.region.update.enabled", false);
+user_pref("browser.urlbar.quicksuggest.enabled", false);
+user_pref("network.captive-portal-service.enabled", false);
+user_pref("network.connectivity-service.enabled", false);
+user_pref("captivedetect.canonicalURL", "");
+// no "unresponsive script" dialog: evaluating the 25 MB workbench takes minutes on the emulated
+// core, and the dialog would stop it
+user_pref("dom.max_script_run_time", 0);
+user_pref("dom.max_chrome_script_run_time", 0);
+user_pref("dom.max_ext_content_script_run_time", 0);

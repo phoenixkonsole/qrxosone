@@ -208,7 +208,10 @@ static const vec_t v_datatypes[] = {
     { -54, "DisposeDTObject", { A(0) }, 1 },
     { -60, "SetDTAttrsA", { A(0), A(1), A(2), A(3) }, 4 },
     { -66, "GetDTAttrsA", { A(0), A(2) }, 2 },
+    { -72, "AddDTObject", { A(0), A(1), A(2), D(0) }, 4 },
+    { -78, "RefreshDTObjectA", { A(0), A(1), A(2), A(3) }, 4 },
     { -90, "DoDTMethodA", { A(0), A(1), A(2), A(3) }, 4 },
+    { -126, "DrawDTObjectA", { A(0), A(1), D(0), D(1), D(2), D(3), D(4), D(5) }, 8 },
     { -96, "#Dispatch", { 0 }, 0 },     /* (no function: the h_Entry of the picture objects' class) */
 };
 
@@ -284,6 +287,9 @@ static const blib_t blibs[] = {
     { "colorwheel.gadget", "colorwheel", V(v_colorwheel), 0 },
     { "gradientslider.gadget", "gradientslider", V(v_getclass), 0 },
     { "datatypes.library", "datatypes", V(v_datatypes), 1 },
+    /* "datatypes/picture.datatype": ObtainEngine (-30) and cl_Class give the built-in picture
+     * class, the superclass of 68k picture datatypes (qrx_os3_dt68.c); QRXOS3 only */
+    { "picture.datatype", "picture", V(v_getclass), 1 },
     { "Picasso96API.library", "Picasso96API", V(v_p96), 1 },
 };
 #define NBLIBS (sizeof(blibs) / sizeof(blibs[0]))
@@ -297,13 +303,14 @@ const unsigned qrx_os3_nblibs = NBLIBS;
 
 static const blib_t *blib_of(qrx_mos_t *m, uint32_t libi)
 {
-    unsigned k;
+    uintptr_t d, b0 = (uintptr_t)&qrx_os3_blib_defs[0];
     if (libi >= m->nlibs)
         return NULL;
-    for (k = 0; k < NBLIBS; k++)
-        if (m->libs[libi].def == &qrx_os3_blib_defs[k])
-            return &blibs[k];
-    return NULL;
+    /* (an index from the address: this runs before every library call of a 68k program) */
+    d = (uintptr_t)m->libs[libi].def;
+    if (d < b0 || d >= (uintptr_t)&qrx_os3_blib_defs[NBLIBS] || (d - b0) % sizeof(qrx_os3_blib_defs[0]))
+        return NULL;
+    return &blibs[(d - b0) / sizeof(qrx_os3_blib_defs[0])];
 }
 
 /* called before qrx_mos_init (qrx_mos_libs.c appends these definitions to the library list) */
@@ -351,7 +358,8 @@ static uint32_t reg(qrx_mos_t *m, uint8_t r)
  * Workbench (qrx_os4_gfx.c). */
 static uint32_t p96_id, p96_w, p96_h, p96_d;
 static uint32_t p96_scr[4], p96_scrbm[4][2];     /* screens p96OpenScreenTagList opened at 8 bits, their BitMaps */
-static uint32_t p96_bm[64], p96_bmw[64], p96_bmh[64];   /* 8-bit BitMaps p96AllocBitMap got from graphics */
+#define P96_MAXBM 1024     /* (FireFront: well over 64, its sprites turned in every direction) */
+static uint32_t p96_bm[P96_MAXBM], p96_bmw[P96_MAXBM], p96_bmh[P96_MAXBM];   /* 8-bit BitMaps p96AllocBitMap got from graphics */
 
 static uint32_t p96_tag(uint32_t t)
 {
@@ -434,16 +442,17 @@ static int os3_p96(qrx_mos_t *m, const char *name, const uint32_t *arg, uint32_t
     if (!strcmp(name, "p96AllocBitMap") && arg[3] <= 8 && (arg[6] == 0 || arg[6] == 1)) {
         /* (SizeX, SizeY, Depth, Flags, Friend, RGBFormat NONE/CLUT): graphics' own BitMap, so that
          * WritePixel, BltBitMap and the RastPorts on it work as for any other one */
-        for (i = 0; i < 64 && p96_bm[i]; i++) ;
-        if (i == 64) return 0;
-        d[0] = arg[1]; d[1] = arg[2]; d[2] = arg[3]; d[3] = arg[4]; a[0] = arg[5];
+        for (i = 0; i < P96_MAXBM && p96_bm[i]; i++) ;
+        if (i == P96_MAXBM) return 0;
+        d[0] = arg[1]; d[1] = arg[2]; d[2] = arg[3]; a[0] = arg[5];
+        d[3] = arg[4] | 0x80u;      /* BMF_SPECIALFMT (LUT8): a host bitmap, not QRXOS3's planar one */
         *r = qrx_os4_mos_call(m, "graphics.library", -918, d, a);   /* AllocBitMap */
-        if (*r) { p96_bm[i] = *r; p96_bmw[i] = arg[1]; p96_bmh[i] = arg[2]; }
+        if (*r) { p96_bm[i] = *r; p96_bmw[i] = arg[1]; p96_bmh[i] = arg[2]; qrx_os4_gfx_forget(*r); }
         if (m->trace) qrx_mos_log(m, "p96AllocBitMap(%u, %u, %u) -> %08x (graphics)", arg[1], arg[2], arg[3], *r);
         return 1;
     }
     if (!strcmp(name, "p96FreeBitMap") && arg[1]) {
-        for (i = 0; i < 64; i++)
+        for (i = 0; i < P96_MAXBM; i++)
             if (p96_bm[i] == arg[1]) {
                 p96_bm[i] = 0;
                 a[0] = arg[1];
@@ -455,12 +464,12 @@ static int os3_p96(qrx_mos_t *m, const char *name, const uint32_t *arg, uint32_t
     if (!strcmp(name, "p96LockBitMap") && arg[1]) {
         for (i = 0; i < 4; i++)
             if (p96_scr[i] && (arg[1] == p96_scrbm[i][0] || arg[1] == p96_scrbm[i][1])) { *r = 0; return 1; }
-        for (i = 0; i < 64; i++)
+        for (i = 0; i < P96_MAXBM; i++)
             if (p96_bm[i] == arg[1]) { *r = 0; return 1; }   /* no memory to lock: the program draws through graphics */
         return 0;
     }
     if (!strcmp(name, "p96GetBitMapAttr") && arg[1]) {
-        for (i = 0; i < 64; i++)
+        for (i = 0; i < P96_MAXBM; i++)
             if (p96_bm[i] && p96_bm[i] == arg[1]) {
                 uint32_t v[9] = { p96_bmw[i], p96_bmh[i], 8, 0, p96_bmw[i], 1, 8, 1, 1 };
                 *r = arg[2] < 9 ? v[arg[2]] : 0;
@@ -478,6 +487,47 @@ static int os3_p96(qrx_mos_t *m, const char *name, const uint32_t *arg, uint32_t
             }
         return 0;
     }
+    if (!strcmp(name, "p96AllocModeListTagList")) {
+        /* a List of struct P96Mode (Node, Description[48], Width 0x3e, Height 0x40, Depth 0x42,
+         * DisplayID 0x44): the chunky modes cybergraphics has, at 8, 16 and 24 bits. Built once;
+         * p96FreeModeList leaves it alone (Atari800-RTG looks for an 8-bit mode in it). */
+        static uint32_t modelist;
+        static const uint16_t sz[][2] = { { 320, 240 }, { 320, 256 }, { 640, 480 }, { 800, 600 }, { 1024, 768 } };
+        static const uint8_t dep[] = { 8, 16, 24 };
+        if (!modelist && (modelist = qrx_mos_alloc(m, 16, 1)) != 0) {
+            uint32_t prev = modelist, k, j, q = qrx_mos_alloc(m, 16, 1);
+            WR32(modelist + 4, 0);                 /* lh_Tail */
+            for (j = 0; q && j < sizeof dep; j++)
+                for (k = 0; k < sizeof sz / sizeof sz[0]; k++) {
+                    uint32_t node = qrx_mos_alloc(m, 0x48, 1), id, c;
+                    char desc[48];
+                    if (!node) break;
+                    WR32(q, 0x80050000u); WR32(q + 4, dep[j]);
+                    WR32(q + 8, 0x80050001u); WR32(q + 12, sz[k][0]);
+                    WR32(q + 16, 0x80050002u); WR32(q + 20, sz[k][1]);
+                    WR32(q + 24, 0);
+                    a[0] = q;
+                    id = qrx_os4_mos_call(m, "cybergraphics.library", -60, d, a);
+                    if (id == 0xFFFFFFFFu || !id) continue;
+                    snprintf(desc, sizeof desc, "QRX: %ux%u %ubit", sz[k][0], sz[k][1], dep[j]);
+                    for (c = 0; c < 47 && desc[c]; c++) qrx_mos_wr8(m, node + 0x0e + c, (uint8_t)desc[c]);
+                    WR32(node + 10, node + 0x0e);  /* ln_Name */
+                    qrx_mos_wr16(m, node + 0x3e, sz[k][0]);
+                    qrx_mos_wr16(m, node + 0x40, sz[k][1]);
+                    qrx_mos_wr16(m, node + 0x42, dep[j]);
+                    WR32(node + 0x44, id);
+                    WR32(node + 4, prev);          /* ln_Pred */
+                    WR32(prev, node);              /* the List's lh_Head, or the last node's ln_Succ */
+                    prev = node;
+                }
+            WR32(prev, modelist + 4);              /* last ln_Succ: &lh_Tail */
+            WR32(modelist + 8, prev);              /* lh_TailPred */
+        }
+        *r = modelist;
+        if (m->trace) qrx_mos_log(m, "p96AllocModeListTagList -> %08x", *r);
+        return 1;
+    }
+    if (!strcmp(name, "p96FreeModeList")) { *r = 0; return 1; }
     if (!strcmp(name, "p96GetModeIDAttr") && p96_id && arg[1] == p96_id && p96_d <= 8) {
         /* WIDTH, HEIGHT, DEPTH, BYTESPERPIXEL, BITSPERPIXEL, RGBFORMAT (CLUT), ISP96, BOARDNUMBER */
         uint32_t v[8] = { p96_w ? p96_w : 640, p96_h ? p96_h : 480, p96_d, 1, 8, 1, 1, 0 };
@@ -499,7 +549,7 @@ static int call4(qrx_mos_t *m, const char *lib, const char *name, const uint8_t 
     for (i = 0; i < n && i + 1 < 12; i++)
         args[i + 1] = reg(m, regs[i]);
     *r = 0;
-    if (m->trace_left > 0 && m->cur == m->trace_task) {
+    if ((m->trace_left > 0 && m->cur == m->trace_task) || qrx_mos_tracefn(name)) {
         /* QRX_REACTION_LOG=3: the bridged calls belong to the trace too */
         char t[160];
         int o = snprintf(t, sizeof(t), "bridge %s/%s(", lib, name);
@@ -530,7 +580,7 @@ static int call4(qrx_mos_t *m, const char *lib, const char *name, const uint8_t 
         done = qrx_os4_boopsi_method(m, &os4, name, r) || qrx_os4_reaction_method(m, &os4, lib, name, r);
     else
         done = qrx_os4_reaction_method(m, &os4, lib, name, r);
-    if (m->trace_left > 0 && m->cur == m->trace_task)
+    if ((m->trace_left > 0 && m->cur == m->trace_task) || qrx_mos_tracefn(name))
         qrx_mos_log(m, "bridge %s/%s -> %08x%s", lib, name, *r, done ? "" : " (not answered)");
     memcpy(args, saved, sizeof(args));
     return done;
@@ -663,6 +713,19 @@ int qrx_os3_bridge_call(qrx_mos_t *m, uint32_t libi, int32_t lvo, uint32_t *r)
             *r = 0;
             return 1;
         }
+        if (!strcmp(b->short_, "picture")) {
+            *r = lvo == -30 ? qrx_os4_boopsi_picdt_class() : 0;
+            return 1;
+        }
+        if (b->gfx && lvo == -96 && qrx_mos_reg(m, QRX_MOS_EH_A(0)) != qrx_os4_dt_class &&
+            !strcmp(b->short_, "datatypes")) {
+            /* RemoveDTObject(window A0, object A1): the same vector as the class' h_Entry,
+             * which has the class in A0 */
+            static const uint8_t rr[2] = { A(0), A(1) };
+            if (!call4(m, b->short_, "RemoveDTObject", rr, 2, 1, r))
+                *r = (uint32_t)-1;
+            return 1;
+        }
         if (b->gfx && lvo == -96) {
             /* DoMethod() on a datatype object: h_Entry(A0 class, A2 object, A1 message) */
             if (!qrx_os4_dt_dispatch(m, qrx_mos_reg(m, QRX_MOS_EH_A(2)), qrx_mos_reg(m, QRX_MOS_EH_A(1)), r))
@@ -730,7 +793,9 @@ void qrx_os3_bridge_init(qrx_mos_t *m)
     for (i = 0; i < m->nlibs; i++) {
         const blib_t *b = blib_of(m, i);
         uint32_t cl = 0;
-        if (b && b->gfx && !qrx_os4_dt_class) {
+        if (b && !strcmp(b->short_, "picture"))
+            qrx_mos_wr32(m, m->libs[i].base + 36u, qrx_os4_boopsi_picdt_class());
+        if (b && b->gfx && !strcmp(b->short_, "datatypes") && !qrx_os4_dt_class) {
             /* the picture objects' class: a struct Class whose dispatcher hook (h_Entry at 8) is
              * datatypes.library's vector -96, which comes back here */
             uint32_t c = qrx_mos_perm(m, 64, 4);

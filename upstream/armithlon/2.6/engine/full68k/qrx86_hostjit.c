@@ -438,10 +438,11 @@ static bool xj_decode1(uint32_t eip, XIns *x) {
             else if ((b == 0xD8 || b == 0xDC) && (y.reg == 2 || y.reg == 3)) {
                 y.kind = K_FCMP; y.op = FC_FCOM; y.src_sz = b == 0xD8 ? 32 : 64; y.cc = y.reg == 3;
             }
-            else if (b == 0xDB && y.reg == 0) { y.kind = K_FPU; y.op = FP_ILD32; }
+            else if ((b == 0xDB || b == 0xDF) && y.reg == 0) { y.kind = K_FPU; y.op = FP_ILD32; y.src_sz = b == 0xDB ? 32 : 16; }
             else if (b == 0xD9 && y.reg == 5) { y.kind = K_FPU; y.op = FP_LDCW; }
             else if (b == 0xD9 && y.reg == 7) { y.kind = K_FPU; y.op = FP_STCW; }
-            else if (b == 0xDB && (y.reg == 2 || y.reg == 3)) { y.kind = K_FPU; y.op = y.reg == 3 ? FP_ISTP32 : FP_IST32; }
+            else if ((b == 0xDB || b == 0xDF) && (y.reg == 2 || y.reg == 3)) { y.kind = K_FPU; y.op = y.reg == 3 ? FP_ISTP32 : FP_IST32; y.src_sz = b == 0xDB ? 32 : 16; }
+            else if (b == 0xDF && y.reg == 7) { y.kind = K_FPU; y.op = FP_ISTP32; y.src_sz = 64; }   /* FISTP m64 (_ftol) */
         } else if (!y.has_mem) {
             unsigned sub = 0xC0u | (unsigned)y.reg << 3 | y.rm;
             if (b == 0xD9 && y.reg == 0) { y.kind = K_FPU; y.op = FP_LDST; }
@@ -1259,7 +1260,7 @@ static void gen_fpu(XT *t, const XIns *x) {
     case FP_ILD32:                                 /* FILD m32 */
         addr = ea(t, &x->m);
         if (addr == 0) { movr(e, 5, 0); addr = 5; }
-        load(t, 9, addr, 32, false);
+        load(t, 9, addr, x->src_sz, true);         /* m32, or m16 sign extended */
         E(e, 0x1E620000u | (9u << 5) | 0u);        /* scvtf d0,w9 */
         fp_push_d0(e);
         break;
@@ -1270,6 +1271,11 @@ static void gen_fpu(XT *t, const XIns *x) {
         fp_st_addr(e, 2, 1, 0);
         E(e, 0xFD400000u | (2u << 5) | 0u);
         fp_nan_check(t);
+        if (x->src_sz == 64) {                     /* a register FILD m64 filled writes its exact bits: the interpreter's */
+            fp_field(e, 3, offsetof(x86cpu, st_exact));
+            E(e, R3(0x38604800u, 3, 3, 1));        /* ldrb w3,[x3,w1,uxtw] */
+            fix_add(t, 0x35000000u | 3u, 0);       /* cbnz w3,stub */
+        }
         E(e, 0x79400000u | ((uint32_t)(offsetof(x86cpu, fcw) / 2) << 10) | (XCPU << 5) | 9u);   /* ldrh w9,fcw */
         ubfm(e, 9, 9, 10, 11);                     /* rounding control: 0 nearest, 1 down, 2 up, 3 toward zero */
         /* tbnz, not cmp: NZCV may hold x86 flags */
@@ -1283,10 +1289,18 @@ static void gen_fpu(XT *t, const XIns *x) {
         E(e, 0x9E680000u | (0u << 5) | 10u);                  /* fcvtps x10,d0: up */
         E(e, 0x14000000u | 2u);                               /* b +2 */
         E(e, 0x9E780000u | (0u << 5) | 10u);                  /* fcvtzs x10,d0: toward zero */
-        E(e, 0x93407C00u | (10u << 5) | 11u);      /* sxtw x11,w10 */
-        E(e, 0xCB000000u | (10u << 16) | (11u << 5) | 11u);   /* sub x11,x11,x10: no flags, NZCV are x86's */
-        fix_add(t, 0xB5000000u | 11u, 0);          /* out of range: cbnz x11,stub */
-        store(t, 10, addr, 32);
+        if (x->src_sz == 64) {                     /* saturated (either end): the interpreter stores the indefinite */
+            E(e, 0xCA8AFD4Bu);                     /* eor x11,x10,x10,asr #63 */
+            E(e, 0x9100056Bu);                     /* add x11,x11,#1 */
+            fix_add(t, 0xB7000000u | (31u << 19) | 11u, 1);    /* tbnz x11,#63,stub */
+            mem_check(t, addr, true, 8);
+            E(e, R3(0xF8204800u, 10, 16, addr));   /* str x10,[x16,addr,uxtw] */
+        } else {
+            E(e, (x->src_sz == 16 ? 0x93403C00u : 0x93407C00u) | (10u << 5) | 11u);   /* sxth / sxtw x11,w10 */
+            E(e, 0xCB000000u | (10u << 16) | (11u << 5) | 11u);   /* sub x11,x11,x10: no flags, NZCV are x86's */
+            fix_add(t, 0xB5000000u | 11u, 0);      /* out of range: cbnz x11,stub */
+            store(t, 10, addr, x->src_sz);
+        }
         if (x->op == FP_ISTP32) fp_pop(e);
         break;
     }

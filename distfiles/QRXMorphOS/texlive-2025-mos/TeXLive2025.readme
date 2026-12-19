@@ -1,0 +1,202 @@
+Short:        TeX Live 2025: LaTeX, pdfTeX, LuaTeX
+Author:       TeX Live team, Amiga port by Oliver Urbann
+Uploader:     Oliver Urbann <EMAIL>
+Type:         text/tex
+Version:      2025.2
+Architecture: m68k-amigaos >= 3.0; ppc-amigaos >= 4.1; ppc-morphos >= 3.0
+Distribution: Aminet
+Kurz:         TeX Live 2025: LaTeX, pdfTeX, LuaTeX
+Requires:     OS 3 (68020+), OS 4.1 or MorphOS; 16 MB RAM (128 MB for LuaLaTeX)
+
+=========================================================================
+ English
+=========================================================================
+
+TeX Live is the standard TeX distribution: the typesetting system TeX
+with LaTeX, the programs around it and thousands of packages and fonts.
+It is what papers, theses and books are written with at universities and
+publishers. This is TeX Live 2025 for AmigaOS 3.x, AmigaOS 4.1 and
+MorphOS, ported from the original sources, with native programs for
+each system.
+
+This archive is a minimal installation: the programs and a basic LaTeX
+(TeX Live's "scheme-basic"), enough to typeset LaTeX documents right
+away. Everything else of TeX Live 2025 can be installed with the
+included installer, in the usual ways:
+
+  - single packages over the internet, as with TeX Live on other
+    systems ("tlinst install <package>" in the TeX-Shell; over HTTP from
+    TeX Live's archive, a TCP/IP stack is needed);
+  - much faster for many packages at once: package bundles from the
+    release page of the port on GitHub, installed with Install-Packages:
+
+      https://github.com/OliverUrbann/texlive-source/releases
+
+    Paper (for papers and theses: the recommended and additional LaTeX
+    packages, TikZ/pgfplots, mathematics, BibTeX styles, standard fonts,
+    189 MB), AllPackages (547 MB), languages (European with German,
+    Cyrillic, Greek, Arabic/Hebrew/Indic, Chinese, Japanese, Korean) and
+    fonts (popular fonts, all extra fonts).
+
+Programs
+  pdflatex, pdftex, lualatex (LuaHBTeX: Unicode, OpenType fonts, all
+  languages TeX Live knows), tex, bibtex, makeindex, kpsewhich, mktexlsr,
+  texlua; the installer tlinst and Install-Packages.
+
+Requirements
+  AmigaOS 3.0 or later with a 68020 or better (68030+ recommended, a
+  Vampire or an emulator with JIT is comfortable), AmigaOS 4.1 or
+  MorphOS 3. The archive has the programs for all three; the TeX-Shell
+  takes the right ones, Install-Packages asks and can delete the
+  others.
+  Memory: TeX's settings are matched to the Amiga automatically (the
+  Installer asks):
+    16 MB   LaTeX for small documents, English hyphenation
+    32 MB   plus the Paper packages and fonts
+    64 MB   plus European languages and big documents
+    128 MB  plus LuaLaTeX and all languages
+    256 MB  plus Chinese, Japanese, Korean
+  On OS 4 and MorphOS the free memory counts (the system takes 30 to
+  40 MB itself).
+  For very big documents raise extra_mem_top in TeX/texmf.cnf (see
+  TeX/ReadMe).
+  Disk: about 140 MB for this archive unpacked (110 MB after deleting
+  the programs for the other systems); Paper adds about 600 MB.
+  ixemul.library 80.1 (OS 3) and clib4.library (OS 4) are included (in
+  TeX/Libs; nothing is copied into the system).
+  A TCP/IP stack (Miami, Roadshow, AmiTCP) only for installing single
+  packages over the internet.
+
+Installation
+  1. Unpack anywhere:  LhA x TeXLive2025.lha Work:
+  2. Double-click "TeX-Shell" in the new drawer TeX. The first start
+     builds the formats (a few minutes). Then try:
+       cd TeX:examples
+       pdflatex hello
+  3. For more: put package bundles from GitHub in a directory and
+     double-click "Install-Packages", or "tlinst install <package>".
+  Details, also on fonts, languages and memory: TeX/ReadMe.
+
+Not included
+  XeTeX, ConTeXt, Metafont, MetaPost, dvips, pTeX (no PostScript output,
+  no pLaTeX; Japanese works with lualatex), biber (biblatex works with
+  backend=bibtex), latexmk and other Perl scripts.
+
+Source and license
+  TeX Live is free software under various free licenses (see the TeX
+  Live documentation). The port, with all changes and build scripts, is
+  in the branch "amiga" of
+    https://github.com/OliverUrbann/texlive-source
+  ixemul.library is free software from Aminet (dev/gcc), clib4.library
+  from https://github.com/AmigaLabs/clib4. tlunpack uses XZ Embedded
+  (public domain).
+  Bugs and suggestions: on GitHub (Issues).
+
+History
+  2025.2 (01.12.2026)  native programs for AmigaOS 4 (clib4) and MorphOS,
+                       chosen in Install-Packages; TeX's memory settings
+                       in tiers from 16 to 256 MB, detected by the
+                       Installer; the archive unpacks into a drawer with
+                       icon.
+  2025.1 (28.11.2026)  first release on Aminet. TeX Live 2025 (pdfTeX
+                       1.40.28, LuaHBTeX 1.23.3); package installer and
+                       bundles instead of one archive of several GB;
+                       network in LuaTeX; os.execute and \write18 work.
+
+=========================================================================
+ Deutsch
+=========================================================================
+
+TeX Live ist die Standard-Distribution von TeX: das Satzsystem TeX mit
+LaTeX, den Programmen drumherum und Tausenden Paketen und Schriften.
+Damit werden an Universitaeten und in Verlagen Paper, Abschlussarbeiten
+und Buecher geschrieben. Dies ist TeX Live 2025 fuer AmigaOS 3.x,
+AmigaOS 4.1 und MorphOS, aus den Originalquellen portiert, mit eigenen
+Programmen fuer jedes System.
+
+Dieses Archiv ist eine minimale Installation: die Programme und ein
+grundlegendes LaTeX (TeX Live "scheme-basic"), genug, um sofort
+LaTeX-Dokumente zu uebersetzen. Alles Weitere von TeX Live 2025 laesst
+sich mit dem mitgelieferten Installer auf den ueblichen Wegen
+installieren:
+
+  - einzelne Pakete ueber das Internet, wie bei TeX Live auf anderen
+    Systemen ("tlinst install <paket>" in der TeX-Shell; per HTTP aus
+    dem Archiv von TeX Live, ein TCP/IP-Stack wird gebraucht);
+  - fuer viele Pakete auf einmal viel schneller: Paketbuendel von der
+    Release-Seite des Ports auf GitHub, installiert mit Install-Packages:
+
+      https://github.com/OliverUrbann/texlive-source/releases
+
+    Paper (fuer Paper und Abschlussarbeiten: die empfohlenen und weiteren
+    LaTeX-Pakete, TikZ/pgfplots, Mathematik, BibTeX-Stile,
+    Standardschriften, 189 MB), AllPackages (547 MB), Sprachen
+    (europaeisch mit Deutsch, Kyrillisch, Griechisch, Arabisch/Hebraeisch/
+    Indisch, Chinesisch, Japanisch, Koreanisch) und Schriften (beliebte
+    Schriften, alle Zusatzschriften).
+
+Programme
+  pdflatex, pdftex, lualatex (LuaHBTeX: Unicode, OpenType-Schriften, alle
+  Sprachen, die TeX Live kennt), tex, bibtex, makeindex, kpsewhich,
+  mktexlsr, texlua; der Installer tlinst und Install-Packages.
+
+Voraussetzungen
+  AmigaOS 3.0 oder neuer mit 68020 oder besser (68030+ empfohlen,
+  angenehm mit Vampire oder einem Emulator mit JIT), AmigaOS 4.1 oder
+  MorphOS 3. Im Archiv sind die Programme fuer alle drei; die TeX-Shell
+  nimmt die passenden, Install-Packages fragt danach und kann die
+  anderen loeschen.
+  Speicher: TeX wird automatisch auf den Amiga eingestellt (der
+  Installer fragt nach):
+    16 MB   LaTeX fuer kleine Dokumente, Silbentrennung Englisch
+    32 MB   dazu die Paper-Pakete und Schriften
+    64 MB   dazu europaeische Sprachen und grosse Arbeiten
+    128 MB  dazu LuaLaTeX und alle Sprachen
+    256 MB  dazu Chinesisch, Japanisch, Koreanisch
+  Unter OS 4 und MorphOS zaehlt der freie Speicher (das System braucht
+  selbst 30 bis 40 MB).
+  Fuer sehr grosse Dokumente in TeX/texmf.cnf extra_mem_top erhoehen
+  (siehe TeX/ReadMe).
+  Platte: etwa 140 MB fuer dieses Archiv ausgepackt (110 MB, wenn die
+  Programme der anderen Systeme geloescht sind); Paper braucht etwa
+  600 MB mehr.
+  ixemul.library 80.1 (OS 3) und clib4.library (OS 4) liegen bei (in
+  TeX/Libs; es wird nichts ins System kopiert).
+  Ein TCP/IP-Stack (Miami, Roadshow, AmiTCP) nur zum Installieren
+  einzelner Pakete ueber das Internet.
+
+Installation
+  1. Irgendwo auspacken:  LhA x TeXLive2025.lha Work:
+  2. Im neuen Verzeichnis TeX "TeX-Shell" doppelt anklicken. Beim ersten
+     Start werden die Formate gebaut (einige Minuten). Dann z. B.:
+       cd TeX:examples
+       pdflatex hello
+  3. Fuer mehr: Paketbuendel von GitHub in einen Ordner legen und
+     "Install-Packages" doppelt anklicken, oder "tlinst install <paket>".
+  Einzelheiten, auch zu Schriften, Sprachen und Speicher: TeX/ReadMe.
+
+Nicht enthalten
+  XeTeX, ConTeXt, Metafont, MetaPost, dvips, pTeX (keine
+  PostScript-Ausgabe, kein pLaTeX; Japanisch geht mit lualatex), biber
+  (biblatex geht mit backend=bibtex), latexmk und andere Perl-Skripte.
+
+Quellen und Lizenz
+  TeX Live ist freie Software unter verschiedenen freien Lizenzen (siehe
+  die Dokumentation von TeX Live). Der Port mit allen Aenderungen und
+  Build-Skripten liegt im Branch "amiga" von
+    https://github.com/OliverUrbann/texlive-source
+  ixemul.library ist freie Software aus dem Aminet (dev/gcc),
+  clib4.library von https://github.com/AmigaLabs/clib4. tlunpack benutzt
+  XZ Embedded (Public Domain).
+  Fehler und Vorschlaege: auf GitHub (Issues).
+
+Aenderungen
+  2025.2 (01.12.2026)  eigene Programme fuer AmigaOS 4 (clib4) und
+                       MorphOS, Auswahl in Install-Packages; Speicher-
+                       einstellungen von TeX in Stufen von 16 bis 256 MB,
+                       vom Installer erkannt; das Archiv packt sich in
+                       eine Schublade mit Icon aus.
+  2025.1 (28.11.2026)  erste Veroeffentlichung im Aminet. TeX Live 2025
+                       (pdfTeX 1.40.28, LuaHBTeX 1.23.3); Paket-Installer
+                       und Buendel statt eines Archivs von mehreren GB;
+                       Netzwerk in LuaTeX; os.execute und \write18 gehen.

@@ -895,3 +895,109 @@ int qrx_xad_test_unpack(const uint8_t *arc, uint32_t len, int entry, uint8_t **o
     free(a.e);
     return ok ? a.n : -2;
 }
+
+/* ------------------------------------------------------------------ xpkmaster.library
+ *
+ * xpkmaster.library (the XPK compression library; vectors of its fd) for MorphOS programs that open
+ * it at startup (ReggaeTracker's libnix auto-open: without it the program ended before its window).
+ * No packers are built in: XpkPack/XpkUnpack/XpkOpen/XpkExamine answer XPKERR_MISSINGLIB as
+ * xpkmaster does when the sub-library of a method is not in LIBS:Compressors, and XpkFault/
+ * XpkPrintFault give its texts.  XpkAllocObject/XpkFreeObject hand out cleared memory. */
+
+#define XPKERR_NOFUNC (-1)
+#define XPKERR_MISSINGLIB (-15)
+
+static const char *const xpk_errs[] = {
+    "Operation successful", "Function not implemented", "No files allowed for this function",
+    "Input error happened", "Output error happened", "Checksum test failed",
+    "Packed file's version newer than lib's", "Out of memory", "Library already in use",
+    "Wrong input file format", "Output buffer too small", "Input buffer too large",
+    "This packing mode not supported", "Password needed for decoding this file",
+    "Packed file is corrupt", "Required library is missing", "Caller's TagList was screwed up",
+    "Would have caused data expansion", "Cannot find requested method", "Operation aborted by user",
+    "Input file is truncated", "Better CPU required for this library", "Data are already XPacked",
+    "Data not packed", "File already exists", "Master library too old", "Sub library too old",
+    "Cannot encrypt", "Can't get info on that packer", "This compression method is lossy",
+    "Compression hook error", "Security error", "Error in hook used for decompression",
+};
+
+static int32_t xpk_err_tag(qrx_mos_t *m, uint32_t tags, int32_t e)
+{
+    /* (XPK_GetError in the tags is left alone: the programs read the return value) */
+    (void)m;
+    (void)tags;
+    return e;
+}
+
+static uint32_t k_missing_a0(qrx_mos_t *m) { return (uint32_t)xpk_err_tag(m, QRX_A(0), XPKERR_MISSINGLIB); }
+static uint32_t k_missing_a1(qrx_mos_t *m) { return (uint32_t)xpk_err_tag(m, QRX_A(1), XPKERR_MISSINGLIB); }
+static uint32_t k_nofunc(qrx_mos_t *m) { (void)m; return (uint32_t)XPKERR_NOFUNC; }
+static uint32_t k_zero(qrx_mos_t *m) { (void)m; return 0; }
+
+static const char *xpk_errtext(int32_t e)
+{
+    int32_t i = -e;
+    if (i < 0 || i >= (int32_t)(sizeof(xpk_errs) / sizeof(xpk_errs[0])))
+        return "Unknown error";
+    return xpk_errs[i];
+}
+
+/* XpkFault(code D0, header A0, buffer A1, size D1): "header: text" into the buffer, its length */
+static uint32_t k_fault(qrx_mos_t *m)
+{
+    char t[160];
+    uint32_t hdr = QRX_A(0), buf = QRX_A(1), size = QRX_D(1), i, n;
+    char h[64] = "";
+    for (i = 0; hdr && i + 1 < sizeof(h) && RD8(hdr + i); i++)
+        h[i] = (char)RD8(hdr + i);
+    h[i] = 0;
+    n = (uint32_t)snprintf(t, sizeof(t), "%s%s%s", h, h[0] ? ": " : "", xpk_errtext((int32_t)QRX_D(0)));
+    if (!buf || !size)
+        return 0;
+    if (n >= size)
+        n = size - 1;
+    for (i = 0; i < n; i++)
+        WR8(buf + i, t[i]);
+    WR8(buf + n, 0);
+    return n;
+}
+
+static uint32_t k_printfault(qrx_mos_t *m)
+{
+    qrx_mos_log(m, "xpkmaster: %s", xpk_errtext((int32_t)QRX_D(0)));
+    return 1;
+}
+
+static uint32_t k_allocobject(qrx_mos_t *m)
+{
+    /* XPKOBJ_FIB 0 (struct XpkFib, 168 bytes), XPKOBJ_FIB 1 (XpkPackerInfo), 2 (XpkMode) */
+    return qrx_mos_alloc(m, 256, 0x10000u);   /* MEMF_CLEAR */
+}
+
+static uint32_t k_freeobject(qrx_mos_t *m)
+{
+    if (QRX_A(0))
+        qrx_mos_dealloc(m, QRX_A(0));
+    return 0;
+}
+
+static const qrx_mos_func_t xpk_funcs[] = {
+    { -30, "XpkExamine", k_missing_a1, 0 },
+    { -36, "XpkPack", k_missing_a0, 0 },
+    { -42, "XpkUnpack", k_missing_a0, 0 },
+    { -48, "XpkOpen", k_missing_a1, 0 },
+    { -54, "XpkRead", k_nofunc, 0 },
+    { -60, "XpkWrite", k_nofunc, 0 },
+    { -66, "XpkSeek", k_nofunc, 0 },
+    { -72, "XpkClose", k_zero, 0 },
+    { -78, "XpkQuery", k_missing_a0, 0 },
+    { -84, "XpkAllocObject", k_allocobject, 0 },
+    { -90, "XpkFreeObject", k_freeobject, 0 },
+    { -96, "XpkPrintFault", k_printfault, 0 },
+    { -102, "XpkFault", k_fault, 0 },
+    { -108, "XpkPassRequest", k_nofunc, 0 },
+};
+
+const qrx_mos_libdef_t qrx_mos_xpkmaster_lib = {
+    "xpkmaster.library", 5, 2, 32, xpk_funcs, sizeof(xpk_funcs) / sizeof(xpk_funcs[0])
+};

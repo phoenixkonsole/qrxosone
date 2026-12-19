@@ -326,6 +326,7 @@ static uint32_t lo32(qwin *w, uint64_t p)
     for (k = 0; k < W64_WIN_SPAN; k++) {
         x86page *e = x64_page(c, pg0 + (uint64_t)k * 4096u);
         if (!e) break;
+        if (e->flags & X86_PG_W) x64_blk_touch(c, pg0 + (uint64_t)k * 4096u);   /* the 32-bit side writes it past the block cache */
         x86_map_ext(&w->cpu, at + k * 4096u, 4096u, e->mem, (e->flags & X86_PG_W) != 0);
     }
     g_win_from[g_nwin] = pg0; g_win_to[g_nwin] = at; g_nwin++;
