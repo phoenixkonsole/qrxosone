@@ -116,6 +116,8 @@ int qrx_os4_dos_method(qrx_mos_t *m, struct qrx_os4 *o, const char *name, uint32
 /* Picasso96API, datatypes pictures and their bitmaps in graphics/intuition (qrx_os4_gfx.c):
  * 1 if handled, result in *r. */
 int qrx_os4_gfx_method(qrx_mos_t *m, struct qrx_os4 *o, const char *lib, const char *name, uint32_t *r);
+/* a BitMap at `bm` is not (any longer) a soft bitmap: graphics freed one there and gave the address out again */
+void qrx_os4_gfx_forget(uint32_t bm);
 
 /* BOOPSI (qrx_os4_boopsi.c): the system classes' h_Entry are entry0 + 4 * n. */
 void qrx_os4_boopsi_init(qrx_mos_t *m, struct qrx_os4 *o, uint32_t entry0);
@@ -150,6 +152,14 @@ int qrx_os4_boopsi_public(qrx_mos_t *m, uint32_t id);   /* a public class of tha
 uint32_t qrx_os4_boopsi_super(qrx_mos_t *m, qrx_os4_t *o, uint32_t cl, uint32_t obj, uint32_t msg);
 uint32_t qrx_os4_boopsi_do(qrx_mos_t *m, qrx_os4_t *o, uint32_t obj, uint32_t msg);
 int qrx_os4_boopsi_is_obj(uint32_t obj);
+uint32_t qrx_os4_boopsi_picdt_class(void);
+uint32_t qrx_os4_boopsi_new(qrx_mos_t *m, struct qrx_os4 *o, uint32_t cl, uint32_t tags);
+void qrx_os4_boopsi_dispose(qrx_mos_t *m, struct qrx_os4 *o, uint32_t obj);
+extern uint32_t (*qrx_os4_picdt_hook)(qrx_mos_t *m, struct qrx_os4 *o, uint32_t cl, uint32_t obj, uint32_t msg);
+/* QRXOS3: NewDTObjectA through a 68k picture datatype (qrx_os3_dt68.c) when the built-in decoders cannot */
+extern uint32_t (*qrx_os4_dt68_hook)(qrx_mos_t *m, struct qrx_os4 *o, uint32_t name, uint32_t tags);
+extern uint32_t (*qrx_os4_dt68_obtain_hook)(qrx_mos_t *m, struct qrx_os4 *o, uint32_t type, uint32_t handle, uint32_t attrs);
+uint32_t qrx_os4_dt_from_argb(qrx_mos_t *m, const uint8_t *argb, uint32_t w, uint32_t h, int alpha);
 int qrx_os4_boopsi_base(qrx_mos_t *m, uint32_t obj);   /* 1 gadgetclass, 2 imageclass, 3 ReAction's */
 /* the GadgetInfo of a ReAction window (its struct Window), for the program's own gadget classes */
 uint32_t qrx_os4_reaction_gi(qrx_mos_t *m, struct qrx_os4 *o, uint32_t win);

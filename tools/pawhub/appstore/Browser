@@ -1,8 +1,23 @@
-.key URL/A
-; started by pawhub-server with PawHub's address: ThunderCat with PawHub's own profile, as
-; APPS:thundercat/Start does it (fonts, T:, one process)
+; started by pawhub-server: ThunderCat with PawHub's window (PawHub's own profile), set up as
+; APPS:thundercat/Start does it (fonts, T:, PIPE:, one process); APPS:pawhub/Open uses it for links.
+; The address is the local variable PawHubURL, set by the small script pawhub-server writes
+; (SYS:Home/PawHub/Launch-Browser) before it runs this one in the same shell: a script started with
+; Execute from a program (NIL: input) or from the boot shell does not get its .key arguments on
+; AROS, and the system may have no ENV: for global variables.
 FailAt 21
 Stack 2000000
+If NOT "$PawHubOpen" EQ "1"
+  Set PawHubProfile /SYS/Home/PawHub/Browser
+  Set PawHubNew --new-instance
+EndIf
+; PIPE: for Gecko's pipes, as APPS:thundercat/Start does it (Assign EXISTS: a lock on the handler's
+; root fails, and a second Mount stops the script with a requester)
+Assign >NIL: PIPE: EXISTS
+If WARN
+  If EXISTS DEVS:DOSDrivers/PIPE
+    Mount >NIL: DEVS:DOSDrivers/PIPE
+  EndIf
+EndIf
 Assign >NIL: FONTS: EXISTS
 If WARN
   Assign >NIL: FONTS: APPS:thundercat/Fonts
@@ -21,4 +36,6 @@ EndIf
 Set TMPDIR /T
 Set HOME /SYS/Home
 Set MOZ_FORCE_DISABLE_E10S 1
-APPS:thundercat/ThunderCat --profile /SYS/Home/PawHub/Browser --new-instance <URL>
+; Gecko's messages to a file, not to the console of the program that started the script (in the
+; system test ThunderCat ended at once without a window when they went to the boot console)
+APPS:thundercat/ThunderCat --profile $PawHubProfile $PawHubNew $PawHubURL >T:PawHub-Browser.log

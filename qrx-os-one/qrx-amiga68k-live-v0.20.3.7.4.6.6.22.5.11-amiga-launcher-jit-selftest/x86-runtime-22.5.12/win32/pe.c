@@ -463,9 +463,24 @@ void pe_init_dlls(qwin *w)
     }
 }
 
+/* A thread that starts or ends tells the DLLs that were attached to the process, as on Windows:
+   Mono's garbage collector (Boehm GC) registers every thread that may run managed code there. */
+void pe_thread_dlls(qwin *w, uint32_t reason)
+{
+    static int off = -1;
+    int i;
+    if (off < 0) off = getenv("QRX_NO_THREAD_ATTACH") != NULL;
+    if (off) return;
+    for (i = reason == 2 ? 0 : w->ninit - 1; reason == 2 ? i < w->ninit : i >= 0; i += reason == 2 ? 1 : -1) {
+        qmod *m = &w->mod[w->init_order[i]];
+        if (!m->inited || !m->entry || m->unloaded || m->no_thread_calls) continue;
+        qw_call(w, m->base + m->entry, 3, m->base, reason, 0, 0);
+    }
+}
+
 /* Static TLS (__declspec(thread), Delphi threadvars): every thread gets a copy of the image's
  * template, found through fs:[2C][index]: an array at TEB+0x1100, apart from the TlsAlloc
- * slots at TEB+0x1000, so the program's index is 0 as on Windows. */
+ * slots at TEB+0xE10, so the program's index is 0 as on Windows. */
 #define PE_TLS_MAX 16
 static struct { uint32_t start, size, zero, index; } g_tls[PE_TLS_MAX];
 static int g_ntls;
