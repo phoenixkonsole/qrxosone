@@ -1,0 +1,92 @@
+QRX: console.device ANSI fixes for terminal programs (nextvi and other ports):
+CSI m without parameters resets (ECMA-48), 38/48;5;n and 38/48;2;r;g;b take their
+sub parameters along (the 8 of 38;5;8 is no 'concealed'), bright colours 90-97/100-107,
+empty parameters (CSI ;1;34m), CSI row H goes to column 1.
+
+--- a/rom/devs/console/consoleclass.c
++++ b/rom/devs/console/consoleclass.c
+@@ -313,11 +313,48 @@
+         {
+             UBYTE i, param;
+ 
++            if (msg->NumParams == 0)
++            {
++                /* QRX: CSI m without parameters means CSI 0 m (ECMA-48) */
++                Console_GetColorPen(o, 0, &CU(o)->cu_BgPen);
++                Console_GetColorPen(o, 1, &CU(o)->cu_FgPen);
++                CU(o)->cu_TxFlags = 0;
++            }
+             for (i = 0; i < msg->NumParams; i++)
+             {
+                 param = msg->Params[i];
+                 D(bug("param%d=%d\n", i, param));
+ 
++                /* QRX: the extended colours 38/48;5;n and 38/48;2;r;g;b take their
++                   sub parameters along (they are not renditions of their own: an 8
++                   in them is no "concealed"); n is folded onto the 8 pens */
++                if ((param == 38 || param == 48) && i + 1 < msg->NumParams)
++                {
++                    UBYTE pen = 0xFF;
++
++                    if (msg->Params[i + 1] == 5 && i + 2 < msg->NumParams)
++                    {
++                        UBYTE n = msg->Params[i + 2];
++
++                        if (n < 16)
++                            pen = n & 7;
++                        i += 2;
++                    }
++                    else if (msg->Params[i + 1] == 2 && i + 4 < msg->NumParams)
++                        i += 4;
++                    else
++                        i += 1;
++                    if (pen != 0xFF)
++                        Console_GetColorPen(o, pen,
++                            param == 38 ? &CU(o)->cu_FgPen : &CU(o)->cu_BgPen);
++                    continue;
++                }
++                /* QRX: the bright colours 90-97 / 100-107 as the normal ones */
++                if (param >= 90 && param <= 97)
++                    param -= 60;
++                else if (param >= 100 && param <= 107)
++                    param -= 60;
++
+                 switch (param)
+                 {
+                 case 0:
+@@ -451,8 +488,10 @@
+         msg->Params[0] = 1;
+         break;
+     case C_CURSOR_POS:
+-        msg->Params[0] = YCCP + 1;
+-        msg->Params[1] = XCCP + 1;
++        /* QRX: a missing row or column is 1 (ECMA-48, the Amiga console too):
++           CSI 5 H goes to the start of row 5, CSI H home */
++        msg->Params[0] = 1;
++        msg->Params[1] = 1;
+         break;
+ 
+ /* FIXME: Autodocs state commands in between here, has params RKRM: Devs saye the do not */
+--- a/rom/devs/console/support.c
++++ b/rom/devs/console/support.c
+@@ -629,9 +629,17 @@
+ 
+             if (!next_can_be_separator)
+             {
+-                /* Error */
+-                done = TRUE;
+-                break;
++                /* QRX: an empty parameter (CSI ;1;34m, CSI 5;;1H) stands for its
++                 * default, which is 0 here (ECMA-48) */
++                if (!next_can_be_param || num_params >= MAX_COMMAND_PARAMS)
++                {
++                    /* Error */
++                    done = TRUE;
++                    break;
++                }
++                num_params++;
++                params.tab[num_params - 1].paramno = num_params - 1;
++                params.tab[num_params - 1].val = 0;
+             }
+ 
+             next_can_be_separator = FALSE;
