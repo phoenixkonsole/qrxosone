@@ -1063,4 +1063,5 @@ version also forgets the ARGB BitMaps of `qrx_os4_gfx.c` once they are freed.
 
 In a traced run, all 192 BitMaps and 108 `p96WritePixelArray` calls go to graphics BitMaps, with
 no `WritePixel` at all (before: about 255,000 calls). In QRX OS One 64 the game is on screen about
-95 s after the start, boot included (before: about 160 s). The picture is unchanged.
+95 s after the start, boot included (before: about 160 s). The magenta loading phase and HUD
+background came from the same limit (pen 0 of the ARGB BitMaps); the HUD now shows its dark colours.
