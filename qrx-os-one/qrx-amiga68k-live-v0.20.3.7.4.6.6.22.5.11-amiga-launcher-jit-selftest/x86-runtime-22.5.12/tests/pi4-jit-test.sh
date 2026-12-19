@@ -33,9 +33,11 @@ $CC -std=gnu99 -O2 $CFLAGS -w -o qrx-x64 "$HERE/core/qrx64core.c" "$HERE"/linux6
 echo "qrx-x64 built: $(ls -l qrx-x64 | awk '{print $5}') bytes"
 # qrx-win64 (Windows x64 programs) with the same core and JIT: built too, for your own runs
 FT=""; pkg-config --exists freetype2 2>/dev/null && FT="-DQRX_FREETYPE $(pkg-config --cflags --libs freetype2)"
-$CC -std=gnu99 -O2 $CFLAGS -w -o qrx-win64 "$HERE/core/qrx86core.c" "$HERE/core/qrx64core.c" $(ls "$HERE"/win32/*.c | grep -v qrx_win32_main) \
-    "$HERE/win64/qrx_win64.c" "$HERE/win64/authenticode.c" "$OUT/libqmath.a" $FT -lm \
-  && echo "qrx-win64 built: $(ls -l qrx-win64 | awk '{print $5}') bytes${FT:+ (with FreeType)}" || echo "qrx-win64 did not build (not needed for this test)"
+w64() { $CC -std=gnu99 -O2 $CFLAGS -w -o qrx-win64 "$HERE/core/qrx86core.c" "$HERE/core/qrx64core.c" $(ls "$HERE"/win32/*.c | grep -v qrx_win32_main) \
+    "$HERE/win64/qrx_win64.c" "$HERE/win64/authenticode.c" "$OUT/libqmath.a" "$@" -lm 2>/dev/null; }
+if [ -n "$FT" ] && w64 $FT; then echo "qrx-win64 built: $(ls -l qrx-win64 | awk '{print $5}') bytes (with FreeType)"
+elif w64; then echo "qrx-win64 built: $(ls -l qrx-win64 | awk '{print $5}') bytes (without FreeType)"
+else echo "qrx-win64 did not build (not needed for this test)"; fi
 Q="$RUN $OUT/qrx-x64"
 
 fail=0
