@@ -550,6 +550,46 @@ static int char_w(qwin *w, uint32_t hdc, uint32_t ch)
     t[0] = (wchar16)ch;
     return gdi_text_width(fi, t, 1) + (bold ? 1 : 0);
 }
+/* GetGlyphOutline (hdc, char, format, GLYPHMETRICS*, size, buffer, MAT2*) from the bitmap fonts:
+   GGO_METRICS 0, GGO_BITMAP 1 (1 bit, rows padded to 4 bytes), GGO_GRAY2/4/8 4-6 (a byte a pixel,
+   0..4/16/64, rows padded to 4 bytes); GGO_GLYPH_INDEX 0x80 is the character here. The matrix is
+   ignored. Without a buffer it answers the size the bitmap needs. */
+static uint32_t glyph_outline(qwin *w, uint32_t *a, unsigned ch)
+{
+    qdc *d = DCP(w, a[0]);
+    int bold = 0, fi = d ? font_of(w, d, &bold) : 0;
+    const qfont_data *f = FD(fi);
+    const qfont_glyph *g = glyph(f, gch(ch));
+    uint32_t fmt = a[2] & 0x7Fu, bw = (uint32_t)g->width + (bold ? 1u : 0u), bh = (uint32_t)f->height, pitch, need, x, y;
+    int levels = fmt == 4 ? 4 : fmt == 5 ? 16 : 64;
+    if (!bw) bw = 1;
+    if (a[3]) {
+        WR32(a[3], bw); WR32(a[3] + 4, bh);
+        WR32(a[3] + 8, (uint32_t)(int32_t)g->kern); WR32(a[3] + 12, (uint32_t)(int32_t)f->baseline);
+        x86_wr16(C, a[3] + 16, (uint16_t)(g->kern + g->space + (bold ? 1 : 0))); x86_wr16(C, a[3] + 18, 0);
+    }
+    if (fmt == 0) return 1;
+    if (fmt != 1 && (fmt < 4 || fmt > 6)) return 0xFFFFFFFFu;     /* GDI_ERROR: no outlines */
+    pitch = fmt == 1 ? ((bw + 31u) / 32u) * 4u : (bw + 3u) & ~3u;
+    need = pitch * bh;
+    if (!a[4] || !a[5]) return need;
+    if (a[4] < need) return 0xFFFFFFFFu;
+    for (y = 0; y < bh; y++) {
+        uint32_t r = f->rows[g->off + y], row = a[5] + y * pitch;
+        if (bold) r |= r << 1;
+        for (x = 0; x < pitch; x++) x86_wr8(C, row + x, 0);
+        for (x = 0; x < bw; x++) {
+            if (!(r & (1u << x))) continue;
+            if (fmt == 1) x86_wr8(C, row + x / 8u, (uint8_t)(x86_rd8(C, row + x / 8u) | (0x80u >> (x & 7u))));
+            else x86_wr8(C, row + x, (uint8_t)levels);
+        }
+    }
+    return need;
+}
+FN(g_GetGlyphOutlineW) { return glyph_outline(w, a, a[1] & 0xFFFFu); }
+FN(g_GetGlyphOutlineA) {                 /* a double-byte character has no glyph here: '?' */
+    return glyph_outline(w, a, a[1] > 0xFFu ? '?' : a[1]);
+}
 FN(g_GetCharABCWidthsW) {                /* (hdc, first, last, ABC*) */
     uint32_t i, n;
     if (a[2] < a[1]) return 0;
@@ -1719,7 +1759,7 @@ const qhle qw_gdi32[] = {
     G("GetStockObject", g_GetStockObject, 1), G("SetBkMode", g_SetBkMode, 2), G("SetTextColor", g_SetTextColor, 2),
     G("SetBkColor", g_SetBkColor, 2), G("GetTextColor", g_GetTextColor, 1), G("GetBkColor", g_GetBkColor, 1),
     G("SetTextAlign", g_SetTextAlign, 2), G("SetROP2", g_SetROP2, 2), G("GetROP2", g_GetROP2, 1),
-    G("GetCharABCWidthsW", g_GetCharABCWidthsW, 4), G("GetCharABCWidthsA", g_GetCharABCWidthsW, 4), G("GetCharABCWidthsI", g_GetCharABCWidthsI, 5), G("GetCharWidthI", g_GetCharWidthI, 5),
+    G("GetGlyphOutlineW", g_GetGlyphOutlineW, 7), G("GetGlyphOutlineA", g_GetGlyphOutlineA, 7), G("GetCharABCWidthsW", g_GetCharABCWidthsW, 4), G("GetCharABCWidthsA", g_GetCharABCWidthsW, 4), G("GetCharABCWidthsI", g_GetCharABCWidthsI, 5), G("GetCharWidthI", g_GetCharWidthI, 5),
     G("GetCharWidth32W", g_GetCharWidth32W, 4), G("GetCharWidth32A", g_GetCharWidth32W, 4), G("GetCharWidthW", g_GetCharWidth32W, 4),
     G("GetGlyphIndicesW", g_GetGlyphIndicesW, 5), G("GetGlyphIndicesA", g_GetGlyphIndicesA, 5),
     G("GetTextExtentPoint32W", g_GetTextExtentPoint32W, 4), G("GetTextExtentPointW", g_GetTextExtentPoint32W, 4), G("GetTextExtentExPointW", g_GetTextExtentExPointW, 7), G("StretchDIBits", g_StretchDIBits, 13), G("SetDIBitsToDevice", g_SetDIBitsToDevice, 12), G("SetDIBits", g_SetDIBits, 7),

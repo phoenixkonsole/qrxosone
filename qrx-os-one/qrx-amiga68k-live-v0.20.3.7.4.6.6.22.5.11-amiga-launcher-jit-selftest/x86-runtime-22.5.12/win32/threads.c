@@ -16,7 +16,7 @@
 #endif
 
 #define C (&w->cpu)
-#define QT_MAX 32
+#define QT_MAX 64   /* DX Library starts 32 loader threads besides the main one */
 #define QT_CSTACK (256u * 1024u)
 #define QT_GUEST_STACK (1024u * 1024u)
 #define QT_SLICE_MS 4u
