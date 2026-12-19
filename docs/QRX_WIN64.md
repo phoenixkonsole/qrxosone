@@ -264,3 +264,37 @@ Byte), bis die Werte sich unterscheiden oder der Timeout abläuft (`ERROR_TIMEOU
 Adressraum teilen und den Live-Wert bei jedem Reschedule neu prüfen, sind `WakeByAddressSingle/All`
 No-ops. Abgesichert durch `tests/x64/woa.c` (in `run-host-tests.sh`): Sofort-Rückgabe, Timeout und
 threadübergreifendes Wecken.
+
+## Spotify: Start→Login Windows vs. Linux, Hänger nach dem TLS-Handshake behoben (Stand 2026-12-18)
+
+**Messung** (Task #10): gleiche VM, gleicher Code, Host-Interpreter, Start bis zur Login-Seite mit
+grünem „Log in"-Knopf (Erkennung über `QRX_XSRV_SNAP`/`snap`-PPM). Windows mit den Pflicht-Flags und
+`QRX_W64_TIME_SCALE=0.1`, Linux (qrx-x64) mit denselben ANGLE/SwiftShader-Flags:
+
+| Variante | Läufe | Zeit bis Login | CPU (user+sys) |
+|---|---|---|---|
+| Spotify für Windows, qrx-win64, **vor** dem Fix | 9 | 62–86 s, aber 3× ~157 s | 53–73 s, im Hänger ~133 s |
+| Spotify für Windows, qrx-win64, **mit** Fix | 10 | **62,4–75,1 s** (Median 68 s), kein Ausreißer | 53–62 s |
+| Spotify für Linux, qrx-x64 | 5 | **81,0–82,1 s** | 79,6 s bei 81,4 s |
+
+Linux ist rein CPU-gebunden und sehr stabil (Dec-9-Binary: 83,4 s, also keine Regression); Windows ist
+damit etwa 15 % schneller. Die früher notierten 42–52 s (Windows) stammen von einer schnelleren Maschine.
+
+**Ursache der ~157-s-Läufe:** Chromiums `base::win::ObjectWatcher` (Lese-Überwachung der
+`WSAEventSelect`-Sockets) registriert für jedes Lesen ein `RegisterWaitForSingleObject` mit
+`WT_EXECUTEONLYONCE` und ruft `UnregisterWaitEx` für die **schon gefeuerte** Wartung erst später auf. Unser
+Warte-Handle war nur die Slot-Nummer (`0x73000000 + 4·i`), und der Slot wurde nach dem Feuern frei und
+sofort (niedrigster freier Slot) für die *nächste* Wartung desselben Sockets wiederverwendet — das späte
+`UnregisterWaitEx` brach dann die neue Wartung ab. Im Trace: `rwreg 23` → 7 ms später `rwunreg 23` →
+3 ms später kommt FD_READ (`SetEvent`), aber niemand wartet mehr. Der Socket (apresolve bzw.
+clienttoken) blieb nach dem TLS-Handshake mit ungelesenen Daten liegen, bis der Server die Verbindung
+nach 30–90 s schloss und Spotify neu anfing.
+
+**Fix** (`win64/net64.inc`): Warte-Handles tragen zusätzlich eine laufende Nummer
+(`RW_BASE + (seq·RW_MAX + slot)·4`), `UnregisterWaitEx` bricht nur ab, wenn das Handle noch genau zu dieser
+Wartung gehört (sonst: erledigte Einmal-Wartung, Erfolg wie unter Windows), und freie Slots werden
+reihum vergeben. Abgesichert durch `tests/x64/rwait.c` (in `run-host-tests.sh`; die alte Binary liefert
+dort `distinct=0` / `b fired=0`).
+
+Diagnose-Schalter dafür: `QRX_W64_NETTRACE=1` (Socket-Log), `strace -e trace=%net,poll` (zeigt per
+`MSG_PEEK`, dass Daten anliegen, aber kein `recv` folgt).

@@ -504,6 +504,7 @@ extern const qrx_mos_libdef_t qrx_mos_sdl2_ttf_lib;
 extern const qrx_mos_libdef_t qrx_mos_ixemul_lib;   /* qrx_mos_ixemul.c */
 void qrx_mos_ixemul_init(qrx_mos_t *m, uint32_t base, uint32_t index);
 extern const qrx_mos_libdef_t qrx_mos_xadmaster_lib;   /* qrx_mos_xad.c */
+extern const qrx_mos_libdef_t qrx_mos_xpkmaster_lib;   /* qrx_mos_xad.c */
 void qrx_mos_xad_init(qrx_mos_t *m);
 extern const qrx_mos_libdef_t qrx_mos_z_lib;
 extern const qrx_mos_libdef_t qrx_mos_screennotify_lib;
@@ -528,6 +529,9 @@ int qrx_mos_reggae_dispatch(qrx_mos_t *m, uint32_t obj, uint32_t msg, uint32_t *
 uint32_t qrx_mos_reggae_getattr(qrx_mos_t *m, uint32_t attr, uint32_t obj, uint32_t store);
 uint32_t qrx_mos_reggae_setattrs(qrx_mos_t *m, uint32_t obj, uint32_t tags);
 void qrx_mos_reggae_dispose(qrx_mos_t *m, uint32_t obj);
+uint32_t qrx_mos_reggae_makeclass(qrx_mos_t *m);
+int qrx_mos_reggae_is_class(uint32_t cls);
+uint32_t qrx_mos_reggae_newcustom(qrx_mos_t *m, uint32_t cls, uint32_t tags);
 uint64_t qrx_mos_reggae_pump(qrx_mos_t *m);
 void qrx_mos_reggae_cleanup(qrx_mos_t *m);
 extern const qrx_mos_libdef_t qrx_mos_jfif_lib;

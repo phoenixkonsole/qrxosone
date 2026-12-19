@@ -617,10 +617,16 @@ void qrx_mos_dos_cleanup(qrx_mos_t *m)
     uint32_t i;
     for (i = 0; i < QRX_MOS_MAX_FILES; i++) {
         if (m->files[i].used) {
+            uint32_t k;
             if (m->files[i].is_std)
                 fflush(m->files[i].fp);
-            else
+            else if (m->files[i].fp && !pipe_close(m->files[i].fp)) {
+                /* two handles may share one FILE (both ends of a PIPE:, irssi): closed once */
                 fclose(m->files[i].fp);
+                for (k = i + 1; k < QRX_MOS_MAX_FILES; k++)
+                    if (m->files[k].used && m->files[k].fp == m->files[i].fp)
+                        m->files[k].fp = NULL;
+            }
             if (m->files[i].host) {
                 if (m->files[i].delete_on_close)
                     unlink(m->files[i].host);
