@@ -2833,7 +2833,9 @@ static void app_terminate(qd_t *q)
     int reply = 1;
     if (app_delegate && responds(q, app_delegate, "applicationShouldTerminate:"))
         reply = (int)send1(q, app_delegate, "applicationShouldTerminate:", nsapp);
+    if (getenv("QRX_DARWIN_TRACE_ACTIONS")) fprintf(stderr, "qrx-darwin: terminate: delegate answers %d\n", reply);
     if (reply == 0) return;
+    if (reply == 2) return;   /* NSTerminateLater: the delegate finishes its work and sends replyToApplicationShouldTerminate: */
     notify(q, "NSApplicationWillTerminateNotification", nsapp, app_delegate, "applicationWillTerminate:");
     send0(q, send0(q, C(q, "NSUserDefaults"), "standardUserDefaults"), "synchronize");
     app_running = 0;
@@ -2841,8 +2843,11 @@ static void app_terminate(qd_t *q)
 }
 static void app_replyToTerminate(qd_t *q)
 {
+    if (getenv("QRX_DARWIN_TRACE_ACTIONS")) fprintf(stderr, "qrx-darwin: replyToApplicationShouldTerminate: %d\n", ARG(0) & 0xFF);
     if (ARG(0) & 0xFF) {
         notify(q, "NSApplicationWillTerminateNotification", nsapp, app_delegate, "applicationWillTerminate:");
+        send0(q, send0(q, C(q, "NSUserDefaults"), "standardUserDefaults"), "synchronize");
+        app_running = 0;
         qd_exit(q, 0);
     }
 }

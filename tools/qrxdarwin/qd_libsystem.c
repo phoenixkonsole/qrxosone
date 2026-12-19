@@ -581,11 +581,54 @@ static uint32_t next_word(args_t *a)
     return qd_arg(a->q, a->reg++);
 }
 
+/* UTF-16 code unit(s) to UTF-8; returns the bytes written (at most 4) */
+static int utf8_of(uint32_t c, char *o)
+{
+    if (c < 0x80) { o[0] = (char)c; return 1; }
+    if (c < 0x800) { o[0] = (char)(0xC0 | c >> 6); o[1] = (char)(0x80 | (c & 63)); return 2; }
+    if (c < 0x10000) { o[0] = (char)(0xE0 | c >> 12); o[1] = (char)(0x80 | (c >> 6 & 63)); o[2] = (char)(0x80 | (c & 63)); return 3; }
+    o[0] = (char)(0xF0 | c >> 18); o[1] = (char)(0x80 | (c >> 12 & 63)); o[2] = (char)(0x80 | (c >> 6 & 63)); o[3] = (char)(0x80 | (c & 63));
+    return 4;
+}
+
+/* positional arguments (%2$@): the word offset of each argument number, from the conversions' sizes */
+#define FMT_MAXPOS 32
+static int format_positions(const char *f, int *off)
+{
+    int words[FMT_MAXPOS + 1] = { 0 }, maxp = 0;
+    while ((f = strchr(f, '%'))) {
+        f++;
+        if (*f == '%') { f++; continue; }
+        int pos = 0;
+        const char *d = f;
+        while (isdigit((unsigned char)*d)) pos = pos * 10 + (*d++ - '0');
+        if (*d != '$' || pos < 1 || pos > FMT_MAXPOS) return 0;      /* mixed or too many: no positions */
+        f = d + 1;
+        int lng = 0;
+        while (*f && strchr("-+ #0'.*123456789", *f)) f++;
+        for (;; f++) {
+            if (*f == 'l') lng++;
+            else if (*f == 'q' || *f == 'j') lng = 2;
+            else if (!strchr("hztL", *f) || !*f) break;
+        }
+        char c = *f ? *f++ : 0;
+        words[pos] = strchr("eEfFgGaA", c) || (lng >= 2 && strchr("diuxXoc", c)) ? 2 : 1;
+        if (pos > maxp) maxp = pos;
+    }
+    off[1] = 0;
+    for (int i = 2; i <= maxp + 1 && i <= FMT_MAXPOS; i++)
+        off[i] = off[i - 1] + (words[i - 1] ? words[i - 1] : 1);
+    return maxp;
+}
+
 /* format into a host buffer (grows); returns the length */
 static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
 {
     size_t cap = 256, len = 0;
     char *buf = malloc(cap);
+    int posoff[FMT_MAXPOS + 2];
+    int npos = strchr(fmt, '$') ? format_positions(fmt, posoff) : 0;
+    const args_t base = *a;
     #define PUT(s, n) do { size_t _n = (n); while (len + _n + 1 > cap) buf = realloc(buf, cap *= 2); \
                            memcpy(buf + len, (s), _n); len += _n; } while (0)
     while (*fmt) {
@@ -599,6 +642,16 @@ static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
         char spec[64];
         int sl = 0, lng = 0, h = 0;
         spec[sl++] = *fmt++;
+        if (npos && isdigit((unsigned char)*fmt)) {      /* %N$: jump to argument N */
+            int pos = 0;
+            const char *d = fmt;
+            while (isdigit((unsigned char)*d)) pos = pos * 10 + (*d++ - '0');
+            if (*d == '$' && pos >= 1 && pos <= npos) {
+                *a = base;
+                if (a->mem) a->mem += 4 * (uint32_t)posoff[pos]; else a->reg += posoff[pos];
+                fmt = d + 1;
+            }
+        }
         while (*fmt && strchr("-+ #0'", *fmt) && sl < 40)
             spec[sl++] = *fmt++;
         if (*fmt == '*') { sl += snprintf(spec + sl, 12, "%d", (int32_t)next_word(a)); fmt++; }
@@ -655,9 +708,25 @@ static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
             free(t);
             continue;
         }
-        case 'C': case 'S':
-            next_word(a);
+        case 'C':       /* unichar */
+            n = utf8_of(next_word(a) & 0xFFFF, tmp);
             break;
+        case 'S': {     /* zero-terminated UTF-16 (big-endian in PowerPC memory) */
+            uint32_t p = next_word(a);
+            if (!p) { PUT("(null)", 6); continue; }
+            for (int i = 0; i < 1 << 20; i++, p += 2) {
+                uint32_t c = (uint32_t)qd_ptr(q, p)[0] << 8 | qd_ptr(q, p)[1];
+                if (!c) break;
+                if (c >= 0xD800 && c < 0xDC00) {
+                    uint32_t c2 = (uint32_t)qd_ptr(q, p + 2)[0] << 8 | qd_ptr(q, p + 2)[1];
+                    if (c2 >= 0xDC00 && c2 < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00); p += 2; }
+                }
+                char u[4];
+                int m = utf8_of(c, u);
+                PUT(u, (size_t)m);
+            }
+            continue;
+        }
         case 'n':
             qd_w32(q, next_word(a), (uint32_t)len);
             break;
@@ -2044,7 +2113,220 @@ static void f_CC_SHA256(qd_t *q)         /* (data, len, md) -> md */
     RET(A(2));
 }
 
+
+/* ---- zlib through the host's library: the PowerPC z_stream (56 bytes, big-endian) is mirrored
+ * into a host stream kept per guest address; only the counters and pointers cross over ---- */
+#include <zlib.h>
+#define ZS_MAX 64
+static struct { uint32_t g; z_stream z; int inflate; } zs_tab[ZS_MAX];
+
+static z_stream *zs_find(uint32_t g)
+{
+    for (int i = 0; i < ZS_MAX; i++)
+        if (zs_tab[i].g == g)
+            return &zs_tab[i].z;
+    return NULL;
+}
+
+static z_stream *zs_new(uint32_t g, int inflate)
+{
+    z_stream *z = zs_find(g);
+    if (z) {                                   /* a stream initialised twice without End */
+        for (int i = 0; i < ZS_MAX; i++)
+            if (zs_tab[i].g == g) {
+                if (zs_tab[i].inflate) inflateEnd(z); else deflateEnd(z);
+                zs_tab[i].g = 0;
+            }
+    }
+    for (int i = 0; i < ZS_MAX; i++)
+        if (!zs_tab[i].g) {
+            zs_tab[i].g = g;
+            zs_tab[i].inflate = inflate;
+            memset(&zs_tab[i].z, 0, sizeof(z_stream));
+            return &zs_tab[i].z;
+        }
+    return NULL;
+}
+
+static void zs_drop(uint32_t g)
+{
+    for (int i = 0; i < ZS_MAX; i++)
+        if (zs_tab[i].g == g)
+            zs_tab[i].g = 0;
+}
+
+/* guest -> host before a call; remembers the guest buffer bases to translate back */
+static void zs_in(qd_t *q, uint32_t g, z_stream *z, uint32_t *gin, uint32_t *gout)
+{
+    *gin = qd_r32(q, g);
+    *gout = qd_r32(q, g + 12);
+    z->next_in = *gin ? qd_ptr(q, *gin) : Z_NULL;
+    z->avail_in = qd_r32(q, g + 4);
+    z->next_out = *gout ? qd_ptr(q, *gout) : Z_NULL;
+    z->avail_out = qd_r32(q, g + 16);
+    z->total_in = qd_r32(q, g + 8);
+    z->total_out = qd_r32(q, g + 20);
+}
+
+static void zs_out(qd_t *q, uint32_t g, z_stream *z, uint32_t gin, uint32_t gout)
+{
+    if (gin) qd_w32(q, g, gin + (uint32_t)(z->next_in - qd_ptr(q, gin)));
+    qd_w32(q, g + 4, z->avail_in);
+    qd_w32(q, g + 8, (uint32_t)z->total_in);
+    if (gout) qd_w32(q, g + 12, gout + (uint32_t)(z->next_out - qd_ptr(q, gout)));
+    qd_w32(q, g + 16, z->avail_out);
+    qd_w32(q, g + 20, (uint32_t)z->total_out);
+    qd_w32(q, g + 24, 0);                       /* msg: no guest copy of zlib's message */
+    qd_w32(q, g + 44, z->data_type);
+    qd_w32(q, g + 48, (uint32_t)z->adler);
+}
+
+static void zs_init_ret(qd_t *q, uint32_t g, z_stream *z, int r)
+{
+    if (r != Z_OK) zs_drop(g);
+    else {
+        qd_w32(q, g + 8, 0); qd_w32(q, g + 20, 0); qd_w32(q, g + 24, 0);
+        qd_w32(q, g + 28, g);                  /* state: non-null, marks the stream as live */
+        qd_w32(q, g + 48, (uint32_t)z->adler);
+    }
+    RET(r);
+}
+
+static void f_deflateInit2_(qd_t *q)
+{
+    uint32_t g = A(0);
+    z_stream *z = zs_new(g, 0);
+    if (!z) { RET(Z_MEM_ERROR); return; }
+    zs_init_ret(q, g, z, deflateInit2(z, (int)A(1), (int)A(2), (int)A(3), (int)A(4), (int)A(5)));
+}
+
+static void f_deflateInit_(qd_t *q)
+{
+    uint32_t g = A(0);
+    z_stream *z = zs_new(g, 0);
+    if (!z) { RET(Z_MEM_ERROR); return; }
+    zs_init_ret(q, g, z, deflateInit(z, (int)A(1)));
+}
+
+static void f_inflateInit2_(qd_t *q)
+{
+    uint32_t g = A(0);
+    z_stream *z = zs_new(g, 1);
+    if (!z) { RET(Z_MEM_ERROR); return; }
+    z->next_in = qd_r32(q, g) ? qd_ptr(q, qd_r32(q, g)) : Z_NULL;
+    z->avail_in = qd_r32(q, g + 4);
+    zs_init_ret(q, g, z, inflateInit2(z, (int)A(1)));
+}
+
+static void f_inflateInit_(qd_t *q)
+{
+    uint32_t g = A(0);
+    z_stream *z = zs_new(g, 1);
+    if (!z) { RET(Z_MEM_ERROR); return; }
+    z->next_in = qd_r32(q, g) ? qd_ptr(q, qd_r32(q, g)) : Z_NULL;
+    z->avail_in = qd_r32(q, g + 4);
+    zs_init_ret(q, g, z, inflateInit(z));
+}
+
+static void zs_step(qd_t *q, int inflating)
+{
+    uint32_t g = A(0), gin, gout;
+    z_stream *z = zs_find(g);
+    if (!z) { RET(Z_STREAM_ERROR); return; }
+    zs_in(q, g, z, &gin, &gout);
+    int r = inflating ? inflate(z, (int)A(1)) : deflate(z, (int)A(1));
+    zs_out(q, g, z, gin, gout);
+    RET(r);
+}
+static void f_deflate(qd_t *q) { zs_step(q, 0); }
+static void f_inflate(qd_t *q) { zs_step(q, 1); }
+
+static void zs_end(qd_t *q, int inflating)
+{
+    uint32_t g = A(0);
+    z_stream *z = zs_find(g);
+    if (!z) { RET(Z_STREAM_ERROR); return; }
+    int r = inflating ? inflateEnd(z) : deflateEnd(z);
+    zs_drop(g);
+    qd_w32(q, g + 28, 0);
+    RET(r);
+}
+static void f_deflateEnd(qd_t *q) { zs_end(q, 0); }
+static void f_inflateEnd(qd_t *q) { zs_end(q, 1); }
+
+static void zs_reset(qd_t *q, int inflating)
+{
+    uint32_t g = A(0);
+    z_stream *z = zs_find(g);
+    if (!z) { RET(Z_STREAM_ERROR); return; }
+    int r = inflating ? inflateReset(z) : deflateReset(z);
+    qd_w32(q, g + 8, 0); qd_w32(q, g + 20, 0); qd_w32(q, g + 48, (uint32_t)z->adler);
+    RET(r);
+}
+static void f_deflateReset(qd_t *q) { zs_reset(q, 0); }
+static void f_inflateReset(qd_t *q) { zs_reset(q, 1); }
+
+static void f_deflateParams(qd_t *q)
+{
+    z_stream *z = zs_find(A(0));
+    RET(z ? deflateParams(z, (int)A(1), (int)A(2)) : Z_STREAM_ERROR);
+}
+
+static void f_deflateSetDictionary(qd_t *q)
+{
+    z_stream *z = zs_find(A(0));
+    RET(z ? deflateSetDictionary(z, P(1), A(2)) : Z_STREAM_ERROR);
+}
+
+static void f_inflateSetDictionary(qd_t *q)
+{
+    z_stream *z = zs_find(A(0));
+    RET(z ? inflateSetDictionary(z, P(1), A(2)) : Z_STREAM_ERROR);
+}
+
+static void f_deflateBound(qd_t *q)
+{
+    z_stream *z = zs_find(A(0));
+    RET(z ? deflateBound(z, A(1)) : compressBound(A(1)));
+}
+static void f_compressBound(qd_t *q) { RET(compressBound(A(0))); }
+static void f_crc32(qd_t *q) { RET(A(1) ? crc32(A(0), P(1), A(2)) : crc32(0, Z_NULL, 0)); }
+static void f_adler32(qd_t *q) { RET(A(1) ? adler32(A(0), P(1), A(2)) : adler32(0, Z_NULL, 0)); }
+
+/* compress(dest, &destLen, src, srcLen) and friends: destLen is a 32-bit big-endian uLong */
+static void z_oneshot(qd_t *q, int how)
+{
+    uLongf n = qd_r32(q, A(1));
+    int r = how == 0 ? compress(P(0), &n, P(2), A(3))
+          : how == 1 ? compress2(P(0), &n, P(2), A(3), (int)A(4))
+          : uncompress(P(0), &n, P(2), A(3));
+    qd_w32(q, A(1), (uint32_t)n);
+    RET(r);
+}
+static void f_compress(qd_t *q) { z_oneshot(q, 0); }
+static void f_compress2(qd_t *q) { z_oneshot(q, 1); }
+static void f_uncompress(qd_t *q) { z_oneshot(q, 2); }
+
+static uint32_t zlib_version_str;
+static void f_zlibVersion(qd_t *q)
+{
+    if (!zlib_version_str) {
+        const char *v = zlibVersion();
+        zlib_version_str = qd_malloc(q, (uint32_t)strlen(v) + 1);
+        strcpy((char *)qd_ptr(q, zlib_version_str), v);
+    }
+    RET(zlib_version_str);
+}
+
 const qd_export_t qd_libsystem[] = {
+    /* zlib */
+    { "_deflateInit_", f_deflateInit_ }, { "_deflateInit2_", f_deflateInit2_ }, { "_deflate", f_deflate },
+    { "_deflateEnd", f_deflateEnd }, { "_deflateReset", f_deflateReset }, { "_deflateParams", f_deflateParams },
+    { "_deflateSetDictionary", f_deflateSetDictionary }, { "_deflateBound", f_deflateBound },
+    { "_inflateInit_", f_inflateInit_ }, { "_inflateInit2_", f_inflateInit2_ }, { "_inflate", f_inflate },
+    { "_inflateEnd", f_inflateEnd }, { "_inflateReset", f_inflateReset }, { "_inflateSetDictionary", f_inflateSetDictionary },
+    { "_compress", f_compress }, { "_compress2", f_compress2 }, { "_uncompress", f_uncompress },
+    { "_compressBound", f_compressBound }, { "_crc32", f_crc32 }, { "_adler32", f_adler32 }, { "_zlibVersion", f_zlibVersion },
     { "_vm_map", f_vm_map }, { "_backtrace", f_backtrace }, { "_nextafter", f_nextafter }, { "_nextafterf", f_nextafterf },
     { "_CC_MD5_Init", f_CC_MD5_Init }, { "_CC_MD5_Update", f_CC_MD5_Update }, { "_CC_MD5_Final", f_CC_MD5_Final }, { "_CC_MD5", f_CC_MD5 },
     { "_CC_SHA256_Init", f_CC_SHA256_Init }, { "_CC_SHA256_Update", f_CC_SHA256_Update },

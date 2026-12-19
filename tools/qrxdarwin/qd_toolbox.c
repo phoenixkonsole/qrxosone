@@ -2959,6 +2959,7 @@ const qd_export_t qd_toolbox[] = {
     X(InstallEventLoopTimer), X(RemoveEventLoopTimer), X(SetEventLoopTimerNextFireTime), X(RunApplicationEventLoop),
     X(QuitApplicationEventLoop), X(RunAppModalLoopForWindow), X(QuitAppModalLoopForWindow),
     X(GetNextEvent), X(WaitNextEvent), X(EventAvail), X(FlushEvents), X(GetKeys), X(Button), { "_StillDown", f_Button },
+    { "_GetCurrentButtonState", f_Button }, { "_GetCurrentEventButtonState", f_Button },   /* bit 0: the primary button */
     X(GetMouse), X(GetCurrentKeyModifiers), X(KLGetCurrentKeyboardLayout), X(KLGetKeyboardLayoutProperty), X(UCKeyTranslate), X(UCCompareTextDefault), X(LMGetKbdType), { "_GetCurrentEventKeyModifiers", f_GetCurrentKeyModifiers },
     Z(SetEventMask), Z(SetMouseCoalescingEnabled),
     /* QuickDraw */

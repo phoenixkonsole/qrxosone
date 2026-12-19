@@ -1359,6 +1359,7 @@ static const qrx_syslocale_t *sys_locale(void)
     }
     return &l;
 }
+const qrx_syslocale_t *qd_sys_locale(void) { return sys_locale(); }
 static const char *user_lang(char *b, size_t n)
 {
     snprintf(b, n, "%s", sys_locale()->iso);
@@ -1401,6 +1402,10 @@ static void f_CFLocaleCopyCurrent(qd_t *q)
             { "locale:grouping separator", sl->group }, { "kCFLocaleGroupingSeparatorKey", sl->group },
             { "locale:currency symbol", sign }, { "kCFLocaleCurrencySymbolKey", sign },
             { "locale:currency code", sl->currency }, { "kCFLocaleCurrencyCodeKey", sl->currency },
+            /* the exported constants' own spellings (kCFLocaleDecimalSeparator and friends) */
+            { "kCFLocaleIdentifier", id }, { "kCFLocaleLanguageCode", b }, { "kCFLocaleCountryCode", cc },
+            { "kCFLocaleDecimalSeparator", sl->decimal }, { "kCFLocaleGroupingSeparator", sl->group },
+            { "kCFLocaleCurrencySymbol", sign }, { "kCFLocaleCurrencyCode", sl->currency },
         };
         for (size_t i = 0; i < sizeof kv / sizeof kv[0]; i++)
             qd_cf_dict_set(q, d, qd_cf_string(q, kv[i][0]), qd_cf_string(q, kv[i][1]));
@@ -1412,6 +1417,8 @@ static void f_CFLocaleCopyCurrent(qd_t *q)
 static void f_CFLocaleGetValue(qd_t *q)
 {
     const char *k = qd_cf_cstr(q, A(1));
+    if (getenv("QRX_DARWIN_TRACE_LOCALE"))
+        fprintf(stderr, "qrx-darwin: CFLocaleGetValue %s (lr %08x)\n", k ? k : "?", q->p.cpu.lr);
     RET(A(0) && k ? qd_cf_dict_get(q, A(0), k) : 0);
 }
 static void f_CFLocaleGetIdentifier(qd_t *q) { RET(A(0) ? qd_cf_dict_get(q, A(0), "locale:id") : 0); }
@@ -3293,6 +3300,13 @@ static void f_CFBundleCopyLocalizedString(qd_t *q)
     const char *t = qd_cf_cstr(q, A(3));
     uint32_t d = bundle_path(q, A(0), bp, sizeof bp) ? strings_table(q, bp, t && *t ? t : "Localizable") : 0;
     int i = d && key ? qd_cf_dict_find(q, d, key) : -1;
+    const char *want = getenv("QRX_DARWIN_TRACE_LOCKEY");   /* debug: who asks for this string */
+    if (want && key && !strcmp(qd_cf_cstr(q, key) ? qd_cf_cstr(q, key) : "", want)) {
+        uint32_t sp = q->p.cpu.gpr[1];
+        fprintf(stderr, "qrx-darwin: localized string %s asked from %x:", want, q->p.cpu.lr);
+        for (int k = 0; k < 16 && sp && sp < QD_SPACE; k++) { sp = qd_r32(q, sp); if (!sp || sp >= QD_SPACE) break; fprintf(stderr, " %x", qd_r32(q, sp + 8)); }
+        fputc('\n', stderr);
+    }
     if (i >= 0) { RET(qd_cf_dict_value(q, d, (uint32_t)i)); return; }
     const char *v = qd_cf_cstr(q, val);
     RET(v && *v ? val : key);
