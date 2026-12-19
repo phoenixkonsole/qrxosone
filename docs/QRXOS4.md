@@ -577,8 +577,10 @@ KickstartStudio camd.library.
 State per app in `docs/compat/apps.tsv`. Run in QRX OS One 64:
 
 - MCAmiga 1.0 shows both of its file lists (`compat/screenshots/mcamiga-1.0-os4-qrxdesktop.png`).
-- Amelinium 2.0.3 shows its language choice on the first start and then its browser window
-  (`compat/screenshots/amelinium-2.0.3-os4-qrxdesktop.png`).
+- Amelinium 2.0.3 (OS4Depot) and 2.0.4 (Aminet) show the language choice on the first start
+  and then the browser window (`compat/screenshots/amelinium-2.0.4-os4-qrxdesktop.png`).
+- iGame 3.0.0 shows its main window with the filter, the games list, the genres and the menus
+  (`compat/screenshots/igame-3.0.0-os4-qrxdesktop.png`).
 - TeX Live 2025: `pdftex -ini` builds `pdflatex.fmt`, then pdfLaTeX sets a one-page PDF
   (`compat/screenshots/texlive-2025-os4-hello-pdf.png`, the page it wrote).
 - irssi 1.4.5 opens its own terminal window when started from a shell
@@ -587,10 +589,8 @@ State per app in `docs/compat/apps.tsv`. Run in QRX OS One 64:
 markdown.datatype 1.3.1 is a PPC datatype class, which QRXOS4 does not load. Its MarkdownPrefs
 program opens its ReAction window on the host.
 
-iGame 3.0.0 opens its libraries. It then stops at the first `MUI_MakeObject(MUIO_Label)` of its
-main window, so no window appears. Urltext.mcc, render.library and guigfx are missing, but iGame
-does without them. The Blackflow full version is sold on itch.io, which cannot be reached from
-here.
+Urltext.mcc, render.library and guigfx are missing for iGame, but it does without them. The
+Blackflow full version is sold on itch.io, which cannot be reached from here.
 
 Fixed for these programs:
 
@@ -600,5 +600,9 @@ Fixed for these programs:
 - intuition `GadgetBox` gives a gadget's box. irssi's terminal gadget, a class of its own in a
   ReAction layout, reads its size from it; before that it stayed empty.
 - utility `Strlen` was missing.
+- A `--mem` larger than the largest free block less 256 MB is cut down, with a message.
+  Earlier, iGame and LumiGram stopped without a window after `--mem 1200`, because the
+  `muimaster.library` opened after that could no longer be loaded. A program that names
+  muimaster.library now gets Zune opened before its guest memory is taken.
 - When two DOS handles share one host `FILE` (both ends of a `PIPE:`, irssi), it is closed only
   once at exit (the host aborted with a double free).
