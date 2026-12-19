@@ -357,11 +357,8 @@ static uint32_t reg(qrx_mos_t *m, uint8_t r)
  * Workbench (qrx_os4_gfx.c). */
 static uint32_t p96_id, p96_w, p96_h, p96_d;
 static uint32_t p96_scr[4], p96_scrbm[4][2];     /* screens p96OpenScreenTagList opened at 8 bits, their BitMaps */
-/* 8-bit BitMaps p96AllocBitMap got from graphics. FireFront keeps about 180 (each unit and explosion
- * frame its own); past the end of this table a BitMap became an ARGB one of qrx_os4_gfx.c, where
- * its read-back check failed and it set every picture pixel by pixel. */
-#define P96_MAXBM 1024
-static uint32_t p96_bm[P96_MAXBM], p96_bmw[P96_MAXBM], p96_bmh[P96_MAXBM];
+#define P96_MAXBM 1024     /* (FireFront: well over 64, its sprites turned in every direction) */
+static uint32_t p96_bm[P96_MAXBM], p96_bmw[P96_MAXBM], p96_bmh[P96_MAXBM];   /* 8-bit BitMaps p96AllocBitMap got from graphics */
 
 static uint32_t p96_tag(uint32_t t)
 {
@@ -448,7 +445,7 @@ static int os3_p96(qrx_mos_t *m, const char *name, const uint32_t *arg, uint32_t
         if (i == P96_MAXBM) return 0;
         d[0] = arg[1]; d[1] = arg[2]; d[2] = arg[3]; d[3] = arg[4]; a[0] = arg[5];
         *r = qrx_os4_mos_call(m, "graphics.library", -918, d, a);   /* AllocBitMap */
-        if (*r) { p96_bm[i] = *r; p96_bmw[i] = arg[1]; p96_bmh[i] = arg[2]; }
+        if (*r) { p96_bm[i] = *r; p96_bmw[i] = arg[1]; p96_bmh[i] = arg[2]; qrx_os4_gfx_forget(*r); }
         if (m->trace) qrx_mos_log(m, "p96AllocBitMap(%u, %u, %u) -> %08x (graphics)", arg[1], arg[2], arg[3], *r);
         return 1;
     }

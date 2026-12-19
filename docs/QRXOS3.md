@@ -1058,7 +1058,8 @@ BitMaps. FireFront allocates about 190: a frame of each unit and of each explosi
 `p96WritePixelArray` wrote grey into it, and ReadPixel then did not read back the pens the game
 had written. The game's check after writing failed, so it set the picture again pixel by pixel
 with `WritePixel` (tileset 28 s, explosions 20 s). The table now holds 1024 BitMaps
-(`P96_MAXBM`).
+(`P96_MAXBM`). The QRXMorphOS session made the same change at the same time (d64d0fe5). Its
+version also forgets the ARGB BitMaps of `qrx_os4_gfx.c` once they are freed.
 
 In a traced run, all 192 BitMaps and 108 `p96WritePixelArray` calls go to graphics BitMaps, with
 no `WritePixel` at all (before: about 255,000 calls). In QRX OS One 64 the game is on screen about

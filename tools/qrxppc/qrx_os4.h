@@ -116,6 +116,8 @@ int qrx_os4_dos_method(qrx_mos_t *m, struct qrx_os4 *o, const char *name, uint32
 /* Picasso96API, datatypes pictures and their bitmaps in graphics/intuition (qrx_os4_gfx.c):
  * 1 if handled, result in *r. */
 int qrx_os4_gfx_method(qrx_mos_t *m, struct qrx_os4 *o, const char *lib, const char *name, uint32_t *r);
+/* a BitMap at `bm` is not (any longer) a soft bitmap: graphics freed one there and gave the address out again */
+void qrx_os4_gfx_forget(uint32_t bm);
 
 /* BOOPSI (qrx_os4_boopsi.c): the system classes' h_Entry are entry0 + 4 * n. */
 void qrx_os4_boopsi_init(qrx_mos_t *m, struct qrx_os4 *o, uint32_t entry0);
