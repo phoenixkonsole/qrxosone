@@ -5,7 +5,9 @@ QRX OS One 64 (64-Bit-AROS auf dem 68100EC64, mehrere Kerne), mit einem Paket f�
 Änderungen und Diffs, zeilenweises Stagen, Commits, Verlauf, Branches, Merge, Rebase, Cherry-Pick,
 Stash, Tags, Fetch/Pull/Push/Clone, Anmeldung bei GitHub mit Token.
 
-![Änderungen und Diff](../../docs/armithlon/screenshots/pawhub-changes-diff.png)
+![PawHub in ThunderCat auf QRX OS One 64: Änderungen und Diff](../../docs/armithlon/screenshots/pawhub-qrxos64-diff.png)
+
+*PawHub im Desktop von QRX OS One 64 (68100EC64, 2 Kerne), aus dem Desktop-Test mit Mausklicks.*
 
 ## Aufbau
 
@@ -159,13 +161,20 @@ RAM. Dazu:
   Ergebnis: das Fenster „PawHub – ThunderCat for AROS“ mit dem Willkommensdialog. Es blieb 21 Minuten
   ohne Abbruch offen, der Server lief weiter. Mit `QRX_SKIP_WELCOME=1` (Willkommen als erledigt in
   `Storage/localstorage.json`) öffnet PawHub den Dialog „Add local repository“ mit `/SYS/Home/proj`; dorthin
-  führen git `--version`, `rev-parse`, `worktree list`. Weiter geht es dort erst mit einem Klick, und
-  Maus und Tastatur gibt es in diesem Test nicht. `QRX_TRACE=1` protokolliert jeden Schritt von
+  führen git `--version`, `rev-parse`, `worktree list`.
+- **Mit Maus und Tastatur im Desktop-System: PASS.** `QRX_COMMIT_TEST=1` schickt über `--events` der
+  Engine (gelesen von `C:EC64Input`) zu festen Zeiten Klicks und Tasten: „Add repository“, `src/main.c`
+  (Diff mit Syntaxfarben im Highlighter-Worker), die Zusammenfassung „Commit from QRX OS One 64“ getippt,
+  „Commit 2 files to main“. Danach prüft git auf dem Host: der Commit ist da (Autor aus
+  `SYS:Home/PawHub/.gitconfig`), `src/main.c` hat die Änderung, nichts mehr offen, `git fsck --strict`
+  sauber. Das erste Fenster nimmt den ersten Klick zum Aktivieren, deshalb zwei weitere. Die Zeiten passen
+  zum Bau-Rechner (Dialog nach rund 450 s, Repository-Ansicht nach rund 650 s); `QRX_EVENTS_SHIFT`
+  verschiebt sie. Bilder: `docs/armithlon/screenshots/pawhub-qrxos64-diff.png`, `…-committed.png`.
+  `QRX_TRACE=1` protokolliert jeden Schritt von
   `Browser`, die Server-Aufrufe und die Seite selbst (`SYS:Home/PawHub/trace-js.log`, aus
   `web/shims/storage.js`, nur wenn die Datei `trace-js` da ist).
 - **Noch nicht im Gast getestet:** HTTPS-Fetch/Push gegen github.com aus dem Gast (die Bauumgebung hat
-  kein Netz zu GitHubs Git-Hosts), der ASL-Ordnerdialog, Eingaben mit Maus und Tastatur im Desktop-Test
-  (`--events` der Engine bringt dort input.device zu Fall, `tools/pawslic3/README.md`).
+  kein Netz zu GitHubs Git-Hosts), der ASL-Ordnerdialog.
 
 ### Im Gast gefundene und behobene Punkte
 
@@ -204,8 +213,8 @@ github.com) und in der Herkunftsangabe („based on GitHub Desktop“).
 
 ## Offen
 
-- Oberfläche in ThunderCat im Gast weiter prüfen, mit Maus und Tastatur (Commit, Diff, Verlauf):
-  der Desktop-Test kommt bis zum Dialog „Add local repository“; Startzeit mit/ohne Bytecode-Cache messen.
+- Im Desktop-Test weitere Wege klicken (Verlauf, Branches, Menüleiste, Anmeldedialog); Startzeit
+  mit/ohne Bytecode-Cache messen (im Test: Fenster mit Dialog rund 7 Minuten nach dem Einschalten des emulierten Rechners).
 - Geckos „IPC I/O Parent“-Abbruch selbst (ThunderCat): er trat nur auf, nachdem der Server beendet war.
   Seine Ursache in Gecko ist nicht geklärt.
 - HTTPS-Remotes aus dem Gast gegen github.com prüfen (Clone/Fetch/Push, Fortschritt, Fehlertexte).

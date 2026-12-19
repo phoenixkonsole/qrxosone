@@ -278,7 +278,8 @@ Einstellungen, Zugangsdaten, die globale Git-Konfiguration (`.gitconfig`) und da
 Revision 2 (19.12.2026): gebaut mit `prebuilt-toolchains` 5684e57; Start aus dem Desktop behoben (Stack,
 Adresse an das Browser-Skript, Server endet nicht mehr unter dem offenen Fenster); Repository-Liste und
 Einstellungen in `SYS:Home/PawHub/Storage` statt in Geckos IndexedDB. Im Desktop-System (4 GB, 2 Kerne)
-öffnet `Start` das PawHub-Fenster in ThunderCat und läuft ohne Abbruch (Einzelheiten in
+öffnet `Start` das PawHub-Fenster in ThunderCat und läuft ohne Abbruch; ein Test mit Mausklicks und Tastatur
+fügt das Repository hinzu, zeigt den Diff und macht einen Commit, den git auf dem Host prüft (Einzelheiten in
 [tools/pawhub](../../tools/pawhub/README.md)).
 
 **Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawhub-1.0-2` anlegen und genau diese Datei anhängen.
