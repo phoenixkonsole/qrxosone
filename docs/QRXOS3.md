@@ -1049,3 +1049,31 @@ noch nicht.
 `FirstGadget` (Offset 326) eine Kopie des Tiefen-Gadgets (`GTYP_SDEPTH`, Größe vom echten
 Gadget). DTView2 sucht in dieser Liste nach der Größe der Titelleiste und lief vorher in einer
 Endlosschleife.
+
+## Blits zwischen eigenen planaren Bitmaps und Truecolor-Bildschirmen: ATcadMax (2026-12-19)
+
+ATcadMax 3.35 (gfx/edit, 2D-CAD) bittet um einen 8-Bit-Bildschirm (UAE 1280x720). QRXOS3 öffnet
+dafür den eigenen 24-Bit-Modus des Displays. Seine Symbolleisten lädt das Programm aus `.bar`-Dateien in
+eigene planare 3-Bit-Bitmaps (`InitBitMap`, Planes im Chip-RAM) und kopiert sie mit `ClipBlit` in
+die Fenster. Den Hintergrund unter seinen Dialogen sichert es mit `ClipBlit` in eine solche Bitmap
+und stellt ihn danach wieder her.
+
+- **Pens über die Palette (`pl_blit`):** AROS nimmt beim Blit zwischen einer planaren Bitmap und
+  einer Truecolor-Bitmap die Pen-Nummer als Pixelwert bzw. die unteren Bits des Pixelwerts als Pen.
+  Unter AmigaOS sind beide Seiten Pens. `ClipBlit` und `BltBitMapRastPort` rechnen jetzt selbst um,
+  wenn eine Seite eine planare Bitmap des Programms ist und die andere ein Bildschirm mit mehr als
+  8 Bit: Pens werden über die Farbtabelle des Bildschirms zu Farben und Farben zum nächstgelegenen
+  Pen. Der Minterm wird Bit für Bit auf die Pens angewendet. Gelesen und geschrieben wird über eine
+  Hilfs-Bitmap mit graphics' eigenen Blits, damit auch verdeckte Teile von Smart-Refresh-Fenstern
+  stimmen. Vorher blieb nach dem Schließen des Versionsdialogs ein rotes Rechteck stehen
+  (Navy 0x000026 → Pen 6 = Rot).
+- **Backfill der Bildschirme von Programmen:** Was ein geschlossenes Fenster auf dem Bildschirm
+  selbst freilegt, füllt AROS jetzt mit Farbe 0 (`InstallLayerInfoHook(LAYERS_BACKFILL)`) statt mit
+  der Akzentfarbe von QRX OS One.
+
+Offen: Die Symbole der Leisten fehlen weiterhin, man sieht nur die Rahmen. Der Bildschirm ist ein
+emulierter planarer Bildschirm (`planar_open`). Fenster an der Bildschirmecke zeichnen in die Planes,
+Fenster mit Versatz (die Leisten bei y=12) direkt auf den Host. `planar_show` malt bei jeder Änderung
+der Planes das ganze Bild über den Bildschirm-RastPort und überschreibt dabei die direkt gezeichneten
+Fensterinhalte. Ein Versuch mit eigenen Layern pro Fenster auf den Planes hat das nicht gelöst; ohne
+Planar-Emulation (`QRX_OS3_NOPLANAR`) bleibt ATcadMax nach `OpenScreen` stehen.
