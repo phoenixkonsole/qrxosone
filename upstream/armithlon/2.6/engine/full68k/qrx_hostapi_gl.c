@@ -29,7 +29,15 @@ static bool tex2d_on;
 /* GL_EXT_framebuffer_object: the bound framebuffer's texture is drawn into (qrx_hg_render_target).
    Its row 0 is GL's bottom row, the target's row 0 its top: pictures drawn there are turned over. */
 static bool fb_active;
+#define GL_FB_MAX 256u
+static uint32_t fb_tex[GL_FB_MAX],fb_next=1,fb_bound;
+/* glScissor: clears stay inside the rectangle (Allegro clips al_clear_to_color with it) */
+static bool scissor_on;
+static int fblog=-1;   /* QRX_GL_FBLOG=1: framebuffer binds, viewports and draws from their textures */
+#define FBLOG(...) do{ if(fblog<0)fblog=getenv("QRX_GL_FBLOG")!=NULL; if(fblog)fprintf(stderr,"[GLFB] " __VA_ARGS__); }while(0)
+static int sc_x,sc_y,sc_w,sc_h;
 static void fb_apply(void);
+static uint8_t *tex_pixels(uint32_t hg,unsigned *w,unsigned *h);
 typedef struct { uint32_t hg; int w,h; bool linear,wrap_s,wrap_t; } GLTex;
 #define GL_TEX_MAX 4096u
 static GLTex gltex[GL_TEX_MAX];
@@ -144,6 +152,7 @@ static void set_cap(uint32_t cap,bool on){
     case 0x0DE1:tex2d_on=on;break;
     case 0x0B44:st.cull=on?(st.cull?st.cull:HG_CULL_BACK):HG_CULL_NONE;break;
     case 0x0B60:st.fog=on;break;
+    case 0x0C11:scissor_on=on;break;
     default:break;
     }
 }
@@ -169,10 +178,25 @@ GLF(gl_FrontFace){UNUSED_ARGS;ensure();st.front_ccw=a[0]!=0x900;return 0;}
 GLF(gl_ColorMask){UNUSED_ARGS;ensure();st.color_write=(a[0]|a[1]|a[2]|a[3])&255u;return 0;}
 GLF(gl_ClearColor){UNUSED_ARGS;for(int i=0;i<4;i++)clear_rgba[i]=F(i);return 0;}
 GLF(gl_ClearDepth){UNUSED_ARGS;clear_z=(float)api_double(a);return 0;}
-GLF(gl_Clear){UNUSED_ARGS;ensure();qrx_hg_clear((a[0]&0x4000u)!=0,(a[0]&0x100u)!=0,clear_rgba[0],clear_rgba[1],clear_rgba[2],clear_rgba[3],clear_z);return 0;}
+GLF(gl_Clear){
+    UNUSED_ARGS;ensure();
+    bool col=(a[0]&0x4000u)!=0,dep=(a[0]&0x100u)!=0;
+    if(scissor_on){
+        if(sc_w<=0||sc_h<=0)return 0;
+        /* GL counts rows from the bottom; the target from its top, unless a framebuffer
+           object is turned over */
+        int y=fb_active?sc_y:(int)win_h-sc_y-sc_h;
+        qrx_hg_clear_rect(col,dep,clear_rgba[0],clear_rgba[1],clear_rgba[2],clear_rgba[3],clear_z,sc_x,y,sc_w,sc_h);
+        return 0;
+    }
+    qrx_hg_clear(col,dep,clear_rgba[0],clear_rgba[1],clear_rgba[2],clear_rgba[3],clear_z);
+    return 0;
+}
+GLF(gl_Scissor){UNUSED_ARGS;sc_x=(int)a[0];sc_y=(int)a[1];sc_w=(int)a[2];sc_h=(int)a[3];return 0;}
 GLF(gl_Viewport){
     UNUSED_ARGS;ensure();
     vp_x=(int)a[0];vp_y=(int)a[1];vp_w=(int)a[2];vp_h=(int)a[3];
+    if(fb_active)FBLOG("viewport %d %d %d %d\n",vp_x,vp_y,vp_w,vp_h);
     /* The picture is as large as the window: a viewport over a larger window than the 640x480
        start says so (Lugaru draws at 800x600), and the target grows to it. */
     if(!fb_active&&!vp_x&&!vp_y&&vp_w>=320&&vp_h>=200&&vp_w<=2048&&vp_h<=2048&&((unsigned)vp_w>win_w||(unsigned)vp_h>win_h)){
@@ -496,6 +520,33 @@ GLF(gl_DrawArrays){
     Mat mvp;mat_mul(&mvp,&stack_pr[top_pr],&stack_mv[top_mv]);
     uint32_t n=a[2]>IMM_MAX?IMM_MAX:a[2];
     for(uint32_t i=0;i<n;i++)fetch_array_vertex(c,a[1]+i,&mvp,&stack_tx[top_tx],&imm[i]);
+    if(fblog!=0&&tex2d_on&&n>=4){
+        static unsigned logged;
+        bool from_fb=false;
+        for(unsigned k=1;k<fb_next&&k<GL_FB_MAX;k++)if(fb_tex[k]&&fb_tex[k]==bound_tex)from_fb=true;
+        if(gltex[bound_tex].w<512)from_fb=false;                       /* not the font pages */
+        if(fb_active&&gltex[bound_tex].w==4096&&logged<150)from_fb=true;  /* sprites into a framebuffer */
+        if(from_fb&&logged<300){
+            logged++;
+            const char *dd=getenv("QRX_GL_FBDUMP");   /* a directory: the framebuffer textures as PPM, once */
+            if(dd&&logged==250){
+                for(unsigned k=1;k<fb_next&&k<GL_FB_MAX;k++){
+                    uint32_t t=fb_tex[k];
+                    if(!t||t>=GL_TEX_MAX||!gltex[t].hg)continue;
+                    unsigned tw2=0,th2=0;
+                    uint8_t *px=tex_pixels(gltex[t].hg,&tw2,&th2);
+                    if(!px)continue;
+                    char fn[512];snprintf(fn,sizeof fn,"%s/fbtex-%u.ppm",dd,(unsigned)t);
+                    FILE *f=fopen(fn,"wb");
+                    if(f){fprintf(f,"P6 %u %u 255\n",tw2,th2);for(size_t i=0;i<(size_t)tw2*th2;i++)fwrite(px+i*4,1,3,f);fclose(f);}
+                    free(px);
+                }
+            }
+            FBLOG("draw tex %u (%dx%d) into %s vp %d %d %d %d n %u: (%.3f %.3f uv %.3f %.3f) (%.3f %.3f uv %.3f %.3f) (%.3f %.3f uv %.3f %.3f)\n",
+                (unsigned)bound_tex,gltex[bound_tex].w,gltex[bound_tex].h,fb_active?"fbo":"screen",vp_x,vp_y,vp_w,vp_h,(unsigned)n,
+                imm[0].x/imm[0].w,imm[0].y/imm[0].w,imm[0].u,imm[0].v,imm[1].x/imm[1].w,imm[1].y/imm[1].w,imm[1].u,imm[1].v,imm[2].x/imm[2].w,imm[2].y/imm[2].w,imm[2].u,imm[2].v);
+        }
+    }
     flush_prim(a[0],imm,n);
     return 0;
 }
@@ -655,8 +706,6 @@ GLF(glu_ErrorString){
 GLF(glu_GetString){UNUSED_ARGS;return put_string(c,5,a[0]==100800?"1.2":"");}
 /* ---- reading textures back, copies, pixels, and framebuffer objects (Allegro 5 draws its
    bitmaps into textures; without FBOs it locks them and reads them back) ---- */
-#define GL_FB_MAX 256u
-static uint32_t fb_tex[GL_FB_MAX],fb_next=1,fb_bound;
 /* The bound framebuffer's texture, 0 the window */
 static uint32_t fb_target_hg(void){
     uint32_t t=fb_bound&&fb_bound<GL_FB_MAX?fb_tex[fb_bound]:0;
@@ -664,6 +713,7 @@ static uint32_t fb_target_hg(void){
 }
 static void fb_apply(void){
     uint32_t hg=fb_target_hg();
+    {uint32_t t=fb_bound&&fb_bound<GL_FB_MAX?fb_tex[fb_bound]:0;FBLOG("fb %u tex %u hg %u %dx%d\n",(unsigned)fb_bound,(unsigned)t,(unsigned)hg,t<GL_TEX_MAX?gltex[t].w:0,t<GL_TEX_MAX?gltex[t].h:0);}
     if(!qrx_hg_render_target)return;
     if(hg&&qrx_hg_render_target(hg)){fb_active=true;return;}
     qrx_hg_render_target(0);fb_active=false;
@@ -836,7 +886,7 @@ const QRXHostApi qrx_api_gl[]={
     API("glColor3fv",1,gl_Color3fv),API("glColor4fv",1,gl_Color4fv),API("glColor4ubv",1,gl_Color4ubv),
     API("glTexCoord2f",2,gl_TexCoord2f),API("glTexCoord2d",4,gl_TexCoord2d),API("glTexCoord2fv",1,gl_TexCoord2fv),
     API("glNormal3f",3,gl_noop),API("glNormal3fv",1,gl_noop),API("glShadeModel",1,gl_noop),API("glHint",2,gl_noop),API("glFlush",0,gl_noop),API("glFinish",0,gl_noop),
-    API("glPolygonMode",2,gl_noop),API("glDrawBuffer",1,gl_noop),API("glReadBuffer",1,gl_noop),API("glDepthRange",4,gl_noop),API("glScissor",4,gl_noop),
+    API("glPolygonMode",2,gl_noop),API("glDrawBuffer",1,gl_noop),API("glReadBuffer",1,gl_noop),API("glDepthRange",4,gl_noop),API("glScissor",4,gl_Scissor),
     API("glLineWidth",1,gl_noop),API("glPointSize",1,gl_noop),API("glPolygonOffset",2,gl_noop),API("glTexGeni",3,gl_noop),
     API("glFogf",2,gl_noop),API("glFogi",2,gl_noop),API("glFogfv",2,gl_noop),API("glLightfv",3,gl_noop),API("glMaterialfv",3,gl_noop),API("glLightModelfv",2,gl_noop),
     API("glEnable",1,gl_Enable),API("glDisable",1,gl_Disable),API("glBlendFunc",2,gl_BlendFunc),API("glDepthFunc",1,gl_DepthFunc),API("glDepthMask",1,gl_DepthMask),
