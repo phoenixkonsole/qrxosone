@@ -1412,3 +1412,9 @@ and the demo's main() takes them as argc/argv: 20 "arguments" read through text 
   `Text.mui`-Objekt an (`mcc_alias`); `MUIA_Urltext_Text` (oder `MUIA_Urltext_Url`, wenn kein Text
   angegeben ist) wird zu `MUIA_Text_Contents`. Der Link ist damit sichtbar, aber nicht anklickbar
   (UniPrefs, About-Seite).
+
+## QRXOS3: Atari800-RTG im Vollbild (2026-12-19)
+
+- `p96AllocModeListTagList` gibt jetzt eine Liste von `struct P96Mode` zurück (Breite 0x3e, Höhe 0x40, Tiefe 0x42, DisplayID 0x44). Die Liste hat 320x240 bis 1024x768 bei 8, 16 und 24 Bit, die IDs kommen aus cybergraphics `BestCModeIDTagList`. Sie wird einmal gebaut; `p96FreeModeList` gibt sie nicht frei.
+- audio.device: `ADCMD_ALLOCATE` (0x20) per DoIO teilt die erste Kanalmaske aus `ioa_Data` zu. `ADCMD_FREE`, `SETPREC` und `LOCK` werden ohne Fehler beantwortet. Bisher kam `IOERR_NOCMD` zurück, und Atari800 meldete "Paula unavailable".
+- Ergebnis: der Altirra-Bootschirm erscheint im Vollbild, der POKEY-Ton geht direkt über Paula (15977 Hz). Es läuft mit etwa 15 von 50 Bildern pro Sekunde.
