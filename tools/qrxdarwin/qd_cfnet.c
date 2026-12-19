@@ -11,6 +11,9 @@
 #include <stdlib.h>
 #include <string.h>
 #include <strings.h>
+#ifdef QD_HAVE_CURL
+#include <curl/curl.h>
+#endif
 
 #define A(i) qd_arg(q, i)
 #define RET(v) qd_ret(q, (uint32_t)(v))
@@ -350,6 +353,9 @@ static void f_CFHTTPCookieStorageDeleteCookie(qd_t *q) { (void)q; }
 static void f_CFHTTPCookieStorageGetCookieAcceptPolicy(qd_t *q) { RET(cookie_policy); }
 static void f_CFHTTPCookieStorageSetCookieAcceptPolicy(qd_t *q) { cookie_policy = A(1); }
 static void f_CFHTTPCookieStorageScheduleWithRunLoop(qd_t *q) { (void)q; }
+/* (alloc, cookies): the Cookie header for these cookies; the storage is empty, so mostly none */
+static void f_CFHTTPCookieCopyRequestHeaderFields(qd_t *q) { RET(qd_cf_dict(q)); }
+static void f_CFHTTPCookieCreateWithResponseHeaderFields(qd_t *q) { RET(qd_cf_array(q)); }
 static void f_CFHTTPCookieStorageUnscheduleFromRunLoop(qd_t *q) { (void)q; }
 static void f_CFHTTPCookieStorageAddObserver(qd_t *q) { (void)q; }
 static void f_CFHTTPCookieStorageRemoveObserver(qd_t *q) { (void)q; }
@@ -391,6 +397,288 @@ static void f_CFNetworkExecuteProxyAutoConfigurationURL(qd_t *q) { RET(0); }
 static void f_CFNetworkExecuteProxyAutoConfigurationScript(qd_t *q) { RET(0); }
 static void f_CFNetworkCopySystemProxySettings(qd_t *q) { RET(qd_cf_dict(q)); }
 
+/* ---- HTTP read streams: CFReadStreamCreateForHTTPRequest(alloc, request) ----
+ * The transfer runs through libcurl's multi interface, driven from the run loop (qd_cfhttp_pump from
+ * qd_nsurl_pump); the client callback hears OpenCompleted, HasBytesAvailable, EndEncountered or
+ * ErrorOccurred there. The response header is a CFHTTPMessage (kCFStreamPropertyHTTPResponseHeader). */
+enum { TID_HTTPSTREAM = 40 };
+enum { ST_NOTOPEN = 0, ST_OPENING = 1, ST_OPEN = 2, ST_ATEND = 5, ST_CLOSED = 6, ST_ERROR = 7 };
+enum { EV_OPEN = 1, EV_BYTES = 2, EV_ERROR = 8, EV_END = 16 };
+typedef struct hstream {
+    uint32_t o, req;                    /* the stream object, the request message (retained by reference) */
+    uint32_t cb, info, events;          /* client */
+    int status, done, err_domain, err_code, sent_open, sent_end, sent_err, redirect;
+    long http_status;
+    unsigned char *buf; size_t len, rd, cap;
+    char *hdr; size_t hlen;
+    char *url, *post; size_t plen;
+    char final_url[2048];
+#ifdef QD_HAVE_CURL
+    CURL *e;
+    struct curl_slist *sl;
+#endif
+    struct hstream *next;
+} hstream_t;
+static hstream_t *hstreams;
+static hstream_t *hs_of(uint32_t o) { for (hstream_t *h = hstreams; h; h = h->next) if (h->o == o) return h; return NULL; }
+int qd_cfhttp_is(qd_t *q, uint32_t o) { (void)q; return o && hs_of(o) != NULL; }
+
+static void f_CFReadStreamCreateForHTTPRequest(qd_t *q)
+{
+    uint32_t m = A(1);
+    if (!is(q, m, TID_HTTPMSG)) { RET(0); return; }
+    hstream_t *h = calloc(1, sizeof *h);
+    h->o = qd_cf_new(q, TID_HTTPSTREAM, 16);
+    h->req = m;
+    h->redirect = 1;
+    const char *u = qd_cf_url_path(q, qd_r32(q, m + M_URL));
+    h->url = strdup(u ? u : "");
+    h->next = hstreams;
+    hstreams = h;
+    RET(h->o);
+}
+static void f_CFReadStreamCreateForStreamedHTTPRequest(qd_t *q) { f_CFReadStreamCreateForHTTPRequest(q); }
+
+#ifdef QD_HAVE_CURL
+static CURLM *hmulti;
+static size_t hs_body(char *p, size_t sz, size_t n, void *ud)
+{
+    hstream_t *h = ud;
+    size_t k = sz * n;
+    if (h->len + k > h->cap) { h->cap = (h->len + k) * 2 + 4096; h->buf = realloc(h->buf, h->cap); }
+    memcpy(h->buf + h->len, p, k);
+    h->len += k;
+    return k;
+}
+static size_t hs_header(char *p, size_t sz, size_t n, void *ud)
+{
+    hstream_t *h = ud;
+    size_t k = sz * n;
+    if (k >= 5 && !strncmp(p, "HTTP/", 5)) h->hlen = 0;          /* a new response (after a redirect) */
+    h->hdr = realloc(h->hdr, h->hlen + k + 1);
+    memcpy(h->hdr + h->hlen, p, k);
+    h->hlen += k;
+    h->hdr[h->hlen] = 0;
+    return k;
+}
+#endif
+
+static void f_open(qd_t *q, hstream_t *h)
+{
+    if (h->status != ST_NOTOPEN) { RET(0); return; }
+#ifdef QD_HAVE_CURL
+    if (!hmulti) { curl_global_init(CURL_GLOBAL_DEFAULT); hmulti = curl_multi_init(); }
+    CURL *e = curl_easy_init();
+    h->e = e;
+    curl_easy_setopt(e, CURLOPT_URL, h->url);
+    curl_easy_setopt(e, CURLOPT_WRITEFUNCTION, hs_body);
+    curl_easy_setopt(e, CURLOPT_WRITEDATA, h);
+    curl_easy_setopt(e, CURLOPT_HEADERFUNCTION, hs_header);
+    curl_easy_setopt(e, CURLOPT_HEADERDATA, h);
+    curl_easy_setopt(e, CURLOPT_FOLLOWLOCATION, h->redirect ? 1L : 0L);
+    curl_easy_setopt(e, CURLOPT_MAXREDIRS, 20L);
+    curl_easy_setopt(e, CURLOPT_NOSIGNAL, 1L);
+    curl_easy_setopt(e, CURLOPT_CONNECTTIMEOUT, 30L);
+    curl_easy_setopt(e, CURLOPT_PRIVATE, h);
+    const char *meth = qd_cf_cstr(q, qd_r32(q, h->req + M_METHOD));
+    uint32_t body = qd_r32(q, h->req + M_BODY);
+    uint32_t bl = body ? qd_cf_data_len(q, body) : 0;
+    if (bl) {
+        h->post = malloc(bl);
+        memcpy(h->post, qd_ptr(q, qd_cf_data_ptr(q, body)), bl);
+        h->plen = bl;
+        curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE, (long)bl);
+        curl_easy_setopt(e, CURLOPT_POSTFIELDS, h->post);
+    }
+    if (meth && strcmp(meth, "GET") && strcmp(meth, "POST")) {
+        if (!strcmp(meth, "HEAD")) curl_easy_setopt(e, CURLOPT_NOBODY, 1L);
+        else curl_easy_setopt(e, CURLOPT_CUSTOMREQUEST, meth);
+    } else if (meth && !strcmp(meth, "POST") && !bl) {
+        curl_easy_setopt(e, CURLOPT_POST, 1L);
+        curl_easy_setopt(e, CURLOPT_POSTFIELDSIZE, 0L);
+    }
+    uint32_t d = qd_r32(q, h->req + M_HEADERS), n = qd_cf_dict_count(q, d);
+    for (uint32_t i = 0; i < n; i++) {
+        const char *k = qd_cf_cstr(q, qd_cf_dict_key(q, d, i)), *v = qd_cf_cstr(q, qd_cf_dict_value(q, d, i));
+        if (!k || !v) continue;
+        char line[2048];
+        snprintf(line, sizeof line, "%s: %s", k, v);
+        h->sl = curl_slist_append(h->sl, line);
+    }
+    if (h->sl) curl_easy_setopt(e, CURLOPT_HTTPHEADER, h->sl);
+    curl_multi_add_handle(hmulti, e);
+    h->status = ST_OPEN;                /* CFNetwork reports open at once and delivers bytes later */
+    if (getenv("QRX_DARWIN_TRACE_HTTP")) fprintf(stderr, "qrx-darwin: http stream %08x %s %s\n", h->o, meth ? meth : "GET", h->url);
+    RET(1);
+#else
+    h->status = ST_ERROR; h->done = 1; h->err_domain = 1; h->err_code = 61;   /* ECONNREFUSED */
+    RET(1);
+#endif
+}
+
+static void hs_stop(hstream_t *h)
+{
+#ifdef QD_HAVE_CURL
+    if (h->e) { curl_multi_remove_handle(hmulti, h->e); curl_easy_cleanup(h->e); h->e = NULL; }
+    if (h->sl) { curl_slist_free_all(h->sl); h->sl = NULL; }
+#endif
+}
+
+/* the response header as a CFHTTPMessage */
+static uint32_t hs_response(qd_t *q, hstream_t *h)
+{
+    if (!h->hlen) return 0;
+    uint32_t m = msg_new(q, 0);
+    char *t = strndup(h->hdr, h->hlen), *save = NULL;
+    int first = 1;
+    for (char *l = strtok_r(t, "\r\n", &save); l; l = strtok_r(NULL, "\r\n", &save)) {
+        if (first) {
+            first = 0;
+            qd_w32(q, m + M_LINE, qd_cf_string(q, l));
+            int code = 0;
+            char ver[16] = "HTTP/1.1";
+            sscanf(l, "%15s %d", ver, &code);
+            qd_w32(q, m + M_STATUS, (uint32_t)code);
+            qd_w32(q, m + M_VERSION, qd_cf_string(q, ver));
+            continue;
+        }
+        char *c = strchr(l, ':');
+        if (!c) continue;
+        *c++ = 0;
+        while (*c == ' ' || *c == '\t') c++;
+        hdr_set(q, m, l, qd_cf_string(q, c));
+    }
+    free(t);
+    qd_w32(q, m + M_DONE, 1);
+    if (h->final_url[0]) qd_w32(q, m + M_URL, qd_url_from_text(q, h->final_url));
+    return m;
+}
+
+static void hs_event(qd_t *q, hstream_t *h, uint32_t ev)
+{
+    if (!h->cb || !(h->events & ev)) return;
+    uint32_t a[3] = { h->o, ev, h->info };
+    qd_call(q, h->cb, 3, a);
+}
+
+static int hpumping;
+void qd_cfhttp_pump(qd_t *q)
+{
+    if (!hstreams || hpumping) return;
+    hpumping = 1;
+#ifdef QD_HAVE_CURL
+    if (hmulti) {
+        int running = 0;
+        curl_multi_perform(hmulti, &running);
+        CURLMsg *mm;
+        int left;
+        while ((mm = curl_multi_info_read(hmulti, &left)))
+            if (mm->msg == CURLMSG_DONE) {
+                hstream_t *h = NULL;
+                curl_easy_getinfo(mm->easy_handle, CURLINFO_PRIVATE, (char **)&h);
+                if (!h) continue;
+                h->done = 1;
+                char *eff = NULL;
+                curl_easy_getinfo(mm->easy_handle, CURLINFO_EFFECTIVE_URL, &eff);
+                if (eff) snprintf(h->final_url, sizeof h->final_url, "%s", eff);
+                curl_easy_getinfo(mm->easy_handle, CURLINFO_RESPONSE_CODE, &h->http_status);
+                if (mm->data.result != CURLE_OK) {
+                    CURLcode r = mm->data.result;
+                    h->err_domain = 12;     /* kCFStreamErrorDomainNetDB for name lookups, else POSIX */
+                    h->err_code = 8;        /* EAI_NONAME */
+                    if (r != CURLE_COULDNT_RESOLVE_HOST && r != CURLE_COULDNT_RESOLVE_PROXY) {
+                        h->err_domain = 1;
+                        h->err_code = r == CURLE_OPERATION_TIMEDOUT ? 60 : 61;   /* ETIMEDOUT, ECONNREFUSED */
+                    }
+                    if (getenv("QRX_DARWIN_TRACE_HTTP")) fprintf(stderr, "qrx-darwin: http stream %08x failed: %s\n", h->o, curl_easy_strerror(r));
+                } else if (getenv("QRX_DARWIN_TRACE_HTTP"))
+                    fprintf(stderr, "qrx-darwin: http stream %08x done: %ld, %zu bytes\n", h->o, h->http_status, h->len);
+            }
+    }
+#endif
+    for (hstream_t *h = hstreams; h; h = h->next) {
+        if (h->status != ST_OPEN && h->status != ST_ATEND && h->status != ST_ERROR) continue;
+        if (!h->sent_open) { h->sent_open = 1; hs_event(q, h, EV_OPEN); }
+        if (h->err_domain && h->done) {
+            h->status = ST_ERROR;
+            if (!h->sent_err) { h->sent_err = 1; hs_event(q, h, EV_ERROR); }
+            continue;
+        }
+        if (h->rd < h->len && h->hlen) hs_event(q, h, EV_BYTES);
+        else if (h->done && h->rd >= h->len) {
+            h->status = ST_ATEND;
+            if (!h->sent_end) { h->sent_end = 1; hs_event(q, h, EV_END); }
+        }
+    }
+    hpumping = 0;
+}
+
+static void f_read(qd_t *q, hstream_t *h)
+{
+    if (h->status == ST_ERROR || (h->err_domain && h->done)) { h->status = ST_ERROR; RET((uint32_t)-1); return; }
+    /* blocking like CFNetwork: wait for bytes or the end */
+    while (h->rd >= h->len && !h->done && h->status == ST_OPEN) {
+#ifdef QD_HAVE_CURL
+        int running = 0;
+        curl_multi_wait(hmulti, NULL, 0, 50, NULL);
+        curl_multi_perform(hmulti, &running);
+        CURLMsg *mm;
+        int left;
+        while ((mm = curl_multi_info_read(hmulti, &left)))
+            if (mm->msg == CURLMSG_DONE) {
+                hstream_t *x = NULL;
+                curl_easy_getinfo(mm->easy_handle, CURLINFO_PRIVATE, (char **)&x);
+                if (!x) continue;
+                x->done = 1;
+                if (mm->data.result != CURLE_OK) { x->err_domain = 1; x->err_code = 61; }
+                curl_easy_getinfo(mm->easy_handle, CURLINFO_RESPONSE_CODE, &x->http_status);
+            }
+#else
+        break;
+#endif
+    }
+    if (h->err_domain && h->done && h->rd >= h->len) { h->status = ST_ERROR; RET((uint32_t)-1); return; }
+    size_t k = h->len - h->rd;
+    if (k > A(2)) k = A(2);
+    if (k) memcpy(qd_ptr(q, A(1)), h->buf + h->rd, k);
+    h->rd += k;
+    if (!k && h->done) h->status = ST_ATEND;
+    RET((uint32_t)k);
+}
+
+/* the CFReadStream functions of qd_cf.c hand HTTP streams here; 1 when handled */
+int qd_cfhttp_dispatch(qd_t *q, const char *fn)
+{
+    hstream_t *h = hs_of(!strcmp(fn, "GetError") ? A(1) : A(0));   /* GetError returns a struct: r3 = result */
+    if (!h) return 0;
+    if (!strcmp(fn, "Open")) f_open(q, h);
+    else if (!strcmp(fn, "Read")) f_read(q, h);
+    else if (!strcmp(fn, "Close")) { hs_stop(h); h->status = ST_CLOSED; }
+    else if (!strcmp(fn, "GetStatus")) RET(h->status);
+    else if (!strcmp(fn, "HasBytesAvailable")) RET(h->rd < h->len);
+    else if (!strcmp(fn, "GetError")) {            /* CFStreamError returned in memory: A(0) is the result pointer */
+        uint32_t r = A(0);
+        qd_w32(q, r, (uint32_t)(h->status == ST_ERROR ? h->err_domain : 0));
+        qd_w32(q, r + 4, (uint32_t)(h->status == ST_ERROR ? h->err_code : 0));
+    } else if (!strcmp(fn, "CopyError")) {
+        if (h->status != ST_ERROR) RET(0);
+        else RET(qd_cf_error(q, h->err_domain == 12 ? "kCFErrorDomainCFNetwork" : "NSPOSIXErrorDomain", h->err_domain == 12 ? -72000 : h->err_code));
+    } else if (!strcmp(fn, "SetClient")) {
+        h->events = A(1); h->cb = A(2); h->info = A(3) ? qd_r32(q, A(3) + 4) : 0;
+        RET(1);
+    } else if (!strcmp(fn, "CopyProperty")) {
+        const char *k = qd_cf_cstr(q, A(1));
+        if (k && strstr(k, "HTTPResponseHeader")) RET(h->hlen && (h->done || h->len) ? hs_response(q, h) : 0);
+        else if (k && strstr(k, "HTTPFinalURL")) RET(qd_url_from_text(q, h->final_url[0] ? h->final_url : h->url));
+        else RET(0);
+    } else if (!strcmp(fn, "SetProperty")) {
+        const char *k = qd_cf_cstr(q, A(1));
+        if (k && strstr(k, "HTTPShouldAutoredirect")) h->redirect = A(2) == qd_cf_bool(q, 1);
+        RET(1);
+    } else return 0;
+    return 1;
+}
+
 /* ---- constants that are not strings carrying their own name ---- */
 #define CSTR(fn, s) static void fn(qd_t *q, uint32_t a) { qd_w32(q, a, qd_cf_string(q, s)); }
 CSTR(k_http10, "HTTP/1.0")
@@ -404,6 +692,8 @@ CSTR(k_winsock, "kCFErrorDomainWinSock")
 
 #define X(n) { "_" #n, f_##n, 0, NULL }
 const qd_export_t qd_cfnet[] = {
+    X(CFReadStreamCreateForHTTPRequest), X(CFReadStreamCreateForStreamedHTTPRequest),
+    X(CFHTTPCookieCopyRequestHeaderFields), X(CFHTTPCookieCreateWithResponseHeaderFields),
     X(CFHTTPMessageCreateRequest), X(CFHTTPMessageCreateResponse), X(CFHTTPMessageCreateEmpty), X(CFHTTPMessageCreateCopy),
     X(CFHTTPMessageIsRequest), X(CFHTTPMessageCopyRequestMethod), X(CFHTTPMessageCopyRequestURL), X(CFHTTPMessageCopyVersion),
     X(CFHTTPMessageGetResponseStatusCode), X(CFHTTPMessageCopyResponseStatusLine), X(CFHTTPMessageIsHeaderComplete),

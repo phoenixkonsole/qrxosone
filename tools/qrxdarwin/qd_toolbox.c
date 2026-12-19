@@ -2186,6 +2186,17 @@ static void f_AEInstallEventHandler(qd_t *q)
     ae_post_ready(q);
     RET(noErr);
 }
+/* AERemoveEventHandler(class, id, upp, isSystem): errAEHandlerNotFound (-1717) when it was not installed */
+static void f_AERemoveEventHandler(qd_t *q)
+{
+    for (int i = 0; i < n_ae_handlers; i++)
+        if (ae_handlers[i].cls == A(0) && ae_handlers[i].id == A(1) && (!A(2) || ae_handlers[i].upp == A(2))) {
+            ae_handlers[i] = ae_handlers[--n_ae_handlers];
+            RET(noErr);
+            return;
+        }
+    RET((uint32_t)-1717);
+}
 /* AEProcessAppleEvent(const EventRecord *): kHighLevelEvent with message = class, where = id */
 static void f_AEProcessAppleEvent(qd_t *q)
 {
@@ -3038,7 +3049,7 @@ const qd_export_t qd_toolbox[] = {
     Z(FSEventStreamUnscheduleFromRunLoop), { "_FSEventStreamStart", ret1 }, Z(FSEventStreamStop), Z(FSEventStreamInvalidate),
     Z(FSEventStreamRelease), Z(FSEventStreamFlushSync), Z(FSEventStreamFlushAsync), Z(FSEventStreamGetLatestEventId),
     Z(FSEventsGetCurrentEventId), X(FNSubscribe), { "_FNSubscribeByPath", f_FNSubscribe }, Z(FNUnsubscribe), X(IsValidPort),
-    X(AEInstallEventHandler), Z(AEInstallCoercionHandler), Z(AERemoveCoercionHandler), X(AESend), { "_NewAEEventHandlerUPP", f_NewUPP }, X(AEProcessAppleEvent), X(AEGetParamPtr),
+    X(AEInstallEventHandler), Z(AEInstallCoercionHandler), Z(AERemoveCoercionHandler), X(AESend), { "_NewAEEventHandlerUPP", f_NewUPP }, X(AERemoveEventHandler), Z(DisposeAEEventHandlerUPP), X(AEProcessAppleEvent), X(AEGetParamPtr),
     { "_AEGetParamDesc", f_AEGetParamDescTB }, X(AEGetDescDataSize), X(AEGetDescData), X(AEGetAttributePtr),
     { "_ConvertEventRefToEventRecord", f_ConvertEventRefToEventRecordTB },
     /* CoreGraphics */

@@ -938,6 +938,7 @@ static uint32_t modhandle_for(const char *name)
         const char *bb = strrchr(low, '\\');
         bb = bb ? bb + 1 : low;
         if ((!strncmp(bb, "oleaut32", 8) || !strncmp(bb, "olepro32", 8)) && qw_native_oleaut()) return 0;
+        if (!strncmp(bb, "rpcrt4", 6) && getenv("QRX_NATIVE_RPCRT4") && *getenv("QRX_NATIVE_RPCRT4") == '1') return 0;
     }
     {   const char *bb = strrchr(low, '\\');
         if (riched_native(bb ? bb + 1 : low)) return 0;

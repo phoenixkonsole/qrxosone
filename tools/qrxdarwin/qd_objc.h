@@ -55,6 +55,10 @@ const char *qd_ns_home(void);                 /* the Mac home folder (host path)
 double qd_cf_run_timers(qd_t *q, double max);  /* CFRunLoopTimers: fire what is due */
 void qd_cf_run_observers(qd_t *q, uint32_t activity);   /* CFRunLoopObservers (qd_cf.c) */
 void qd_nsurl_pump(qd_t *q);                  /* NSURLConnection: deliver what came in (qd_nsurl.c) */
+void qd_cfhttp_pump(qd_t *q);                 /* CFReadStreamCreateForHTTPRequest streams (qd_cfnet.c) */
+int qd_cfhttp_is(qd_t *q, uint32_t o);
+int qd_cfhttp_dispatch(qd_t *q, const char *fn);
+uint32_t qd_cf_error(qd_t *q, const char *domain, int code);
 int qd_nsurl_busy(void);
 const char *qd_url_text(qd_t *q, uint32_t url, char *b, size_t n);
 uint32_t qd_url_from_text(qd_t *q, const char *s);
