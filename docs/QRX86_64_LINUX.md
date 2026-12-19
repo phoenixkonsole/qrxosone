@@ -258,5 +258,8 @@ Meldungen in eine Datei, `QRX64_WATCH=Sekunden` schreibt so oft die Thread-Tabel
 
 Zeiten auf dem Host (x86-64, Interpreter, Start bis Login-Seite mit grünem Knopf): Spotify für Windows
 (qrx-win64, `QRX_W64_TIME_SCALE=0.1`) 42–52 s, ohne Zeitskalierung 64–69 s; Spotify für Linux (qrx-x64)
-76–82 s, mit `QRX64_TIME_SCALE` 2/3/10 nicht schneller (76/80/101 s). Unter QRX OS One 64 auf dem
+76–82 s, mit `QRX64_TIME_SCALE` 2/3/10 nicht schneller (76/80/101 s).
+Neumessung 2026-12-18 (andere, langsamere VM, beide auf derselben Maschine): Linux 81,0–82,1 s
+(5 Läufe, rein CPU-gebunden), Windows 62,4–75,1 s (10 Läufe, nach dem Fix der Warte-Handles in
+qrx-win64, siehe `QRX_WIN64.md`). Unter QRX OS One 64 auf dem
 68100EC64 läuft beides etwa 70-mal langsamer als auf dem Host.

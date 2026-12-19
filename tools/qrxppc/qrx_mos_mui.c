@@ -3154,8 +3154,41 @@ static void mcc_alias(char *cls, size_t size)
         snprintf(cls, size, "%s", MUIC_String);
     else if (strcmp(cls, "Textinputscroll.mcc") == 0 || strcmp(cls, "Scintilla.mcc") == 0)
         snprintf(cls, size, "%s", "TextEditor.mcc");
-    else if (strcmp(cls, "ImageButton.mcc") == 0)
+    else if (strcmp(cls, "ImageButton.mcc") == 0 || strcmp(cls, "Urltext.mcc") == 0)
         snprintf(cls, size, "%s", MUIC_Text);
+}
+
+/* Urltext.mcc (Alfonso Ranieri's link class, not free to pass on) as a Text object: its
+ * MUIA_Urltext_Text, or MUIA_Urltext_Url without one, becomes MUIA_Text_Contents (UniPrefs) */
+#define QRX_MUIA_Urltext_Url 0xFEC900D0u
+#define QRX_MUIA_Urltext_Text 0xFEC900D1u
+static void urltext_tags(qrx_mos_t *m, uint32_t gtags, struct TagItem *t, char *buf, size_t size)
+{
+    uint32_t url = 0, txt = 0, g = gtags;
+    int k;
+    for (k = 0; g && k < 128 && qrx_mos_valid(m, g, 8); k++, g += 8) {
+        uint32_t tag = RD32(g), d = RD32(g + 4);
+        if (tag == TAG_DONE)
+            break;
+        if (tag == TAG_MORE) {
+            g = d - 8;
+            continue;
+        }
+        if (tag == QRX_MUIA_Urltext_Url)
+            url = d;
+        else if (tag == QRX_MUIA_Urltext_Text)
+            txt = d;
+    }
+    buf[0] = 0;
+    if (txt || url)
+        qrx_mos_str(m, txt ? txt : url, buf, (uint32_t)size);
+    for (k = 0; t && k < 128 && t[k].ti_Tag != TAG_DONE; k++)
+        if (t[k].ti_Tag == QRX_MUIA_Urltext_Text || (t[k].ti_Tag == QRX_MUIA_Urltext_Url && !txt)) {
+            t[k].ti_Tag = MUIA_Text_Contents;
+            t[k].ti_Data = (IPTR)buf;
+        } else if (t[k].ti_Tag == QRX_MUIA_Urltext_Url) {
+            t[k].ti_Tag = TAG_IGNORE;
+        }
 }
 
 /* OpenLibrary("mui/X.mcc") from a program that checks a class before it uses it (iGame:
@@ -3856,8 +3889,14 @@ static uint32_t mm_newobject(qrx_mos_t *m)
     qrx_mos_str(m, QRX_A(0), cls, sizeof(cls));
     if (strcmp(cls, MUIC_Process) == 0)
         return proc_object(m, QRX_A(1));
-    mcc_alias(cls, sizeof(cls));
-    t = tags_to_host(m, QRX_A(1));
+    {
+        int url = strcmp(cls, "Urltext.mcc") == 0;
+        static char ubuf[512];
+        mcc_alias(cls, sizeof(cls));
+        t = tags_to_host(m, QRX_A(1));
+        if (url)
+            urltext_tags(m, QRX_A(1), t, ubuf, sizeof(ubuf));
+    }
     if (m->trace && t) {
         int k;
         for (k = 0; k < 64 && t[k].ti_Tag != TAG_DONE; k++)
