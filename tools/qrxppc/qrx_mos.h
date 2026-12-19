@@ -404,6 +404,7 @@ void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v);
 
 /* Guest heap (AllocMem semantics: MEMF_CLEAR = 1 << 16). */
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags);
+int qrx_mos_tracefn(const char *name);   /* QRX_MOS_TRACEFN lists it */
 /* free heap memory in total, and its largest block */
 uint32_t qrx_mos_heap_avail(qrx_mos_t *m, uint32_t *largest);
 /* PPC code changed (CacheClearU, a library loaded): forget its translation */

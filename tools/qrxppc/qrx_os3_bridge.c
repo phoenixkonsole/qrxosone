@@ -546,7 +546,7 @@ static int call4(qrx_mos_t *m, const char *lib, const char *name, const uint8_t 
     for (i = 0; i < n && i + 1 < 12; i++)
         args[i + 1] = reg(m, regs[i]);
     *r = 0;
-    if (m->trace_left > 0 && m->cur == m->trace_task) {
+    if ((m->trace_left > 0 && m->cur == m->trace_task) || qrx_mos_tracefn(name)) {
         /* QRX_REACTION_LOG=3: the bridged calls belong to the trace too */
         char t[160];
         int o = snprintf(t, sizeof(t), "bridge %s/%s(", lib, name);
@@ -577,7 +577,7 @@ static int call4(qrx_mos_t *m, const char *lib, const char *name, const uint8_t 
         done = qrx_os4_boopsi_method(m, &os4, name, r) || qrx_os4_reaction_method(m, &os4, lib, name, r);
     else
         done = qrx_os4_reaction_method(m, &os4, lib, name, r);
-    if (m->trace_left > 0 && m->cur == m->trace_task)
+    if ((m->trace_left > 0 && m->cur == m->trace_task) || qrx_mos_tracefn(name))
         qrx_mos_log(m, "bridge %s/%s -> %08x%s", lib, name, *r, done ? "" : " (not answered)");
     memcpy(args, saved, sizeof(args));
     return done;
