@@ -298,3 +298,8 @@ dort `distinct=0` / `b fired=0`).
 
 Diagnose-Schalter dafür: `QRX_W64_NETTRACE=1` (Socket-Log), `strace -e trace=%net,poll` (zeigt per
 `MSG_PEEK`, dass Daten anliegen, aber kein `recv` folgt).
+
+**Block-Cache (2026-12-19):** qrx-win64 nutzt denselben x86-64-Kern; dessen Block-Cache ist jetzt auch auf
+x86-64-Hosts an. Bisher warf jeder `after_hle`-TLB-Flush alle dekodierten Blöcke weg, das ist behoben.
+Spotify für Windows: auf dem Host neutral, auf den langsamen Zielen weniger Host-Befehle. Einzelheiten und
+Messungen in `QRX86_64_LINUX.md`, Abschnitt „Block-Cache des x86-64-Kerns“.

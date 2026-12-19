@@ -316,6 +316,13 @@ static uint32_t f_freevec(qrx_mos_t *m)
     return 0;
 }
 
+/* MorphOS task-pooled memory (AllocTaskPooled/AllocVecTaskPooled d0 = size, the Free calls a1):
+ * freed with the task on MorphOS; here plain allocations, the program's memory ends with it */
+static uint32_t f_alloctaskpooled(qrx_mos_t *m)
+{
+    return QRX_D(0) ? qrx_mos_alloc(m, QRX_D(0), 0) : 0;
+}
+
 static uint32_t f_availmem(qrx_mos_t *m)
 {
     uint32_t flags = QRX_D(1), total, largest = 0, v;
@@ -2657,6 +2664,10 @@ static const qrx_mos_func_t exec_funcs[] = {
     { -678, "ObtainSemaphoreShared", f_obtainsemaphoreshared, 0 },
     { -684, "AllocVec", f_allocvec, 0 },
     { -690, "FreeVec", f_freevec, 0 },
+    { -858, "AllocTaskPooled", f_alloctaskpooled, 0 },
+    { -864, "FreeTaskPooled", f_freevec, 0 },
+    { -870, "AllocVecTaskPooled", f_alloctaskpooled, 0 },
+    { -876, "FreeVecTaskPooled", f_freevec, 0 },
     { -696, "CreatePool", f_createpool, 0 },
     { -702, "DeletePool", f_deletepool, 0 },
     { -708, "AllocPooled", f_allocpooled, 0 },
