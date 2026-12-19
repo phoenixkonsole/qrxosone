@@ -121,3 +121,164 @@ uint8_t *qrx_os4_ilbm_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *
     *h = height;
     return out;
 }
+
+/* GIF (87a/89a) for the picture datatype: the first image of the file on its logical screen,
+ * global or local colour table, interlaced or not, the transparent colour of its Graphic Control
+ * Extension as alpha 0. Decoded to ARGB like the others. NULL: not a GIF, or broken. */
+uint8_t *qrx_os4_gif_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h)
+{
+    uint32_t sw, sh, gct = 0, ix, iy, iw, ih, x, y, k;
+    int trans = -1, lace;
+    uint8_t pal[256 * 3], bg = 0;
+    size_t pos = 13;
+    uint8_t *out;
+    if (n < 13 || memcmp(d, "GIF8", 4) || (d[4] != '7' && d[4] != '9') || d[5] != 'a')
+        return NULL;
+    sw = (uint32_t)(d[6] | d[7] << 8);
+    sh = (uint32_t)(d[8] | d[9] << 8);
+    if (!sw || !sh || sw > 16384 || sh > 16384)
+        return NULL;
+    memset(pal, 0, sizeof pal);
+    if (d[10] & 0x80) {
+        gct = 2u << (d[10] & 7);
+        if (pos + gct * 3 > n)
+            return NULL;
+        memcpy(pal, d + pos, gct * 3);
+        pos += gct * 3;
+        bg = d[11];
+    }
+    (void)bg;
+    for (;;) {                                   /* extensions up to the first image */
+        if (pos >= n)
+            return NULL;
+        if (d[pos] == 0x21) {
+            if (pos + 2 >= n)
+                return NULL;
+            if (d[pos + 1] == 0xF9 && pos + 7 < n && d[pos + 2] >= 4 && (d[pos + 3] & 1))
+                trans = d[pos + 6];
+            pos += 2;
+            while (pos < n && d[pos]) pos += 1u + d[pos];
+            pos++;
+            continue;
+        }
+        if (d[pos] == 0x2C)
+            break;
+        return NULL;                             /* trailer (0x3B) or garbage before any image */
+    }
+    if (pos + 10 > n)
+        return NULL;
+    ix = (uint32_t)(d[pos + 1] | d[pos + 2] << 8);
+    iy = (uint32_t)(d[pos + 3] | d[pos + 4] << 8);
+    iw = (uint32_t)(d[pos + 5] | d[pos + 6] << 8);
+    ih = (uint32_t)(d[pos + 7] | d[pos + 8] << 8);
+    lace = (d[pos + 9] & 0x40) != 0;
+    if (d[pos + 9] & 0x80) {
+        uint32_t lct = 2u << (d[pos + 9] & 7);
+        pos += 10;
+        if (pos + lct * 3 > n)
+            return NULL;
+        memcpy(pal, d + pos, lct * 3);
+        pos += lct * 3;
+    } else
+        pos += 10;
+    if (pos >= n || !iw || !ih)
+        return NULL;
+    out = (uint8_t *)calloc((size_t)sw * sh, 4);
+    if (!out)
+        return NULL;
+    if (trans < 0)                               /* no transparency: the screen is opaque black */
+        for (k = 0; k < sw * sh; k++)
+            out[k * 4] = 0xFF;
+    {
+        /* LZW over the data sub-blocks */
+        unsigned minsz = d[pos++], clear, eoi, size, next, prev = 4096u, first = 0, nb = 0;
+        uint32_t acc = 0, npix = iw * ih, done = 0, pass = 0, row = 0, col = 0;
+        static uint16_t prefix[4096];
+        static uint8_t suffix[4096], stack[4097];
+        size_t blk = 0;
+        if (minsz < 1 || minsz > 11) { free(out); return NULL; }
+        clear = 1u << minsz;
+        eoi = clear + 1;
+        size = minsz + 1;
+        next = clear + 2;
+        for (k = 0; k < clear; k++) { prefix[k] = 4096; suffix[k] = (uint8_t)k; }
+        while (done < npix) {
+            unsigned code, c, sp = 0;
+            (void)c;
+            while (nb < size) {
+                if (!blk) {
+                    if (pos >= n || !d[pos]) goto end;
+                    blk = d[pos++];
+                }
+                if (pos >= n) goto end;
+                acc |= (uint32_t)d[pos++] << nb;
+                nb += 8;
+                blk--;
+            }
+            code = acc & ((1u << size) - 1u);
+            acc >>= size;
+            nb -= size;
+            if (code == clear) {
+                size = minsz + 1;
+                next = clear + 2;
+                prev = 4096u;
+                continue;
+            }
+            if (code == eoi)
+                break;
+            {
+                unsigned in = code;
+                if (prev == 4096u) {             /* the first code after a clear: one byte */
+                    if (code >= clear) break;
+                    stack[sp++] = (uint8_t)code;
+                    first = code;
+                } else {
+                    if (code > next) break;
+                    if (code == next) {          /* KwKwK: prev's string and its first byte */
+                        stack[sp++] = (uint8_t)first;
+                        c = prev;
+                    } else
+                        c = code;
+                    while (c >= clear && sp < 4096u) {
+                        stack[sp++] = suffix[c];
+                        c = prefix[c];
+                    }
+                    stack[sp++] = (uint8_t)c;
+                    first = c;
+                    if (next < 4096u) {
+                        prefix[next] = (uint16_t)prev;
+                        suffix[next] = (uint8_t)first;
+                        next++;
+                        if (next == (1u << size) && size < 12) size++;
+                    }
+                }
+                code = in;
+            }
+            while (sp && done < npix) {
+                uint8_t p = stack[--sp];
+                x = ix + col;
+                y = iy + row;
+                if (x < sw && y < sh && (int)p != trans) {
+                    uint8_t *o = out + ((size_t)y * sw + x) * 4;
+                    o[0] = 0xFF; o[1] = pal[p * 3]; o[2] = pal[p * 3 + 1]; o[3] = pal[p * 3 + 2];
+                }
+                done++;
+                if (++col == iw) {
+                    col = 0;
+                    if (!lace)
+                        row++;
+                    else {
+                        static const uint8_t st[4] = { 0, 4, 2, 1 }, inc[4] = { 8, 8, 4, 2 };
+                        row += inc[pass];
+                        while (row >= ih && pass < 3) { pass++; row = st[pass]; }
+                    }
+                }
+            }
+            prev = code;
+        }
+    }
+end:
+    *w = sw;
+    *h = sh;
+    return out;
+}

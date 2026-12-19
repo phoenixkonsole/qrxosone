@@ -103,6 +103,7 @@ typedef struct {
     int ungot;           /* UnGetC character, -1 if none */
     char *host;          /* the host path of an opened file (malloc), or NULL */
     int delete_on_close; /* DeleteFile while open: deleted with the last Close */
+    int foreign;         /* guest is the program's FileHandle (ACTION_FINDINPUT): not freed */
     char *gname;         /* the full guest name (NameFromFH), malloc, or NULL */
     int past_set;        /* the position lies past the end (past); the stream is at the end */
     int64_t past;
@@ -151,6 +152,7 @@ typedef struct {
     uint64_t wake_ms;
     uint32_t stack;      /* heap block of the PPC stack, 0 for the main task */
     uint32_t forbid;
+    uint32_t tdnest;     /* QRXOS3: the task's TDNestCnt + 1 of exec's 68k Forbid/Permit */
     uint32_t io_err, cur_dir;
     uint32_t death_task, death_sigs;   /* signalled when the task ends (NP_NotifyOnDeathSigTask) */
     uint32_t msgport;    /* MorphOS's TASKINFOTYPE_TASKMSGPORT, made on the first ask */
@@ -258,6 +260,7 @@ typedef struct qrx_mos {
     uint32_t block_arg;
     uint64_t block_until;
     uint32_t forbid;
+    uint32_t tdnest_at;  /* QRXOS3: ExecBase's TDNestCnt, kept by 68k Forbid/Permit (0: unused) */
     uint32_t switches;
     uint32_t slice_used; /* instructions of the running slice */
     uint32_t slice_calls;            /* library calls of the running slice */
@@ -296,12 +299,15 @@ typedef struct qrx_mos {
      * (AddDosEntry/RemDosEntry), and a message put to a port (PutMsg/ReplyPkt): 1 when it took it */
     void (*hb_dosentry)(struct qrx_mos *m, uint32_t dl, int add);
     int (*hb_put)(struct qrx_mos *m, uint32_t port, uint32_t msg);
+    uint32_t hb_devnode;   /* --mount: the handler's guest DeviceNode (in the DosList it walks) */
     void *jit;               /* qrx_ppc_jit64 on m68k64 (QRX OS One 64), else NULL */
     int no_jit;              /* --nojit */
     uint32_t fast_nl_pc;     /* QRXOS4: newlib.library's call window for the door's host (qrx_mos_fast.h) */
     uint16_t fast_nl_slot[16];
     uint32_t fast_ex_pc;     /* QRXOS4: exec's call window, the calls the host does (qrx_mos_fast.h) */
-    uint16_t fast_ex_slot[4];
+    uint16_t fast_ex_slot[10];       /* (QRX_MOS_FAST_EX) */
+    uint32_t fast_ut_pc;             /* QRXOS4: utility's call window: MoveMem, SetMem */
+    uint16_t fast_ut_slot[2];        /* (QRX_MOS_FAST_UT) */
     uint32_t fast_gl_pc, fast_gl_n;   /* QRXOS4: mesa.library's call window, the GL calls the host does */
     uint64_t fast_gl_tab, fast_gl_cur, fast_gl_lim;
     int mostrace;            /* --mostrace: print BlueFox's MOSTRACE ring with the heartbeat */
@@ -403,6 +409,7 @@ void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v);
 
 /* Guest heap (AllocMem semantics: MEMF_CLEAR = 1 << 16). */
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags);
+int qrx_mos_tracefn(const char *name);   /* QRX_MOS_TRACEFN lists it */
 /* free heap memory in total, and its largest block */
 uint32_t qrx_mos_heap_avail(qrx_mos_t *m, uint32_t *largest);
 /* PPC code changed (CacheClearU, a library loaded): forget its translation */
@@ -580,7 +587,8 @@ int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
 int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);
-uint32_t qrx_mos_gui_bitmap_argb(qrx_mos_t *m, uint32_t argb, uint32_t w, uint32_t h);   /* QRXOS3: a datatype picture as a graphics bitmap */
+uint32_t qrx_mos_gui_bitmap_argb(qrx_mos_t *m, uint32_t argb, uint32_t w, uint32_t h);
+int qrx_mos_gui_post(qrx_mos_t *m, uint32_t gwin, uint32_t cls, uint16_t code, const uint32_t *tags, unsigned n);   /* QRXOS3: a datatype picture as a graphics bitmap */
 void qrx_mos_gui_bitmap_free(qrx_mos_t *m, uint32_t gbm);   /* QRXOS3: the copper display */
 /* QRXOS3: the next key (RAWKEY code, -1: none; take 0 only looks) and the mouse buttons (bit 0 left,
  * bit 1 right) for a program that reads the chips */

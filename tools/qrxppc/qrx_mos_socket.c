@@ -225,6 +225,8 @@ static void wait_again(qrx_mos_t *m, uint32_t sigs)
         m->block_until = qrx_mos_now_ms() + POLL_MS;
         return;
     }
+    if (m->idle_pump)
+        m->idle_pump(m);   /* --mount: AROS' packets for a handler that waits here (NG-nfs-handler) */
     {
         /* nanosleep: QRXHostSocket's WaitSelect without descriptors does not keep a time-out */
         struct timespec ts = { 0, (long)POLL_MS * 1000000L };

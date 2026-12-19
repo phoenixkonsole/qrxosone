@@ -1747,6 +1747,44 @@ static uint64_t g_rectfill(qa_ctx *q)
     }
     return 0;
 }
+/* BltTemplate(source, xSrc, srcMod, rp, xDest, yDest, xSize, ySize): a 1-bit template (MSB first,
+ * srcMod bytes a row) in the RastPort's pens and draw mode: JAM1 the set bits in the A pen, JAM2
+ * the clear ones in the B pen too, COMPLEMENT inverts, INVERSVID swaps set and clear */
+static uint64_t g_blttemplate(qa_ctx *q)
+{
+    surf_t *s = surf_of_rp(q, A(3));
+    uint64_t src = A(0);
+    int xs = SA(1), mod = SA(2), xd = SA(4), yd = SA(5), w = SA(6), h = SA(7), x, y;
+    pens_t p;
+    if (!s || !src || w <= 0 || h <= 0 || w > 4096 || h > 4096) return 0;
+    rp_pens(q, A(3), &p);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            int b = xs + x, on = (qa_rd8(q, src + (uint64_t)((int64_t)y * mod + (b >> 3))) >> (7 - (b & 7))) & 1;
+            int dx = xd + x, dy = yd + y;
+            if (p.mode & 4) on = !on;                                   /* INVERSVID */
+            if (dx < 0 || dy < 0 || dx >= s->w || dy >= s->h) continue;
+            if (p.mode & 2) { if (on) s->px[dy * s->w + dx] ^= 0xFFFFFF; }
+            else if (on) s->px[dy * s->w + dx] = p.cfg;
+            else if (p.mode & 1) s->px[dy * s->w + dx] = p.cbg;
+        }
+    s->dirty = 1;
+    return 0;
+}
+/* ItemAddress(strip, number): the MenuItem a menu number names (menu bits 0-4, item 5-10, sub
+ * 11-15; 31/63/31 = none), 0 for MENUNULL or one past the end */
+static uint64_t i_itemaddress(qa_ctx *q)
+{
+    uint64_t m = A(0), it;
+    uint32_t n = (uint32_t)A(1) & 0xFFFF, mn = n & 31, in = (n >> 5) & 63, sn = (n >> 11) & 31, k;
+    if (n == 0xFFFF || !m || mn == 31) return 0;
+    for (k = 0; k < mn && m; k++) m = qa_rdptr(q, m + L->Menu_NextMenu);
+    if (!m || in == 63) return 0;
+    for (it = qa_rdptr(q, m + L->Menu_FirstItem), k = 0; k < in && it; k++) it = qa_rdptr(q, it + L->MenuItem_NextItem);
+    if (!it || sn == 31) return it;
+    for (it = qa_rdptr(q, it + L->MenuItem_SubItem), k = 0; k < sn && it; k++) it = qa_rdptr(q, it + L->MenuItem_NextItem);
+    return it;
+}
 static uint64_t g_eraserect(qa_ctx *q)
 {
     surf_t *s = surf_of_rp(q, A(0));
@@ -2202,6 +2240,8 @@ static uint64_t c_getcyberidattr(qa_ctx *q)
     return 0;
 }
 static uint64_t c_iscybermodeid(qa_ctx *q) { (void)q; return 1; }
+/* BestModeIDA(tags): one mode, the host screen's (a CyberGraphX-style ID; OpenScreen takes any) */
+static uint64_t g_bestmodeid(qa_ctx *q) { (void)q; return 0x50001000u; }
 
 /* --------------------------------------------------------------- timer-free helpers */
 static uint64_t i_currenttime(qa_ctx *q)
@@ -3326,7 +3366,7 @@ static const impl_t impl[] = {
     { "RefreshWindowFrame", i_refreshwindowframe }, { "BeginRefresh", i_beginrefresh }, { "EndRefresh", g_zero },
     { "WindowLimits", i_windowlimits }, { "SetWindowPointerA", g_zero }, { "ClearPointer", g_zero },
     { "SetPointer", g_zero }, { "ShowTitle", g_zero }, { "OffMenu", g_zero }, { "OnMenu", g_zero },
-    { "ClearMenuStrip", g_zero }, { "SetMenuStrip", g_one }, { "ResetMenuStrip", g_one },
+    { "ClearMenuStrip", g_zero }, { "ItemAddress", i_itemaddress }, { "SetMenuStrip", g_one }, { "ResetMenuStrip", g_one },
     { "RefreshGList", i_refreshglist }, { "RefreshGadgets", i_refreshgadgets }, { "AddGList", i_addglist }, { "RemoveGList", i_removeglist },
     { "AddGadget", i_addgadget }, { "RemoveGadget", i_removegadget },
     /* asl */
@@ -3349,7 +3389,7 @@ static const impl_t impl[] = {
     { "ObtainBestPenA", g_obtainbestpen }, { "ObtainPen", g_obtainpen }, { "ReleasePen", g_zero },
     { "FindColor", g_findcolor }, { "WaitTOF", g_zero }, { "WaitBlit", g_zero }, { "OwnBlitter", g_zero },
     { "DisownBlitter", g_zero }, { "SetWriteMask", g_one }, { "LockLayerRom", g_zero }, { "UnlockLayerRom", g_zero },
-    { "GetVPModeID", g_zero }, { "SetMaxPen", g_zero }, { "WaitBOVP", g_zero },
+    { "GetVPModeID", g_zero }, { "BestModeIDA", g_bestmodeid }, { "BltTemplate", g_blttemplate }, { "SetMaxPen", g_zero }, { "WaitBOVP", g_zero },
     /* layers */
     { "NewLayerInfo", l_newlayerinfo }, { "CreateUpfrontLayer", l_createlayer }, { "CreateBehindLayer", l_createlayer },
     { "CreateUpfrontLayerTagList", l_createlayer }, { "CreateBehindLayerTagList", l_createlayer }, { "DeleteLayer", l_deletelayer }, { "DisposeLayerInfo", g_freearg0 },

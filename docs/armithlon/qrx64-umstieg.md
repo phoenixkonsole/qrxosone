@@ -353,6 +353,51 @@ unter `qemu-aarch64 -cpu cortex-a72`. `dxtest.exe` läuft dort ganz über den JI
 ohne Tür. Einzelheiten in `raspberry-pi-image.md`. Auf echter Pi-Hardware lief es noch nicht. Mehrere Windows-Programme
 gleichzeitig auf verschiedenen Kernen werden von einem Mutex hintereinander bedient.
 
+## Stand 2026-12-19: x86-64 läuft auf dem Host (Board-Dienst 21)
+
+Das Gegenstück zu Dienst 17 für 64-Bit-Programme: qrx-x64 (Linux) und qrx-win64 (Windows) reichen
+ihren x86-64-Code an den Host weiter. Vorher interpretierte qrx64core den Code als m68k64-Programm,
+das der EC64 seinerseits interpretierte oder übersetzte. Das waren zwei Schichten.
+
+| Teil | Datei |
+| --- | --- |
+| Board-Dienst 21, Feature-Bit 8192 (`QEC64_HOST_X64`) | `engine/full68k/qrx_ec64_x64door.c`, `engine/include/qrx_ec64_x64door.h` |
+| Anfrageblock (Wortindizes, gemeinsam für Gast und Host) | `x86-runtime-22.5.12/core/qrx64door.h` |
+| Gast-Seite (`__m68k64__`) | `x86-runtime-22.5.12/core/qrx64core.c` (`door_quantum`, `door_on`) |
+| Standard | An, sobald das Board den Dienst meldet. Abschalten: `SetEnv QRX_X64_DOOR 0` im Gast oder `QRX_EC64_X64DOOR=0` auf dem Host |
+
+- **Ablauf:** Der Gast schickt Register, RIP, Flags, FS/GS-Basis, x87-, MMX- und SSE-Zustand sowie
+  die Adresse seines `x64mem`. Der Host führt den Code mit demselben Kern (nativ gebaut) direkt im
+  Gast-RAM aus. Zurück kommt der Code bei `SYSCALL`, `INT n`, `RDTSC` mit Uhr-Hook (qrx-win64), einem
+  Fehler (z. B. eine bei Bedarf gemappte Seite oder ein Signal) und beim Budgetende. RIP steht dann auf
+  diesem Befehl, und der Gast führt ihn selbst aus. `PAUSE` mit `yield_on_pause` (Linux) beendet den
+  Lauf wie im Gast.
+- **Seitentabellen:** Der Host liest bei jedem TLB-Fehlgriff die Tabellen des Gasts an Ort und Stelle
+  (`l1[2048]` → 4096 Zeiger → 4096 `x86page` à 16 Byte, Big Endian). Es wird nichts kopiert. Eine
+  zwischen zwei Aufrufen gemappte Seite ist also einfach da. Ändert sich `x64mem.serial` (unmap,
+  protect), leert der Host seinen TLB.
+- **Dekodierter Code:** Der Blockcache des Hosts markiert seine Seiten mit `X86_PG_BLK` im
+  Seiteneintrag des Gasts und erhöht `x64mem.serial`, damit die Gast-Threads ihre Schreib-TLB-Einträge
+  verwerfen. Schreibt der Gast auf eine solche Seite, läuft er durch sein `BLK_TOUCH` und erhöht seine
+  Blockgeneration. Die Anfrage trägt diese Generation mit, und der Host verwirft seine Blöcke. Die
+  Blöcke hängen an `x64mem.id`, die nie wiederverwendet wird. Ein verschwundener Adressraum braucht
+  daher keine Nachricht.
+- **Budget exakt:** Der Blockcache zieht einen Block vorab vom Budget ab. Verlässt ein Fehler, ein Hook
+  oder ein genommener Sprung den Block mittendrin, gibt der Kern die nicht ausgeführten Befehle jetzt
+  zurück (`blk_refund`). Damit stimmt die Befehlszahl, die der Host meldet, genau.
+
+Geprüft:
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| `tests/ec64_x64door_tests.c` auf x86-64 | 19 von 19: Schleife, Speicher, Neudekodieren nach Gast-Schreibzugriff, SYSCALL-Rückgabe, x87 und SSE, ungemappte Seite, PAUSE, Budget, Fehlerfall |
+| Derselbe Test für AArch64 unter `qemu-aarch64` | 19 von 19 |
+| x86-64-Benchmark (CRC32, Sieb, Shellsort, 20 Runden, statisch ohne libc) mit qrx-x64 für m68k64 im QRX-OS-One-64-Gast (2 Kerne, x86-64-Host) | Gleiche Prüfsumme. **3 s mit der Tür, 88 s ohne** (`SetEnv QRX_X64_DOOR 0`), etwa 29-mal so schnell. Nativ braucht qrx-x64 auf demselben Host 2,7 s für den Benchmark |
+| Host-Regression der Laufzeit (`tests/run-host-tests.sh`) | pass=52 fail=0 skip=3 |
+
+Ein Gast-Thread zur Zeit: Die Gast-Threads von qrx-x64 und qrx-win64 laufen ohnehin nacheinander in
+einem AROS-Task. Mehrere x86-64-Programme gleichzeitig bedient ein Mutex hintereinander.
+
 ## Stand 2026-11-30 (Abend): Direct3D, OpenGL und Glide über die Host-GPU
 
 Dienst 17 bindet jetzt auch die Grafik-APIs, wie die 32-Bit-Tür (Operation 3, Feature-Bit 256):
@@ -401,6 +446,104 @@ Final Reality 1.01 (`retro-benchmarks-2026-11.md`) im QRX-OS-One-64-Gast auf der
 - Im 15 Minuten langen Testskript (virtuelle Zeit; 29 Minuten echt, 11 Mrd. x86-Befehle über die
   Tür, Host-Interpreter) kam es nicht mehr bis zur Ergebnisseite. Auf AArch64 mit JIT ist das
   schneller. Ein vollständiger Lauf auf dem Pi-Modell steht aus.
+
+## Stand 2026-12-19: x86-64 → AArch64-JIT im Kern (Pi 4)
+
+Bisher gab es einen JIT nur für 32-Bit-x86 (Dienst 17, `qrx86_hostjit.c`). 64-Bit-Code lief auf
+AArch64 im Interpreter mit Blockcache. Jetzt übersetzt `core/qrx64jit_a64.h` heiße Blöcke des
+Blockcaches direkt in AArch64-Code. Das gilt überall, wo der Kern als AArch64 gebaut wird: qrx-x64 und
+qrx-win64 nativ auf dem Pi, und die Tür (Dienst 21) auf einem AArch64-Host.
+
+| Teil | Inhalt |
+| --- | --- |
+| Datei | `x86-runtime-22.5.12/core/qrx64jit_a64.h`, eingebunden von `qrx64core.c` bei `__aarch64__` |
+| Register | `x19` zeigt auf die CPU. `x20`–`x28` halten die 9 meistgenutzten Gastregister eines Blocks |
+| Speicher | TLB-Prüfung inline, ohne die Flags anzufassen. Fehlgriffe und seitenübergreifende Zugriffe rufen einen gemeinsamen Pfad (`jit_slow`) auf. Hinter dem Aufruf stehen fünf Datenworte (RIP, Länge, Größe, geschriebene Register), den Rest macht `jh_slow` in C. Vorher stand an jedem Zugriff ein eigenes Stück mit etwa 45 Befehlen |
+| Flags | Lebendigkeitsanalyse rückwärts, auch über das Blockende hinaus: Der JIT sieht im dekodierten Nachfolgeblock nach, ob dieser die Flags liest. Lazy Flags werden nur gespeichert, wo sie gelesen werden. Für `Jcc` nach `add`/`sub`/`and`/`inc`/`dec` gilt direkt NZCV |
+| Schleifen | Springt ein Block an seinen eigenen Anfang, bleibt die Schleife im übersetzten Code. Die Gastregister bleiben in `x20`–`x28`, geprüft werden nur Budget und Abbruch |
+| Spuren | Mehrere Blöcke hintereinander als eine Übersetzung (`QRX_X64_JIT_TRACE=n`, bis 8). Standardmäßig aus: unter qemu kein Gewinn gegenüber Einzelblöcken, aber 68 % mehr Code |
+| Nativ übersetzt | mov (alle Größen), lea, movsxd, movzx, movsx, ALU in 8 bis 64 Bit einschließlich adc/sbb (32/64), test, inc/dec, not/neg, imul, mul/div/idiv (Sonderfälle wie Division durch 0 macht der Interpreter), cbw…cqo, leave, Shifts und Rotationen um imm oder CL, setcc, cmovcc, push/pop, call/ret/jmp/jcc, indirekte Sprünge. Mit FS/GS-Präfix (TLS) direkt |
+| SSE nativ (NEON) | Moves (movaps/movups/movdqa/movdqu, movss/movsd, movd/movq, movlps/movhps, movnt*), pand/pandn/por/pxor und die ps/pd-Formen, padd/psub, sättigende Addition und Subtraktion, pcmpeq/pcmpgt, pmullw, pmuludq, pmin/pmax, pavg, punpck*, pack*, pmovmskb, pshufd, shufps, pshufb, palignr, Shifts um imm8. FP-Rechnen bleibt beim Interpreter (Rundungsmodus, NaN-Ergebnisse, MXCSR-Flags), MMX auch. `QRX_X64_JIT_SIMD=0` schaltet es ab |
+| Rest | Geht über `fc_exec` des Interpreters innerhalb des übersetzten Blocks, also ohne Abbruch |
+| Verkettung | Statische Sprünge werden nach der ersten Ausführung direkt gepatcht. `ret` und indirekte Sprünge gehen über eine Tabelle mit 65536 Einträgen |
+| Invalidierung | Über dieselbe Blockgeneration wie der Interpreter. Ein Arena-Überlauf (64 MiB) verwirft alles |
+| Schalter | `QRX_X64_JIT=0` aus, `QRX_X64_JIT_HOT=n` setzt die Schwelle (Standard 256 Durchläufe), `QRX_X64_JIT_STATS=1` gibt einen Bericht aus. Ein Build mit `-DQRX_JIT_PROF` zählt dazu, welche Befehle noch über den Interpreter laufen |
+
+Der gemeinsame Block-Decoder wurde dafür breiter. Das hilft auch dem Interpreter:
+
+- ein 16-Byte-Fenster statt 8 Byte
+- 16-Bit-Formen (`66`-Präfix)
+- FS/GS-Segmentpräfixe
+- `mov r64, imm64`
+- lange NOPs (`66 2E 0F 1F …`)
+- `endbr64` und die anderen Hinweis-NOPs (`0F 18`–`0F 1F`) sind NOPs im Block. Vorher lief `endbr64` an jedem Funktionsanfang über `exec_one`
+- `rep movs`/`rep stos` kopieren und füllen seitenweise
+- Jeder andere Befehl mit bekannter Länge wird innerhalb des Blocks über `exec_one` ausgeführt (`FC_REPLAY`), statt den Block zu beenden. Eine falsch geschätzte Länge beendet nur den Block: Die Schleife vergleicht, wo `exec_one` RIP hinterlassen hat.
+
+Geprüft (AArch64-Build unter `qemu-aarch64`, gegen native x86-64-Ergebnisse):
+
+| Prüfung | Ergebnis |
+| --- | --- |
+| Integer-Diff (Seeds 64/65), SIMD-Diff, x87-Diff, ls, sort, gzip, bash, python3, perl, pthreads, Signale, mit Schwelle 1 (jeder Block übersetzt) | 13 von 13 |
+| Dasselbe mit Standardschwelle | 13 von 13 |
+| Tür-Tests auf x86-64 und AArch64 | 19 von 19 und 19 von 19 |
+| Host-Regression (`tests/run-host-tests.sh`, x86-64, Interpreter mit neuem Decoder) | pass=56 fail=0 skip=3 |
+| m68k64-Build (`cc64`) | übersetzt |
+| Gezielter Test (leave, `%fs:`-Zugriffe, 8/16-Bit-Speichern, neg/not/imul auf Speicher, movsx, cqo/cltq/cwtl, `ah`) | gleiche Prüfsumme nativ, mit JIT (Schwelle 16 und 1), im Interpreter auf AArch64 und im x86-64-Build |
+| Interpreter auf AArch64 (`QRX_X64_JIT=0`) mit derselben Suite | 13 von 13 |
+| Dieselbe Suite mit Spuren (`QRX_X64_JIT_TRACE=4`, Schwelle 2) | 13 von 13 |
+| Ablauf-Zufallstest (`tests/gen-flow-test64.py`: Flags über setcc/cmovcc/jcc/adc/sbb, 8 bis 64 Bit, mul/div, Shifts, Rotationen), 6 Seeds × 3000 Befehle | gleiche Prüfsumme wie nativ, in vier JIT-Einstellungen, im Interpreter und im x86-64-Build |
+| SSE-Zufallstest (`tests/gen-sse-test64.py`: xmm0–15, Puffer über zwei Seiten, ausgerichtet, unausgerichtet, über die Seitengrenze), 12 Seeds × 3000 Befehle | gleiche Prüfsumme wie nativ, mit JIT (auch mit Spuren und mit `QRX_X64_JIT_SIMD=0`), im Interpreter und im x86-64-Build |
+| Selbstverändernder Code (`tests/x64/smc.c`, 300 Umschreibungen) | gleiche Prüfsumme. Der Test fand einen Fehler: Nach dem Leeren der Arena überschrieb die erste Übersetzung den Verteiler für indirekte Sprünge. Behoben |
+| `rep movs`/`rep stos` (`tests/x64/repstr.c`: Überlappungen, Seitengrenzen, rückwärts) | gleiche Prüfsumme |
+
+Zeiten unter `qemu-aarch64`. Das ist nur ein grober Ersatz für echte Pi-4-Zahlen, weil qemu jeden
+erzeugten Code selbst noch einmal übersetzt:
+
+| Programm | Interpreter | JIT |
+| --- | --- | --- |
+| Benchmark (CRC32, Sieb, Shellsort, 3 Runden) | 3,8 s | 0,24 s |
+| gzip, 3 MB | 33,1 s | 2,6 s |
+| perl, Schleife mit 300 000 Durchläufen | 8,5 s | 1,7 s |
+| python3, Schleife mit 200 000 Durchläufen | 18,3 s | 5,4 s |
+| python3, nur Start und Import (viel kalter Code) | 4,9 s | 4,7 s |
+| Spotify für Linux, Start bis Login-Seite (zwei Paare: ruhige Maschine, und mit anderer Last daneben) | 500 s, 528 s | 399 s, 413 s |
+
+Spotify gewinnt mit dem JIT nur etwa 20 %: Der Start besteht aus viel kaltem Code, das Zeichnen
+(SwiftShader) rechnet mit SSE-Gleitkomma, das noch über den Interpreter läuft, und ein Teil der Zeit
+steckt in den Systemaufrufen und im X11-Ersatz von qrx-x64 selbst.
+
+Der erste Stand des JIT (nur 32/64-Bit-Befehle, Schwelle 16) brauchte 0,6 s, 10,8 s, 3,8 s, 13,5 s und
+14,2 s. Was davon woher kommt:
+
+- 8/16-Bit-Befehle, adc/sbb, mul/div, Rotationen, setcc/cmovcc nativ: gzip 10,8 s → 3,5 s, Benchmark 0,6 s → 0,28 s.
+- `endbr64` als NOP und `movzx` aus `ah`…`bh` nativ: perl 2,8 s → 1,9 s, python 11,5 s → 9,1 s. Im
+  Python-Test liefen vorher 10,9 Mio. Befehle über den Interpreter, danach 1,8 Mio.
+- Gemeinsamer Fehlgriff-Pfad: 8,7 MiB → 6,7 MiB erzeugter Code im Python-Test.
+- Schwelle 256 statt 16 (gemessen mit 128 und 512): python 8,1 s → 6,1 s und 5,1 s, Python-Start 11,6 s → 6,9 s und 5,2 s.
+- SSE nativ: gzip 3,4 s → 2,6 s.
+
+Auf dem x86-64-Host läuft der JIT nicht. Dort wirken nur der breitere Decoder, `endbr64` und `rep movs`.
+Spotify vom Start bis zur Login-Seite, alte und neue Binaries abwechselnd, je drei Läufe:
+
+| Programm | vor dem JIT-Umbau | jetzt |
+| --- | --- | --- |
+| Spotify für Linux (qrx-x64) | 81,4 / 79,9 / 84,5 s | 79,2 / 76,4 / 80,1 s |
+| Spotify für Windows (qrx-win64) | 64,5 / 72,1 / 75,5 s | 70,6 / 70,3 / 67,4 s |
+
+Linux ist damit etwa 4 % schneller, Windows liegt innerhalb der Streuung gleich. Die exakte
+Budget-Buchführung der Tür hatte die Blockschleife des Interpreters zwischenzeitlich gebremst (Benchmark
+0,36 s → 0,40 s Rechenzeit). Das ist behoben: Die Buchführung steht jetzt außerhalb der heißen Schleife
+(0,377 s; gzip 3,00 s statt 3,09 s; Python-Schleife 15,5–16,6 s statt 18,0–18,2 s).
+
+Offen:
+
+- Zahlen von echter Pi-4-Hardware. qemu übersetzt jeden erzeugten Code selbst noch einmal und macht das
+  Übersetzen damit teurer, als es auf dem Pi ist. Die Schwelle 256 ist mit qemu-Zahlen gewählt.
+- Nativ fehlen noch: FP-Rechnen mit SSE (addps, mulsd, cvt…, ucomis…), 8/16-Bit-Shifts, rcl/rcr,
+  bt/bsf/bsr, xchg, cmpxchg, `mov` mit `ah`…`bh`.
+- Befehle, die über den Interpreter laufen, kosten im übersetzten Block noch etwa 24 Befehle Rahmen.
+  Ein gemeinsamer Pfad wie bei den Speicher-Fehlgriffen würde den Code weiter verkleinern.
 
 ## Reihenfolge
 
