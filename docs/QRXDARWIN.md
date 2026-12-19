@@ -542,6 +542,11 @@ zeigt die NSTableView die 14 Wiedergabelisten mit Checkboxen.
   (`dayOfMonth`, `dayOfCommonEra`, `dateByAddingYears:…`, `descriptionWithCalendarFormat:`), und Klassenkonstruktoren
   von NSDate liefern die Klasse des Empfängers. `_CACFViewCreate` (Cover Flow) gibt ein leeres CF-Objekt zurück –
   Cover Flow bleibt grau, die Liste darunter funktioniert.
+- **NSComboBox/NSComboBoxCell:** Textfeld mit Werteliste (aus dem Nib `NSPopUpListData`, per
+  `addItemsWithObjectValues:` oder über eine Datenquelle); der Pfeil rechts schaltet wie bei unseren Pop-up-Knöpfen
+  zum nächsten Wert und meldet `comboBoxSelectionDidChange:`. **NSFormatter/NSNumberFormatter** (Format „0.00“,
+  Minimum/Maximum, `allowsFloats`, aus Nibs `NS.positiveformat`/`NS.min`/`NS.max`) prüft Eingaben und formatiert
+  Zellwerte; **NSDecimalNumber** liefert CFNumbers (`decimalNumberWithMantissa:exponent:isNegative:` u. a.).
 - Debug: `QRX_DARWIN_DUMP_VIEWS=Datei` schreibt höchstens einmal pro Sekunde den View-Baum des zuletzt gezeichneten
   Fensters (Klasse, Frame, Autoresizing-Maske).
 

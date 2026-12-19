@@ -319,6 +319,46 @@ FN(n_gethostbyname) {
     WR8(he + 64 + (uint32_t)i, 0);
     return he;
 }
+/* getaddrinfo (node, service, hints, addrinfo **): IPv4 only. A NULL node is the any-address with
+   AI_PASSIVE, else the loopback; a dotted address is taken as it is; a name goes to the resolver
+   like gethostbyname. The service is a port number. One result: struct addrinfo { flags, family,
+   socktype, protocol, addrlen, canonname, addr, next } followed by its sockaddr_in. */
+FN(n_getaddrinfo) {
+    static uint32_t q[16];
+    uint32_t ip = 0, port = 0, r, hflags = a[2] ? RD32(a[2]) : 0, st = a[2] ? RD32(a[2] + 8) : 0, pr = a[2] ? RD32(a[2] + 12) : 0;
+    int i, dotted = 1, dots = 0;
+    if (a[3]) WR32(a[3], 0);
+    if (a[2] && RD32(a[2] + 4) != 0 && RD32(a[2] + 4) != 2) return 10047;    /* WSAEAFNOSUPPORT: no IPv6 */
+    if (a[1]) { for (i = 0; i < 8; i++) { uint8_t c = (uint8_t)RD8(a[1] + (uint32_t)i); if (!c) break; if (c < '0' || c > '9') return 10109; port = port * 10u + (uint32_t)(c - '0'); } }
+    if (!a[0]) ip = (hflags & 1u) ? 0 : 0x7F000001u;
+    else {
+        uint32_t part = 0;
+        for (i = 0; i < 255; i++) {
+            g_buf[i] = (uint8_t)RD8(a[0] + (uint32_t)i);
+            if (!g_buf[i]) break;
+            if (g_buf[i] == '.') { dots++; ip = (ip << 8) | (part & 0xFF); part = 0; }
+            else if (g_buf[i] >= '0' && g_buf[i] <= '9') part = part * 10u + (uint32_t)(g_buf[i] - '0');
+            else dotted = 0;
+        }
+        g_buf[i] = 0;
+        if (dotted && dots == 3) ip = (ip << 8) | (part & 0xFF);
+        else {
+            if (hflags & 4u) return 11001;                  /* AI_NUMERICHOST */
+            q[5] = (uint32_t)(uintptr_t)g_buf;
+            if (!net_call(w, q, NET_RESOLVE)) { w->net_error = 11001; return 11001; }   /* WSAHOST_NOT_FOUND */
+            ip = q[14];
+        }
+    }
+    r = qw_alloc(w, 64);
+    if (!r) return 8;                                       /* WSA_NOT_ENOUGH_MEMORY */
+    WR32(r, 0); WR32(r + 4, 2); WR32(r + 8, st); WR32(r + 12, pr); WR32(r + 16, 16); WR32(r + 20, 0); WR32(r + 24, r + 32); WR32(r + 28, 0);
+    WR16(r + 32, 2); WR8(r + 34, (uint8_t)(port >> 8)); WR8(r + 35, (uint8_t)port);
+    WR8(r + 36, (uint8_t)(ip >> 24)); WR8(r + 37, (uint8_t)(ip >> 16)); WR8(r + 38, (uint8_t)(ip >> 8)); WR8(r + 39, (uint8_t)ip);
+    WR32(r + 40, 0); WR32(r + 44, 0);
+    if (a[3]) WR32(a[3], r);
+    return 0;
+}
+FN(n_freeaddrinfo) { (void)w; (void)a; return 0; }
 FN(n_null) { (void)a; w->net_error = 11004; return 0; }
 
 #define N(name, ord, fn, args) { "wsock32", name, args, fn }, { "wsock32", "#" #ord, args, fn }, { "ws2_32", name, args, fn }, { "ws2_32", "#" #ord, args, fn }
@@ -332,7 +372,7 @@ const qhle qw_net[] = {
     N("recv", 16, n_recv, 4), N("recvfrom", 17, n_recvfrom, 6), N("select", 18, n_select, 5), N("send", 19, n_send, 4),
     N("sendto", 20, n_sendto, 6), N("setsockopt", 21, n_setsockopt, 5), N("shutdown", 22, n_shutdown, 2), N("socket", 23, n_socket, 3),
     N("gethostbyaddr", 51, n_null, 3), N("gethostbyname", 52, n_gethostbyname, 1), N("getprotobyname", 53, n_null, 1),
-    N("getservbyname", 55, n_null, 2), N("gethostname", 57, n_gethostname, 2),
+    N("getservbyname", 55, n_null, 2), { "ws2_32", "getaddrinfo", 4, n_getaddrinfo }, { "ws2_32", "freeaddrinfo", 1, n_freeaddrinfo }, N("gethostname", 57, n_gethostname, 2),
     /* Asynchronous notification is accepted but delivers no events yet: programs start, network play would wait. */
     N("WSAAsyncSelect", 101, n_ok0, 4), N("WSAAsyncGetHostByName", 103, n_null, 5), N("WSACancelAsyncRequest", 108, n_ok0, 1),
     N("WSAGetLastError", 111, n_WSAGetLastError, 0), N("WSASetLastError", 112, n_WSASetLastError, 1), N("WSACancelBlockingCall", 113, n_ok0, 0),

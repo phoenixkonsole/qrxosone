@@ -208,6 +208,9 @@ FN(c_CompareFileTime) {
 /* Toolhelp: a snapshot that lists no other processes (programs look for a running copy) */
 FN(c_CreateToolhelp32Snapshot) { UNUSED; return 0x00C0FFEEu; }
 FN(c_Process32First) { UNUSED; w->last_error = 18; return 0; }   /* ERROR_NO_MORE_FILES */
+/* AddFontMemResourceEx: the font stays private to the program; text is drawn with the built-in face, so
+   report one font loaded and hand back a non-zero handle */
+FN(c_AddFontMemResourceEx) { UNUSED; if (a[3]) x86_wr32(C, a[3], 1); return a[0] ? 0x0F0A0001u : 0; }
 FN(c_GdiBatchLimit) { UNUSED; return 20; }                    /* GDI draws at once: the previous (default) limit */
 /* The NT security calls, as Windows 95 has them: they fail with ERROR_CALL_NOT_IMPLEMENTED, and
    setup programs take that as "no NT, no rights to check". */
@@ -5202,6 +5205,14 @@ FN(c_GetModuleHandleExW) {             /* (flags, name or address, HMODULE *) */
     WR32(a[2], h);
     return h != 0;
 }
+FN(c_GetModuleHandleExA) {             /* the same with an ANSI name */
+    uint32_t h;
+    if (!a[2]) return 0;
+    if (a[0] & 4u) h = w->image_base;
+    else { uint32_t b[1]; b[0] = a[1]; h = call_api(w, "kernel32", "GetModuleHandleA", b); }
+    WR32(a[2], h);
+    return h != 0;
+}
 FN(c_FindFirstFileExW) { uint32_t b[2]; b[0] = a[0]; b[1] = a[2]; return call_api(w, "kernel32", "FindFirstFileW", b); }
 FN(c_GetFileSizeEx) {
     uint32_t b[2], lo;
@@ -5277,7 +5288,7 @@ const qhle qw_compat[] = {
     K("EncodePointer", c_EncodePointer, 1), K("DecodePointer", c_EncodePointer, 1),
     K("InitializeSListHead", c_InitializeSListHead, 1), K("InterlockedPushEntrySList", c_InterlockedPushEntrySList, 2),
     K("InterlockedPopEntrySList", c_InterlockedPopEntrySList, 1), K("InterlockedFlushSList", c_InterlockedFlushSList, 1),
-    K("QueryDepthSList", c_QueryDepthSList, 1), K("GetModuleHandleExW", c_GetModuleHandleExW, 3),
+    K("QueryDepthSList", c_QueryDepthSList, 1), K("GetModuleHandleExW", c_GetModuleHandleExW, 3), K("GetModuleHandleExA", c_GetModuleHandleExA, 3),
     K("FindFirstFileExW", c_FindFirstFileExW, 6), K("GetFileSizeEx", c_GetFileSizeEx, 2),
     K("SetFilePointerEx", c_SetFilePointerEx, 5), K("GetConsoleOutputCP", c_GetConsoleOutputCP, 0),
     K("WriteConsoleW", c_WriteConsoleW, 5), K("FreeLibraryAndExitThread", c_FreeLibraryAndExitThread, 2),
@@ -5351,7 +5362,7 @@ const qhle qw_compat[] = {
     G("SetStretchBltMode", c_ok1, 2), G("GetStretchBltMode", c_ok1, 1), G("GdiFlush", c_ok1, 0), G("GdiSetBatchLimit", c_GdiBatchLimit, 1), G("GdiGetBatchLimit", c_GdiBatchLimit, 0), G("SetMapMode", c_ok1, 2), G("GetMapMode", c_ok1, 1),
     G("GetBkMode", c_ok1, 1), G("ResizePalette", c_ok1, 2), G("AnimatePalette", qw_gdi_AnimatePalette, 4),
     G("GetNearestPaletteIndex", c_ok0, 2), G("CreateHalftonePalette", c_ok1, 1), G("AddFontResourceA", c_ok1, 1),
-    G("RemoveFontResourceA", c_ok1, 1),
+    G("RemoveFontResourceA", c_ok1, 1), G("AddFontMemResourceEx", c_AddFontMemResourceEx, 4), G("RemoveFontMemResourceEx", c_ok1, 1), G("AddFontResourceExA", c_ok1, 3), G("AddFontResourceExW", c_ok1, 3), G("RemoveFontResourceExA", c_ok1, 3), G("RemoveFontResourceExW", c_ok1, 3),
     /* winmm */
     WM("timeGetDevCaps", c_timeGetDevCaps, 2), WM("timeSetEvent", c_timeSetEvent, 5), WM("timeKillEvent", c_timeKillEvent, 1),
     WM("mciSendCommandA", c_mciSendCommandA, 4), WM("mciSendStringA", c_mciSendStringA, 4), WM("mciGetErrorStringA", c_mciGetErrorStringA, 3), WM("mciGetDeviceIDA", c_mciGetDeviceIDA, 1),

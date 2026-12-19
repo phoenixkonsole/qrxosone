@@ -2870,7 +2870,7 @@ FN(x_DirectDrawCreate_init) { dx_init(w); return x_DirectDrawCreate(w, a); }
 uint32_t qw_dx_cocreate(qwin *w, uint32_t *a)
 {
     uint32_t tmp, c[3], q[3], r;
-    int dd = guid_is(w, a[0], 0xD7B70EE0u), ds = guid_is(w, a[0], 0x47D4D946u) || guid_is(w, a[0], 0x3901CC3Fu);   /* CLSID_DirectDraw, CLSID_DirectSound(8) */
+    int dd = guid_is(w, a[0], 0xD7B70EE0u) || guid_is(w, a[0], 0x3C305196u), ds = guid_is(w, a[0], 0x47D4D946u) || guid_is(w, a[0], 0x3901CC3Fu);   /* CLSID_DirectDraw(7), CLSID_DirectSound(8) */
     if (a[4]) WR32(a[4], 0);
     if (guid_is(w, a[0], 0x636B9F10u)) {                       /* CLSID_DirectMusic */
         dx_init(w);
