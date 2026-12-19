@@ -2017,8 +2017,31 @@ static void draw_view(qd_t *q, uint32_t v, uint32_t ctx)
 }
 static int displaying;
 static uint32_t displaying_win;
+/* QRX_DARWIN_DUMP_VIEWS=file: the view tree of the window last displayed (class, frame, bounds,
+ * autoresizing mask), rewritten at most once a second */
+static void dump_view(qd_t *q, FILE *f, uint32_t v, int depth)
+{
+    ak_t *a = akx(v);
+    if (!a || depth > 40) return;
+    fprintf(f, "%*s%s %08x frame %.0f,%.0f %.0fx%.0f bounds %.0f,%.0f mask %d%s\n", depth * 2, "", qd_objc_class_name(q, v), v,
+            a->f[0], a->f[1], a->f[2], a->f[3], a->b[0], a->b[1], a->autoresize, a->hidden ? " hidden" : "");
+    for (uint32_t i = 0, n = arr_n(q, a->subviews); i < n; i++) dump_view(q, f, arr_at(q, ak(q, v)->subviews, i), depth + 1);
+}
+static void dump_views(qd_t *q, uint32_t w)
+{
+    static time_t last;
+    const char *path = getenv("QRX_DARWIN_DUMP_VIEWS");
+    if (!path || time(NULL) == last) return;
+    last = time(NULL);
+    FILE *f = fopen(path, "w");
+    if (!f) return;
+    fprintf(f, "window %08x %s\n", w, qd_objc_class_name(q, w));
+    dump_view(q, f, ak(q, w)->content, 1);
+    fclose(f);
+}
 static void display_window(qd_t *q, uint32_t w, int force)
 {
+    dump_views(q, w);
     ak_t *a = ak(q, w);
     if (!a->visible || displaying) {
         if (getenv("QRX_DARWIN_TRACE_UI") && a->visible) fprintf(stderr, "qrx-darwin: display_window %08x skipped: already displaying %08x\n", w, displaying_win);
