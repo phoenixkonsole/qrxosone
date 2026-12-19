@@ -1538,3 +1538,15 @@ für AmigaOS 3 und 4.
   beide sind von hier aus gesperrt.
 
 ![MCAmiga 0.9 (MorphOS): Laufwerke und Assigns](compat/screenshots/mcamiga-0.9-mos-qrxdesktop.png)
+
+## InstallerLG 44.10 (MorphOS): Wait in einer Klassenmethode (2026-12-19)
+
+InstallerLG führt seine Eingabeschleife nicht in `main` aus, sondern in einer Methode seiner
+eigenen Unterklasse von Window.mui (`MUIM_Application_NewInput` + `Wait` innerhalb des
+Dispatchers). QRXMorphOS wartete bei einem einzelnen Task nur auf oberster Ebene (Tiefe 0) auf
+die Fenster; in einem verschachtelten Aufruf meldete `Wait(0x80001000)` „would block forever“
+und lieferte CTRL-C, das Programm beendete sich ohne Fenster. Jetzt wartet `Wait`/`WaitPort`
+in jeder Tiefe auf die Zune-/Intuition-Signale, solange ein Fenster offen ist
+(`qrx_mos_exec.c`). Ergebnis: `Installer Install` zeigt den Verlaufshintergrund (`effect`),
+Benutzerstufen, Probelauf/Protokoll und die Zielverzeichnis-Seite. test_mos, test_mos_guest,
+test_mos_mui und test_os3: 0 Fehler.
