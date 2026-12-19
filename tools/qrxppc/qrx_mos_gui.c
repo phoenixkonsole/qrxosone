@@ -123,6 +123,7 @@ typedef struct {
 #define OF_CONTEXT 4u   /* a GadTools context gadget: FreeGadgets on cleanup */
 #define OF_PLANAR 8u    /* a guest planar BitMap wrapped for the host */
 #define OF_USERPORT 16u
+#define OF_GALLOC 64u   /* BM: a planar BitMap AllocBitMap made in guest memory (struct and planes, one block) */
 #define OF_IMPORT 32u   /* GAD: the program's own struct Gadget, rebuilt on the host (it keeps its memory) */ /* WIN: the IDCMP port is the program's (WA_UserPort), shared */
 
 #define MAX_OBJ 2048
@@ -5175,6 +5176,28 @@ static uint32_t g_allocbitmap(qrx_mos_t *m)
     gobj_t *o;
     if (!libs_ok(m))
         return 0;
+    if (m->cpu68_run && !QRX_A(0) && QRX_D(2) >= 1 && QRX_D(2) <= 8 && QRX_D(0) && QRX_D(1) &&
+        QRX_D(0) <= 16384 && QRX_D(1) <= 16384 && !(QRX_D(3) & BMF_SPECIALFMT) && !qrx_mos_env_on("QRX_OS3_HOSTBM")) {
+        /* QRXOS3, no friend: a planar bitmap as OS3 gives it, its planes in guest memory, since
+         * 68k programs write Planes[] themselves (Flashcards copies its IFF images in so) */
+        uint32_t d = QRX_D(2), bpr = ((QRX_D(0) + 15u) >> 4) * 2u, rows = QRX_D(1), i;
+        uint32_t inter = (QRX_D(3) & BMF_INTERLEAVED) != 0;
+        g = qrx_mos_alloc(m, 40 + bpr * rows * d + bpr * d, MEMF_CLEAR);   /* (interleaved: the last plane read with the whole stride) */
+        if (!g)
+            return 0;
+        WR16(g + 0, inter ? bpr * d : bpr);
+        WR16(g + 2, rows);
+        WR8(g + 4, inter ? BMF_INTERLEAVED : 0);
+        WR8(g + 5, d);
+        for (i = 0; i < d; i++)
+            WR32(g + 8 + i * 4, g + 40 + (inter ? i * bpr : i * bpr * rows));
+        if (!wrap_planar(m, g) || !(o = find_guest(m, K_BM, g))) {
+            qrx_mos_dealloc(m, g);
+            return 0;
+        }
+        o->flags |= OF_GALLOC;
+        return g;
+    }
     bm = AllocBitMap(QRX_D(0), QRX_D(1), QRX_D(2), QRX_D(3) & ~BMF_SPECIALFMT, friend_bm);
     if (!bm)
         return 0;
@@ -5208,6 +5231,12 @@ static uint32_t g_freebitmap(qrx_mos_t *m)
             ((struct RastPort *)r->host)->BitMap = NULL;
     }
     shadows_drop(m, (struct BitMap *)o->host);
+    if (o->flags & OF_GALLOC) {
+        WaitBlit();
+        drop_obj(o);
+        qrx_mos_dealloc(m, QRX_A(0));
+        return 0;
+    }
     if (o->flags & OF_OWN) {
         WaitBlit();
         bm16_set((struct BitMap *)o->host, 0);

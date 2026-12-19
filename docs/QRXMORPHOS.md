@@ -1463,6 +1463,22 @@ Archiv läuft so unter QRXOS3. Dafür geändert:
 - `Seek`: ld liest Archive über libnix-stdio, das bei jedem kleinen `fseek` den 8-KB-Puffer neu füllt. Bisher fragte jeder Seek die Größe ab (fflush und fstat), und `Seek(fh, 0, OFFSET_CURRENT)` setzte den Datenstrom neu. Jetzt wird die Größe nur noch beim Vorwärtssuchen geprüft, und die reine Abfrage bewegt nichts.
 - Ergebnis: `gcc -noixemul -o RAM:hello RAM:hello.c` braucht etwa 4 min, das Programm gibt "QRX gcc hello ok" aus. Ein Hello World ohne Linken (`-c`) braucht etwa 1 min.
 
+## QRXOS3: GadgetInfo-Layout und planare AllocBitMap (2026-12-19)
+
+- `struct GadgetInfo` (intuition/cghooks.h) beginnt mit `gi_Screen` (0), dann `gi_Window` (4),
+  `gi_Requester` (8), `gi_RastPort` (12). Die ReAction-Schicht (`qrx_os4_reaction.c`, `win_gi`,
+  `gi_of`) schrieb den Screen an Offset 8. Fremde 68k-Gadgets wie html.gadget 1.2 (Kickdown) lasen
+  an Offset 0 einen Null-Screen, bekamen Tiefe 0 und keine ColorMap und zeichneten nichts. Seit dem
+  Fix rendert die Kickdown-Vorschau.
+- AllocBitMap ohne Friend-Bitmap mit Tiefe 1–8 liefert unter QRXOS3 jetzt eine planare Bitmap mit
+  Planes im Gastspeicher, ein Block mit Struktur und Planes (auch BMF_INTERLEAVED). Bisher waren
+  `Planes[]` 0, und Flashcards kopierte seine IFF-Bilder per CopyMem in die Vektortabelle. Die
+  P96-Brücke fordert ihre 8-Bit-Bitmaps mit BMF_SPECIALFMT weiter als Host-Bitmaps an.
+  `QRX_OS3_HOSTBM=1` schaltet auf das alte Verhalten zurück.
+- Regressionstest: befehl, Monster Smash, Zelda, Arnold, Dune Legacy, nmm14/17, Jake, Image2PDF
+  OS3, Chess MOS/RTG, cdscan, Atari800, FireFront, UniPrefs, PlumagePrefs, LumiFTP, Kickdown,
+  Flashcards: keine Abstürze, Bilder wie vorher.
+
 ## ixemul.library als C-Bibliothek für Ports: TeX Live 2025 (2026-12-19)
 
 TeX Live 2025 für MorphOS (Aminet/GitHub `TeXLive2025.lha`, Port von Oliver Urbann) läuft jetzt in
@@ -1509,3 +1525,28 @@ die das Grundarchiv (scheme-basic) nicht enthält.
 
 Das Archiv liegt als `distfiles/QRXMorphOS/texlive-2025-mos` bei. Es enthält auch die Programme
 für AmigaOS 3 und 4.
+
+## MCAmiga 0.9 (MorphOS) und Task-Pool-Speicher (2026-12-19)
+
+- exec.library: `AllocTaskPooled` (-858), `FreeTaskPooled` (-864), `AllocVecTaskPooled` (-870)
+  und `FreeVecTaskPooled` (-876) sind gewöhnliche Belegungen. MorphOS gibt sie mit dem Task frei,
+  hier endet der Speicher mit dem Programm. MCAmiga (Free Pascal) holt so seine Puffer.
+- MCAmiga 0.9 läuft mit der `powerpc-morphos`-Fassung aus dem Aminet-Archiv. Beide Listen
+  funktionieren, Cursor und Return wechseln Verzeichnisse, und „Parent“ zeigt Laufwerke und
+  Assigns. Distfile `distfiles/QRXMorphOS/mcamiga-mos`, Start `QRXMorphOS
+  "%D/powerpc-morphos/MCAmiga"`. Version 1.0 gibt es nur auf blog.alb42.de und MorphOS-Storage,
+  beide sind von hier aus gesperrt.
+
+![MCAmiga 0.9 (MorphOS): Laufwerke und Assigns](compat/screenshots/mcamiga-0.9-mos-qrxdesktop.png)
+
+## InstallerLG 44.10 (MorphOS): Wait in einer Klassenmethode (2026-12-19)
+
+InstallerLG führt seine Eingabeschleife nicht in `main` aus, sondern in einer Methode seiner
+eigenen Unterklasse von Window.mui (`MUIM_Application_NewInput` + `Wait` innerhalb des
+Dispatchers). QRXMorphOS wartete bei einem einzelnen Task nur auf oberster Ebene (Tiefe 0) auf
+die Fenster; in einem verschachtelten Aufruf meldete `Wait(0x80001000)` „would block forever“
+und lieferte CTRL-C, das Programm beendete sich ohne Fenster. Jetzt wartet `Wait`/`WaitPort`
+in jeder Tiefe auf die Zune-/Intuition-Signale, solange ein Fenster offen ist
+(`qrx_mos_exec.c`). Ergebnis: `Installer Install` zeigt den Verlaufshintergrund (`effect`),
+Benutzerstufen, Probelauf/Protokoll und die Zielverzeichnis-Seite. test_mos, test_mos_guest,
+test_mos_mui und test_os3: 0 Fehler.

@@ -77,6 +77,7 @@ struct x64cpu {
     int depth;
     uint64_t cur_eip;
     jmp_buf *jb;
+    const void *blk_run;        /* the decoded block running now: a fault or hook in it gives back its unrun instructions */
 };
 
 void     x64_init(x64cpu *c);
@@ -92,6 +93,7 @@ int      x64_map(x64cpu *c, uint64_t addr, uint64_t size, int writable);   /* ze
 int      x64_is_mapped(x64cpu *c, uint64_t addr);
 int      x64_range_has_mapped(x64cpu *c, uint64_t a, uint64_t end);
 x86page *x64_page(x64cpu *c, uint64_t addr);            /* the page entry (NULL if unmapped): flags X86_PG_W */
+void x64_blk_touch(x64cpu *c, uint64_t addr);   /* the emulator may write this page behind the core's back: drop its blocks */
 /* MADV_DONTNEED: the private (not shared/host) pages of [addr, addr+size) read back as zero */
 void     x64_zero_private(x64cpu *c, uint64_t addr, uint64_t size);
 /* map [addr, addr+size) (page aligned) onto host memory: shared memory, never freed here */

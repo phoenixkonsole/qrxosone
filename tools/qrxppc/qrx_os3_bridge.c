@@ -443,7 +443,8 @@ static int os3_p96(qrx_mos_t *m, const char *name, const uint32_t *arg, uint32_t
          * WritePixel, BltBitMap and the RastPorts on it work as for any other one */
         for (i = 0; i < P96_MAXBM && p96_bm[i]; i++) ;
         if (i == P96_MAXBM) return 0;
-        d[0] = arg[1]; d[1] = arg[2]; d[2] = arg[3]; d[3] = arg[4]; a[0] = arg[5];
+        d[0] = arg[1]; d[1] = arg[2]; d[2] = arg[3]; a[0] = arg[5];
+        d[3] = arg[4] | 0x80u;      /* BMF_SPECIALFMT (LUT8): a host bitmap, not QRXOS3's planar one */
         *r = qrx_os4_mos_call(m, "graphics.library", -918, d, a);   /* AllocBitMap */
         if (*r) { p96_bm[i] = *r; p96_bmw[i] = arg[1]; p96_bmh[i] = arg[2]; qrx_os4_gfx_forget(*r); }
         if (m->trace) qrx_mos_log(m, "p96AllocBitMap(%u, %u, %u) -> %08x (graphics)", arg[1], arg[2], arg[3], *r);

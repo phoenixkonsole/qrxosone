@@ -43,6 +43,9 @@ for seed in 64 65; do
   python3 "$HERE/tests/gen-diff-test64.py" d$seed.S d$seed.meta $seed 5 >/dev/null
   gcc -nostdlib -static -o d$seed d$seed.S && ./d$seed > dn$seed.bin && ./qrx-x64 ./d$seed > de$seed.bin
   if python3 "$HERE/tests/compare-diff64.py" d$seed.meta dn$seed.bin de$seed.bin > dc$seed.txt; then ok "x86-64 integer differential seed $seed: $(tail -1 dc$seed.txt)"; else ko "x86-64 integer differential seed $seed"; head -20 dc$seed.txt; fi
+  # the same without the block cache (QRX_X64_BLK=0): the plain interpreter must stay exact too
+  QRX_X64_BLK=0 ./qrx-x64 ./d$seed > de0$seed.bin
+  if python3 "$HERE/tests/compare-diff64.py" d$seed.meta dn$seed.bin de0$seed.bin > dc0$seed.txt; then ok "x86-64 integer differential seed $seed without block cache: $(tail -1 dc0$seed.txt)"; else ko "x86-64 integer differential seed $seed without block cache"; head -20 dc0$seed.txt; fi
   python3 "$HERE/tests/gen-simd-test64.py" x$seed.S x$seed.meta $seed 3 >/dev/null
   gcc -nostdlib -static -o x$seed x$seed.S && ./x$seed > xn$seed.bin && ./qrx-x64 ./x$seed > xe$seed.bin
   if python3 "$HERE/tests/compare-simd64.py" x$seed.meta xn$seed.bin xe$seed.bin > xc$seed.txt; then ok "x86-64 SIMD differential seed $seed: $(tail -1 xc$seed.txt)"; else ko "x86-64 SIMD differential seed $seed"; head -20 xc$seed.txt; fi

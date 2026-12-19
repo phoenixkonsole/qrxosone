@@ -11,6 +11,8 @@
 #include "qrx_ggml_door.h"
 #include "qrx_hash_door.h"
 #include "qrx_ec64_x86door.h"
+#include "qrx_ec64_x64door.h"
+#include "qrx64door.h"           /* service 21's request block (the runtime's core/) */
 #include "qrx_ec64_ppcdoor.h"
 #include "qrx_ec64_m68kdoor.h"
 #include "qrx_m68k_door.h"
@@ -127,6 +129,10 @@ static void host_call(qec64_board *b, qec64_cpu *c, uint64_t addr)
     }
     if (be32(q) == QEC64_HOST_X86) {             /* x86 code of qrx-win32 (one program at a time) */
         if (b->ram_size - addr >= QRX_X86_SIZE) qrx_ec64_x86door_call(c, q);
+        return;
+    }
+    if (be32(q) == QEC64_HOST_X64) {             /* x86-64 code of qrx-x64 and qrx-win64 (one thread at a time) */
+        if (b->ram_size - addr >= X64D_SIZE && qrx_ec64_x64door_available()) qrx_ec64_x64door_call(c, q);
         return;
     }
     if (be32(q) == QEC64_HOST_PPC) {             /* PowerPC code of QRXOS4/QRXMorphOS (each call its own) */
@@ -286,6 +292,7 @@ bool qec64_board_mmio(qec64_cpu *c, uint64_t addr, unsigned size, bool write, ui
         if (qrx_hash_door_available()) *value |= QEC64_FEATURE_HASH;
         if (qrx_ec64_x86door_available()) *value |= QEC64_FEATURE_X86;
         if (qrx_ec64_x86door_api_available()) *value |= QEC64_FEATURE_X86API;
+        if (qrx_ec64_x64door_available()) *value |= QEC64_FEATURE_X64;
         if (qrx_ec64_ppcdoor_available()) *value |= QEC64_FEATURE_PPC;
         if (qrx_ec64_m68kdoor_available()) *value |= QEC64_FEATURE_M68K;
         return true;
