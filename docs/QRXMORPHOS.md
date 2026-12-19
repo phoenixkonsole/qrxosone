@@ -1478,6 +1478,7 @@ Archiv läuft so unter QRXOS3. Dafür geändert:
 - Regressionstest: befehl, Monster Smash, Zelda, Arnold, Dune Legacy, nmm14/17, Jake, Image2PDF
   OS3, Chess MOS/RTG, cdscan, Atari800, FireFront, UniPrefs, PlumagePrefs, LumiFTP, Kickdown,
   Flashcards: keine Abstürze, Bilder wie vorher.
+
 ## ixemul.library als C-Bibliothek für Ports: TeX Live 2025 (2026-12-19)
 
 TeX Live 2025 für MorphOS (Aminet/GitHub `TeXLive2025.lha`, Port von Oliver Urbann) läuft jetzt in
