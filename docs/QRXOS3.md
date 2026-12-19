@@ -1049,3 +1049,67 @@ noch nicht.
 `FirstGadget` (Offset 326) eine Kopie des Tiefen-Gadgets (`GTYP_SDEPTH`, Größe vom echten
 Gadget). DTView2 sucht in dieser Liste nach der Größe der Titelleiste und lief vorher in einer
 Endlosschleife.
+
+## Blits zwischen eigenen planaren Bitmaps und Truecolor-Bildschirmen: ATcadMax (2026-12-19)
+
+ATcadMax 3.35 (gfx/edit, 2D-CAD) bittet um einen 8-Bit-Bildschirm (UAE 1280x720). QRXOS3 öffnet
+dafür den eigenen 24-Bit-Modus des Displays. Seine Symbolleisten lädt das Programm aus `.bar`-Dateien in
+eigene planare 3-Bit-Bitmaps (`InitBitMap`, Planes im Chip-RAM) und kopiert sie mit `ClipBlit` in
+die Fenster. Den Hintergrund unter seinen Dialogen sichert es mit `ClipBlit` in eine solche Bitmap
+und stellt ihn danach wieder her.
+
+- **Pens über die Palette (`pl_blit`):** AROS nimmt beim Blit zwischen einer planaren Bitmap und
+  einer Truecolor-Bitmap die Pen-Nummer als Pixelwert bzw. die unteren Bits des Pixelwerts als Pen.
+  Unter AmigaOS sind beide Seiten Pens. `ClipBlit` und `BltBitMapRastPort` rechnen jetzt selbst um,
+  wenn eine Seite eine planare Bitmap des Programms ist und die andere ein Bildschirm mit mehr als
+  8 Bit: Pens werden über die Farbtabelle des Bildschirms zu Farben und Farben zum nächstgelegenen
+  Pen. Der Minterm wird Bit für Bit auf die Pens angewendet. Gelesen und geschrieben wird über eine
+  Hilfs-Bitmap mit graphics' eigenen Blits, damit auch verdeckte Teile von Smart-Refresh-Fenstern
+  stimmen. Vorher blieb nach dem Schließen des Versionsdialogs ein rotes Rechteck stehen
+  (Navy 0x000026 → Pen 6 = Rot).
+- **Backfill der Bildschirme von Programmen:** Was ein geschlossenes Fenster auf dem Bildschirm
+  selbst freilegt, füllt AROS jetzt mit Farbe 0 (`InstallLayerInfoHook(LAYERS_BACKFILL)`) statt mit
+  der Akzentfarbe von QRX OS One.
+
+Offen: Die Symbole der Leisten fehlen weiterhin, man sieht nur die Rahmen. Der Bildschirm ist ein
+emulierter planarer Bildschirm (`planar_open`). Fenster an der Bildschirmecke zeichnen in die Planes,
+Fenster mit Versatz (die Leisten bei y=12) direkt auf den Host. `planar_show` malt bei jeder Änderung
+der Planes das ganze Bild über den Bildschirm-RastPort und überschreibt dabei die direkt gezeichneten
+Fensterinhalte. Ein Versuch mit eigenen Layern pro Fenster auf den Planes hat das nicht gelöst; ohne
+Planar-Emulation (`QRX_OS3_NOPLANAR`) bleibt ATcadMax nach `OpenScreen` stehen.
+
+## FireFront: all Picasso96 BitMaps through graphics (2026-12-19)
+
+The QRXOS3 bridge kept at most 64 BitMaps from `p96AllocBitMap` (8 bits, CLUT) as graphics
+BitMaps. FireFront allocates about 190: a frame of each unit and of each explosion gets its own
+(87x87, 111x111...). From the 65th on, a BitMap became an ARGB BitMap of `qrx_os4_gfx.c`.
+`p96WritePixelArray` wrote grey into it, and ReadPixel then did not read back the pens the game
+had written. The game's check after writing failed, so it set the picture again pixel by pixel
+with `WritePixel` (tileset 28 s, explosions 20 s). The table now holds 1024 BitMaps
+(`P96_MAXBM`). The QRXMorphOS session made the same change at the same time (d64d0fe5). Its
+version also forgets the ARGB BitMaps of `qrx_os4_gfx.c` once they are freed.
+
+In a traced run, all 192 BitMaps and 108 `p96WritePixelArray` calls go to graphics BitMaps, with
+no `WritePixel` at all (before: about 255,000 calls). In QRX OS One 64 the game is on screen about
+95 s after the start, boot included (before: about 160 s). The magenta loading phase and HUD
+background came from the same limit (pen 0 of the ARGB BitMaps); the HUD now shows its dark colours.
+
+## Verschachtelte PushMethod in Notifys: LumiSMB (2026-12-19)
+
+LumiSMB meldet Zustandswechsel mit
+`MUIM_Notify(attr, val, app, 6, MUIM_Application_PushMethod, app, 3, MUIM_CallHook, hook, arg)`.
+`method_to_host` übersetzte nur die äußere Methode (PushMethod); der Hook der geschobenen
+`MUIM_CallHook`-Nachricht blieb ein roher 68k-Zeiger. Feuerte der Notify, rief Zunes
+`Notify__MUIM_CallHook` → `CallHookPkt` ein `h_Entry` aus Gastspeicher im Host-Layout auf
+(Bus-Error an einer Müll-Adresse wie 0x436b06157c). Jetzt übersetzt `method_to_host` eine
+PushMethod rekursiv: Ziel, Anzahl, dann die geschobene Methode mit ihren eigenen Regeln
+(CallHook-Hook → `host_hook`). LumiSMB startet danach seinen Server (Port 445, WS-Discovery,
+mDNS, NetBIOS).
+
+Fehlersuche bei Host-Abstürzen von QRXOS3 (Software Failure mit Task „C:QRXOS3“): den Kernel
+mit `faultdump` in der Kommandozeile starten (`--cmdline "econsole-startup faultdump"` statt der
+von run.sh), dann stehen Register und der ganze Task-Stack auf der Debug-Konsole (stdout von
+qrx_ec64_run). QRXOS3 mit `--heartbeat 60` schreibt `QRXBT anchor` und `[libmap]`-Zeilen ins
+Log; mit `llvm-nm` des Binaries (Anker `qrx_bt_anchor`) bzw. der Bibliothek (Vektor 1 =
+`*_1_*OpenLib`, Offset in `.text`) lassen sich die Rücksprungadressen auf dem Stack Funktionen
+zuordnen.

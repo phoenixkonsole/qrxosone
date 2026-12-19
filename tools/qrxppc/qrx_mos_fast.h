@@ -22,6 +22,7 @@
 
 #define QRX_MOS_FAST_MAGIC 0x46415331u     /* "FAS1" in QRX_PPCD_HLE: the fields are valid */
 #define QRX_MOS_FAST_MAGIC2 0x46415332u    /* "FAS2": and the newlib ones (QRX_PPCD_NLPC...) */
+#define QRX_MOS_FAST_MAGIC3 0x46415333u    /* "FAS3": and QRX_PPCD_EXSLOT2 (mutexes, CopyMem), QRX_PPCD_UTPC */
 
 /* QRXOS4's newlib.library functions the host answers (qrx_os4_newlib.c does the same):
  * pure memory, string and math functions, arguments from r3, the result in r3 or f1 */
@@ -34,8 +35,17 @@ enum {
 };
 /* QRXOS4's exec interface: the calls the host answers (Self in r3, the arguments from r4) */
 enum { QRX_MOS_FAST_EX_FINDTASK, QRX_MOS_FAST_EX_OBTAIN, QRX_MOS_FAST_EX_OBTAINSHARED, QRX_MOS_FAST_EX_RELEASE,
-       QRX_MOS_FAST_EX };
-#define QRX_MOS_FAST_EX_NAMES { "FindTask", "ObtainSemaphore", "ObtainSemaphoreShared", "ReleaseSemaphore" }
+       QRX_MOS_FAST_EX_V1,                  /* (the first four: QRX_PPCD_EXSLOT; the rest: EXSLOT2, "FAS3") */
+       QRX_MOS_FAST_EX_MUTEXOBTAIN = QRX_MOS_FAST_EX_V1, QRX_MOS_FAST_EX_MUTEXRELEASE, QRX_MOS_FAST_EX_MUTEXATTEMPT,
+       QRX_MOS_FAST_EX_ATTEMPT, QRX_MOS_FAST_EX_COPYMEM, QRX_MOS_FAST_EX_COPYMEMQUICK, QRX_MOS_FAST_EX };
+/* a mutex of QRXOS4 is a SignalSemaphore (AllocSysObject ASOT_MUTEX); C libraries such as clib4
+ * take one around each stdio call (TeX Live: 230,000 MutexObtain/MutexRelease for one page) */
+#define QRX_MOS_FAST_EX_NAMES { "FindTask", "ObtainSemaphore", "ObtainSemaphoreShared", "ReleaseSemaphore", \
+                                "MutexObtain", "MutexRelease", "MutexAttempt", "AttemptSemaphore", \
+                                "CopyMem", "CopyMemQuick" }
+/* QRXOS4's utility interface: MoveMem and SetMem (TeX Live: 76,000 calls for one page) */
+enum { QRX_MOS_FAST_UT_MOVEMEM, QRX_MOS_FAST_UT_SETMEM, QRX_MOS_FAST_UT };
+#define QRX_MOS_FAST_UT_NAMES { "MoveMem", "SetMem" }
 #define QRX_MOS_FAST_NL_NAMES { "memcpy", "memmove", "memset", "memcmp", "strlen", "strcmp", "strncmp", \
                                 "strchr", "strrchr", "strcpy", "sqrt", "sqrtf", "floor", "floorf", "ceil", "ceilf" }
 #define QRX_MOS_FAST_CALLDIRECTOS 0xFFF00010u   /* QRX_MOS_MAGIC_SVC + QRX_MOS_SVC_CALLDIRECTOS */
@@ -51,6 +61,8 @@ typedef struct {
     uint16_t nl_slot[QRX_MOS_FAST_NL];   /* the slot of each QRX_MOS_FAST_NL_ function, 0xFFFF none */
     uint32_t ex_pc;       /* QRXOS4's exec interface: its call window, 0: none */
     uint16_t ex_slot[QRX_MOS_FAST_EX];
+    uint32_t ut_pc;       /* QRXOS4's utility interface: its call window, 0: none */
+    uint16_t ut_slot[QRX_MOS_FAST_UT];
     uint32_t gl_pc;       /* QRXOS4's mesa.library: its call window, 0: none */
     uint32_t gl_n;        /* slots of the table */
     uint64_t gl_tab, gl_cur, gl_lim;     /* guest addresses: table, qgl_cur, qgl_lim */
@@ -310,17 +322,67 @@ static inline int qrx_mos_fast_os4exec(qrx_ppc_t *p, qrx_mos_fast_t *f)
         break;
     case QRX_MOS_FAST_EX_OBTAIN:
     case QRX_MOS_FAST_EX_OBTAINSHARED:
+    case QRX_MOS_FAST_EX_MUTEXOBTAIN:
         if (!qrx_mos_fast_sem(p, f, a, k == QRX_MOS_FAST_EX_OBTAINSHARED ? 2 : 0))
             return 0;
         break;
     case QRX_MOS_FAST_EX_RELEASE:
+    case QRX_MOS_FAST_EX_MUTEXRELEASE:
         if (!qrx_mos_fast_sem(p, f, a, 1))
             return 0;
         break;
+    case QRX_MOS_FAST_EX_MUTEXATTEMPT:
+    case QRX_MOS_FAST_EX_ATTEMPT:
+        /* TRUE when it could be had at once; FALSE (no waiting) when another task holds it */
+        if (!qrx_mos_fast_ok(p, a, 46))
+            return 0;
+        if (qrx_mos_fast_rd16(p, a + 14) && qrx_mos_fast_rd32(p, a + 40) != f->process)
+            r = 0;
+        else if (!qrx_mos_fast_sem(p, f, a, 0))
+            return 0;
+        else
+            r = 1;
+        break;
+    case QRX_MOS_FAST_EX_COPYMEM:
+    case QRX_MOS_FAST_EX_COPYMEMQUICK: {
+        /* CopyMem(source, dest, size): TeX Live 40,000 times for one page */
+        uint32_t d = p->cpu.gpr[5], n = p->cpu.gpr[6];
+        if (n && (!qrx_mos_fast_ok(p, a, n) || !qrx_mos_fast_ok(p, d, n)))
+            return 0;
+        if (n)
+            memmove(p->mem.data + d, p->mem.data + a, n);
+        r = p->cpu.gpr[3];
+        break;
+    }
     default:
         return 0;
     }
     p->cpu.gpr[3] = r;
+    p->cpu.pc = p->cpu.lr;
+    f->calls++;
+    return 1;
+}
+
+/* A call into QRXOS4's utility interface: MoveMem(source, dest, size), SetMem(dest, c, size) */
+static inline int qrx_mos_fast_os4util(qrx_ppc_t *p, qrx_mos_fast_t *f)
+{
+    uint32_t slot = (p->cpu.pc & 0xFFFFu) / 4u, a = p->cpu.gpr[4], b = p->cpu.gpr[5], n = p->cpu.gpr[6];
+    if (slot == f->ut_slot[QRX_MOS_FAST_UT_MOVEMEM]) {
+        if (n && (!qrx_mos_fast_ok(p, a, n) || !qrx_mos_fast_ok(p, b, n)))
+            return 0;
+        if (n)
+            memmove(p->mem.data + b, p->mem.data + a, n);
+        p->cpu.gpr[3] = 0;
+    }
+    else if (slot == f->ut_slot[QRX_MOS_FAST_UT_SETMEM]) {
+        if (n && !qrx_mos_fast_ok(p, a, n))
+            return 0;
+        if (n)
+            memset(p->mem.data + a, (int)(b & 0xFFu), n);
+        p->cpu.gpr[3] = a;              /* APTR SetMem(): the destination (clib4's memset returns it) */
+    }
+    else
+        return 0;
     p->cpu.pc = p->cpu.lr;
     f->calls++;
     return 1;
@@ -339,6 +401,8 @@ static inline int qrx_mos_fast_call(qrx_ppc_t *p, qrx_mos_fast_t *f)
         return qrx_mos_fast_gl(p, f);
     if (f->ex_pc && (p->cpu.pc & 0xFFFF0000u) == f->ex_pc && p->fault_addr == p->cpu.pc)
         return qrx_mos_fast_os4exec(p, f);
+    if (f->ut_pc && (p->cpu.pc & 0xFFFF0000u) == f->ut_pc && p->fault_addr == p->cpu.pc)
+        return qrx_mos_fast_os4util(p, f);
     if (p->cpu.pc != QRX_MOS_FAST_CALLDIRECTOS || p->fault_addr != p->cpu.pc ||
         !qrx_mos_fast_ok(p, f->emul, 64))
         return 0;
