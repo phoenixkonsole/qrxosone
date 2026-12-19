@@ -1509,3 +1509,16 @@ die das Grundarchiv (scheme-basic) nicht enthält.
 
 Das Archiv liegt als `distfiles/QRXMorphOS/texlive-2025-mos` bei. Es enthält auch die Programme
 für AmigaOS 3 und 4.
+
+## MCAmiga 0.9 (MorphOS) und Task-Pool-Speicher (2026-12-19)
+
+- exec.library: `AllocTaskPooled` (-858), `FreeTaskPooled` (-864), `AllocVecTaskPooled` (-870)
+  und `FreeVecTaskPooled` (-876) sind gewöhnliche Belegungen. MorphOS gibt sie mit dem Task frei,
+  hier endet der Speicher mit dem Programm. MCAmiga (Free Pascal) holt so seine Puffer.
+- MCAmiga 0.9 läuft mit der `powerpc-morphos`-Fassung aus dem Aminet-Archiv. Beide Listen
+  funktionieren, Cursor und Return wechseln Verzeichnisse, und „Parent“ zeigt Laufwerke und
+  Assigns. Distfile `distfiles/QRXMorphOS/mcamiga-mos`, Start `QRXMorphOS
+  "%D/powerpc-morphos/MCAmiga"`. Version 1.0 gibt es nur auf blog.alb42.de und MorphOS-Storage,
+  beide sind von hier aus gesperrt.
+
+![MCAmiga 0.9 (MorphOS): Laufwerke und Assigns](compat/screenshots/mcamiga-0.9-mos-qrxdesktop.png)
