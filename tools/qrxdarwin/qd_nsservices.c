@@ -96,10 +96,12 @@ static double date_t(qd_t *q, uint32_t o) { return o ? dget(q, o + 4) : 0; }
 uint32_t qd_ns_date(qd_t *q, double t) { return date_new(q, t); }
 double qd_ns_date_value(qd_t *q, uint32_t o) { return date_t(q, o); }
 static void datec_alloc(qd_t *q) { RET(qd_objc_alloc(q, SELF, 8)); }
-static void datec_date(qd_t *q) { RET(ar(q, date_new(q, now_ref()))); }
-static void datec_sinceNow(qd_t *q) { RET(ar(q, date_new(q, now_ref() + qd_farg(q, 0)))); }
-static void datec_sinceRef(qd_t *q) { RET(ar(q, date_new(q, qd_farg(q, 0)))); }
-static void datec_since1970(qd_t *q) { RET(ar(q, date_new(q, qd_farg(q, 0) - 978307200.0))); }
+/* class constructors make the receiver's class, so +[NSCalendarDate date...] gives an NSCalendarDate */
+static uint32_t date_of(qd_t *q, uint32_t cls, double t) { uint32_t o = qd_objc_alloc(q, cls, 8); dput(q, o + 4, t); return o; }
+static void datec_date(qd_t *q) { RET(ar(q, date_of(q, SELF, now_ref()))); }
+static void datec_sinceNow(qd_t *q) { RET(ar(q, date_of(q, SELF, now_ref() + qd_farg(q, 0)))); }
+static void datec_sinceRef(qd_t *q) { RET(ar(q, date_of(q, SELF, qd_farg(q, 0)))); }
+static void datec_since1970(qd_t *q) { RET(ar(q, date_of(q, SELF, qd_farg(q, 0) - 978307200.0))); }
 static void datec_distantFuture(qd_t *q) { static uint32_t d; if (!d) d = retain(q, date_new(q, 63113904000.0)); RET(d); }
 static void datec_distantPast(qd_t *q) { static uint32_t d; if (!d) d = retain(q, date_new(q, -63114076800.0)); RET(d); }
 static void datec_refNow(qd_t *q) { qd_fret(q, now_ref()); }
@@ -111,7 +113,7 @@ static void date_ref(qd_t *q) { qd_fret(q, date_t(q, SELF)); }
 static void date_sinceNow(qd_t *q) { qd_fret(q, date_t(q, SELF) - now_ref()); }
 static void date_since1970(qd_t *q) { qd_fret(q, date_t(q, SELF) + 978307200.0); }
 static void date_sinceDate(qd_t *q) { qd_fret(q, date_t(q, SELF) - date_t(q, ARG(0))); }
-static void date_adding(qd_t *q) { RET(ar(q, date_new(q, date_t(q, SELF) + qd_farg(q, 0)))); }
+static void date_adding(qd_t *q) { RET(ar(q, date_of(q, qd_r32(q, SELF), date_t(q, SELF) + qd_farg(q, 0)))); }
 static void date_compare(qd_t *q) { double a = date_t(q, SELF), b = date_t(q, ARG(0)); RET(a < b ? (uint32_t)-1 : a > b); }
 static void date_earlier(qd_t *q) { RET(date_t(q, SELF) <= date_t(q, ARG(0)) ? SELF : ARG(0)); }
 static void date_later(qd_t *q) { RET(date_t(q, SELF) >= date_t(q, ARG(0)) ? SELF : ARG(0)); }
@@ -127,6 +129,7 @@ static void date_description(qd_t *q)
 }
 static void date_copy(qd_t *q) { RET(retain(q, SELF)); }
 static void date_hash(qd_t *q) { RET((uint32_t)(int64_t)date_t(q, SELF)); }
+static void date_withCalendarFormat(qd_t *q);
 static const qd_objc_method_t m_NSDate[] = {
     { "+alloc", datec_alloc }, { "+allocWithZone:", datec_alloc }, { "+date", datec_date },
     { "+dateWithTimeIntervalSinceNow:", datec_sinceNow }, { "+dateWithTimeIntervalSinceReferenceDate:", datec_sinceRef },
@@ -139,7 +142,82 @@ static const qd_objc_method_t m_NSDate[] = {
     { "-addTimeInterval:", date_adding }, { "-dateByAddingTimeInterval:", date_adding },
     { "-compare:", date_compare }, { "-earlierDate:", date_earlier }, { "-laterDate:", date_later },
     { "-isEqual:", date_isEqual }, { "-isEqualToDate:", date_isEqual }, { "-hash", date_hash },
-    { "-description", date_description }, { "-copyWithZone:", date_copy }, { NULL }
+    { "-description", date_description }, { "-copyWithZone:", date_copy },
+    { "-dateWithCalendarFormat:timeZone:", date_withCalendarFormat }, { NULL }
+};
+
+/* ---- NSCalendarDate: an NSDate shown in the local time zone ---- */
+static void cal_tm(qd_t *q, uint32_t o, struct tm *tm)
+{
+    time_t t = (time_t)floor(date_t(q, o) + 978307200.0);
+    localtime_r(&t, tm);
+}
+static double cal_make(int y, int mo, int d, int h, int mi, double sec)
+{
+    struct tm tm = { 0 };
+    tm.tm_year = y - 1900; tm.tm_mon = mo - 1; tm.tm_mday = d; tm.tm_hour = h; tm.tm_min = mi; tm.tm_sec = 0; tm.tm_isdst = -1;
+    return (double)mktime(&tm) - 978307200.0 + sec;
+}
+static void cal_year(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)(tm.tm_year + 1900)); }
+static void cal_month(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)(tm.tm_mon + 1)); }
+static void cal_day(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)tm.tm_mday); }
+static void cal_hour(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)tm.tm_hour); }
+static void cal_minute(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)tm.tm_min); }
+static void cal_second(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)tm.tm_sec); }
+static void cal_weekday(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)tm.tm_wday); }
+static void cal_yday(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)(tm.tm_yday + 1)); }
+static void cal_era_day(qd_t *q)
+{
+    struct tm tm;
+    cal_tm(q, SELF, &tm);
+    /* days since 1 Jan 1 (proleptic Gregorian), counting from 1 */
+    long y = tm.tm_year + 1900 - 1;
+    RET((uint32_t)(y * 365 + y / 4 - y / 100 + y / 400 + tm.tm_yday + 1));
+}
+static void cal_with_ymd(qd_t *q)   /* +dateWithYear:month:day:hour:minute:second:timeZone: */
+{
+    RET(ar(q, date_of(q, SELF, cal_make((int)ARG(0), (int)ARG(1), (int)ARG(2), (int)ARG(3), (int)ARG(4), (int)ARG(5)))));
+}
+static void cal_init_ymd(qd_t *q) { dput(q, SELF + 4, cal_make((int)ARG(0), (int)ARG(1), (int)ARG(2), (int)ARG(3), (int)ARG(4), (int)ARG(5))); RET(SELF); }
+static void cal_adding(qd_t *q)   /* -dateByAddingYears:months:days:hours:minutes:seconds: */
+{
+    struct tm tm;
+    cal_tm(q, SELF, &tm);
+    double frac = date_t(q, SELF) - floor(date_t(q, SELF));
+    double t = cal_make(tm.tm_year + 1900 + (int)ARG(0), tm.tm_mon + 1 + (int)ARG(1), tm.tm_mday + (int)ARG(2),
+                        tm.tm_hour + (int)ARG(3), tm.tm_min + (int)ARG(4), tm.tm_sec + (int)ARG(5) + frac);
+    RET(ar(q, date_of(q, qd_r32(q, SELF), t)));
+}
+static void cal_format(qd_t *q, uint32_t o, uint32_t fmt)
+{
+    const char *f = fmt ? qd_ns_cstr(q, fmt) : NULL;
+    char b[256];
+    struct tm tm;
+    cal_tm(q, o, &tm);
+    if (!f) f = "%Y-%m-%d %H:%M:%S %z";
+    /* the NSCalendarDate format is strftime's, plus %F (milliseconds) */
+    char g[256]; size_t k = 0;
+    for (const char *p = f; *p && k < sizeof g - 4; p++) {
+        if (p[0] == '%' && p[1] == 'F') { int ms = (int)((date_t(q, o) - floor(date_t(q, o))) * 1000); k += (size_t)snprintf(g + k, sizeof g - k, "%03d", ms); p++; }
+        else g[k++] = *p;
+    }
+    g[k] = 0;
+    strftime(b, sizeof b, g, &tm);
+    RET(str(q, b));
+}
+static void cal_descriptionWithFormat(qd_t *q) { cal_format(q, SELF, ARG(0)); }
+static void cal_description(qd_t *q) { cal_format(q, SELF, 0); }
+static void cal_timeZone(qd_t *q) { RET(qd_objc_send(q, qd_objc_class(q, "NSTimeZone"), "localTimeZone", 0, NULL)); }
+static void date_withCalendarFormat(qd_t *q) { RET(ar(q, date_of(q, qd_objc_class(q, "NSCalendarDate"), date_t(q, SELF)))); }
+static const qd_objc_method_t m_NSCalendarDate[] = {
+    { "+calendarDate", datec_date }, { "+dateWithYear:month:day:hour:minute:second:timeZone:", cal_with_ymd },
+    { "-initWithYear:month:day:hour:minute:second:timeZone:", cal_init_ymd },
+    { "-yearOfCommonEra", cal_year }, { "-monthOfYear", cal_month }, { "-dayOfMonth", cal_day }, { "-hourOfDay", cal_hour },
+    { "-minuteOfHour", cal_minute }, { "-secondOfMinute", cal_second }, { "-dayOfWeek", cal_weekday }, { "-dayOfYear", cal_yday },
+    { "-dayOfCommonEra", cal_era_day }, { "-dateByAddingYears:months:days:hours:minutes:seconds:", cal_adding },
+    { "-descriptionWithCalendarFormat:", cal_descriptionWithFormat }, { "-description", cal_description },
+    { "-timeZone", cal_timeZone }, { "-setTimeZone:", noop }, { "-setCalendarFormat:", noop },
+    { NULL }
 };
 
 /* ---- NSProcessInfo ---- */
@@ -1837,7 +1915,7 @@ static const qd_objc_method_t m_NSPropertyListSerialization[] = {
 
 /* ---- the classes ---- */
 const qd_objc_ncls_t qd_foundation_classes2[] = {
-    { "NSDate", "NSObject", 12, m_NSDate }, { "NSCalendarDate", "NSDate", 12, NULL },
+    { "NSDate", "NSObject", 12, m_NSDate }, { "NSCalendarDate", "NSDate", 12, m_NSCalendarDate },
     { "NSProcessInfo", "NSObject", 4, m_NSProcessInfo },
     { "NSBundle", "NSObject", 16, m_NSBundle },
     { "NSUserDefaults", "NSObject", 4, m_NSUserDefaults },
