@@ -588,14 +588,26 @@ NSOutlineView mit Ordnern, Aufklappen und Auto-Click-Checkboxen; der Verlauf ist
     atexit- und `__cxa_atexit`-Handler stehen jetzt in einer gemeinsamen Liste (LIFO wie libc), `__cxa_finalize`
     führt die eines `dso` aus und entfernt sie. Debug: `QRX_DARWIN_TRACE_ATEXIT=1`.
   - `AERemoveEventHandler` entfernt installierte AppleEvent-Handler.
+- **HTTP-Streams** (`qd_cfnet.c`, Präfix `hs_`): `CFReadStreamCreateForHTTPRequest` lädt über libcurl (Multi-
+  Schnittstelle, angetrieben aus dem Run-Loop wie NSURLConnection). Methode, Kopfzeilen und Rumpf kommen aus der
+  CFHTTPMessage; der Client-Callback hört OpenCompleted, HasBytesAvailable, EndEncountered oder ErrorOccurred;
+  `kCFStreamPropertyHTTPResponseHeader` liefert die Antwort als CFHTTPMessage, `…HTTPFinalURL` die URL nach
+  Umleitungen. `CFReadStreamRead` blockiert wie bei CFNetwork, bis Daten oder das Ende da sind. Fehler: NetDB
+  bei unbekannten Hosts, sonst POSIX. Debug: `QRX_DARWIN_TRACE_HTTP=1`.
+- **CFXMLParser-Baum:** `CFXMLTreeCreateFromData` (Elemente mit Attributen und `CFXMLElementInfo`, Text,
+  Leerraum, Kommentare, CDATA, Processing Instructions, DOCTYPE; Entitäten ersetzt) mit `CFTreeGetChildCount`,
+  `…ChildAtIndex`, `…FirstChild`, `…NextSibling`, `…Parent`, `CFTreeFindRoot`, `CFXMLNodeGetTypeCode`/`…String`/
+  `…InfoPtr`, `CFXMLCreateStringByEscapingEntities`. Debug: `QRX_DARWIN_TRACE_XML=1`.
+- `CFHTTPCookieCopyRequestHeaderFields`, `CFDateFormatterGetFormat` (ICU-Muster der Stile).
 
 Stand: Eine selbst erzeugte WAV-Datei (Sinuston 440/660 Hz) in „Automatically Add to iTunes“ wird importiert,
 nach `iTunes Media/Music/Unknown Artist/Unknown Album/` verschoben und mit Länge, Bitrate und Abtastrate in die
 Bibliothek eingetragen; Bibliothek und XML werden geschrieben und beim nächsten Start gelesen. Die Titelliste
 zeigt den Titel, die Statuszeile „1 song, 8 seconds, 1.4 MB“. **Play spielt den Titel ab:** das LCD zeigt Titel und
 Fortschritt, die Ausgabe-Unit von CoreAudio liefert die Samples (mit `SDL_AUDIODRIVER=disk` nachgeprüft: 8 s,
-links 440 Hz, rechts 660 Hz). Offen: die Dialoge „unknown error (-50)“ und „could not connect to the iTunes Store“
-kommen aus dem Store-Code (HTTP-Streams fehlen); Cover Flow, iPod und AAC-Kodierung fehlen.
+links 440 Hz, rechts 660 Hz). Offen: der Dialog „unknown error (-50)“ beim Start (asynchroner Startpfad, nicht
+XML oder HTTP); der Store braucht Netz zu Apple-Hosts (hier gesperrt, die Anfragen scheitern sauber); Cover Flow,
+iPod und AAC-Kodierung fehlen.
 
 ## Fahrplan
 
