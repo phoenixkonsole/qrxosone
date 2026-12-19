@@ -108,6 +108,13 @@ static softbm_t *soft(uint32_t bm)
     return NULL;
 }
 
+void qrx_os4_gfx_forget(uint32_t bm)
+{
+    softbm_t *s = soft(bm);
+    if (s)
+        s->bm = 0;      /* (its memory went with graphics' FreeBitMap) */
+}
+
 /* A struct BitMap the program made itself around a chunky buffer of its own (Amelinium's page:
  * depth 32, BytesPerRow 4 x width, Planes[0] its pixels, Planes[1] 0): taken as a soft bitmap, so
  * that Text, RectFill... on a RastPort on it draw there. QRXMorphOS' graphics only wraps planar
