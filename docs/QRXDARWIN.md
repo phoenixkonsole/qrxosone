@@ -120,7 +120,7 @@ Mit llvmpipe (Software-GL, ohne GPU) etwa 25 Bilder/s. Neu:
 
 Bauen auf dem Raspberry Pi 4 (Raspberry Pi OS / Debian, 64 Bit):
 
-    sudo apt install libsdl2-dev libavformat-dev libavcodec-dev libswresample-dev
+    sudo apt install libsdl2-dev zlib1g-dev libavformat-dev libavcodec-dev libswresample-dev
     tools/qrxdarwin/build.sh
 
 Kreuzübersetzt (Ubuntu, arm64-Multiarch mit `libsdl2-dev:arm64` usw.):
@@ -553,6 +553,28 @@ zeigt die NSTableView die 14 Wiedergabelisten mit Checkboxen.
 Stand: Cmd+, öffnet Safaris Einstellungen mit zehn Toolbar-Einträgen, die Bereiche lassen sich umschalten.
 Cmd+Opt+B zeigt die Lesezeichen: Sammlungen links (Verlauf, Lesezeichenleiste, Lesezeichenmenü …), rechts die
 NSOutlineView mit Ordnern, Aufklappen und Auto-Click-Checkboxen; der Verlauf ist nach Tagen gruppiert.
+
+#### iTunes: Musik importieren, Bibliothek speichern, Beenden (2026-12-19)
+- **zlib** (`qd_libsystem.c`, Präfix `zs_`): `deflate*`/`inflate*`, `compress`/`uncompress`, `crc32`, `adler32`
+  laufen über die zlib des Hosts (`-lz`, Paket `zlib1g-dev`). Der `z_stream` des Programms (56 Byte, big-endian)
+  wird je Gastadresse auf einen Host-Stream gespiegelt; vor und nach jedem Aufruf werden Zeiger und Zähler
+  übertragen. iTunes speichert damit `iTunes Library.itl` (komprimiert) und `iTunes Music Library.xml`.
+- **Aliase:** `FSNewAlias`, `FSNewAliasMinimal`, `FSNewAliasFromPath`, `FSUpdateAlias`, `GetAliasSize` bauen einen
+  Alias-Datensatz Version 2 (Volume „QRX“, Blattname, Mac-Pfad Tag 2, POSIX-Pfad Tag 18); `FSResolveAlias` liest
+  Tag 18 zuerst. iTunes merkt sich so die importierten Dateien.
+- **Text Encoding Converter:** `CreateUnicodeToTextInfo(ByEncoding)`, `ConvertFromUnicodeToText` (UTF-8 und
+  MacRoman, `kTECOutputBufferFullStatus` bei vollem Puffer), `DisposeUnicodeToTextInfo`.
+- **Beenden:** antwortet `applicationShouldTerminate:` mit `NSTerminateLater` (iTunes, solange ein Dialog offen
+  ist), wartet NSApplication auf `replyToApplicationShouldTerminate:` und beendet erst dann.
+- Debug: `QRX_DARWIN_FAULT_CHAIN=1` (PowerPC-Rücksprungkette bei Speicherfehlern, „after exit“ wenn das Programm
+  schon beendet wurde), `QRX_DARWIN_TRACE_LOCKEY=Schlüssel` (wer `CFBundleCopyLocalizedString` danach fragt),
+  `QRX_DARWIN_TRACE_SETSTR=Text` (wer einer Zelle diesen Text gibt), `QRX_DARWIN_TRACE_ERRNO=n`.
+
+Stand: Eine selbst erzeugte WAV-Datei (Sinuston) in „Automatically Add to iTunes“ wird importiert, nach
+`iTunes Media/Music/Unknown Artist/Unknown Album/` verschoben und mit Länge, Bitrate und Abtastrate in die
+Bibliothek eingetragen; Bibliothek und XML werden geschrieben. Offen: Die Titelliste rechts bleibt noch leer
+(iTunes zeichnet sie mit eigenem View-System in `ITBackingHostView`), Wiedergabe ungetestet; die Dialoge „unknown
+error (-50)“ und „could not connect to the iTunes Store“ kommen aus dem Store-Code (HTTP-Streams fehlen).
 
 ## Fahrplan
 

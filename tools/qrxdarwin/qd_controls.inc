@@ -709,6 +709,13 @@ static void cell_stringValue(qd_t *q) { RET(cell_string(q, SELF)); }
 static void cell_setStringValue(qd_t *q)
 {
     if (getenv("QRX_DARWIN_TRACE_UI") && ARG(0)) fprintf(stderr, "qrx-darwin: cell %x setStringValue \"%.300s\"\n", SELF, S(q, ARG(0)));
+    const char *want = getenv("QRX_DARWIN_TRACE_SETSTR");   /* debug: who shows this text */
+    if (want && ARG(0) && strstr(S(q, ARG(0)), want)) {
+        uint32_t sp = q->p.cpu.gpr[1];
+        fprintf(stderr, "qrx-darwin: \"%s\" set from %x:", want, q->p.cpu.lr);
+        for (int k = 0; k < 20 && sp && sp < QD_SPACE; k++) { sp = qd_r32(q, sp); if (!sp || sp >= QD_SPACE) break; fprintf(stderr, " %x", qd_r32(q, sp + 8)); }
+        fputc('\n', stderr);
+    }
     cell_set_value(q, SELF, ARG(0) ? ARG(0) : str(q, ""));
 }
 static void cell_objectValue(qd_t *q) { RET(ak(q, SELF)->value); }

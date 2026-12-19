@@ -3293,6 +3293,13 @@ static void f_CFBundleCopyLocalizedString(qd_t *q)
     const char *t = qd_cf_cstr(q, A(3));
     uint32_t d = bundle_path(q, A(0), bp, sizeof bp) ? strings_table(q, bp, t && *t ? t : "Localizable") : 0;
     int i = d && key ? qd_cf_dict_find(q, d, key) : -1;
+    const char *want = getenv("QRX_DARWIN_TRACE_LOCKEY");   /* debug: who asks for this string */
+    if (want && key && !strcmp(qd_cf_cstr(q, key) ? qd_cf_cstr(q, key) : "", want)) {
+        uint32_t sp = q->p.cpu.gpr[1];
+        fprintf(stderr, "qrx-darwin: localized string %s asked from %x:", want, q->p.cpu.lr);
+        for (int k = 0; k < 16 && sp && sp < QD_SPACE; k++) { sp = qd_r32(q, sp); if (!sp || sp >= QD_SPACE) break; fprintf(stderr, " %x", qd_r32(q, sp + 8)); }
+        fputc('\n', stderr);
+    }
     if (i >= 0) { RET(qd_cf_dict_value(q, d, (uint32_t)i)); return; }
     const char *v = qd_cf_cstr(q, val);
     RET(v && *v ? val : key);

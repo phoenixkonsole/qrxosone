@@ -664,6 +664,55 @@ static void f_ConvertFromTextToUnicode(qd_t *q)
     if (A(10)) qd_w32(q, A(10), 2 * n);
     RET(noErr);
 }
+/* Unicode -> text: the info handle records whether the target is UTF-8 (0x55544638) or a Mac script
+ * encoding (0x55545431, ASCII kept, the rest MacRoman where Latin-1 maps, else '?') */
+static uint32_t u2t_info(uint32_t enc) { return (enc & 0xFFFF) == 0x0100 || (enc & 0xFFFF) == 0x0103 ? 0x55544638u : 0x55545431u; }
+static void f_CreateUnicodeToTextInfoByEncoding(qd_t *q) { if (A(1)) qd_w32(q, A(1), u2t_info(A(0))); RET(noErr); }
+static void f_CreateUnicodeToTextInfo(qd_t *q)   /* (ConstUnicodeMappingPtr {unicodeEncoding, otherEncoding, version}, info*) */
+{
+    if (A(1)) qd_w32(q, A(1), u2t_info(A(0) ? qd_r32(q, A(0) + 4) : 0));
+    RET(noErr);
+}
+static int mac_roman_of(uint32_t c)
+{
+    static const uint16_t hi[128] = {   /* MacRoman 0x80..0xFF as Unicode */
+        0xC4,0xC5,0xC7,0xC9,0xD1,0xD6,0xDC,0xE1,0xE0,0xE2,0xE4,0xE3,0xE5,0xE7,0xE9,0xE8,0xEA,0xEB,0xED,0xEC,0xEE,0xEF,0xF1,0xF3,0xF2,0xF4,0xF6,0xF5,0xFA,0xF9,0xFB,0xFC,
+        0x2020,0xB0,0xA2,0xA3,0xA7,0x2022,0xB6,0xDF,0xAE,0xA9,0x2122,0xB4,0xA8,0x2260,0xC6,0xD8,0x221E,0xB1,0x2264,0x2265,0xA5,0xB5,0x2202,0x2211,0x220F,0x3C0,0x222B,0xAA,0xBA,0x3A9,0xE6,0xF8,
+        0xBF,0xA1,0xAC,0x221A,0x192,0x2248,0x2206,0xAB,0xBB,0x2026,0xA0,0xC0,0xC3,0xD5,0x152,0x153,0x2013,0x2014,0x201C,0x201D,0x2018,0x2019,0xF7,0x25CA,0xFF,0x178,0x2044,0x20AC,0x2039,0x203A,0xFB01,0xFB02,
+        0x2021,0xB7,0x201A,0x201E,0x2030,0xC2,0xCA,0xC1,0xCB,0xC8,0xCD,0xCE,0xCF,0xCC,0xD3,0xD4,0xF8FF,0xD2,0xDA,0xDB,0xD9,0x131,0x2C6,0x2DC,0xAF,0x2D8,0x2D9,0x2DA,0xB8,0x2DD,0x2DB,0x2C7 };
+    if (c < 0x80) return (int)c;
+    for (int i = 0; i < 128; i++) if (hi[i] == c) return 0x80 + i;
+    return '?';
+}
+/* ConvertFromUnicodeToText(info, uniLen (bytes), uni, flags, offCount, offArray, offCountOut*, offArrayOut,
+ *                          outLen, ByteCount *uniRead, ByteCount *outLenOut, out) */
+static void f_ConvertFromUnicodeToText(qd_t *q)
+{
+    uint32_t info = A(0), n = A(1) / 2, src = A(2), cap = A(8), out = A(11), k = 0, i;
+    int utf8 = info == 0x55544638u;
+    for (i = 0; i < n; i++) {
+        uint32_t c = qd_r16(q, src + 2 * i);
+        if (c >= 0xD800 && c < 0xDC00 && i + 1 < n) {
+            uint32_t d = qd_r16(q, src + 2 * i + 2);
+            if (d >= 0xDC00 && d < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (d - 0xDC00); i++; }
+        }
+        uint8_t b[4];
+        int m;
+        if (!utf8) { b[0] = (uint8_t)mac_roman_of(c); m = 1; }
+        else if (c < 0x80) { b[0] = (uint8_t)c; m = 1; }
+        else if (c < 0x800) { b[0] = (uint8_t)(0xC0 | c >> 6); b[1] = (uint8_t)(0x80 | (c & 63)); m = 2; }
+        else if (c < 0x10000) { b[0] = (uint8_t)(0xE0 | c >> 12); b[1] = (uint8_t)(0x80 | (c >> 6 & 63)); b[2] = (uint8_t)(0x80 | (c & 63)); m = 3; }
+        else { b[0] = (uint8_t)(0xF0 | c >> 18); b[1] = (uint8_t)(0x80 | (c >> 12 & 63)); b[2] = (uint8_t)(0x80 | (c >> 6 & 63)); b[3] = (uint8_t)(0x80 | (c & 63)); m = 4; }
+        if (k + (uint32_t)m > cap) break;
+        for (int j = 0; j < m; j++) *qd_ptr(q, out + k + (uint32_t)j) = b[j];
+        k += (uint32_t)m;
+    }
+    if (A(6)) qd_w32(q, A(6), 0);
+    if (A(9)) qd_w32(q, A(9), 2 * i);
+    if (A(10)) qd_w32(q, A(10), k);
+    RET(i < n ? (uint32_t)-8762 : noErr);   /* kTECOutputBufferFullStatus */
+}
+
 /* SANE: decimal {sgn 8, unused 8, exp 16, sig {length 8, text[36]}} */
 static void f_dec2num(qd_t *q)
 {
@@ -830,6 +879,7 @@ const qd_export_t qd_classic[] = {
     X(CopyPascalStringToC), X(c2pstrcpy), X(p2cstrcpy), X(IdenticalString), X(SecondsToDate), X(GetTime),
     X(LongSecondsToDate), X(LongDateToSeconds), X(ReadLocation), X(UpgradeScriptInfoToTextEncoding),
     X(CreateTextToUnicodeInfoByEncoding), X(ConvertFromTextToUnicode), Z(DisposeTextToUnicodeInfo),
+    X(CreateUnicodeToTextInfoByEncoding), X(CreateUnicodeToTextInfo), X(ConvertFromUnicodeToText), Z(DisposeUnicodeToTextInfo),
     X(dec2num), X(num2dec), X(nan), X(__fpclassifyf), X(MPAllocateAligned), D(MPFree), D(MoreMasterPointers),
     X(SetPtrSize), X(Unique1ID), D(AddResource), D(RemoveResource), D(WriteResource), X(GetNextProcess),
     Z(WakeUpProcess), { "_LaunchApplication", f_AEGetParamDesc }, Z(LSOpenFSRef), X(SndSoundManagerVersion),
