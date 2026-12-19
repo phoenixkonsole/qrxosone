@@ -30,10 +30,72 @@ def consume():
     elif k == 3: sz = r.choice([32, 64]); E('%s%s %s, %s' % (r.choice(['adc', 'sbb']), SUF[sz], r.choice([reg(sz), mem(), '$%d' % imm(sz)]), reg(sz)))
     elif k == 4: sz = r.choice([32, 64]); E('%s%s %s, %s' % (r.choice(['adc', 'sbb']), SUF[sz], reg(sz), mem()))
     else: E('set%s %s' % (cc, mem()))
+def consume_cf():
+    k = r.randint(0, 3)
+    if k == 0: E('set%s %s' % (r.choice(['b', 'ae']), reg(8)))
+    elif k == 1: sz = r.choice([32, 64]); E('cmov%s%s %s, %s' % (r.choice(['b', 'ae']), SUF[sz], reg(sz), reg(sz)))
+    elif k == 2: sz = r.choice([32, 64]); E('%s%s %s, %s' % (r.choice(['adc', 'sbb']), SUF[sz], r.choice([reg(sz), '$%d' % imm(sz)]), reg(sz)))
+    else: lab[0] += 1; E('j%s L%d' % (r.choice(['b', 'ae']), lab[0])); E('addq $%d, %%r12' % r.randint(1, 1 << 30)); out.append('L%d:' % lab[0])
+def consume_zf():
+    k = r.randint(0, 2)
+    if k == 0: E('set%s %s' % (r.choice(['e', 'ne']), reg(8)))
+    elif k == 1: sz = r.choice([32, 64]); E('cmov%s%s %s, %s' % (r.choice(['e', 'ne']), SUF[sz], reg(sz), reg(sz)))
+    else: lab[0] += 1; E('j%s L%d' % (r.choice(['e', 'ne']), lab[0])); E('addq $%d, %%r12' % r.randint(1, 1 << 30)); out.append('L%d:' % lab[0])
+def bitops():
+    # bt family, bsf/bsr, xchg, cmpxchg, xadd, bswap, movnti and the lock forms. After bt only CF is defined,
+    # after bsf/bsr only ZF: nothing else of the flags is read before the next producer.
+    k = r.randint(0, 9); sz = r.choice([32, 64]); lock = 'lock ' if r.random() < .5 else ''
+    if k <= 1:
+        op = r.choice(['bt', 'bts', 'btr', 'btc']); f = r.randint(0, 3)
+        if f == 0: E('%s%s $%d, %s' % (op, SUF[sz], r.randint(0, sz - 1), reg(sz)))
+        elif f == 1: E('%s%s%s $%d, %s' % (lock if op != 'bt' else '', op, SUF[sz], r.randint(0, sz - 1), mem()))
+        elif f == 2: E('%s%s %s, %s' % (op, SUF[sz], reg(sz), reg(sz)))
+        else:
+            E('mov%s $%d, %%%s' % (SUF[sz], r.randint(-700, 700), sub('rcx', sz)))
+            E('%s%s%s %%%s, scratch+512(%%rip)' % (lock if op != 'bt' else '', op, SUF[sz], sub('rcx', sz)))
+        consume_cf() if r.random() < .7 else kill()
+    elif k == 2:
+        op = r.choice(['bsf', 'bsr']); src = r.choice([reg(sz), mem()])
+        if r.random() < .1: src = reg(sz); E('xorl %s, %s' % (src if sz == 32 else src.replace('%r', '%e') if src[2] not in '189' else src + 'd', src if sz == 32 else src.replace('%r', '%e') if src[2] not in '189' else src + 'd'))
+        E('%s%s %s, %s' % (op, SUF[sz], src, reg(sz)))
+        if r.random() < .7: consume_zf()
+        kill()                                   # CF and the rest are undefined after bsf/bsr: nothing may keep them
+    elif k == 3:
+        s2 = r.choice([8, 16, 32, 64]); f = r.randint(0, 2)
+        if f == 0: E('xchg%s %s, %s' % (SUF[s2], reg(s2), reg(s2)))
+        elif f == 1: E('%sxchg%s %s, %s' % (lock, SUF[s2], reg(s2), mem()))
+        else: E('xchg%s %%%s, %s' % (SUF[sz], sub('rax', sz), reg(sz)))
+    elif k <= 5:
+        s2 = r.choice([8, 16, 32, 32, 64, 64])
+        if r.random() < .75:
+            m = mem()
+            if r.random() < .5: E('mov%s %s, %%%s' % (SUF[s2], m, sub('rax', s2)))
+            E('%scmpxchg%s %s, %s' % (lock, SUF[s2], reg(s2), m))
+        else: E('cmpxchg%s %s, %s' % (SUF[s2], reg(s2), reg(s2)))
+        consume() if r.random() < .7 else kill()
+    elif k == 6:
+        s2 = r.choice([8, 16, 32, 32, 64, 64])
+        if r.random() < .6: E('%sxadd%s %s, %s' % (lock, SUF[s2], reg(s2), mem()))
+        else: E('xadd%s %s, %s' % (SUF[s2], reg(s2), reg(s2)))
+        consume() if r.random() < .7 else kill()
+    elif k == 7:
+        s2 = r.choice([8, 16, 32, 64]); op = r.choice(['add', 'sub', 'and', 'or', 'xor', 'adc', 'sbb', 'inc', 'dec', 'neg', 'not'])
+        if op in ('inc', 'dec', 'neg', 'not'): E('lock %s%s %s' % (op, SUF[s2], mem()))
+        else: E('lock %s%s %s, %s' % (op, SUF[s2], r.choice([reg(s2), '$%d' % imm(s2)]), mem()))
+        if op != 'not': consume() if r.random() < .7 else kill()
+    elif k == 8: E('bswap%s %s' % (SUF[sz], reg(sz)))
+    else:
+        if r.random() < .5: E('movnti%s %s, %s' % (SUF[sz], reg(sz), mem()))
+        else:
+            src = reg(sz); E('or%s $%d, %s' % (SUF[sz], 1 << r.randint(0, 30), src)); E('rep bsf%s %s, %s' % (SUF[sz], src, reg(sz))); kill()
 def kill(): E('addq %s, %%r12' % reg()); E('rolq $7, %r12') if r.random() < .3 else None
 def one():
-    k = r.randint(0, 13)
+    k = r.randint(0, 16)
     sz = r.choice([8, 16, 32, 64])
+    if k >= 14:
+        bitops()
+        if r.random() < .15: E('movl $%d, %%r15d' % r.randint(0, 7))
+        return
     if k <= 3:   # ALU all sizes, all forms
         op = r.choice(['add', 'sub', 'and', 'or', 'xor', 'cmp', 'test'])
         f = r.randint(0, 3)

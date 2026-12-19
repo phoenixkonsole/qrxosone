@@ -80,7 +80,9 @@ struct x64cpu {
     const void *blk_run;        /* the decoded block running now: a fault or hook in it gives back its unrun instructions */
     /* the AArch64 JIT (qrx64jit_a64.h): chaining allowed (0) or not; instructions to give back when the
      * helper it calls faults; the jump of the block exit just taken that may be linked */
-    int jit_break, jit_nochain;
+    int jit_break;
+    uint32_t jit_rcbad;         /* MXCSR does not round to nearest: translations with SSE arithmetic are not entered */
+    int jit_nochain;
     uint32_t jit_refund;
     void *jit_link;
     void *jit_ibt;              /* its table of translations by rip, for returns and indirect jumps */
