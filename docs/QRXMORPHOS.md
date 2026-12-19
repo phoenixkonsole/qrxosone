@@ -1462,3 +1462,50 @@ Archiv läuft so unter QRXOS3. Dafür geändert:
 - `d_systemtaglist`: Ist die Zeile länger als 200 Zeichen, gehen die Argumente in eine Datei `T:qrxargs.*`, und das Kind wird mit `--argfile` gestartet. QRXOS3 und QRXMorphOS lesen diese Datei einmal und löschen sie dann.
 - `Seek`: ld liest Archive über libnix-stdio, das bei jedem kleinen `fseek` den 8-KB-Puffer neu füllt. Bisher fragte jeder Seek die Größe ab (fflush und fstat), und `Seek(fh, 0, OFFSET_CURRENT)` setzte den Datenstrom neu. Jetzt wird die Größe nur noch beim Vorwärtssuchen geprüft, und die reine Abfrage bewegt nichts.
 - Ergebnis: `gcc -noixemul -o RAM:hello RAM:hello.c` braucht etwa 4 min, das Programm gibt "QRX gcc hello ok" aus. Ein Hello World ohne Linken (`-c`) braucht etwa 1 min.
+
+## ixemul.library als C-Bibliothek für Ports: TeX Live 2025 (2026-12-19)
+
+TeX Live 2025 für MorphOS (Aminet/GitHub `TeXLive2025.lha`, Port von Oliver Urbann) läuft jetzt in
+QRX OS One 64: `tex`, `pdftex`, `luahbtex`, `kpsewhich`, `bibtex`, `makeindex`, `mktexlsr` und
+`tlunpack` sind MorphOS-ixemul-Programme. Bisher kannte die ixemul-Nachbildung in
+`qrx_mos_ixemul.c` nur den Teil der C-Bibliothek, den neatvi braucht (rund 60 Funktionen). Die
+TeX-Programme rufen zusammen 194 verschiedene auf, die Liste stammt aus den Sprungstümpfen im
+Programmcode (`lis r12; lwz r12; lwz r12,(n-1)*4(r12); mtctr; bctr`). Neu sind rund 140, die
+Nummern und Strukturen nach den ixemul-Headern des MorphOS-SDK:
+
+- **stdio auf Dateien.** Ein Gast-`FILE` bleibt leer (`_r = _w = _lbfsize = 0`). Dadurch rufen die
+  Makros `getc` und `putc` immer `__srget` bzw. `__swbuf` auf. Die Daten laufen über einen
+  Host-Stream (Dateien) oder die Konsole (0..2). `feof`, `ferror` und `fileno` sind Makros, deshalb
+  werden `_flags` und `_file` mitgeführt. Neu: `fopen`, `freopen`, `fclose`, `fread`, `fwrite`,
+  `fgets`, `fgetc`, `fputc`, `fputs`, `ungetc`, `fseek(o)`, `ftell(o)`, `fflush`, `tmpfile`,
+  `vfprintf`, `vsprintf`, `fscanf`, `sscanf` und `perror`.
+- **64-Bit-ABI.** `time_t` und `off_t` sind 64 Bit. `time`, `ftello`, `lseek` und `strtoull`
+  liefern r3:r4, `double` kommt in f1. `struct stat` (neue Nummern 763/770/774) ist auf 2 Byte
+  gepackt und 92 Byte groß.
+- **Verzeichnisse und Dateinamen.** `opendir`, `readdir`, `closedir`, `mkdir`, `rmdir`,
+  `remove`, `unlink`, `rename` (ersetzt das Ziel wie unter Unix), `chdir`, `mkstemp`, `mkdtemp`
+  und `utime`.
+- **setjmp/longjmp.** Gesichert werden r1, r2, lr, cr, r13-r31 und f14-f31. `longjmp` setzt die
+  Register und springt über `m->jumped` zurück. TeX bricht damit Fehler ab.
+- **Weitere Gruppen.** `qsort` (Heapsort im Gastspeicher, der Vergleich läuft als PPC-Aufruf),
+  `str*` und `ctype`, `strtod`, `modf`, `ldexp`, `strftime`, `putenv`/`unsetenv` (eine eigene
+  Ebene über `getenv`), `uname`, `getpwnam`, `localeconv`, `mmap` (nur anonym) und `gettimeofday`.
+  Netz und Prozesse antworten mit ENOSYS.
+- **`malloc` liefert gelöschten Speicher.** Das statisch gelinkte `localtime` (tzcode) legt seinen
+  Zeitzonenzustand mit `malloc` an. Findet es `MOSSYS:Data/zoneinfo/localtime` nicht, lässt es
+  den Zustand ungefüllt. Mit Müll in `leapcnt` stürzte pdftex beim ersten Datum ab.
+
+Getestet: Erst `Echo ppc-morphos >TeX:tlpkg/arch` (das macht sonst Install-Packages). Ohne diese
+Datei nimmt `TeX-Assigns` unter QRX die OS4-Programme, weil exec.library Version 50 hat. Danach
+`Execute TeX:S/TeX-Startup`, wie es TeX-Shell tut: `mktexlsr` (6244 Einträge) und `tlunpack -mem auto`
+laufen. `MakeFormats` baut `tex.fmt`, `pdflatex.fmt`, `pdftex.fmt` und `lualatex.fmt`, dazu die
+luaotfload-Schriftliste, zusammen in unter 5 Minuten. Dann `pdflatex hello` und
+`lualatex -jobname=hellolua hello`: je eine PDF-Seite, Text und Formeln stimmen. `bibtex` setzt
+mit `plain.bst` den Eintrag aus `refs.bib`, und `makeindex` sortiert einen Index. Die Beispiele
+`paper`, `thesis` und `unicode` brauchen Pakete aus den Bündeln (fontspec, booktabs, babel-ngerman),
+die das Grundarchiv (scheme-basic) nicht enthält.
+
+![TeX Live 2025 (MorphOS): pdflatex hello.tex im QRX Terminal](compat/screenshots/texlive-2025-mos-qrxdesktop.png)
+
+Das Archiv liegt als `distfiles/QRXMorphOS/texlive-2025-mos` bei. Es enthält auch die Programme
+für AmigaOS 3 und 4.
