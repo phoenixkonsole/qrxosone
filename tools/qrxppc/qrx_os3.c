@@ -52,6 +52,7 @@ typedef struct {
      * the stack the RTE at that frame returns to (ixemul's longjmp sets USP there and RTEs) */
     uint32_t super_frame[8];
     unsigned super_n;
+    unsigned hle_streak;        /* library calls returned one after another (run68) */
     uint32_t ctl[13];   /* MOVEC: SFC, DFC, CACR, CAAR, MSP (ISP is A7 here), and with the 68080 (a 68040
                          * for MOVEC) TC, ITT0, ITT1, DTT0, DTT1, MMUSR, URP, SRP */
     /* the 68080's AMMX registers of each task slot (the PPC state has no room for them): the core
@@ -1221,10 +1222,14 @@ static qrx_ppc_status_t run68(qrx_mos_t *m, uint32_t budget)
     }
     if (time_up(m, o))
         return QRX_PPC_OK;                  /* (m->exited: the loop ends with the message) */
-    vbl_run(m, o);
-    /* the chips' clock, before the task's registers go into the core (nothing it calls may
-     * leave the core with another state) */
-    chipset_tick(m, o);
+    /* the interrupts and the chips' clock, before the task's registers go into the core (nothing
+     * it calls may leave the core with another state); between library calls that follow one
+     * another closely only every 16th time: run in QRX OS One 64, this took more than the call
+     * itself (a C library's malloc, TeX's millions of them) */
+    if (!s->gpr[QRX_M68_PENDING] || !(++o->hle_streak & 15u)) {
+        vbl_run(m, o);
+        chipset_tick(m, o);
+    }
     if (s->gpr[QRX_M68_PENDING] && s->gpr[1] == 1u) {
         /* Forbid, Permit, Disable, Enable: every register as it was (Blitz Basic relies on it) */
         s->gpr[QRX_M68_PENDING] = 0;
@@ -1957,6 +1962,66 @@ void qrx_os3_prepare(void)
 }
 
 
+/* exec's busiest functions in 68k code: every HLE call leaves the door and costs QRX OS One 64
+ * about 200 microseconds, and a C library's malloc takes six (ixemul: Forbid, Permit, FindTask,
+ * ObtainSemaphore, AllocPooled, ReleaseSemaphore). Forbid/Permit count in ExecBase's TDNestCnt
+ * (-1: not forbidden; the scheduler reads it, task switches keep it per task), FindTask(0) reads
+ * ThisTask, ObtainSemaphore takes a free one or nests in its own, ReleaseSemaphore counts down a
+ * nested hold; anything else jumps on to the HLE. QRX_OS3_NOFASTEXEC=1: all through the HLE. */
+static void exec_fast(qrx_mos_t *m)
+{
+    uint32_t sb = m->sysbase, tt = sb + 276u, nest = sb + 0x127u, blk, at, k;
+    static const int lvos[5] = { 132, 138, 294, 564, 570 };
+    uint32_t hle[5];
+    if (getenv("QRX_OS3_NOFASTEXEC"))
+        return;
+    for (k = 0; k < 5; k++) {
+        uint32_t v = sb - (uint32_t)lvos[k], slot = qrx_mos_rd32(m, v + 2u);
+        if (qrx_mos_rd16(m, v) != 0x4EF9u || qrx_mos_rd16(m, slot) != 0x4EF9u ||
+            qrx_mos_rd32(m, slot + 2u) < QRX_MOS_MAGIC_BASE)
+            return;
+        hle[k] = slot;                      /* the stub's JMP <HLE> */
+    }
+    blk = qrx_mos_perm(m, 128u, 8);
+    if (!blk)
+        return;
+    at = blk;
+#define P16(x) (qrx_mos_wr16(m, at, (uint16_t)(x)), at += 2u)
+#define P32(x) (qrx_mos_wr32(m, at, (uint32_t)(x)), at += 4u)
+#define SETV(i) qrx_mos_wr32(m, sb - (uint32_t)lvos[i] + 2u, at)
+    qrx_mos_wr8(m, nest, 0xFFu);
+    m->tdnest_at = nest;
+    SETV(0); P16(0x5239); P32(nest); P16(0x4E75);                  /* Forbid: addq.b #1,nest.l; rts */
+    SETV(1); P16(0x5339); P32(nest); P16(0x4E75);                  /* Permit: subq.b #1,nest.l; rts */
+    SETV(2);                                                       /* FindTask */
+    P16(0xB2FC); P16(0x0000);                                      /* cmpa.w #0,a1 */
+    P16(0x6608);                                                   /* bne.s hle */
+    P16(0x2039); P32(tt);                                          /* move.l ThisTask.l,d0 */
+    P16(0x4E75);                                                   /* rts */
+    P16(0x4EF9); P32(hle[2]);                                      /* hle: jmp */
+    SETV(3);                                                       /* ObtainSemaphore(a0) */
+    P16(0x4A68); P16(14);                                          /* tst.w SS_NestCount(a0) */
+    P16(0x670C);                                                   /* beq.s free */
+    P16(0x2028); P16(40);                                          /* move.l SS_Owner(a0),d0 */
+    P16(0xB0B9); P32(tt);                                          /* cmp.l ThisTask.l,d0 */
+    P16(0x6612);                                                   /* bne.s hle */
+    P16(0x5268); P16(14);                                          /* free: addq.w #1,14(a0) */
+    P16(0x5268); P16(44);                                          /* addq.w #1,SS_QueueCount(a0) */
+    P16(0x2179); P32(tt); P16(40);                                 /* move.l ThisTask.l,40(a0) */
+    P16(0x4E75);
+    P16(0x4EF9); P32(hle[3]);
+    SETV(4);                                                       /* ReleaseSemaphore(a0) */
+    P16(0x0C68); P16(1); P16(14);                                  /* cmpi.w #1,14(a0) */
+    P16(0x630A);                                                   /* bls.s hle */
+    P16(0x5368); P16(14);                                          /* subq.w #1,14(a0) */
+    P16(0x5368); P16(44);                                          /* subq.w #1,44(a0) */
+    P16(0x4E75);
+    P16(0x4EF9); P32(hle[4]);
+#undef P16
+#undef P32
+#undef SETV
+}
+
 /* exec's vectors jump to the HLE window above the 68k memory; programs that read the code behind a
  * vector (CopyMemAIO's benchmarks look for their own CopyMem, the 4 bytes in front of it included)
  * would fault there. So exec's vectors go through stubs in RAM: NOP, then the JMP to the HLE. */
@@ -1975,6 +2040,7 @@ static void exec_stubs(qrx_mos_t *m)
         qrx_mos_wr32(m, slot + 4u, qrx_mos_rd32(m, v + 2u));
         qrx_mos_wr32(m, v + 2u, slot + 2u);
     }
+    exec_fast(m);
 }
 
 int qrx_os3_init(qrx_mos_t *m)
