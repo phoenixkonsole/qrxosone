@@ -1458,6 +1458,16 @@ Doppelworte, vorwärts), `CLD`/`STD`, und `RCL`/`RCR` sowie Rotationen mit spät
 auf Registern (über `shift()` des Interpreters als leichter Aufruf). `ops-test.c` prüft das gegen
 den Interpreter.
 
+Gemessen von der Retro-Demo-Session mit echten Titeln (AArch64-Build unter qemu, interpretierte
+Befehle): FNaF-Demo 633 Mio. → 0,59 Mio., bis Bild 600 jetzt 329 s (Interpreter 725 s), Bilder 200,
+400 und 600 pixelgleich mit dem Interpreter. Kettou Danmaku 460 Mio. → 6,7 Mio., übrig fast nur
+`rep movsb` mit kurzen Längen (läuft über `xj_rep_fast`).
+
+Der Zufallstest des JIT (`engine/tests/qrx86_jit_tests.c`, JIT gegen Interpreter) brauchte bisher
+den ganzen Engine-Build mit Musashi und GL. `tools/qrx86/retrobench/jit-tests.sh` baut ihn allein
+(`CC=aarch64-linux-gnu-gcc RUN=qemu-aarch64` für den Cross-Lauf). Stand jetzt: 200 000 Fälle,
+0 Abweichungen, dazu selbstmodifizierender Code, Budget, API-Thunks und große `REP`-Befehle.
+
 `tools/qrx86/retrobench/bench32.sh` baut alles, prüft JIT gegen Interpreter und misst. Unter
 qemu-aarch64 (beide Seiten emuliert; auf dem Pi sind die absoluten Zeiten andere):
 
