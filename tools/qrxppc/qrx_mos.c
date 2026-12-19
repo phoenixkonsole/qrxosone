@@ -1416,6 +1416,20 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
         int was = m->trace;
         if (!was && m->tracelib[0] && strstr(m->tracelib, lib->def->name))
             m->trace = 1;
+        {
+            /* QRX_MOS_TRACEFN=Name1,Name2: only these functions, whatever the library */
+            static const char *fns;
+            static int fns_read;
+            if (!fns_read) { fns = getenv("QRX_MOS_TRACEFN"); fns_read = 1; }
+            if (!was && fns && f->name[0]) {
+                const char *p = fns;
+                size_t nl = strlen(f->name);
+                while ((p = strstr(p, f->name)) != NULL) {
+                    if ((p == fns || p[-1] == ',') && (p[nl] == ',' || !p[nl])) { m->trace = 1; break; }
+                    p += nl;
+                }
+            }
+        }
         if (!was && m->trace_left > 0 && m->cur == m->trace_task) {
             m->trace = 1;
             m->trace_left--;
