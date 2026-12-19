@@ -1077,3 +1077,19 @@ Fenster mit Versatz (die Leisten bei y=12) direkt auf den Host. `planar_show` ma
 der Planes das ganze Bild über den Bildschirm-RastPort und überschreibt dabei die direkt gezeichneten
 Fensterinhalte. Ein Versuch mit eigenen Layern pro Fenster auf den Planes hat das nicht gelöst; ohne
 Planar-Emulation (`QRX_OS3_NOPLANAR`) bleibt ATcadMax nach `OpenScreen` stehen.
+
+## FireFront: all Picasso96 BitMaps through graphics (2026-12-19)
+
+The QRXOS3 bridge kept at most 64 BitMaps from `p96AllocBitMap` (8 bits, CLUT) as graphics
+BitMaps. FireFront allocates about 190: a frame of each unit and of each explosion gets its own
+(87x87, 111x111...). From the 65th on, a BitMap became an ARGB BitMap of `qrx_os4_gfx.c`.
+`p96WritePixelArray` wrote grey into it, and ReadPixel then did not read back the pens the game
+had written. The game's check after writing failed, so it set the picture again pixel by pixel
+with `WritePixel` (tileset 28 s, explosions 20 s). The table now holds 1024 BitMaps
+(`P96_MAXBM`). The QRXMorphOS session made the same change at the same time (d64d0fe5). Its
+version also forgets the ARGB BitMaps of `qrx_os4_gfx.c` once they are freed.
+
+In a traced run, all 192 BitMaps and 108 `p96WritePixelArray` calls go to graphics BitMaps, with
+no `WritePixel` at all (before: about 255,000 calls). In QRX OS One 64 the game is on screen about
+95 s after the start, boot included (before: about 160 s). The magenta loading phase and HUD
+background came from the same limit (pen 0 of the ARGB BitMaps); the HUD now shows its dark colours.

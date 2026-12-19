@@ -357,7 +357,8 @@ static uint32_t reg(qrx_mos_t *m, uint8_t r)
  * Workbench (qrx_os4_gfx.c). */
 static uint32_t p96_id, p96_w, p96_h, p96_d;
 static uint32_t p96_scr[4], p96_scrbm[4][2];     /* screens p96OpenScreenTagList opened at 8 bits, their BitMaps */
-static uint32_t p96_bm[64], p96_bmw[64], p96_bmh[64];   /* 8-bit BitMaps p96AllocBitMap got from graphics */
+#define P96_MAXBM 1024     /* (FireFront: well over 64, its sprites turned in every direction) */
+static uint32_t p96_bm[P96_MAXBM], p96_bmw[P96_MAXBM], p96_bmh[P96_MAXBM];   /* 8-bit BitMaps p96AllocBitMap got from graphics */
 
 static uint32_t p96_tag(uint32_t t)
 {
@@ -440,16 +441,16 @@ static int os3_p96(qrx_mos_t *m, const char *name, const uint32_t *arg, uint32_t
     if (!strcmp(name, "p96AllocBitMap") && arg[3] <= 8 && (arg[6] == 0 || arg[6] == 1)) {
         /* (SizeX, SizeY, Depth, Flags, Friend, RGBFormat NONE/CLUT): graphics' own BitMap, so that
          * WritePixel, BltBitMap and the RastPorts on it work as for any other one */
-        for (i = 0; i < 64 && p96_bm[i]; i++) ;
-        if (i == 64) return 0;
+        for (i = 0; i < P96_MAXBM && p96_bm[i]; i++) ;
+        if (i == P96_MAXBM) return 0;
         d[0] = arg[1]; d[1] = arg[2]; d[2] = arg[3]; d[3] = arg[4]; a[0] = arg[5];
         *r = qrx_os4_mos_call(m, "graphics.library", -918, d, a);   /* AllocBitMap */
-        if (*r) { p96_bm[i] = *r; p96_bmw[i] = arg[1]; p96_bmh[i] = arg[2]; }
+        if (*r) { p96_bm[i] = *r; p96_bmw[i] = arg[1]; p96_bmh[i] = arg[2]; qrx_os4_gfx_forget(*r); }
         if (m->trace) qrx_mos_log(m, "p96AllocBitMap(%u, %u, %u) -> %08x (graphics)", arg[1], arg[2], arg[3], *r);
         return 1;
     }
     if (!strcmp(name, "p96FreeBitMap") && arg[1]) {
-        for (i = 0; i < 64; i++)
+        for (i = 0; i < P96_MAXBM; i++)
             if (p96_bm[i] == arg[1]) {
                 p96_bm[i] = 0;
                 a[0] = arg[1];
@@ -461,12 +462,12 @@ static int os3_p96(qrx_mos_t *m, const char *name, const uint32_t *arg, uint32_t
     if (!strcmp(name, "p96LockBitMap") && arg[1]) {
         for (i = 0; i < 4; i++)
             if (p96_scr[i] && (arg[1] == p96_scrbm[i][0] || arg[1] == p96_scrbm[i][1])) { *r = 0; return 1; }
-        for (i = 0; i < 64; i++)
+        for (i = 0; i < P96_MAXBM; i++)
             if (p96_bm[i] == arg[1]) { *r = 0; return 1; }   /* no memory to lock: the program draws through graphics */
         return 0;
     }
     if (!strcmp(name, "p96GetBitMapAttr") && arg[1]) {
-        for (i = 0; i < 64; i++)
+        for (i = 0; i < P96_MAXBM; i++)
             if (p96_bm[i] && p96_bm[i] == arg[1]) {
                 uint32_t v[9] = { p96_bmw[i], p96_bmh[i], 8, 0, p96_bmw[i], 1, 8, 1, 1 };
                 *r = arg[2] < 9 ? v[arg[2]] : 0;
@@ -546,7 +547,7 @@ static int call4(qrx_mos_t *m, const char *lib, const char *name, const uint8_t 
     for (i = 0; i < n && i + 1 < 12; i++)
         args[i + 1] = reg(m, regs[i]);
     *r = 0;
-    if (m->trace_left > 0 && m->cur == m->trace_task) {
+    if ((m->trace_left > 0 && m->cur == m->trace_task) || qrx_mos_tracefn(name)) {
         /* QRX_REACTION_LOG=3: the bridged calls belong to the trace too */
         char t[160];
         int o = snprintf(t, sizeof(t), "bridge %s/%s(", lib, name);
@@ -577,7 +578,7 @@ static int call4(qrx_mos_t *m, const char *lib, const char *name, const uint8_t 
         done = qrx_os4_boopsi_method(m, &os4, name, r) || qrx_os4_reaction_method(m, &os4, lib, name, r);
     else
         done = qrx_os4_reaction_method(m, &os4, lib, name, r);
-    if (m->trace_left > 0 && m->cur == m->trace_task)
+    if ((m->trace_left > 0 && m->cur == m->trace_task) || qrx_mos_tracefn(name))
         qrx_mos_log(m, "bridge %s/%s -> %08x%s", lib, name, *r, done ? "" : " (not answered)");
     memcpy(args, saved, sizeof(args));
     return done;
