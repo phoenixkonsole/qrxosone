@@ -1077,18 +1077,43 @@ static void f_closedir(qd_t *q)
 }
 
 /* ---- process ---- */
-static uint32_t atexit_fn[64];
-static int natexit;
-static void f_atexit(qd_t *q) { if (natexit < 64) atexit_fn[natexit++] = A(0); RET(0); }
-static uint32_t cxa_fn[1024], cxa_arg[1024];
-static int ncxa;
-static void f_cxa_atexit(qd_t *q) { if (ncxa < 1024) { cxa_fn[ncxa] = A(0); cxa_arg[ncxa++] = A(1); } RET(0); }
+/* atexit and __cxa_atexit share one list, run last-in first-out (atexit entries have no dso and no argument) */
+#define NEXIT 1024
+static struct { uint32_t fn, arg, dso; int cxa; } exits[NEXIT];
+static int nexits;
+static void f_atexit(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_TRACE_ATEXIT")) fprintf(stderr, "qrx-darwin: atexit %08x (lr %08x)\n", A(0), q->p.cpu.lr);
+    if (nexits < NEXIT) { exits[nexits].fn = A(0); exits[nexits].arg = exits[nexits].dso = 0; exits[nexits++].cxa = 0; }
+    RET(0);
+}
+static void f_cxa_atexit(qd_t *q)
+{
+    if (getenv("QRX_DARWIN_TRACE_ATEXIT"))
+        fprintf(stderr, "qrx-darwin: __cxa_atexit %08x arg %08x dso %08x (lr %08x)\n", A(0), A(1), A(2), q->p.cpu.lr);
+    if (nexits < NEXIT) { exits[nexits].fn = A(0); exits[nexits].arg = A(1); exits[nexits].dso = A(2); exits[nexits++].cxa = 1; }
+    RET(0);
+}
+/* run (and forget) the handlers of dso, all of them for dso 0; a handler may register more or call exit */
+static void run_exits(qd_t *q, uint32_t dso)
+{
+    for (int i = nexits - 1; i >= 0 && !q->exited; i--) {
+        if (i >= nexits || !exits[i].fn || (dso && exits[i].dso != dso)) continue;
+        uint32_t fn = exits[i].fn, a = exits[i].arg;
+        int cxa = exits[i].cxa;
+        exits[i].fn = 0;
+        qd_call(q, fn, cxa ? 1 : 0, &a);
+        if (i > nexits) i = nexits;
+    }
+    while (nexits > 0 && !exits[nexits - 1].fn) nexits--;
+}
+/* __cxa_finalize(dso): Darwin's crt1 probes for __cxa_atexit by registering a handler with a stack
+ * address as dso and finalizing it at once */
+static void f_cxa_finalize(qd_t *q) { run_exits(q, A(0)); RET(0); }
 static void f_exit(qd_t *q)
 {
     int code = (int)A(0);
-    uint32_t none[1] = { 0 };
-    while (ncxa > 0) { ncxa--; uint32_t a = cxa_arg[ncxa]; qd_call(q, cxa_fn[ncxa], 1, &a); }
-    while (natexit > 0 && !q->exited) qd_call(q, atexit_fn[--natexit], 0, none);
+    run_exits(q, 0);
     fflush(NULL);
     qd_exit(q, code);
 }
@@ -2347,7 +2372,7 @@ const qd_export_t qd_libsystem[] = {
     /* errno and process */
     { "___error", f_error }, { "_cerror", f_error },
     { "_exit", f_exit }, { "__exit", f__exit }, { "_abort", f_abort }, { "_atexit", f_atexit },
-    { "___cxa_atexit", f_cxa_atexit }, { "___cxa_finalize", f_zero },
+    { "___cxa_atexit", f_cxa_atexit }, { "___cxa_finalize", f_cxa_finalize },
     { "_setjmp", f_setjmp }, { "__setjmp", f_setjmp }, { "_sigsetjmp", f_setjmp }, { "___sigsetjmp", f_setjmp },
     { "_longjmp", f_longjmp }, { "__longjmp", f_longjmp }, { "_siglongjmp", f_longjmp },
     { "_wait", f_wait }, { "___cxa_pure_virtual", f_cxa_pure_virtual },

@@ -579,6 +579,15 @@ NSOutlineView mit Ordnern, Aufklappen und Auto-Click-Checkboxen; der Verlauf ist
 - **Dateien:** `FSExchangeObjects` (tauscht Inhalte, Namen bleiben; über `renameat2(RENAME_EXCHANGE)`) – so speichert
   iTunes Bibliothek und XML nach einer Änderung.
 - **Maus:** `GetCurrentButtonState`/`GetCurrentEventButtonState` (iTunes' eigene Knöpfe verfolgen damit die Maus).
+- **Beenden von Opera (Cmd+Q):** zwei Fehler im Ablauf nach `main`:
+  - Endete ein Programm-Thread und lebte danach nur noch der Hauptthread, gab der endende Thread die CPU nie ab
+    (`yield_` kehrt bei einem einzigen lebenden Thread sofort zurück) – das Programm hing. Der endende Thread
+    übergibt jetzt immer an einen lebenden.
+  - `crt1` prüft `__cxa_atexit`, indem es einen Handler mit einer Stack-Adresse als `dso` registriert und sofort
+    `__cxa_finalize(dso)` aufruft. `__cxa_finalize` tat nichts, der Handler blieb liegen und stürzte bei `exit` ab.
+    atexit- und `__cxa_atexit`-Handler stehen jetzt in einer gemeinsamen Liste (LIFO wie libc), `__cxa_finalize`
+    führt die eines `dso` aus und entfernt sie. Debug: `QRX_DARWIN_TRACE_ATEXIT=1`.
+  - `AERemoveEventHandler` entfernt installierte AppleEvent-Handler.
 
 Stand: Eine selbst erzeugte WAV-Datei (Sinuston 440/660 Hz) in „Automatically Add to iTunes“ wird importiert,
 nach `iTunes Media/Music/Unknown Artist/Unknown Album/` verschoben und mit Länge, Bitrate und Abtastrate in die

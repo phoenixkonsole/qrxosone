@@ -1089,8 +1089,14 @@ static void thread_main(void)
     th->result = q->p.cpu.gpr[3];
     th->done = 1;
     nthreads_live--;
-    for (;;)
-        qd_yield(q, 0);                 /* never comes back here */
+    for (;;) {                          /* never comes back here: hand over even to the last live thread */
+        int n = pick(0, 0);
+        if (n >= 0) {
+            if (threads[n].coop) coop_owner = n;
+            switch_to(q, n);
+        } else
+            usleep(500);
+    }
 }
 
 uint32_t qd_thread_create(qd_t *q, uint32_t fn, uint32_t arg)
