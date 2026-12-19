@@ -1550,3 +1550,13 @@ in jeder Tiefe auf die Zune-/Intuition-Signale, solange ein Fenster offen ist
 (`qrx_mos_exec.c`). Ergebnis: `Installer Install` zeigt den Verlaufshintergrund (`effect`),
 Benutzerstufen, Probelauf/Protokoll und die Zielverzeichnis-Seite. test_mos, test_mos_guest,
 test_mos_mui und test_os3: 0 Fehler.
+
+## GetBitMapAttr für selbst gebaute planare Bitmaps (2026-12-19)
+
+`GetBitMapAttr` (`qrx_mos_gui.c`) beantwortet jetzt auch Bitmaps, die das Programm selbst mit
+InitBitMap angelegt hat und deren Planes es selbst vergibt, aus den Gastfeldern (BytesPerRow, Rows,
+Depth, Flags). Bisher kam 0 zurück, solange die Bitmap noch nicht als Host-Bitmap eingepackt war.
+Directory Opus 5.107 (MorphOS und OS3) dekodiert seine Toolbar-Bilder nur in so viele Zeilen und
+Planes, wie GetBitMapAttr meldet. Die Bilder blieben deshalb leerer, nicht gelöschter Speicher.
+Jetzt erscheinen sie richtig. Außerdem nimmt `workbench.library` WorkbenchControlA an (SiriusTrumbs 0.8.5 für OS3.2).
+Mit `QRX_MOS_TRACEFN=ReadPixelLine8,WritePixelLine8` protokolliert QRXMorphOS die Bitmap und die erste Zeile.

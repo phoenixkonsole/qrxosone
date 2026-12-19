@@ -3091,6 +3091,14 @@ static uint32_t pixel8(qrx_mos_t *m, int write, int line)
     UBYTE pen;
     if (!rp)
         return 0;
+    if (qrx_mos_tracefn(write ? "WritePixelLine8" : "ReadPixelLine8")) {
+        uint32_t gb = RD32(QRX_A(0) + 4);
+        qrx_mos_log(m, "pixel8 rp %08x bm %08x: bpr %u rows %u flags %02x depth %u planes %08x %08x %08x; host depth %lu w %lu",
+                    QRX_A(0), gb, gb ? RD16(gb) : 0, gb ? RD16(gb + 2) : 0, gb ? qrx_mos_rd8(m, gb + 4) : 0,
+                    gb ? qrx_mos_rd8(m, gb + 5) : 0, gb ? RD32(gb + 8) : 0, gb ? RD32(gb + 12) : 0, gb ? RD32(gb + 16) : 0,
+                    rp->BitMap ? (unsigned long)GetBitMapAttr(rp->BitMap, BMA_DEPTH) : 0,
+                    rp->BitMap ? (unsigned long)GetBitMapAttr(rp->BitMap, BMA_WIDTH) : 0);
+    }
     pen = GetAPen(rp);
     if (line) {
         x1 = x0 + (int32_t)(QRX_D(2) & 0xFFFFu) - 1;
@@ -3118,6 +3126,13 @@ static uint32_t pixel8(qrx_mos_t *m, int write, int line)
         }
     if (write)
         SetAPen(rp, pen);
+    if (qrx_mos_tracefn(write ? "WritePixelLine8" : "ReadPixelLine8")) {
+        char hx[200];
+        uint32_t k, c = mod > 32 ? 32 : mod;
+        for (k = 0; k < c; k++)
+            snprintf(hx + 2 * k, 3, "%02x", qrx_mos_rd8(m, arr + k));
+        qrx_mos_log(m, "pixel8 %s y %d: %s", write ? "W" : "R", (int)y0, hx);
+    }
     return n;
 }
 /* BltTemplate(A0 source, D0 srcX, D1 srcMod, A1 destRP, D2 destX, D3 destY, D4 sizeX, D5 sizeY): the
@@ -3697,7 +3712,11 @@ static struct planar *planar_of_bm(qrx_mos_t *m, uint32_t gbm);
 static uint32_t g_getbitmapattr(qrx_mos_t *m)
 {
     gobj_t *o = find_guest(m, K_BM, QRX_A(0));
-    if (planar_of_bm(m, QRX_A(0))) {           /* a planar screen's BitMap: its guest fields */
+    /* a planar screen's BitMap, or one the program built itself (InitBitMap: DOpus 5 decodes its
+     * images only into as many rows and planes as GetBitMapAttr says): its guest fields */
+    if (planar_of_bm(m, QRX_A(0)) || (o && (o->flags & OF_PLANAR)) ||
+        (!o && QRX_A(0) && qrx_mos_valid(m, QRX_A(0), 40) && RD16(QRX_A(0)) && RD16(QRX_A(0) + 2) &&
+         qrx_mos_rd8(m, QRX_A(0) + 5) >= 1 && qrx_mos_rd8(m, QRX_A(0) + 5) <= 8)) {
         uint32_t b = QRX_A(0);
         switch (QRX_D(1)) {
         case 0: return RD16(b + 2);               /* BMA_HEIGHT */
