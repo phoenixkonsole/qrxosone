@@ -1387,6 +1387,41 @@ Gegengeprüft: Land of Zombies (`tomb4.exe`), World of Goo, Lugaru und Gish lauf
 ![Cloudface, Spielbild](screenshots/cloudface-game-qrxwin32.png)
 ![A Mystery Snowing Valley, im Level](screenshots/snowingvalley-level-qrxwin32.png)
 
+## Windows-Spieledemos 2014 (Stand 2026-12-19)
+
+| Demo (2014) | Setup | Installation | Spiel |
+|---|---|---|---|
+| Mini Metro alpha 12 (Unity) | Zip, Unity-Konfigurationsdialog „MiniMetro Configuration“ | Auflösung gewählt, „Play!“ | spielbar: Hinweis „Warning: Prerelease!“, Karte mit Fluss und Stationen, Fahrgäste, die Wochentage laufen, am Ende „Game Over“ wegen überfüllter Station. Die Registerkarten im Konfigurationsdialog bleiben leer (nur Darstellung) |
+| Five Nights at Freddy's (Demo 1.13, Clickteam Fusion 2.5, Direct3D 9) | Clickteam Install Creator | Willkommen, Ziel (Verzeichnis anlegen), Bestätigung, Installation (221 MB), „successfully installed“ | spielbar: Menü mit Rauschen, Zeitungsintro, Nacht 1 im Büro mit Türen, Licht, Stromanzeige und Uhr (12 → 1 AM); die Ansicht folgt der Maus |
+| Liberation '71 (Unity, frei) | Zip ohne Installer | – | Hauptmenü; „Start Game“ lädt das erste Level (im Interpreter sehr langsam) |
+| Rocket Club (Demo) | WISE-artiger Selbstentpacker | alle Seiten, 15 MB nach `C:\games\RocketClub`, „successfully installed“ | startet nicht: `Rocket.exe` braucht `MFC80.DLL` (Visual C++ 2005), die weder das Setup noch das System mitbringt |
+| 決闘弾幕 (Kettou Danmaku, C86-Probeversion, DX Library) | von der CD-ISO | – | startet ohne Absturz, lädt aber im Interpreter zu langsam: das Dekodieren der PNG-Bilder aus `Img.dat` (61 MB) dauert länger als der Testlauf |
+
+![Mini Metro, Spiel](screenshots/minimetro-game-qrxwin32.png)
+![Five Nights at Freddy's, Setup](screenshots/fnaf-setup-qrxwin32.png)
+![Five Nights at Freddy's, Menü](screenshots/fnaf-menu-qrxwin32.png)
+![Five Nights at Freddy's, Nacht 1](screenshots/fnaf-office-qrxwin32.png)
+![Liberation '71, Hauptmenü](screenshots/liberation71-menu-qrxwin32.png)
+![Rocket Club, Setup](screenshots/rocketclub-setup-qrxwin32.png)
+
+Fehler, die diese Demos aufgedeckt haben:
+
+- `getaddrinfo`/`freeaddrinfo` (Mini Metro, Unity): nur IPv4, Namen über denselben Resolver wie
+  `gethostbyname`.
+- `AddFontMemResourceEx`, `AddFontResourceExA/W` und die Remove-Gegenstücke (DX Library).
+- Bis zu 64 Threads statt 32: DX Library startet 32 Lade-Threads neben dem Hauptthread.
+- `CoCreateInstance` mit `CLSID_DirectDraw7`.
+- `GetModuleHandleExA`, `GetGlyphOutlineA/W` (Metriken, 1-Bit- und Graustufen-Glyphen).
+- msvcrt `wcsncat`, `_wchdir`, `_wmkdir` (Clickteam-Runtime).
+- Große Blöcke, die nicht mehr in den 512-MB-Heap des Programms passen, kommen in den
+  Oberflächenbereich über 2 GB statt zu scheitern: Five Nights at Freddy's hält rund 700 MB
+  Bilder des Büros (je 1600×720 Pixel) im Speicher.
+
+Noch offen: Five Nights at Freddy's skaliert sein 1280×720-Bild auf das 1024×768-Fenster, am
+linken Rand fehlen dabei etwa 64 Pixel. Kettou Danmaku und das Laden der Unity-Level brauchen
+einen schnelleren 32-Bit-Kern. Der neue JIT von qrx64 übersetzt nur x86-64-Code und läuft nur auf
+AArch64, die 32-Bit-Demos haben davon noch nichts.
+
 ## Nächste Schritte
 
 1. Final Reality im EC64-Gast (QRX OS One 64) und unter ARMithlon (Metal) laufen lassen und die
