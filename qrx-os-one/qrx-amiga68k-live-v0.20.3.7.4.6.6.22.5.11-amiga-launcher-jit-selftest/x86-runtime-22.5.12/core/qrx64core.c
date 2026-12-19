@@ -1591,39 +1591,101 @@ enum { FC_NONE = 0, FC_UNSUP, FC_ALU_RM_R, FC_ALU_R_RM, FC_ALU_ACC, FC_GRP1, FC_
        /* the next most frequent forms in Chromium/SwiftShader code (Spotify start: ~600 M times a block
         * could not start, 160 M of them a shift by imm8): shifts and rotates (aop = /r, cc = 1: count in CL),
         * mov r/m,imm, test r/m,imm, test acc,imm, inc/dec r/m, push r/m, call/jmp r/m and nop */
-       FC_SHIFT, FC_MOV_RM_IMM, FC_TEST_I, FC_TEST_ACC, FC_INCDEC, FC_PUSH_RM, FC_CALL_IND, FC_JMP_IND, FC_NOP, FC_COUNT };
-typedef char fc_threaded_table_lists_every_kind[FC_NOP + 1 == FC_COUNT ? 1 : -1];   /* see blk_step */
+       FC_SHIFT, FC_MOV_RM_IMM, FC_TEST_I, FC_TEST_ACC, FC_INCDEC, FC_PUSH_RM, FC_CALL_IND, FC_JMP_IND, FC_NOP,
+       /* not/neg r/m (aop 2/3), cbw/cwde/cdqe (aop 0) and cwd/cdq/cqo (aop 1), leave, imul r,r/m (cc 0) and
+        * imul r,r/m,imm (cc 1), movsx r,r/m8/16 */
+       FC_NOTNEG, FC_CONV, FC_LEAVE, FC_IMUL, FC_MOVSX, FC_COUNT };
+typedef char fc_threaded_table_lists_every_kind[FC_MOVSX + 1 == FC_COUNT ? 1 : -1];   /* see blk_step */
 #define FC_NOREG 0xFF
 typedef struct {                                   /* 32 bytes: one decoded operation */
     int64_t imm;
     int32_t disp;
     uint8_t len, kind, sz, s, rex, aop, isreg, reg, rm, base, index, scale, ripr, cc;
+    uint8_t seg;                                   /* 0, or X86_FS/X86_GS + 1: the segment base fc_addr adds */
 } blkop;
 typedef char blkop_is_32_bytes[sizeof(blkop) == 32 ? 1 : -1];
 /* byte length of a two-byte (0F) instruction, counted from B[0]; i0 is the index of the opcode byte that
  * follows the 0F (so any legacy prefixes, REX and the 0F are already before it). 0 when it would run past
- * the 8 bytes op_fill sees. Mirrors the modrm/SIB/disp walk of decode_modrm_x and the imm8 set of exec_0f;
+ * the lim bytes op_fill sees. Mirrors the modrm/SIB/disp walk of decode_modrm_x and the imm8 set of exec_0f;
  * an exact length lets the block continue, a wrong one only ends the block early (exec_one is authoritative
  * on where the next instruction starts, so FC_REPLAY stays correct either way). */
-static uint8_t simd0f_len(const uint8_t *B, uint8_t i0)
+static uint8_t simd0f_len(const uint8_t *B, uint8_t i0, uint8_t lim)
 {
     uint8_t i = i0, op2, mb, mod, imm = 0;
-    if (i >= 8) return 0;
+    if (i >= lim) return 0;
     op2 = B[i++];
-    if (op2 == 0x38) { if (i >= 8) return 0; i++; }                  /* 0F 38 xx: three-byte, no imm8 */
-    else if (op2 == 0x3A) { if (i >= 8) return 0; i++; imm = 1; }    /* 0F 3A xx: three-byte, imm8 */
-    else if (op2 == 0x70 || op2 == 0x71 || op2 == 0x72 || op2 == 0x73 ||
+    switch (op2) {                                                    /* no modrm */
+    case 0x05: case 0x06: case 0x07: case 0x08: case 0x09: case 0x0B: case 0x30: case 0x31: case 0x32:
+    case 0x33: case 0x34: case 0x35: case 0x37: case 0x77: case 0xA0: case 0xA1: case 0xA2: case 0xA8:
+    case 0xA9: case 0xAA: case 0xC8 ... 0xCF: return i;
+    case 0x80 ... 0x8F: return i + 4 > lim ? 0 : (uint8_t)(i + 4);
+    default: break;
+    }
+    if (op2 == 0x38) { if (i >= lim) return 0; i++; }                /* 0F 38 xx: three-byte, no imm8 */
+    else if (op2 == 0x3A) { if (i >= lim) return 0; i++; imm = 1; }  /* 0F 3A xx: three-byte, imm8 */
+    else if (op2 == 0x70 || op2 == 0x71 || op2 == 0x72 || op2 == 0x73 || op2 == 0xA4 || op2 == 0xAC || op2 == 0xBA ||
              op2 == 0xC2 || op2 == 0xC4 || op2 == 0xC5 || op2 == 0xC6) imm = 1;
-    if (i >= 8) return 0;
+    if (i >= lim) return 0;
     mb = B[i++]; mod = (uint8_t)(mb >> 6);
     if (mod != 3) {
-        if ((mb & 7) == 4) { uint8_t sib; if (i >= 8) return 0; sib = B[i++];     /* SIB */
+        if ((mb & 7) == 4) { uint8_t sib; if (i >= lim) return 0; sib = B[i++];   /* SIB */
             if ((sib & 7) == 5 && mod == 0) i += 4; }                             /* disp32 (no base) */
         else if ((mb & 7) == 5 && mod == 0) i += 4;                              /* RIP-relative disp32 */
         if (mod == 1) i += 1; else if (mod == 2) i += 4;                          /* disp8 / disp32 */
     }
     i += imm;
-    return i > 8 ? 0 : i;
+    return i > lim ? 0 : i;
+}
+/* byte length of any instruction exec_one runs without leaving the straight line (prefixes, REX, one-byte
+ * and 0F opcodes); 0 when it is not known, runs past lim, or may transfer control in a way the block loop
+ * should not see mid-block (int/iret/far/loop/hlt/in/out). Feeds FC_REPLAY: a wrong length only ends the
+ * block (the loop compares where exec_one left eip with where the op said the next one starts). */
+static uint8_t x86_len(const uint8_t *B, uint8_t lim)
+{
+    uint8_t i = 0, op, rex = 0, p66 = 0, a67 = 0, mb, mod, imm = 0, z;
+    while (i < lim && i < 4 && prefix_tab[B[i]]) { if (B[i] == 0x66) p66 = 1; else if (B[i] == 0x67) a67 = 1; i++; }
+    if (i < lim && (B[i] & 0xF0) == 0x40) rex = B[i++];
+    if (i >= lim) return 0;
+    op = B[i++];
+    if (op == 0x0F) return simd0f_len(B, i, lim);
+    z = (uint8_t)((rex & 8) ? 4 : p66 ? 2 : 4);                      /* imm16/32 */
+    switch (op) {
+    case 0x00 ... 0x3F:
+        if ((op & 7) >= 6) return 0;                                  /* push/pop seg, daa..., and the prefixes */
+        if ((op & 7) == 4) { imm = 1; goto noModrm; }
+        if ((op & 7) == 5) { imm = z; goto noModrm; }
+        break;
+    case 0x50 ... 0x5F: case 0x90 ... 0x99: case 0x9B ... 0x9F: case 0xA4 ... 0xA7: case 0xAA ... 0xAF:
+    case 0xC9: case 0xD7: case 0xF5: case 0xF8 ... 0xFD: goto noModrm;
+    case 0x63: case 0x84 ... 0x8F: case 0xD0 ... 0xD3: case 0xD8 ... 0xDF: case 0xFE: break;
+    case 0x69: case 0x81: case 0xC7: imm = z; break;
+    case 0x6B: case 0x80: case 0x83: case 0xC0: case 0xC1: case 0xC6: imm = 1; break;
+    case 0x68: imm = z; goto noModrm;
+    case 0x6A: case 0x70 ... 0x7F: case 0xA8: case 0xB0 ... 0xB7: case 0xEB: imm = 1; goto noModrm;
+    case 0xA9: imm = z; goto noModrm;
+    case 0xB8 ... 0xBF: imm = (rex & 8) ? 8 : z; goto noModrm;
+    case 0xA0 ... 0xA3: imm = a67 ? 4 : 8; goto noModrm;              /* moffs */
+    case 0xC3: goto noModrm;
+    case 0xC8: imm = 3; goto noModrm;                                  /* enter imm16, imm8 */
+    case 0xE8: case 0xE9: imm = 4; goto noModrm;
+    case 0xF6: case 0xF7: case 0xFF:
+        if (i >= lim) return 0;
+        if (op == 0xFF) { uint8_t r = (B[i] >> 3) & 7; if (r == 3 || r == 5 || r == 7) return 0; }
+        else if (((B[i] >> 3) & 7) <= 1) imm = op == 0xF6 ? 1 : z;
+        break;
+    default: return 0;
+    }
+    if (i >= lim) return 0;
+    mb = B[i++]; mod = (uint8_t)(mb >> 6);
+    if (mod != 3) {
+        if ((mb & 7) == 4) { uint8_t sib; if (i >= lim) return 0; sib = B[i++];
+            if ((sib & 7) == 5 && mod == 0) i += 4; }
+        else if ((mb & 7) == 5 && mod == 0) i += 4;
+        if (mod == 1) i += 1; else if (mod == 2) i += 4;
+    }
+noModrm:
+    i = (uint8_t)(i + imm);
+    return i > lim ? 0 : i;
 }
 /* fill e so fc_exec runs a 0F op straight through the SIMD engine. i2 = index in B of the opcode byte after
  * 0F; pf = mandatory-prefix flags (1=66, 2=F2, 4=F3); rex = REX byte (0 if none); len = total byte length.
@@ -1641,31 +1703,21 @@ static void simd_fill(blkop *e, const uint8_t *B, uint8_t i2, uint8_t pf, uint8_
              ((op2 == 0x70 || op2 == 0x71 || op2 == 0x72 || op2 == 0x73 ||
                op2 == 0xC2 || op2 == 0xC4 || op2 == 0xC5 || op2 == 0xC6 || op2 == 0x3A) ? 8 : 0));
     e->len = len;
-    e->kind = FC_SIMD;
+    e->kind = op2 == 0x1F || op2 == 0x18 ? FC_NOP : FC_SIMD;  /* nop r/m, prefetch: nothing to do */
 }
-/* classify the instruction from its first bytes (B, up to 8, little endian); e->kind FC_UNSUP: not one for
- * the fast path. e->len is the byte length (0 for UNSUP: its length is not known here). */
-static void op_fill(blkop *e, const uint8_t *B)
+/* the instruction without legacy prefixes (B starts at REX or the opcode); p66: an operand-size prefix
+ * came before (16-bit forms). e->kind FC_UNSUP when it is not one for the fast path. */
+static void op_fill1(blkop *e, const uint8_t *B, uint8_t lim, int p66)
 {
     uint8_t rex = 0, op, i = 0;
-    memset(e, 0, sizeof *e);
-    e->kind = FC_UNSUP;
-    { uint8_t j = 0, pf = 0, r = 0, L;             /* [66|F2|F3] [REX] 0F ...: SIMD with a mandatory prefix */
-      while (j < 3 && (B[j] == 0x66 || B[j] == 0xF2 || B[j] == 0xF3)) { pf |= B[j] == 0x66 ? 1 : B[j] == 0xF2 ? 2 : 4; j++; }
-      if (j > 0) {
-          uint8_t k = j;
-          if ((B[k] & 0xF0) == 0x40) { r = B[k]; k++; }   /* optional REX after the legacy prefix(es) */
-          if (B[k] == 0x0F && (L = simd0f_len(B, (uint8_t)(k + 1)))) {
-              if ((pf & 6) == 6) { e->len = L; e->kind = FC_REPLAY; }   /* F2+F3 both set: let exec_one resolve the prefixes */
-              else simd_fill(e, B, (uint8_t)(k + 1), pf, r, L);
-          }
-          return;                                  /* a prefixed non-SIMD op (16-bit int, REP string, ...): leave it to exec_one */
-      } }
-    if ((B[0] & 0xF0) == 0x40) { rex = B[0]; i = 1; }
+    if (lim && (B[0] & 0xF0) == 0x40) { rex = B[0]; i = 1; }
+    if (i >= lim) return;
     op = B[i++];
     if (prefix_tab[op] || (op & 0xF0) == 0x40) return;
-    e->rex = rex; e->sz = (rex & 8) ? 64 : 32; e->base = e->index = FC_NOREG;
-#define NEED(n) do { if (i + (n) > 8) return; } while (0)
+    e->rex = rex; e->sz = (rex & 8) ? 64 : p66 ? 16 : 32; e->base = e->index = FC_NOREG;
+#define NEED(n) do { if (i + (n) > lim) return; } while (0)
+#define IMMZ() do { if (e->s == 16) { NEED(2); e->imm = ld16(B + i); i += 2; } \
+        else { NEED(4); e->imm = e->s == 64 ? (int64_t)(int32_t)ld32(B + i) : (int64_t)ld32(B + i); i += 4; } } while (0)
 #define MODRM() do { uint8_t mb; NEED(1); mb = B[i++]; \
         e->isreg = (mb >> 6) == 3; e->reg = (uint8_t)(((mb >> 3) & 7) | ((rex & 4) << 1)); e->rm = (uint8_t)((mb & 7) | ((rex & 1) << 3)); \
         if (!e->isreg) { int mod = mb >> 6; \
@@ -1683,10 +1735,10 @@ static void op_fill(blkop *e, const uint8_t *B)
     case 0x04: case 0x0C: case 0x14: case 0x1C: case 0x24: case 0x2C: case 0x34: case 0x3C:
         NEED(1); e->aop = op >> 3; e->s = 8; e->imm = B[i++]; e->kind = FC_ALU_ACC; break;
     case 0x05: case 0x0D: case 0x15: case 0x1D: case 0x25: case 0x2D: case 0x35: case 0x3D:
-        NEED(4); e->aop = op >> 3; e->s = e->sz; e->imm = e->s == 64 ? (int64_t)(int32_t)ld32(B + i) : (int64_t)ld32(B + i); i += 4; e->kind = FC_ALU_ACC; break;
+        e->aop = op >> 3; e->s = e->sz; IMMZ(); e->kind = FC_ALU_ACC; break;
     case 0x80: case 0x81: case 0x83:
         e->s = op == 0x80 ? 8 : e->sz; MODRM(); e->aop = e->reg & 7;
-        if (op == 0x81) { NEED(4); e->imm = e->s == 64 ? (int64_t)(int32_t)ld32(B + i) : (int64_t)ld32(B + i); i += 4; }
+        if (op == 0x81) IMMZ();
         else { NEED(1); e->imm = op == 0x83 ? (int64_t)(int8_t)B[i] : (int64_t)B[i]; i++; }
         e->kind = FC_GRP1; break;
     case 0x84: case 0x85: e->s = (op & 1) ? e->sz : 8; MODRM(); e->kind = FC_TEST; break;
@@ -1694,9 +1746,16 @@ static void op_fill(blkop *e, const uint8_t *B)
     case 0x8A: case 0x8B: e->s = (op & 1) ? e->sz : 8; MODRM(); e->kind = FC_MOV_R_RM; break;
     case 0x8D: MODRM(); if (e->isreg) return; e->kind = FC_LEA; break;
     case 0x63: MODRM(); e->kind = FC_MOVSXD; break;
+    case 0x69: e->s = e->sz; MODRM(); IMMZ(); e->cc = 1; e->kind = FC_IMUL; break;
+    case 0x6B: e->s = e->sz; MODRM(); NEED(1); e->imm = (int8_t)B[i++]; e->cc = 1; e->kind = FC_IMUL; break;
+    case 0x98: case 0x99: e->s = e->sz; e->aop = op & 1; e->kind = FC_CONV; break;
+    case 0xC9: e->kind = FC_LEAVE; break;
     case 0x50 ... 0x57: e->reg = (uint8_t)((op & 7) | ((rex & 1) << 3)); e->kind = FC_PUSH; break;
     case 0x58 ... 0x5F: e->reg = (uint8_t)((op & 7) | ((rex & 1) << 3)); e->kind = FC_POP; break;
-    case 0xB8 ... 0xBF: if (rex & 8) return; NEED(4); e->reg = (uint8_t)((op & 7) | ((rex & 1) << 3)); e->imm = ld32(B + i); i += 4; e->kind = FC_MOV_R_IMM; break;
+    case 0xB8 ... 0xBF: e->reg = (uint8_t)((op & 7) | ((rex & 1) << 3));
+        if (rex & 8) { NEED(8); e->s = 64; e->imm = (int64_t)ld64(B + i); i += 8; }   /* mov r64, imm64 */
+        else { NEED(4); e->s = 32; e->imm = ld32(B + i); i += 4; }
+        e->kind = FC_MOV_R_IMM; break;
     case 0x70 ... 0x7F: NEED(1); e->cc = op & 15; e->imm = (int8_t)B[i++]; e->kind = FC_JCC; break;
     case 0xEB: NEED(1); e->imm = (int8_t)B[i++]; e->kind = FC_JMP; break;
     case 0xE9: NEED(4); e->imm = (int32_t)ld32(B + i); i += 4; e->kind = FC_JMP; break;
@@ -1708,16 +1767,16 @@ static void op_fill(blkop *e, const uint8_t *B)
         e->kind = FC_SHIFT; break;
     case 0xC6: case 0xC7:
         e->s = (op & 1) ? e->sz : 8; MODRM(); if (e->reg & 7) return;
-        if (op == 0xC6) { NEED(1); e->imm = B[i++]; }
-        else { NEED(4); e->imm = e->s == 64 ? (int64_t)(int32_t)ld32(B + i) : (int64_t)ld32(B + i); i += 4; }
+        if (op == 0xC6) { NEED(1); e->imm = B[i++]; } else IMMZ();
         e->kind = FC_MOV_RM_IMM; break;
     case 0xF6: case 0xF7:
-        e->s = (op & 1) ? e->sz : 8; MODRM(); if ((e->reg & 7) > 1) return;      /* not/neg/mul/div: exec_one */
-        if (op == 0xF6) { NEED(1); e->imm = B[i++]; }
-        else { NEED(4); e->imm = e->s == 64 ? (int64_t)(int32_t)ld32(B + i) : (int64_t)ld32(B + i); i += 4; }
+        e->s = (op & 1) ? e->sz : 8; MODRM();
+        if ((e->reg & 7) == 2 || (e->reg & 7) == 3) { e->aop = e->reg & 7; e->kind = FC_NOTNEG; break; }
+        if ((e->reg & 7) > 1) return;                                         /* mul/div: exec_one */
+        if (op == 0xF6) { NEED(1); e->imm = B[i++]; } else IMMZ();
         e->kind = FC_TEST_I; break;
     case 0xA8: NEED(1); e->s = 8; e->imm = B[i++]; e->kind = FC_TEST_ACC; break;
-    case 0xA9: NEED(4); e->s = e->sz; e->imm = e->s == 64 ? (int64_t)(int32_t)ld32(B + i) : (int64_t)ld32(B + i); i += 4; e->kind = FC_TEST_ACC; break;
+    case 0xA9: e->s = e->sz; IMMZ(); e->kind = FC_TEST_ACC; break;
     case 0xFE: e->s = 8; MODRM(); if ((e->reg & 7) > 1) return; e->aop = e->reg & 7; e->kind = FC_INCDEC; break;
     case 0xFF: e->s = e->sz; MODRM();
         switch (e->reg & 7) {
@@ -1732,10 +1791,13 @@ static void op_fill(blkop *e, const uint8_t *B)
     case 0x0F: { uint8_t o2; NEED(1); o2 = B[i++];
         if (o2 >= 0x80 && o2 <= 0x8F) { NEED(4); e->cc = o2 & 15; e->imm = (int32_t)ld32(B + i); i += 4; e->kind = FC_JCC; break; }
         if (o2 == 0xB6 || o2 == 0xB7) { e->s = o2 == 0xB7 ? 16 : 8; MODRM(); e->kind = FC_MOVZX; break; }
-        { uint8_t L = simd0f_len(B, (uint8_t)(i - 1)); if (L) simd_fill(e, B, (uint8_t)(i - 1), 0, rex, L); return; } }
+        if (o2 == 0xBE || o2 == 0xBF) { e->s = o2 == 0xBF ? 16 : 8; MODRM(); e->kind = FC_MOVSX; break; }
+        if (o2 == 0xAF) { e->s = e->sz; MODRM(); e->kind = FC_IMUL; break; }
+        { uint8_t L = simd0f_len(B, (uint8_t)(i - 1), lim); if (L) simd_fill(e, B, (uint8_t)(i - 1), 0, rex, L); return; } }
     default: return;
     }
 #undef MODRM
+#undef IMMZ
 #undef NEED
     e->len = i;
     if (e->s >= 32) {                                            /* 32 and 64 bits: the specialised forms */
@@ -1752,12 +1814,84 @@ static void op_fill(blkop *e, const uint8_t *B)
         }
     }
 }
+/* classify the instruction from its first bytes (B, lim of them, at most 16); e->kind FC_UNSUP: not one for
+ * the fast path and its length unknown. The legacy prefixes: one or more of 66/F2/F3 before 0F is SIMD; a
+ * lone 66 (16-bit forms) and FS/GS (64/65; ES/CS/SS/DS are no-ops in 64-bit mode) go to op_fill1 for the
+ * forms whose handlers take them; anything else with a known length becomes FC_REPLAY. */
+static void op_fill(blkop *e, const uint8_t *B, uint8_t lim)
+{
+    uint8_t j = 0, pf = 0, seg = 0, other = 0, L;
+    memset(e, 0, sizeof *e);
+    e->kind = FC_UNSUP;
+    while (j < lim && j < 4 && prefix_tab[B[j]]) {
+        switch (B[j]) {
+        case 0x66: pf |= 1; break;
+        case 0xF2: pf |= 2; break;
+        case 0xF3: pf |= 4; break;
+        case 0x64: seg = X86_FS + 1; break;
+        case 0x65: seg = X86_GS + 1; break;
+        case 0x26: case 0x2E: case 0x36: case 0x3E: break;
+        default: other = 1; break;                                  /* lock, 67 */
+        }
+        j++;
+    }
+    if (!j) { op_fill1(e, B, lim, 0); if (e->kind != FC_UNSUP) return; }
+    else {
+        uint8_t k = j, r = 0;
+        if (k < lim && (B[k] & 0xF0) == 0x40) { r = B[k]; k++; }   /* optional REX after the legacy prefix(es) */
+        if (k + 1 < lim && B[k] == 0x0F && (B[k + 1] == 0x1F || B[k + 1] == 0x18) && (L = simd0f_len(B, (uint8_t)(k + 1), lim)))
+            { e->len = L; e->kind = FC_NOP; return; }               /* 66 2E 0F 1F ...: the long nops */
+        if (k < lim && B[k] == 0x0F && pf && !seg && !other && (L = simd0f_len(B, (uint8_t)(k + 1), lim))) {
+            if ((pf & 6) == 6 || j > 1) { e->len = L; e->kind = FC_REPLAY; }   /* F2+F3, or 66 F3 ...: exec_one resolves */
+            else simd_fill(e, B, (uint8_t)(k + 1), pf, r, L);
+            return;
+        }
+        if (!other && !(pf & 6)) {                                  /* only 66 and/or a segment */
+            op_fill1(e, B + j, (uint8_t)(lim - j), pf & 1);
+            switch (e->kind) {
+            case FC_UNSUP: break;
+            case FC_ALU_RM_R: case FC_ALU_R_RM: case FC_ALU_ACC: case FC_GRP1: case FC_TEST: case FC_MOV_RM_R:
+            case FC_MOV_R_RM: case FC_MOV_RM_IMM: case FC_TEST_I: case FC_TEST_ACC: case FC_INCDEC: case FC_SHIFT:
+            case FC_MOV_RR: case FC_MOV_LD: case FC_MOV_ST: case FC_ALU_RR: case FC_ALU_RI: case FC_TEST_RR: case FC_NOP:
+            case FC_NOTNEG: case FC_CONV: case FC_IMUL:
+                e->len = (uint8_t)(e->len + j); e->seg = seg; return;
+            case FC_MOVZX: case FC_MOVSXD: case FC_MOVSX:
+                if (!(pf & 1)) { e->len = (uint8_t)(e->len + j); e->seg = seg; return; }
+                break;
+            default: break;                                         /* lea, stack, branches, 0F: exec_one */
+            }
+            memset(e, 0, sizeof *e);
+            e->kind = FC_UNSUP;
+        }
+    }
+    if ((L = x86_len(B, lim)) != 0) { e->len = L; e->kind = FC_REPLAY; }
+}
+/* reg = a * b (signed, sz bits) with the flags of imul, as exec_one's 0F AF / 69 / 6B */
+static void imul_set(x64cpu *c, int reg, uint64_t a, uint64_t b, int sz)
+{
+    uint64_t r; int ovf;
+    if (sz == 64) {
+        uint64_t hi;
+        r = mul64(a, b, &hi);
+        if ((int64_t)a < 0) hi -= b;
+        if ((int64_t)b < 0) hi -= a;
+        ovf = hi != (uint64_t)((int64_t)r >> 63);
+    } else {
+        int64_t sa = sz == 16 ? (int16_t)a : (int32_t)a, sb = sz == 16 ? (int16_t)b : (int32_t)b, t = sa * sb;
+        ovf = sz == 16 ? t != (int16_t)t : t != (int32_t)t;
+        r = (uint64_t)t;
+    }
+    reg_set(c, reg, sz, r);
+    lf_set(c, LF_LOGIC, sz, r, 0, 0); x64_get_flags(c);
+    set_arith(c, X86_CF | X86_OF, ovf ? (X86_CF | X86_OF) : 0);
+}
 X86_INLINE uint64_t fc_addr(x64cpu *c, const blkop *e)
 {
     uint64_t a = (uint64_t)(int64_t)e->disp;
-    if (e->ripr) return c->eip + a;                                   /* c->eip: the next instruction */
-    if (e->base != FC_NOREG) a += c->r[e->base];
+    if (e->ripr) a += c->eip;                                         /* c->eip: the next instruction */
+    else if (e->base != FC_NOREG) a += c->r[e->base];
     if (e->index != FC_NOREG) a += c->r[e->index] << e->scale;
+    if (__builtin_expect(e->seg != 0, 0)) a += e->seg == X86_FS + 1 ? c->fs_base : c->gs_base;
     return a;
 }
 /* run the op; c->eip is already past the instruction. 0: FC_UNSUP, exec_one has to do it. kind is e->kind;
@@ -1803,7 +1937,7 @@ X86_INLINE int fc_exec_k(x64cpu *c, const blkop *e, int kind)
     case FC_LEA: reg_set(c, m.reg, e->sz, m.addr); return 1;
     case FC_MOVSXD: reg_set(c, m.reg, e->sz, (uint64_t)(int64_t)(int32_t)(m.isreg ? (uint32_t)c->r[m.rm] : m_r32(c, m.addr))); return 1;
     case FC_MOVZX: reg_set(c, m.reg, e->sz, rm_get(c, &p, &m, e->s)); return 1;
-    case FC_MOV_R_IMM: reg_set(c, e->reg, 32, (uint64_t)e->imm); return 1;
+    case FC_MOV_R_IMM: reg_set(c, e->reg, e->s == 64 ? 64 : 32, (uint64_t)e->imm); return 1;
     case FC_JMP: c->eip += (uint64_t)e->imm; return 1;
     case FC_CALL: push(c, c->eip, 64); c->eip += (uint64_t)e->imm; return 1;
     case FC_RET: c->eip = pop(c, 64); return 1;
@@ -1820,6 +1954,20 @@ X86_INLINE int fc_exec_k(x64cpu *c, const blkop *e, int kind)
     case FC_CALL_IND: { uint64_t t = rm_get(c, &p, &m, 64); push(c, c->eip, 64); c->eip = t; return 1; }
     case FC_JMP_IND: c->eip = rm_get(c, &p, &m, 64); return 1;
     case FC_NOP: return 1;
+    case FC_NOTNEG: { uint64_t v = rm_get(c, &p, &m, e->s);
+        if (e->aop == 2) rm_set(c, &p, &m, e->s, ~v);
+        else { r = (0u - v) & szmask(e->s); rm_set(c, &p, &m, e->s, r); lf_set(c, LF_NEG, e->s, r, 0, v); }
+        return 1; }
+    case FC_CONV: { uint64_t a = c->r[X64_RAX];
+        if (e->aop == 0) reg_set(c, X64_RAX, e->s, e->s == 64 ? (uint64_t)(int64_t)(int32_t)a : e->s == 32 ? (uint64_t)(int64_t)(int16_t)a : (uint64_t)(int64_t)(int8_t)a);
+        else reg_set(c, X64_RDX, e->s, ((a >> (e->s - 1)) & 1) ? ~0ull : 0);
+        return 1; }
+    case FC_LEAVE: c->r[X64_RSP] = c->r[X64_RBP]; c->r[X64_RBP] = pop(c, 64); return 1;
+    case FC_IMUL: if (e->cc) imul_set(c, e->reg, rm_get(c, &p, &m, e->s), (uint64_t)e->imm, e->s);
+        else imul_set(c, e->reg, reg_get(c, e->reg, e->s), rm_get(c, &p, &m, e->s), e->s);
+        return 1;
+    case FC_MOVSX: { uint64_t v = rm_get(c, &p, &m, e->s);
+        reg_set(c, m.reg, e->sz, e->s == 8 ? (uint64_t)(int64_t)(int8_t)v : (uint64_t)(int64_t)(int16_t)v); return 1; }
     default: return 1;
     }
 }
@@ -1829,7 +1977,7 @@ static int fc_terminator(int kind) { return kind == FC_JCC || kind == FC_JMP || 
 /* --------------------------------------------------------------- the block cache */
 #define BLK_N 65536u                            /* hash slots (16384 thrashed on Chromium's code: 4x the rebuilds) */
 #define BLK_MAX 64                              /* ops a block at most */
-typedef struct { uint64_t rip, mem_id; uint32_t gen; uint16_t nop, cap; blkop *ops; } blk;
+typedef struct { uint64_t rip, mem_id; uint32_t gen; uint16_t nop, cap; blkop *ops; void *code; uint32_t hits; } blk;   /* code, hits: the AArch64 JIT's */
 static blk *g_blk;
 static int g_blk_on = -1;
 /* decode a straight run from rip (its code already in the fetch window) into e->ops; returns the op count */
@@ -1840,10 +1988,12 @@ static int blk_build(x64cpu *c, blk *e, uint64_t rip)
     int n = 0;
     while (n < BLK_MAX) {
         uint64_t o = pc - c->f_lo;
-        uint8_t B[8];
-        if (o >= c->f_lim || c->f_lim - o < 8) break;       /* keep the whole run inside this page's window */
-        memcpy(B, c->f_base + o, 8);
-        op_fill(&tmp[n], B);
+        uint8_t B[16], lim;
+        if (o >= c->f_lim) break;                            /* keep the whole run inside this page's window */
+        lim = (uint8_t)(c->f_lim - o < 16 ? c->f_lim - o : 16);
+        memcpy(B, c->f_base + o, lim);
+        if (lim < 16) memset(B + lim, 0, 16u - lim);
+        op_fill(&tmp[n], B, lim);
         if (tmp[n].kind == FC_UNSUP) break;
         pc += tmp[n].len;
         n++;
@@ -1851,11 +2001,13 @@ static int blk_build(x64cpu *c, blk *e, uint64_t rip)
     }
     if (!n) {                                                /* remember "no block here" too, or every visit decodes again */
         e->rip = rip; e->nop = 0; e->gen = g_blk_gen; e->mem_id = c->mem->id;   /* no page mark: stale only costs speed */
+        e->code = NULL; e->hits = 0;
         return 0;
     }
     if (!e->ops || e->cap < n) { free(e->ops); e->ops = (blkop *)malloc((size_t)n * sizeof(blkop)); e->cap = (uint16_t)n; if (!e->ops) { e->rip = 0; e->cap = 0; return 0; } }
     memcpy(e->ops, tmp, (size_t)n * sizeof(blkop));
     e->rip = rip; e->nop = (uint16_t)n; e->gen = g_blk_gen; e->mem_id = c->mem->id;
+    e->code = NULL; e->hits = 0;
     {   x86page *p = x64_page(c, rip);                       /* mark the page, and make writes to it come the slow way */
         if (p) {
             if (!(p->flags & X86_PG_BLK)) {                  /* newly marked: the other threads drop their write TLB for it too */
@@ -1870,6 +2022,10 @@ static int blk_build(x64cpu *c, blk *e, uint64_t rip)
         } }
     return n;
 }
+#if defined(__aarch64__) && !defined(QRX_X64_NO_JIT) && !defined(QRX_X64_SHADOW) && !defined(QRX_X64_OPSTAT)
+#define QRX64_JIT 1
+#include "qrx64jit_a64.h"             /* x86-64 -> AArch64: blocks that run often are translated */
+#endif
 /* run the block at rip (fetch window already covers rip); 0: nothing ran, exec_one must */
 #if defined(__GNUC__) && !defined(QRX_X64_NO_THREADED)
 __attribute__((noinline)) static int blk_step(x64cpu *c, uint64_t stop)   /* its label table cannot be inlined */
@@ -1885,7 +2041,7 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
         c->cur_eip = rip;                                    /* (a fault here is the one exec_one would take) */
         fetch_refill(c); o = rip - c->f_lo;                  /* or every page change ran one instruction the slow way */
     }
-    if (c->f_lim - o < 8) return 0;                          /* the start's bytes must be in the window */
+    if (o >= c->f_lim) return 0;                             /* the start must be in the window */
     e = &g_blk[(rip ^ (rip >> 13)) & (BLK_N - 1)];
     if (e->rip != rip || e->gen != g_blk_gen || e->mem_id != c->mem->id) { if (!blk_build(c, e, rip)) return 0; }
     else if (!e->nop) return 0;                              /* known: the first instruction needs exec_one */
@@ -1893,6 +2049,12 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
     if (c->left < (uint32_t)n) return 0;                     /* not enough budget left in this slice: one at a time */
     c->left -= (uint32_t)n;
     c->blk_run = e;
+#ifdef QRX64_JIT
+    if (e->code || ((g_jit_on > 0 || (g_jit_on < 0 && jit_init())) && ++e->hits == jit_hot && jit_compile(c, e))) {
+        jit_run(c, e);
+        return 1;
+    }
+#endif
 #if defined(__GNUC__) && !defined(QRX_X64_NO_THREADED)
     {   /* direct threading: every handler dispatches the next op itself, so each has its own indirect jump and
          * the branch predictor learns the op sequences (one shared switch jump mispredicts nearly always) */
@@ -1905,7 +2067,8 @@ X86_INLINE int blk_step(x64cpu *c, uint64_t stop)
             [FC_MOV_RR] = &&L_MOV_RR, [FC_MOV_LD] = &&L_MOV_LD, [FC_MOV_ST] = &&L_MOV_ST, [FC_ALU_RR] = &&L_ALU_RR,
             [FC_ALU_RI] = &&L_ALU_RI, [FC_TEST_RR] = &&L_TEST_RR, [FC_SHIFT] = &&L_GEN, [FC_MOV_RM_IMM] = &&L_GEN,
             [FC_TEST_I] = &&L_GEN, [FC_TEST_ACC] = &&L_GEN, [FC_INCDEC] = &&L_GEN, [FC_PUSH_RM] = &&L_GEN,
-            [FC_CALL_IND] = &&L_GEN, [FC_JMP_IND] = &&L_GEN, [FC_NOP] = &&L_GEN };
+            [FC_CALL_IND] = &&L_GEN, [FC_JMP_IND] = &&L_GEN, [FC_NOP] = &&L_GEN, [FC_NOTNEG] = &&L_GEN,
+            [FC_CONV] = &&L_GEN, [FC_LEAVE] = &&L_GEN, [FC_IMUL] = &&L_GEN, [FC_MOVSX] = &&L_GEN };
         const blkop *op = e->ops, *end = e->ops + n;
         uint64_t r;
 #define BLK_NEXT() do { if (++op >= end) return 1; c->cur_eip = c->eip; c->eip += op->len; goto *lab[op->kind]; } while (0)
@@ -2024,6 +2187,7 @@ static void blk_refund(x64cpu *c)
     const blk *e = (const blk *)c->blk_run;
     uint64_t a;
     int k;
+    if (c->jit_refund) { c->left += c->jit_refund; c->jit_refund = 0; c->blk_run = NULL; return; }   /* a translated block's helper */
     if (!e) return;
     c->blk_run = NULL;
     for (a = e->rip, k = 0; k < e->nop && a != c->cur_eip; k++) a += e->ops[k].len;
@@ -2033,9 +2197,13 @@ static int run_loop(x64cpu *c, uint64_t stop, int single)
 {
     jmp_buf jb, *old = c->jb;
     if (c->fault || c->stop) return c->fault;
+    int nochain = c->jit_nochain;
     c->jb = &jb;
     c->blk_run = NULL;
-    if (setjmp(jb)) { blk_refund(c); c->jb = old; return c->fault; }
+#ifdef QRX64_JIT
+    c->jit_nochain = !single && x64_is_mapped(c, stop);   /* a stop address with code: no chaining past it */
+#endif
+    if (setjmp(jb)) { blk_refund(c); c->jit_nochain = nochain; c->jb = old; return c->fault; }
     if (single) {
         exec_one(c);
         c->icount++;
@@ -2051,7 +2219,7 @@ static int run_loop(x64cpu *c, uint64_t stop, int single)
                 c->left--;
                 exec_one(c);
             }
-            c->jb = old;
+            c->jb = old; c->jit_nochain = nochain;
             return c->fault;
         }
 #if !defined(QRX_X64_SHADOW) && !defined(QRX_X64_OPSTAT)
@@ -2066,7 +2234,7 @@ static int run_loop(x64cpu *c, uint64_t stop, int single)
                 c->left--;
                 exec_one(c);
             }
-            c->jb = old;
+            c->jb = old; c->jit_nochain = nochain;
             return c->fault;
         }
 #endif
@@ -2079,7 +2247,7 @@ static int run_loop(x64cpu *c, uint64_t stop, int single)
                 SHADOW_POST(c); }
         }
     }
-    c->jb = old;
+    c->jb = old; c->jit_nochain = nochain;
     return c->fault;
 }
 int x64_step(x64cpu *c) { c->fault = X86_OK; c->stop = 0; return run_loop(c, c->eip + 1u, 1); }

@@ -544,6 +544,9 @@ static uint32_t lock_new(qrx_mos_t *m, const char *host, const char *name,
             break;
     }
     if (i == QRX_MOS_MAX_LOCKS) {
+        static int told;
+        if (!told++)
+            qrx_mos_log(m, "all %u locks in use (a program that never unlocks?)", QRX_MOS_MAX_LOCKS);
         set_err(m, ERROR_NO_FREE_STORE);
         return 0;
     }
@@ -2568,8 +2571,17 @@ static uint32_t d_getdeviceproc(qrx_mos_t *m)
     char name[QRX_MOS_PATH], dev[QRX_MOS_PATH];
     const char *c;
     uint32_t dp, lock;
-    if (QRX_D(2))
+    if (QRX_D(2)) {
+        /* the previous DevProc: no further entry, and (as on AmigaOS) it is freed here; ixemul
+         * leaked a lock for every path otherwise, until the lock table ran full (pdflatex.fmt) */
+        uint32_t old = QRX_D(2);
+        if (qrx_mos_valid(m, old, 16)) {
+            if (RD32(old + 4))
+                lock_free(m, RD32(old + 4));
+            qrx_mos_dealloc(m, old);
+        }
         return set_err(m, ERROR_NO_MORE_ENTRIES), 0;
+    }
     qrx_mos_str(m, QRX_D(1), name, sizeof(name));
     c = strchr(name, ':');
     if (c)

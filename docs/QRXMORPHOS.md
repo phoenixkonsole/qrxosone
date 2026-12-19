@@ -1560,3 +1560,20 @@ Directory Opus 5.107 (MorphOS und OS3) dekodiert seine Toolbar-Bilder nur in so 
 Planes, wie GetBitMapAttr meldet. Die Bilder blieben deshalb leerer, nicht gelöschter Speicher.
 Jetzt erscheinen sie richtig. Außerdem nimmt `workbench.library` WorkbenchControlA an (SiriusTrumbs 0.8.5 für OS3.2).
 Mit `QRX_MOS_TRACEFN=ReadPixelLine8,WritePixelLine8` protokolliert QRXMorphOS die Bitmap und die erste Zeile.
+
+## nextvi 7.9 und cabextract 1.12: Konsole und altes ixemul-stat (2026-12-19)
+
+- **AROS console.device** (`tools/armithlon/aros-qrx/aros-5b5fd4c-qrx-console-ansi.patch`, in
+  `build-linux.sh` eingetragen): `CSI m` ohne Parameter setzt zurück (ECMA-48), `38/48;5;n` und
+  `38/48;2;r;g;b` nehmen ihre Unterparameter mit (die `8` aus `38;5;8` schaltete vorher „verborgen“
+  ein, danach war jede Ausgabe unsichtbar), helle Farben 90–97/100–107, leere Parameter
+  (`CSI ;1;34m`), und `CSI Zeile H` geht an Spalte 1 statt die Spalte zu behalten. Damit zeigt
+  nextvi (und jedes Terminalprogramm mit 256-Farben-Sequenzen) im Konsolenfenster korrekt an.
+- **ixemul.library**: `__obsolete_stat` (160), `__obsolete_lstat` (97) und `__obsolete_fstat`
+  (46) schreiben das alte `struct stat` so, wie cabextract und neatvi es lesen (per
+  Disassemblierung geprüft): dev 16 Bit an 0, ino 2, mode 6, nlink 8, uid 10, gid 12, rdev 14,
+  size 16 (32 Bit), atime 20, mtime 28, ctime 36, blksize 44, blocks 48. Die frühere Belegung
+  (mode an 8) ließ cabextract jedes Verzeichnis als fehlend sehen („can't create file path“).
+  Neu: `sigaction` (138), `chmod` (22), `umask` (202), `__obsolete_utime` (206).
+- cabextract listet und entpackt eine CAB-Datei samt Unterverzeichnis; neatvi liest und
+  schreibt weiter (`:wq`). test_mos, test_mos_guest, test_mos_mui und test_os3: 0 Fehler.

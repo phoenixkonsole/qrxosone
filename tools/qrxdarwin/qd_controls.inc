@@ -1206,9 +1206,14 @@ static void bc_initWithCoder(qd_t *q)
     if (alt_t) set_obj(q, &a->alt_title, alt_t);
     if (key) set_obj(q, &ak(q, self)->key_equiv, key);
     a = ak(q, self);
-    a->button_type = image_named(q, a->image, "NSSwitch") ? 3 : image_named(q, a->image, "NSRadioButton") ? 4 :
+    /* checkbox and radio button by their image; newer nibs keep it only as the alternate image */
+    a->button_type = image_named(q, a->image, "NSSwitch") || image_named(q, a->alt_image, "NSSwitch") ? 3 :
+                     image_named(q, a->image, "NSRadioButton") || image_named(q, a->alt_image, "NSRadioButton") ? 4 :
                      (bf & 0x40000000u) && !(bf & 0x80000000u) ? 1 : 7;
     if (a->button_type == 3 || a->button_type == 4) a->align = 0;
+    if (getenv("QRX_DARWIN_TRACE_NIB"))
+        fprintf(stderr, "qrx-darwin: nib: button \"%s\" flags %08x %08x image %s (%s) type %d\n", S(q, cell_string(q, self)), bf, bf2,
+                normal ? qd_objc_class_name(q, normal) : "-", a->image && akx(a->image) && akx(a->image)->ident ? S(q, akx(a->image)->ident) : "-", ak(q, self)->button_type);
     RET(self);
 }
 static void bc_setButtonType(qd_t *q)
@@ -5028,6 +5033,183 @@ static void corner_drawRect(qd_t *q)
 }
 static const qd_objc_method_t m_NSCornerView[] = { { "-drawRect:", corner_drawRect }, { NULL } };
 
+
+/* ---- NSPreferences / NSPreferencesModule: AppKit's private preferences window (Safari's WBPreferences and its
+ * modules build on them). A window with a toolbar of the modules; a module's nib (its class name by default)
+ * gives the view through the outlet _preferencesView. Free reimplementation from the public behaviour. ---- */
+static uint32_t prefs_shared, prefs_class;
+static void prefs_setDefaultClass(qd_t *q) { prefs_class = ARG(0); }
+static void prefs_defaultClass(qd_t *q) { RET(prefs_class ? prefs_class : C(q, "NSPreferences")); }
+static void prefs_sharedPreferences(qd_t *q)
+{
+    if (!prefs_shared) {
+        uint32_t cls = prefs_class ? prefs_class : C(q, "NSPreferences");
+        prefs_shared = send0(q, send0(q, cls, "alloc"), "init");
+    }
+    RET(prefs_shared);
+}
+/* items: the titles; extra[0]: title -> owner; extra[1]: the window; extra[2]: the shown owner */
+static void prefs_init(qd_t *q)
+{
+    uint32_t self = SELF;
+    ak_t *a = ak(q, self);
+    a->items = arr_new(q);
+    uint32_t d = send0(q, send0(q, C(q, "NSMutableDictionary"), "alloc"), "init");
+    ak(q, self)->extra[0] = d;
+    RET(self);
+}
+static void prefs_addPreferenceNamed(qd_t *q)      /* -addPreferenceNamed:owner: */
+{
+    uint32_t self = SELF, name = ARG(0), owner = ARG(1);
+    if (!name || !owner) return;
+    if (!(send1(q, ak(q, self)->items, "containsObject:", name) & 0xFF)) send1(q, ak(q, self)->items, "addObject:", name);
+    send2(q, ak(q, self)->extra[0], "setObject:forKey:", owner, name);
+}
+static void prefs_usesButtons(qd_t *q) { RET(0); }
+static void prefs_windowTitle(qd_t *q) { RET(str(q, "Preferences")); }
+static void prefs_select(qd_t *q, uint32_t self, uint32_t name)
+{
+    uint32_t owner = send1(q, ak(q, self)->extra[0], "objectForKey:", name), win = ak(q, self)->extra[1];
+    if (!owner || !win) return;
+    uint32_t old = ak(q, self)->extra[2];
+    if (old == owner) return;
+    if (old && responds(q, old, "moduleWillBeRemoved")) send0(q, old, "moduleWillBeRemoved");
+    uint32_t view = send1(q, owner, "viewForPreferenceNamed:", name);
+    if (!view) return;
+    retain(q, view);
+    if (ak(q, view)->superview) send0(q, view, "removeFromSuperview");
+    send0(q, owner, "initializeFromDefaults");
+    send0(q, owner, "willBeDisplayed");
+    /* the window takes the view's size and keeps its top edge */
+    ak_t *wa = ak(q, win), *va = ak(q, view);
+    double vw = va->f[2] > 0 ? va->f[2] : 500, vh = va->f[3] > 0 ? va->f[3] : 300;
+    double top = wa->wfr[1] + wa->wfr[3], fh = vh + frame_top(q, wa);
+    uint32_t r[4] = { fw((float)wa->wfr[0]), fw((float)(top - fh)), fw((float)vw), fw((float)fh) };
+    qd_objc_send(q, win, "setFrame:display:", 5, (uint32_t[]){ r[0], r[1], r[2], r[3], 1 });
+    send1(q, win, "setContentView:", view);
+    release(q, view);
+    send1(q, win, "setTitle:", name);
+    ak(q, self)->extra[2] = owner;
+    uint32_t tb = send0(q, win, "toolbar");
+    if (tb) send1(q, tb, "setSelectedItemIdentifier:", name);
+    if (responds(q, owner, "moduleWasInstalled")) send0(q, owner, "moduleWasInstalled");
+}
+static void prefs_toolbarClicked(qd_t *q) { prefs_select(q, SELF, send0(q, ARG(0), "itemIdentifier")); }
+static void prefs_tbItem(qd_t *q)          /* toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar: */
+{
+    uint32_t self = SELF, name = ARG(1);
+    uint32_t owner = send1(q, ak(q, self)->extra[0], "objectForKey:", name);
+    uint32_t it = send1(q, send0(q, C(q, "NSToolbarItem"), "alloc"), "initWithItemIdentifier:", name);
+    send1(q, it, "setLabel:", name);
+    send1(q, it, "setPaletteLabel:", name);
+    if (owner) send1(q, it, "setImage:", send1(q, owner, "imageForPreferenceNamed:", name));
+    send1(q, it, "setTarget:", self);
+    send1(q, it, "setAction:", qd_objc_sel(q, "qrxSelectPreferenceModule:"));
+    RET(send0(q, it, "autorelease"));
+}
+static void prefs_tbIdents(qd_t *q) { RET(ak(q, SELF)->items); }
+static void prefs_showPanel(qd_t *q)
+{
+    uint32_t self = SELF;
+    uint32_t win = ak(q, self)->extra[1];
+    if (!win) {
+        uint32_t a[7] = { fw(200), fw(200), fw(500), fw(300), 3 /* titled, closable */, 2, 0 };
+        win = qd_objc_send(q, send0(q, C(q, "NSWindow"), "alloc"), "initWithContentRect:styleMask:backing:defer:", 7, a);
+        ak(q, self)->extra[1] = win;
+        send1(q, win, "setReleasedWhenClosed:", 0);
+        send1(q, win, "setDelegate:", self);
+        uint32_t tb = send1(q, send0(q, C(q, "NSToolbar"), "alloc"), "initWithIdentifier:", str(q, "NSPreferences"));
+        send1(q, tb, "setDelegate:", self);
+        send1(q, tb, "setAllowsUserCustomization:", 0);
+        send1(q, win, "setToolbar:", tb);
+        release(q, tb);
+        send0(q, win, "center");
+        uint32_t items = ak(q, self)->items;
+        if (arr_n(q, items)) prefs_select(q, self, arr_at(q, items, 0));
+        send0(q, win, "center");
+    }
+    send1(q, win, "makeKeyAndOrderFront:", self);
+}
+static void prefs_showPanelForOwner(qd_t *q)
+{
+    uint32_t self = SELF, owner = ARG(0);
+    send0(q, self, "showPreferencesPanel");
+    uint32_t d = ak(q, self)->extra[0], keys = send1(q, d, "allKeysForObject:", owner);
+    if (arr_n(q, keys)) prefs_select(q, self, arr_at(q, keys, 0));
+}
+static void prefs_contentSize(qd_t *q)
+{
+    uint32_t win = ak(q, SELF_ST)->extra[1];
+    ak_t *wa = win ? ak(q, win) : NULL;
+    put_pt(q, A(0), wa ? wa->wfr[2] : 500, wa ? wa->wfr[3] - frame_top(q, wa) : 300);
+}
+static const qd_objc_method_t m_NSPreferences[] = {
+    { "+sharedPreferences", prefs_sharedPreferences }, { "+setDefaultPreferencesClass:", prefs_setDefaultClass },
+    { "+defaultPreferencesClass", prefs_defaultClass },
+    { "-init", prefs_init }, { "-addPreferenceNamed:owner:", prefs_addPreferenceNamed }, { "-usesButtons", prefs_usesButtons },
+    { "-windowTitle", prefs_windowTitle }, { "-showPreferencesPanel", prefs_showPanel },
+    { "-showPreferencesPanelForOwner:", prefs_showPanelForOwner }, { "-preferencesContentSize", prefs_contentSize },
+    { "-qrxSelectPreferenceModule:", prefs_toolbarClicked },
+    { "-toolbar:itemForItemIdentifier:willBeInsertedIntoToolbar:", prefs_tbItem },
+    { "-toolbarDefaultItemIdentifiers:", prefs_tbIdents }, { "-toolbarAllowedItemIdentifiers:", prefs_tbIdents },
+    { "-toolbarSelectableItemIdentifiers:", prefs_tbIdents },
+    { NULL }
+};
+/* NSPreferencesModule: ivars as AppKit lays them out (subclasses are compiled against them):
+ * _preferencesView at 4, _minSize at 8, _hasChanges at 16 */
+#define PM_VIEW 4
+#define PM_MIN 8
+#define PM_CHANGES 16
+static float rdf_(qd_t *q, uint32_t a) { return wf(qd_r32(q, a)); }
+static void wrf_(qd_t *q, uint32_t a, float f) { qd_w32(q, a, fw(f)); }
+static struct { uint32_t cls, inst; } pm_shared[64];
+static void pm_sharedInstance(qd_t *q)
+{
+    uint32_t cls = SELF;
+    for (int i = 0; i < 64; i++) if (pm_shared[i].cls == cls) { RET(pm_shared[i].inst); return; }
+    uint32_t o = send0(q, send0(q, cls, "alloc"), "init");
+    for (int i = 0; i < 64; i++) if (!pm_shared[i].cls) { pm_shared[i].cls = cls; pm_shared[i].inst = o; break; }
+    RET(o);
+}
+static void pm_nibName(qd_t *q) { RET(str(q, qd_objc_class_name(q, SELF))); }
+static void pm_setPreferencesView(qd_t *q) { qd_w32(q, SELF + PM_VIEW, ARG(0)); }
+static void pm_viewForPreferenceNamed(qd_t *q)
+{
+    uint32_t self = SELF;
+    if (!qd_r32(q, self + PM_VIEW)) {
+        uint32_t nib = send0(q, self, "preferencesNibName");
+        send2(q, C(q, "NSBundle"), "loadNibNamed:owner:", nib, self);
+        uint32_t v = qd_r32(q, self + PM_VIEW);
+        if (getenv("QRX_DARWIN_TRACE_NIB"))
+            fprintf(stderr, "qrx-darwin: preferences module %s nib %s view %08x\n", qd_objc_class_name(q, self), S(q, nib), v);
+        if (v) {
+            retain(q, v);
+            ak_t *va = ak(q, v);
+            if (qd_r32(q, self + PM_MIN) == 0) { wrf_(q, self + PM_MIN, va->f[2]); wrf_(q, self + PM_MIN + 4, va->f[3]); }
+        }
+    }
+    RET(qd_r32(q, self + PM_VIEW));
+}
+static void pm_imageForPreferenceNamed(qd_t *q) { RET(send1(q, C(q, "NSImage"), "imageNamed:", ARG(0))); }
+static void pm_minSize(qd_t *q) { put_pt(q, A(0), rdf_(q, SELF_ST + PM_MIN), rdf_(q, SELF_ST + PM_MIN + 4)); }
+static void pm_setMinSize(qd_t *q) { qd_w32(q, SELF + PM_MIN, ARG(0)); qd_w32(q, SELF + PM_MIN + 4, ARG(1)); }
+static void pm_hasChanges(qd_t *q) { RET(*qd_ptr(q, SELF + PM_CHANGES)); }
+static void pm_didChange(qd_t *q) { *qd_ptr(q, SELF + PM_CHANGES) = 1; }
+static void pm_saveChanges(qd_t *q) { *qd_ptr(q, SELF + PM_CHANGES) = 0; }
+static void pm_preferencesView(qd_t *q) { RET(qd_r32(q, SELF + PM_VIEW)); }
+static void pm_titleForIdentifier(qd_t *q) { RET(ARG(0)); }
+static const qd_objc_method_t m_NSPreferencesModule[] = {
+    { "+sharedInstance", pm_sharedInstance }, { "-init", self_ret }, { "-preferencesNibName", pm_nibName },
+    { "-set_preferencesView:", pm_setPreferencesView }, { "-setPreferencesView:", pm_setPreferencesView }, { "-viewForPreferenceNamed:", pm_viewForPreferenceNamed },
+    { "-imageForPreferenceNamed:", pm_imageForPreferenceNamed }, { "-minSize", pm_minSize }, { "-setMinSize:", pm_setMinSize },
+    { "-hasChangesPending", pm_hasChanges }, { "-didChange", pm_didChange }, { "-saveChanges", pm_saveChanges },
+    { "-preferencesView", pm_preferencesView }, { "-titleForIdentifier:", pm_titleForIdentifier },
+    { "-isResizable", nil_ret }, { "-willBeDisplayed", noop }, { "-initializeFromDefaults", noop },
+    { "-moduleWasInstalled", noop }, { "-moduleWillBeRemoved", noop }, { "-moduleCanBeRemoved", yes_ret },
+    { "-preferencesWindowShouldClose", yes_ret },
+    { NULL }
+};
+
 #define QD_CONTROL_CLASSES \
     { "NSImage", "NSObject", 32, m_NSImage }, \
     { "NSImageRep", "NSObject", 36, m_NSImageRep }, \
@@ -5083,6 +5265,7 @@ static const qd_objc_method_t m_NSCornerView[] = { { "-drawRect:", corner_drawRe
     { "NSTableColumn", "NSObject", 64, m_NSTableColumn }, \
     { "NSTableView", "NSControl", 220, m_NSTableView }, \
     { "NSTableHeaderView", "NSView", 100, m_NSTableHeaderView }, \
+    { "NSPreferences", "NSObject", 64, m_NSPreferences }, { "NSPreferencesModule", "NSObject", 24, m_NSPreferencesModule }, \
     { "_NSCornerView", "NSView", 84, m_NSCornerView }, { "_QRXToolbarItemView", "NSView", 84, m_QRXToolbarItemView },
 
 /* ---- the toolbar strip of a window: item views (or a button per image item) in a row; flexible spaces and
