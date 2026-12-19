@@ -1,0 +1,956 @@
+/* QRX OS One - qrx64jit_a64.h: x86-64 guest code translated to AArch64 (the Raspberry Pi 4, the Mac).
+ *
+ * Included by qrx64core.c on AArch64 hosts. It translates the blocks the block cache has already decoded
+ * (blk/blkop: a straight run of instructions ending at a branch) into AArch64 code, once a block has run
+ * JIT_HOT times; blk_step then enters the translation instead of walking the ops. Everything the
+ * translation does not do itself goes through the interpreter's own helpers, so the core stays the
+ * reference: an op it has no code for (SIMD, x87, 8/16-bit forms, ADC/SBB, rotates, string ops...) is
+ * run by fc_exec from inside the translated block, memory goes through the core's TLB inline and through
+ * the m_r and m_w accessors on a miss (which fault exactly as the interpreter does), conditions it cannot map to the
+ * host's NZCV are asked of cond().
+ *
+ * Registers: x19 holds the x64cpu, x20-x28 the block's most used guest registers (loaded at entry, the
+ * written ones stored at every exit and before every helper that can fault or read them); the rest of
+ * the guest registers stay in c->r and pass through scratch registers.
+ *
+ * Flags stay the core's lazy flags (lf_op, lf_sz, lf_res, lf_a, lf_b, lf_cf): a translated ALU op stores
+ * them only where they can still be read (a backward liveness pass over the block; the end of a block
+ * counts as a reader), and a conditional branch right after its compare uses the host's flags (SUBS,
+ * ADDS, ANDS set NZCV the way the x86 op sets its flags, with the carry inverted for subtraction).
+ *
+ * Budget and faults as in blk_step: the block's ops are charged before it runs, c->blk_run points at it,
+ * and every helper call first sets c->cur_eip/c->eip to the instruction's, so a fault reports the right
+ * rip and blk_refund gives back the instructions after it.
+ *
+ * QRX_X64_JIT=0 turns it off (the threaded block interpreter then runs every block), QRX_X64_JIT_HOT=n
+ * translates a block after n runs (16). */
+#include <sys/mman.h>
+
+#define JIT_HOT 16u                    /* runs of a block before it is translated */
+#define JIT_ARENA (64u << 20)
+#define JIT_GREGS 9                    /* x20..x28 */
+
+static uint32_t *jit_arena, *jit_end, *jit_ptr;
+static void (*jit_enter)(x64cpu *c, const void *code);
+static const uint32_t *jit_exit;       /* restores the host registers and returns from jit_enter */
+static int g_jit_on = -1;
+static uint32_t jit_hot = JIT_HOT;     /* QRX_X64_JIT_HOT=n (tests: 1 translates every block at once) */
+static uint64_t jit_blocks, jit_runs, jit_resets, jit_fail, jit_links;
+static uint32_t jit_arena_gen;         /* g_blk_gen the arena's code was translated under */
+static uint32_t *jit_link_site;        /* the last linkable exit taken, and its target: one arena for all threads */
+static uint64_t jit_link_rip;
+/* returns and indirect jumps look their target up here: rip -> chain entry, by the block cache's hash */
+#define JIT_IBT_N 65536u
+typedef struct { uint64_t rip; const uint32_t *entry; } jit_ibt_e;
+static jit_ibt_e *jit_ibt;
+static uint64_t jit_ibt_mem;           /* the address space the table is for */
+static const uint32_t *jit_disp;       /* x0 = target rip (in c->eip too): jump to its translation, else return */
+static void jit_ibt_clear(void) { if (jit_ibt) memset(jit_ibt, 0, JIT_IBT_N * sizeof *jit_ibt); }
+#define JIT_PRO 6                      /* instructions of a block's chain entry before e->code */
+static void jit_w(int on)              /* the Mac's MAP_JIT: a thread either writes or runs the arena */
+{
+#if defined(__APPLE__)
+    pthread_jit_write_protect_np(!on);
+#else
+    (void)on;
+#endif
+}
+
+/* ---------------------------------------------------------------- emitter */
+typedef struct { uint32_t *p, *end; int fail; } jw;
+static void E(jw *w, uint32_t ins) { if (w->p < w->end) *w->p++ = ins; else w->fail = 1; }
+enum { XZR = 31, RC = 19, T0 = 0, T1 = 1, T2 = 2, T3 = 3, T8 = 8, IP0 = 16, IP1 = 17 };
+#define SF(s) ((s) == 64 ? 0x80000000u : 0u)
+static void a_movz(jw *w, int rd, unsigned imm16, int hw, int x) { E(w, (x ? 0xD2800000u : 0x52800000u) | (uint32_t)hw << 21 | (uint32_t)imm16 << 5 | (uint32_t)rd); }
+static void a_movk(jw *w, int rd, unsigned imm16, int hw, int x) { E(w, (x ? 0xF2800000u : 0x72800000u) | (uint32_t)hw << 21 | (uint32_t)imm16 << 5 | (uint32_t)rd); }
+static void a_movn(jw *w, int rd, unsigned imm16, int hw, int x) { E(w, (x ? 0x92800000u : 0x12800000u) | (uint32_t)hw << 21 | (uint32_t)imm16 << 5 | (uint32_t)rd); }
+static void a_mov_imm(jw *w, int rd, uint64_t v)
+{
+    int i, first = 1, ones = 0, zeros = 0;
+    for (i = 0; i < 4; i++) { unsigned h = (unsigned)(v >> (16 * i)) & 0xFFFFu; ones += h == 0xFFFFu; zeros += h == 0; }
+    if (ones > zeros) {
+        for (i = 0; i < 4; i++) {
+            unsigned h = (unsigned)(v >> (16 * i)) & 0xFFFFu;
+            if (h == 0xFFFFu) continue;
+            if (first) { a_movn(w, rd, ~h & 0xFFFFu, i, 1); first = 0; } else a_movk(w, rd, h, i, 1);
+        }
+        if (first) a_movn(w, rd, 0, 0, 1);
+        return;
+    }
+    for (i = 0; i < 4; i++) {
+        unsigned h = (unsigned)(v >> (16 * i)) & 0xFFFFu;
+        if (!h) continue;
+        if (first) { a_movz(w, rd, h, i, 1); first = 0; } else a_movk(w, rd, h, i, 1);
+    }
+    if (first) a_movz(w, rd, 0, 0, 1);
+}
+static void a_mov(jw *w, int rd, int rm, int s) { if (rd != rm || s != 64) E(w, (s == 64 ? 0xAA0003E0u : 0x2A0003E0u) | (uint32_t)rm << 16 | (uint32_t)rd); }
+/* data processing, shifted register: base | rm << 16 | rn << 5 | rd */
+enum { OP_ADD = 0x0B000000u, OP_ADDS = 0x2B000000u, OP_SUB = 0x4B000000u, OP_SUBS = 0x6B000000u,
+       OP_AND = 0x0A000000u, OP_ORR = 0x2A000000u, OP_EOR = 0x4A000000u, OP_ANDS = 0x6A000000u, OP_ORN = 0x2A200000u };
+static void a_rrr(jw *w, uint32_t op, int s, int rd, int rn, int rm) { E(w, op | SF(s) | (uint32_t)rm << 16 | (uint32_t)rn << 5 | (uint32_t)rd); }
+static void a_add_lsl(jw *w, int rd, int rn, int rm, int sh) { E(w, 0x8B000000u | (uint32_t)rm << 16 | (uint32_t)sh << 10 | (uint32_t)rn << 5 | (uint32_t)rd); }
+/* add/sub immediate (12 bits): base | imm12 << 10 | rn << 5 | rd */
+enum { OPI_ADD = 0x11000000u, OPI_ADDS = 0x31000000u, OPI_SUB = 0x51000000u, OPI_SUBS = 0x71000000u };
+static void a_rri(jw *w, uint32_t op, int s, int rd, int rn, unsigned imm12) { E(w, op | SF(s) | (uint32_t)imm12 << 10 | (uint32_t)rn << 5 | (uint32_t)rd); }
+/* rd = rn + v (64-bit, rd/rn may be any x register but not sp) */
+static void a_addk(jw *w, int rd, int rn, int64_t v, int tmp)
+{
+    if (v >= 0 && v < 4096) { if (v || rd != rn) a_rri(w, OPI_ADD, 64, rd, rn, (unsigned)v); }
+    else if (v < 0 && v > -4096) a_rri(w, OPI_SUB, 64, rd, rn, (unsigned)-v);
+    else { a_mov_imm(w, tmp, (uint64_t)v); a_rrr(w, OP_ADD, 64, rd, rn, tmp); }
+}
+/* bitfield moves: UBFM/SBFM */
+static void a_ubfm(jw *w, int s, int rd, int rn, unsigned immr, unsigned imms) { E(w, (s == 64 ? 0xD3400000u : 0x53000000u) | immr << 16 | imms << 10 | (uint32_t)rn << 5 | (uint32_t)rd); }
+static void a_sbfm(jw *w, int s, int rd, int rn, unsigned immr, unsigned imms) { E(w, (s == 64 ? 0x93400000u : 0x13000000u) | immr << 16 | imms << 10 | (uint32_t)rn << 5 | (uint32_t)rd); }
+static void a_lsl_i(jw *w, int s, int rd, int rn, unsigned n) { a_ubfm(w, s, rd, rn, (unsigned)(s - (int)n) % (unsigned)s, (unsigned)s - 1u - n); }
+static void a_lsr_i(jw *w, int s, int rd, int rn, unsigned n) { a_ubfm(w, s, rd, rn, n, (unsigned)s - 1u); }
+static void a_asr_i(jw *w, int s, int rd, int rn, unsigned n) { a_sbfm(w, s, rd, rn, n, (unsigned)s - 1u); }
+static void a_bfi0(jw *w, int rd, int rn, unsigned width) { E(w, 0xB3400000u | (width - 1u) << 10 | (uint32_t)rn << 5 | (uint32_t)rd); }   /* rd[width-1:0] = rn */
+/* loads and stores: unsigned scaled offset, register offset, unscaled */
+static void a_ldr_x(jw *w, int rt, int rn, unsigned off) { E(w, 0xF9400000u | (off / 8u) << 10 | (uint32_t)rn << 5 | (uint32_t)rt); }
+static void a_str_x(jw *w, int rt, int rn, unsigned off) { E(w, 0xF9000000u | (off / 8u) << 10 | (uint32_t)rn << 5 | (uint32_t)rt); }
+static void a_ldr_w(jw *w, int rt, int rn, unsigned off) { E(w, 0xB9400000u | (off / 4u) << 10 | (uint32_t)rn << 5 | (uint32_t)rt); }
+static void a_str_w(jw *w, int rt, int rn, unsigned off) { E(w, 0xB9000000u | (off / 4u) << 10 | (uint32_t)rn << 5 | (uint32_t)rt); }
+static void a_ldp_x(jw *w, int r1, int r2, int rn, int off) { E(w, 0xA9400000u | ((uint32_t)(off / 8) & 0x7Fu) << 15 | (uint32_t)r2 << 10 | (uint32_t)rn << 5 | (uint32_t)r1); }
+static void a_stp_x(jw *w, int r1, int r2, int rn, int off) { E(w, 0xA9000000u | ((uint32_t)(off / 8) & 0x7Fu) << 15 | (uint32_t)r2 << 10 | (uint32_t)rn << 5 | (uint32_t)r1); }
+static void a_stur_x(jw *w, int rt, int rn, int off) { E(w, 0xF8000000u | ((uint32_t)off & 0x1FFu) << 12 | (uint32_t)rn << 5 | (uint32_t)rt); }
+/* [rn + rm] by size: 8, 16, 32, 64 bits */
+static void a_ldr_r(jw *w, int bytes, int rt, int rn, int rm)
+{
+    static const uint32_t op[9] = { 0, 0x38606800u, 0x78606800u, 0, 0xB8606800u, 0, 0, 0, 0xF8606800u };
+    E(w, op[bytes] | (uint32_t)rm << 16 | (uint32_t)rn << 5 | (uint32_t)rt);
+}
+static void a_str_r(jw *w, int bytes, int rt, int rn, int rm)
+{
+    static const uint32_t op[9] = { 0, 0x38206800u, 0x78206800u, 0, 0xB8206800u, 0, 0, 0, 0xF8206800u };
+    E(w, op[bytes] | (uint32_t)rm << 16 | (uint32_t)rn << 5 | (uint32_t)rt);
+}
+static void a_blr(jw *w, int rn) { E(w, 0xD63F0000u | (uint32_t)rn << 5); }
+static void a_br(jw *w, int rn) { E(w, 0xD61F0000u | (uint32_t)rn << 5); }
+static uint32_t *a_b_fix(jw *w) { uint32_t *p = w->p; E(w, 0x14000000u); return w->fail ? NULL : p; }
+static uint32_t *a_bcond_fix(jw *w, int cond) { uint32_t *p = w->p; E(w, 0x54000000u | (uint32_t)cond); return w->fail ? NULL : p; }
+static uint32_t *a_cbnz_fix(jw *w, int rt, int x) { uint32_t *p = w->p; E(w, (x ? 0xB5000000u : 0x35000000u) | (uint32_t)rt); return w->fail ? NULL : p; }
+static uint32_t *a_tbnz_fix(jw *w, int rt, unsigned bit) { uint32_t *p = w->p; E(w, 0x37000000u | (bit & 32u) << 26 | (bit & 31u) << 19 | (uint32_t)rt); return w->fail ? NULL : p; }
+/* point a branch at the current position (or at t) */
+static void fix_to(uint32_t *at, const uint32_t *t)
+{
+    int64_t d;
+    if (!at) return;
+    d = t - at;
+    if ((*at & 0xFC000000u) == 0x14000000u) *at |= (uint32_t)d & 0x03FFFFFFu;
+    else if ((*at & 0x7E000000u) == 0x36000000u) *at |= ((uint32_t)d & 0x3FFFu) << 5;        /* tbz/tbnz */
+    else *at |= ((uint32_t)d & 0x7FFFFu) << 5;                                            /* b.cond, cbz/cbnz */
+}
+static void a_b_to(jw *w, const uint32_t *t) { uint32_t *p = a_b_fix(w); fix_to(p, t); }
+/* call a C function: x16 = its address */
+static void a_call(jw *w, const void *fn) { a_mov_imm(w, IP0, (uint64_t)(uintptr_t)fn); a_blr(w, IP0); }
+/* logical immediate (AND/ORR/EOR/ANDS #imm): 1 and the encoding, 0 if v has none */
+static int a_logimm(uint64_t v, int s, uint32_t *enc)
+{
+    unsigned size, r, ones, n, immr, imms;
+    uint64_t mask, e;
+    if (s == 32) { v &= 0xFFFFFFFFull; v |= v << 32; }
+    if (v == 0 || v == ~0ull) return 0;
+    for (size = 64; size > 2; size >>= 1) {
+        uint64_t m = (1ull << (size / 2)) - 1u;
+        if (((v >> (size / 2)) & m) != (v & m)) break;
+    }
+    mask = size == 64 ? ~0ull : (1ull << size) - 1u;
+    e = v & mask;
+    ones = (unsigned)__builtin_popcountll(e);
+    for (r = 0; r < size; r++) {                            /* rotate right until the ones sit at the bottom */
+        uint64_t x = ((e >> r) | (e << ((size - r) % size))) & mask;
+        if (x == (ones == 64 ? ~0ull : (1ull << ones) - 1u)) break;
+    }
+    if (r == size) return 0;
+    n = size == 64;
+    immr = (size - r) % size;
+    imms = ((~(size * 2u - 1u)) & 0x3Fu) | (ones - 1u);
+    if (s == 32 && n) return 0;
+    *enc = n << 22 | immr << 16 | imms << 10;
+    return 1;
+}
+enum { OPL_AND = 0x12000000u, OPL_ORR = 0x32000000u, OPL_EOR = 0x52000000u, OPL_ANDS = 0x72000000u };
+static void a_logi(jw *w, uint32_t op, int s, int rd, int rn, uint32_t enc) { E(w, op | SF(s) | enc | (uint32_t)rn << 5 | (uint32_t)rd); }
+static void a_mrs_nzcv(jw *w, int rt) { E(w, 0xD53B4200u | (uint32_t)rt); }
+static void a_msr_nzcv(jw *w, int rt) { E(w, 0xD51B4200u | (uint32_t)rt); }
+static void a_cset(jw *w, int rd, int cond) { E(w, 0x1A9F07E0u | (uint32_t)(cond ^ 1) << 12 | (uint32_t)rd); }
+static void a_mul(jw *w, int s, int rd, int rn, int rm) { E(w, (s == 64 ? 0x9B007C00u : 0x1B007C00u) | (uint32_t)rm << 16 | (uint32_t)rn << 5 | (uint32_t)rd); }
+enum { C_EQ = 0, C_NE, C_HS, C_LO, C_MI, C_PL, C_VS, C_VC, C_HI, C_LS, C_GE, C_LT, C_GT, C_LE, C_AL };
+
+#define OFF(f) ((unsigned)offsetof(x64cpu, f))
+
+/* ---------------------------------------------------------------- helpers the translation calls */
+static uint64_t jh_ld8(x64cpu *c, uint64_t a) { return m_r8(c, a); }
+static uint64_t jh_ld16(x64cpu *c, uint64_t a) { return m_r16(c, a); }
+static uint64_t jh_ld32(x64cpu *c, uint64_t a) { return m_r32(c, a); }
+static uint64_t jh_ld64(x64cpu *c, uint64_t a) { return m_r64q(c, a); }
+/* A store to a page with decoded code moves g_blk_gen: every translation is stale from then on, so the
+ * running one ends without chaining into another (jit_break). The fast path never writes such a page:
+ * the write TLB has no entry for it. */
+#define JH_GEN(stmt) do { uint32_t g_ = g_blk_gen; stmt; if (g_ != g_blk_gen) c->jit_break = 1; } while (0)
+static void jh_st8(x64cpu *c, uint64_t a, uint64_t v) { JH_GEN(m_w8(c, a, (uint8_t)v)); }
+static void jh_st16(x64cpu *c, uint64_t a, uint64_t v) { JH_GEN(m_w16(c, a, (uint16_t)v)); }
+static void jh_st32(x64cpu *c, uint64_t a, uint64_t v) { JH_GEN(m_w32(c, a, (uint32_t)v)); }
+static void jh_st64(x64cpu *c, uint64_t a, uint64_t v) { JH_GEN(m_w64q(c, a, v)); }
+/* an op the translation leaves to the interpreter (a copy of its blkop next to the code): 1 when it jumped */
+static uint64_t jh_gen(x64cpu *c, const blkop *op) { JH_GEN(fc_exec(c, op)); return c->eip != c->cur_eip + op->len || c->jit_break; }
+static uint64_t jh_cond(x64cpu *c, uint64_t cc) { return (uint64_t)cond(c, (int)cc); }
+static uint64_t jh_get_cf(x64cpu *c) { return (uint64_t)get_cf(c); }
+
+/* ---------------------------------------------------------------- the translator */
+enum { NZ_NONE = 0, NZ_ADD, NZ_SUB, NZ_LOGIC, NZ_INCDEC };   /* what the host's NZCV holds now */
+typedef struct {
+    jw w;
+    x64cpu *c;
+    const blk *e;
+    int8_t host[16];                   /* guest register -> host register, -1 in c->r */
+    uint16_t dirty;                    /* cached guest registers written and not yet stored */
+    uint16_t cached;
+    int nz;                            /* NZ_*: valid host flags from the last producer */
+    uint64_t pc;                       /* the op's address, and the next one's */
+    uint64_t next;
+    int idx;
+    struct { uint32_t *br1, *br2, *ret; int write, bytes, ra, rv, sign, rem; uint64_t pc, next; uint16_t dirty; } slow[BLK_MAX * 3];
+    const blkop *ops;                  /* the block's ops, copied in front of its code */
+    int nslow;
+} jc;
+
+static int jit_native(const blkop *o);
+/* a guest register for reading: its host register (or a scratch loaded from c->r) */
+static int g_rd(jc *j, int g, int scratch)
+{
+    if (j->host[g] >= 0) return j->host[g];
+    a_ldr_x(&j->w, scratch, RC, OFF(r) + 8u * (unsigned)g);
+    return scratch;
+}
+/* the register to compute a guest register's new value in, and g_wr after it */
+static int g_dst(jc *j, int g, int scratch) { return j->host[g] >= 0 ? j->host[g] : scratch; }
+static void g_wr(jc *j, int g, int from, int s)
+{
+    if (j->host[g] >= 0) {
+        if (from != j->host[g] || s == 32) a_mov(&j->w, j->host[g], from, s);   /* a 32-bit write zero-extends */
+        j->dirty |= (uint16_t)(1u << g);
+    } else {
+        if (s == 32) { a_mov(&j->w, IP1, from, 32); from = IP1; }
+        a_str_x(&j->w, from, RC, OFF(r) + 8u * (unsigned)g);
+    }
+}
+/* the written cached registers back to c->r (before a helper that can fault or read them, and at exits) */
+static void store_dirty(jc *j, uint16_t mask)
+{
+    for (int g = 0; g < 16; g++) if ((mask >> g) & 1u) a_str_x(&j->w, j->host[g], RC, OFF(r) + 8u * (unsigned)g);
+}
+static void reload_cached(jc *j)
+{
+    for (int g = 0; g < 16; g++) if (j->host[g] >= 0) a_ldr_x(&j->w, j->host[g], RC, OFF(r) + 8u * (unsigned)g);
+}
+static void set_rip(jc *j, unsigned off, uint64_t v) { a_mov_imm(&j->w, IP1, v); a_str_x(&j->w, IP1, RC, off); }
+/* before a helper that can fault: the ops after this one are given back then (blk_refund) */
+static void set_refund(jc *j, int rem)
+{
+    a_str_x(&j->w, XZR, RC, OFF(blk_run));
+    if (rem) { a_movz(&j->w, IP1, (unsigned)rem, 0, 0); a_str_w(&j->w, IP1, RC, OFF(jit_refund)); }
+}
+/* the effective address of a memory operand into rd */
+static void ea(jc *j, const blkop *o, int rd)
+{
+    int b, x;
+    if (o->ripr) a_mov_imm(&j->w, rd, j->next + (uint64_t)(int64_t)o->disp);
+    else
+    if (o->base != FC_NOREG && o->index != FC_NOREG) {
+        b = g_rd(j, o->base, T2); x = g_rd(j, o->index, T3);
+        a_add_lsl(&j->w, rd, b, x, o->scale);
+        a_addk(&j->w, rd, rd, o->disp, IP1);
+    } else if (o->base != FC_NOREG) {
+        b = g_rd(j, o->base, T2);
+        a_addk(&j->w, rd, b, o->disp, IP1);
+    } else if (o->index != FC_NOREG) {
+        x = g_rd(j, o->index, T3);
+        a_lsl_i(&j->w, 64, rd, x, o->scale);
+        a_addk(&j->w, rd, rd, o->disp, IP1);
+    } else a_mov_imm(&j->w, rd, (uint64_t)(int64_t)o->disp);
+    if (o->seg) {                                       /* fs:/gs: (TLS) */
+        a_ldr_x(&j->w, IP1, RC, o->seg == X86_FS + 1 ? OFF(fs_base) : OFF(gs_base));
+        a_rrr(&j->w, OP_ADD, 64, rd, rd, IP1);
+    }
+}
+/* memory through the TLB; misses and page-crossing accesses go to an out-of-line call of the core's own
+ * accessor. Uses x8, x16, x17; leaves the host flags alone (the slow path saves them). */
+static void mem_access(jc *j, int write, int bytes, int ra, int rv, int sign)
+{
+    jw *w = &j->w;
+    uint32_t enc;
+    unsigned tag = write ? OFF(tlb_wtag) : OFF(tlb_rtag), ptr = write ? OFF(tlb_wptr) : OFF(tlb_rptr);
+    uint32_t *miss1, *miss2 = NULL;
+    a_ubfm(w, 64, IP0, ra, 12, 19);                     /* (a >> 12) & 255 */
+    a_add_lsl(w, IP0, RC, IP0, 3);
+    a_ldr_x(w, IP1, IP0, tag);
+    (void)a_logimm(~(uint64_t)X86_PAGE_MASK, 64, &enc);
+    a_logi(w, OPL_AND, 64, T8, ra, enc);
+    (void)a_logimm(1, 64, &enc);
+    a_logi(w, OPL_ORR, 64, T8, T8, enc);
+    a_rrr(w, OP_EOR, 64, IP1, IP1, T8);
+    miss1 = a_cbnz_fix(w, IP1, 1);
+    (void)a_logimm(X86_PAGE_MASK, 32, &enc);
+    a_logi(w, OPL_AND, 32, T8, ra, enc);                 /* the offset in the page */
+    if (bytes > 1) { a_rri(w, OPI_ADD, 32, IP1, T8, (unsigned)bytes - 1u); miss2 = a_tbnz_fix(w, IP1, 12); }
+    a_ldr_x(w, IP0, IP0, ptr);
+    if (write) a_str_r(w, bytes, rv, IP0, T8);
+    else {
+        a_ldr_r(w, bytes, rv, IP0, T8);
+        if (sign) a_sbfm(w, 64, rv, rv, 0, 31);            /* movsxd */
+    }
+    if (j->nslow < (int)(sizeof j->slow / sizeof j->slow[0])) {
+        int k = j->nslow++;
+        j->slow[k].br1 = miss1; j->slow[k].br2 = miss2; j->slow[k].ret = w->p;
+        j->slow[k].write = write; j->slow[k].bytes = bytes; j->slow[k].ra = ra; j->slow[k].rv = rv; j->slow[k].sign = sign;
+        j->slow[k].pc = j->pc; j->slow[k].next = j->next; j->slow[k].dirty = j->dirty;
+        j->slow[k].rem = j->e->nop - j->idx - 1;
+    } else w->fail = 1;
+}
+/* The out-of-line misses: x0-x3 and the host flags are kept (the translation may hold values there), the
+ * written cached registers and rip go to c, then the core's accessor, which faults as the interpreter does. */
+static void emit_slow(jc *j)
+{
+    jw *w = &j->w;
+    static const void *const ld[9] = { 0, (const void *)jh_ld8, (const void *)jh_ld16, 0, (const void *)jh_ld32, 0, 0, 0, (const void *)jh_ld64 };
+    static const void *const st[9] = { 0, (const void *)jh_st8, (const void *)jh_st16, 0, (const void *)jh_st32, 0, 0, 0, (const void *)jh_st64 };
+    for (int k = 0; k < j->nslow; k++) {
+        int rv = j->slow[k].rv, ra = j->slow[k].ra;
+        fix_to(j->slow[k].br1, w->p);
+        fix_to(j->slow[k].br2, w->p);
+        E(w, 0xA9BD07E0u);                                /* stp x0, x1, [sp, #-48]! */
+        a_stp_x(w, 2, 3, 31, 16);
+        a_mrs_nzcv(w, IP1);
+        a_str_x(w, IP1, 31, 32);
+        store_dirty(j, j->slow[k].dirty);
+        set_rip(j, OFF(cur_eip), j->slow[k].pc);
+        set_rip(j, OFF(eip), j->slow[k].next);
+        set_refund(j, j->slow[k].rem);
+        if (j->slow[k].write) {
+            /* x1 = address, x2 = value: through x8 when they would overwrite each other */
+            a_mov(w, T8, rv, 64);
+            a_mov(w, T1, ra, 64);
+            a_mov(w, T2, T8, 64);
+            a_mov(w, T0, RC, 64);
+            a_call(w, st[j->slow[k].bytes]);
+        } else {
+            a_mov(w, T1, ra, 64);
+            a_mov(w, T0, RC, 64);
+            a_call(w, ld[j->slow[k].bytes]);
+            if (j->slow[k].sign) a_sbfm(w, 64, T0, T0, 0, 31);
+            if (rv <= 3) a_str_x(w, T0, 31, (unsigned)rv * 8u);   /* restored into rv below */
+            else a_mov(w, T8, T0, 64);
+        }
+        if (j->slow[k].rem) a_str_w(w, XZR, RC, OFF(jit_refund));
+        a_ldr_x(w, IP1, 31, 32);
+        a_msr_nzcv(w, IP1);
+        a_ldp_x(w, 2, 3, 31, 16);
+        E(w, 0xA8C307E0u);                                /* ldp x0, x1, [sp], #48 */
+        if (!j->slow[k].write && rv > 3) a_mov(w, rv, T8, 64);
+        a_b_to(w, j->slow[k].ret);
+    }
+}
+/* the lazy flags of a translated producer: lf_op/lf_sz, lf_res, lf_a, lf_b */
+static void store_lf(jc *j, int op, int s, int rr, int ra, int rb)
+{
+    jw *w = &j->w;
+    if (OFF(lf_sz) == OFF(lf_op) + 4u && OFF(lf_op) < 248u) {
+        a_mov_imm(w, IP1, (uint64_t)(uint32_t)op | (uint64_t)(uint32_t)s << 32);
+        a_stur_x(w, IP1, RC, (int)OFF(lf_op));
+    } else {
+        a_movz(w, IP1, (unsigned)op, 0, 0); a_str_w(w, IP1, RC, OFF(lf_op));
+        a_movz(w, IP1, (unsigned)s, 0, 0); a_str_w(w, IP1, RC, OFF(lf_sz));
+    }
+    a_str_x(w, rr, RC, OFF(lf_res));
+    a_str_x(w, ra, RC, OFF(lf_a));
+    a_str_x(w, rb, RC, OFF(lf_b));
+}
+/* x86 condition -> host condition for the producer in NZCV, -1 when it cannot be mapped */
+static int map_cc(int nz, int cc)
+{
+    static const int8_t sub[16] = { C_VS, C_VC, C_LO, C_HS, C_EQ, C_NE, C_LS, C_HI, C_MI, C_PL, -1, -1, C_LT, C_GE, C_LE, C_GT };
+    static const int8_t add[16] = { C_VS, C_VC, C_HS, C_LO, C_EQ, C_NE, -1, -1, C_MI, C_PL, -1, -1, C_LT, C_GE, C_LE, C_GT };
+    static const int8_t logic[16] = { -1, -1, -1, -1, C_EQ, C_NE, C_EQ, C_NE, C_MI, C_PL, -1, -1, C_LT, C_GE, C_LE, C_GT };
+    static const int8_t incdec[16] = { C_VS, C_VC, -1, -1, C_EQ, C_NE, -1, -1, C_MI, C_PL, -1, -1, C_LT, C_GE, C_LE, C_GT };
+    switch (nz) {
+    case NZ_SUB: return sub[cc];
+    case NZ_ADD: return add[cc];
+    case NZ_LOGIC: return logic[cc];
+    case NZ_INCDEC: return incdec[cc];
+    default: return -1;
+    }
+}
+/* a guest register's value as an operand of size s into a register (an immediate: materialised) */
+static int imm_reg(jc *j, int64_t v, int s, int scratch) { a_mov_imm(&j->w, scratch, s == 64 ? (uint64_t)v : (uint64_t)(uint32_t)v); return scratch; }
+/* r = a OP b with flags; aop as x86 (0 add, 1 or, 4 and, 5 sub, 6 xor, 7 cmp). live: store lazy flags.
+   b is a register, or (bimm) an immediate. Returns the register with the result (T0 unless no store). */
+static int j_alu(jc *j, int aop, int s, int ra, int rb, int bimm, int64_t imm, int rr, int live)
+{
+    jw *w = &j->w;
+    uint32_t enc;
+    int lf = (aop == 0) ? LF_ADD : (aop == 5 || aop == 7) ? LF_SUB : LF_LOGIC;
+    if (bimm) {
+        uint64_t m = s == 64 ? ~0ull : 0xFFFFFFFFull, v = (uint64_t)imm & m;
+        if ((aop == 0 || aop == 5 || aop == 7) && v < 4096u) {
+            a_rri(w, aop == 0 ? OPI_ADDS : OPI_SUBS, s, rr, ra, (unsigned)v);
+            if (live) { rb = imm_reg(j, (int64_t)v, s, T1); }
+        } else if ((aop == 1 || aop == 4 || aop == 6) && a_logimm(v, s, &enc)) {
+            a_logi(w, aop == 1 ? OPL_ORR : aop == 4 ? OPL_ANDS : OPL_EOR, s, rr, ra, enc);
+            if (live) rb = imm_reg(j, (int64_t)v, s, T1);
+        } else { rb = imm_reg(j, (int64_t)v, s, T1); bimm = 0; }
+    }
+    if (!bimm) {
+        uint32_t op = aop == 0 ? OP_ADDS : (aop == 5 || aop == 7) ? OP_SUBS : aop == 1 ? OP_ORR : aop == 4 ? OP_ANDS : OP_EOR;
+        a_rrr(w, op, s, rr, ra, rb);
+    }
+    if (aop == 1 || aop == 6) a_rrr(w, OP_ANDS, s, XZR, rr, rr);   /* orr/eor leave NZCV: tst the result */
+    j->nz = lf == LF_ADD ? NZ_ADD : lf == LF_SUB ? NZ_SUB : NZ_LOGIC;
+    if (live) store_lf(j, lf, s, rr, ra, rb);
+    return rr;
+}
+/* exit the block with c->eip = v (and the written registers stored). The jump is linked to v's translation
+ * later (jit_run): until then it goes on to the next instruction, which reports itself in c->jit_link. */
+static void exit_to(jc *j, uint64_t v)
+{
+    jw *w = &j->w;
+    uint32_t *site;
+    store_dirty(j, j->dirty);
+    set_rip(j, OFF(eip), v);
+    site = w->p;
+    E(w, 0x14000001u);                                   /* b .+4: the link */
+    E(w, 0x10000000u | ((uint32_t)-1 & 0x7FFFFu) << 5 | T0);   /* adr x0, site */
+    a_str_x(w, T0, RC, OFF(jit_link));
+    a_b_to(w, jit_exit);
+    (void)site;
+}
+static void exit_to_reg(jc *j, int r)
+{
+    if (r == IP0 || r == IP1) { a_mov(&j->w, T3, r, 64); r = T3; }
+    store_dirty(j, j->dirty);
+    a_str_x(&j->w, r, RC, OFF(eip));
+    a_mov(&j->w, T0, r, 64);
+    a_b_to(&j->w, jit_disp);
+}
+/* push v (a host register): rsp -= 8, then the store, as push() */
+static void push_reg(jc *j, int v)
+{
+    int sp = g_rd(j, X64_RSP, T2), nsp = g_dst(j, X64_RSP, T2);
+    if (v != T1) { a_mov(&j->w, T1, v, 64); v = T1; }
+    a_rri(&j->w, OPI_SUB, 64, nsp, sp, 8);
+    g_wr(j, X64_RSP, nsp, 64);
+    sp = g_rd(j, X64_RSP, T2);
+    mem_access(j, 1, 8, sp, v, 0);
+}
+/* pop into T0: the load, then rsp += 8, as pop() */
+static void pop_t0(jc *j)
+{
+    int sp = g_rd(j, X64_RSP, T2), nsp;
+    mem_access(j, 0, 8, sp, T0, 0);
+    sp = g_rd(j, X64_RSP, T2);
+    nsp = g_dst(j, X64_RSP, T2);
+    a_rri(&j->w, OPI_ADD, 64, nsp, sp, 8);
+    g_wr(j, X64_RSP, nsp, 64);
+}
+/* an op left to the interpreter: written registers to c->r, the call, everything cached loaded again */
+static void gen_op(jc *j, const blkop *o, int remaining)
+{
+    jw *w = &j->w;
+    uint32_t *jumped;
+    store_dirty(j, j->dirty);
+    j->dirty = 0;
+    set_rip(j, OFF(cur_eip), j->pc);
+    set_rip(j, OFF(eip), j->next);
+    set_refund(j, remaining);
+    a_mov(w, T0, RC, 64);
+    a_mov_imm(w, T1, (uint64_t)(uintptr_t)&j->ops[j->idx]);
+    a_call(w, (const void *)jh_gen);
+    if (remaining) a_str_w(w, XZR, RC, OFF(jit_refund));
+    reload_cached(j);
+    j->nz = NZ_NONE;
+    jumped = a_cbnz_fix(w, T0, 1);
+    {   /* jumped: the block ends here; the ops after it were charged, give them back */
+        uint32_t *over = a_b_fix(w);
+        fix_to(jumped, w->p);
+        if (remaining) {
+            a_ldr_w(w, T1, RC, OFF(left));
+            a_rri(w, OPI_ADD, 32, T1, T1, (unsigned)remaining);
+            a_str_w(w, T1, RC, OFF(left));
+        }
+        a_b_to(w, jit_exit);
+        fix_to(over, w->p);
+    }
+}
+/* does an op read / write the arithmetic flags (for the liveness pass) */
+static int op_reads_flags(const blkop *o) { return !jit_native(o) || o->kind == FC_JCC || o->kind == FC_INCDEC; }
+static int op_writes_flags(const blkop *o)
+{
+    switch (o->kind) {
+    case FC_ALU_RR: case FC_ALU_RI: case FC_ALU_RM_R: case FC_ALU_R_RM: case FC_GRP1: case FC_ALU_ACC:
+    case FC_TEST_RR: case FC_TEST: case FC_TEST_I: case FC_TEST_ACC: case FC_INCDEC: return 1;
+    case FC_SHIFT: return (o->imm & (o->s == 64 ? 63 : 31)) != 0;
+    case FC_NOTNEG: return o->aop == 3;
+    case FC_IMUL: return 1;
+    default: return 0;
+    }
+}
+/* the ops the translation does itself (32 and 64 bits; the rest go through jh_gen) */
+static int jit_native(const blkop *o)
+{
+    int plain = o->aop != 2 && o->aop != 3;
+    switch (o->kind) {
+    case FC_MOV_RR: case FC_MOV_LD: case FC_MOV_ST: case FC_LEA: case FC_MOV_R_IMM: case FC_MOVSXD:
+    case FC_JCC: case FC_JMP: case FC_CALL: case FC_RET: case FC_PUSH: case FC_POP: case FC_NOP:
+    case FC_CALL_IND: case FC_JMP_IND: case FC_PUSH_RM: return 1;
+    case FC_ALU_RR: case FC_ALU_RI: return plain;
+    case FC_ALU_RM_R: case FC_ALU_R_RM: case FC_GRP1: case FC_ALU_ACC: return plain && o->s >= 32;
+    case FC_TEST_RR: case FC_TEST: case FC_TEST_I: case FC_TEST_ACC: case FC_INCDEC: return o->s >= 32;
+    case FC_MOV_RM_IMM: return o->s >= 16 || !o->isreg || o->rex || o->rm < 4;
+    case FC_MOVZX: return o->isreg ? (o->rex || o->rm < 4 || o->s == 16) : 1;   /* AH..BH: the interpreter */
+    case FC_MOVSX: return o->sz >= 32 && (!o->isreg || o->rex || o->rm < 4 || o->s == 16);
+    case FC_MOV_RM_R: case FC_MOV_R_RM:                 /* 8 and 16 bits (32/64 are MOV_RR/LD/ST) */
+        return o->s == 16 || (o->s == 8 && (o->rex || o->reg < 4) && (!o->isreg || o->rex || o->rm < 4));
+    case FC_NOTNEG: case FC_IMUL: return o->s >= 32;
+    case FC_CONV: return o->s >= 32;
+    case FC_LEAVE: return 1;
+    case FC_SHIFT: return o->s >= 32 && !o->cc && (o->aop == 4 || o->aop == 5 || o->aop == 6 || o->aop == 7) && (o->imm & (o->s == 64 ? 63 : 31)) && o->isreg;
+    default: return 0;
+    }
+}
+/* an r/m operand of size s into a register: the guest register, or a load into rv */
+static int rm_load(jc *j, const blkop *o, int s, int rv)
+{
+    if (o->isreg) return g_rd(j, o->rm, rv);
+    ea(j, o, T3);
+    mem_access(j, 0, s / 8, T3, rv, 0);
+    return rv;
+}
+/* the low s bits (8/16) of v into guest register g, the rest of g kept */
+static void put_low(jc *j, int g, int v, int s)
+{
+    if (j->host[g] >= 0) { a_bfi0(&j->w, j->host[g], v, (unsigned)s); j->dirty |= (uint16_t)(1u << g); return; }
+    a_ldr_x(&j->w, T8, RC, OFF(r) + 8u * (unsigned)g);
+    a_bfi0(&j->w, T8, v, (unsigned)s);
+    a_str_x(&j->w, T8, RC, OFF(r) + 8u * (unsigned)g);
+}
+/* translate one op; 0 when the block cannot be translated */
+static int jit_op(jc *j, const blkop *o, int live_after, int remaining)
+{
+    jw *w = &j->w;
+    int s = o->s, sz = o->sz, d, a, b, r;
+    if (!jit_native(o)) { gen_op(j, o, remaining); return 1; }
+    switch (o->kind) {
+    case FC_NOP: return 1;
+    case FC_MOV_RR:
+        a = g_rd(j, o->rm, T0);
+        g_wr(j, o->reg, a, s);
+        return 1;
+    case FC_MOV_R_IMM:
+        d = g_dst(j, o->reg, T0);
+        a_mov_imm(w, d, s == 64 ? (uint64_t)o->imm : (uint64_t)(uint32_t)o->imm);
+        g_wr(j, o->reg, d, 64);
+        return 1;
+    case FC_LEA:
+        d = g_dst(j, o->reg, T0);
+        ea(j, o, d);
+        g_wr(j, o->reg, d, sz);
+        return 1;
+    case FC_MOV_LD:
+        ea(j, o, T3);
+        d = g_dst(j, o->reg, T0);
+        mem_access(j, 0, s / 8, T3, d, 0);
+        g_wr(j, o->reg, d, 64);
+        return 1;
+    case FC_MOV_ST:
+        ea(j, o, T3);
+        b = g_rd(j, o->reg, T1);
+        if (b == T3) { a_mov(w, T1, T3, 64); b = T1; }
+        mem_access(j, 1, s / 8, T3, b, 0);
+        return 1;
+    case FC_MOVSXD:
+        if (o->isreg) {
+            a = g_rd(j, o->rm, T0);
+            if (sz == 64) { a_sbfm(w, 64, T0, a, 0, 31); g_wr(j, o->reg, T0, 64); }
+            else g_wr(j, o->reg, a, 32);
+        } else {
+            ea(j, o, T3);
+            mem_access(j, 0, 4, T3, T0, sz == 64);
+            g_wr(j, o->reg, T0, 64);
+        }
+        return 1;
+    case FC_MOVZX:
+        if (o->isreg) {
+            a = g_rd(j, o->rm, T0);
+            a_ubfm(w, 32, T0, a, 0, s == 8 ? 7u : 15u);
+        } else { ea(j, o, T3); mem_access(j, 0, s / 8, T3, T0, 0); }
+        g_wr(j, o->reg, T0, 64);
+        return 1;
+    case FC_MOV_RM_IMM:
+        if (o->isreg && s < 32) { a_mov_imm(w, T1, (uint64_t)o->imm & (s == 8 ? 0xFFu : 0xFFFFu)); put_low(j, o->rm, T1, s); }
+        else if (o->isreg) { d = g_dst(j, o->rm, T0); a_mov_imm(w, d, s == 64 ? (uint64_t)o->imm : (uint64_t)(uint32_t)o->imm); g_wr(j, o->rm, d, 64); }
+        else { ea(j, o, T3); imm_reg(j, o->imm, s, T1); mem_access(j, 1, s / 8, T3, T1, 0); }
+        return 1;
+    case FC_MOV_RM_R:                                   /* 8/16 bits: r/m = reg */
+        if (o->isreg) { b = g_rd(j, o->reg, T1); put_low(j, o->rm, b, s); return 1; }
+        ea(j, o, T3);
+        b = g_rd(j, o->reg, T1);
+        if (b == T3) { a_mov(w, T1, T3, 64); b = T1; }
+        mem_access(j, 1, s / 8, T3, b, 0);
+        return 1;
+    case FC_MOV_R_RM:                                   /* 8/16 bits: reg = r/m */
+        if (o->isreg) a = g_rd(j, o->rm, T0);
+        else { ea(j, o, T3); mem_access(j, 0, s / 8, T3, T0, 0); a = T0; }
+        put_low(j, o->reg, a, s);
+        return 1;
+    case FC_MOVSX:
+        if (o->isreg) a = g_rd(j, o->rm, T0);
+        else { ea(j, o, T3); mem_access(j, 0, s / 8, T3, T0, 0); a = T0; }
+        a_sbfm(w, sz, T0, a, 0, (unsigned)s - 1u);
+        g_wr(j, o->reg, T0, sz);
+        return 1;
+    case FC_NOTNEG:
+        a = rm_load(j, o, s, T2);
+        if (s == 32 || a != T2) { a_mov(w, T2, a, s); a = T2; }   /* lf_b is the masked operand */
+        if (o->aop == 2) a_rrr(w, OP_ORN, s, T0, XZR, a);
+        else {
+            a_rrr(w, OP_SUBS, s, T0, XZR, a);           /* 0 - v: NZCV as the sub mapping reads them */
+            j->nz = NZ_SUB;
+            if (live_after) store_lf(j, LF_NEG, s, T0, XZR, a);
+        }
+        if (o->isreg) g_wr(j, o->rm, T0, s);
+        else mem_access(j, 1, s / 8, T3, T0, 0);
+        return 1;
+    case FC_CONV:
+        a = g_rd(j, X64_RAX, T2);
+        if (o->aop == 0) { d = g_dst(j, X64_RAX, T0); a_sbfm(w, s, d, a, 0, s == 64 ? 31u : 15u); g_wr(j, X64_RAX, d, s); }
+        else { d = g_dst(j, X64_RDX, T0); a_asr_i(w, s, d, a, (unsigned)s - 1u); g_wr(j, X64_RDX, d, s); }
+        return 1;
+    case FC_LEAVE:
+        a = g_rd(j, X64_RBP, T1);
+        d = g_dst(j, X64_RSP, T2);
+        a_mov(w, d, a, 64);
+        g_wr(j, X64_RSP, d, 64);
+        pop_t0(j);
+        g_wr(j, X64_RBP, T0, 64);
+        return 1;
+    case FC_IMUL:
+        if (live_after) { gen_op(j, o, remaining); return 1; }   /* CF/OF read: the interpreter's imul */
+        if (o->cc) { a = rm_load(j, o, s, T2); b = imm_reg(j, o->imm, s, T1); }
+        else { b = rm_load(j, o, s, T1); a = g_rd(j, o->reg, T2); }
+        a_mul(w, s, T0, a, b);
+        g_wr(j, o->reg, T0, s);
+        j->nz = NZ_NONE;
+        return 1;
+    case FC_ALU_RR: case FC_ALU_RI: case FC_ALU_ACC: {
+        int dst = o->kind == FC_ALU_ACC ? X64_RAX : o->reg;
+        a = g_rd(j, dst, T2);
+        b = o->kind == FC_ALU_RR ? g_rd(j, o->rm, T3) : -1;
+        if (o->kind == FC_ALU_RR && o->aop == 6 && o->reg == o->rm && !live_after) {   /* xor r, r */
+            d = g_dst(j, dst, T0);
+            a_movz(w, d, 0, 0, 0);
+            g_wr(j, dst, d, 64);
+            j->nz = NZ_NONE;
+            return 1;
+        }
+        r = (o->aop == 7 || live_after) ? T0 : g_dst(j, dst, T0);
+        r = j_alu(j, o->aop, s, a, b, b < 0, o->imm, r, live_after);
+        if (o->aop != 7) g_wr(j, dst, r, s);
+        return 1; }
+    case FC_ALU_R_RM:                                   /* reg = reg op [mem] */
+        b = rm_load(j, o, s, T1);
+        a = g_rd(j, o->reg, T2);
+        r = j_alu(j, o->aop, s, a, b, 0, 0, T0, live_after);
+        if (o->aop != 7) g_wr(j, o->reg, r, s);
+        return 1;
+    case FC_ALU_RM_R: case FC_GRP1:                     /* [mem] = [mem] op reg/imm */
+        ea(j, o, T3);
+        mem_access(j, 0, s / 8, T3, T2, 0);
+        b = o->kind == FC_ALU_RM_R ? g_rd(j, o->reg, T1) : -1;
+        if (b == T3 || b == T2) { a_mov(w, T1, b, 64); b = T1; }
+        r = j_alu(j, o->aop, s, T2, b, b < 0, o->imm, T0, live_after);
+        if (o->aop != 7) mem_access(j, 1, s / 8, T3, T0, 0);   /* x3 still holds the address */
+        return 1;
+    case FC_TEST_RR:
+        a = g_rd(j, o->reg, T2); b = g_rd(j, o->rm, T3);
+        j_alu(j, 4, s, a, b, 0, 0, T0, live_after);
+        return 1;
+    case FC_TEST:
+        b = rm_load(j, o, s, T1);
+        a = g_rd(j, o->reg, T2);
+        j_alu(j, 4, s, a, b, 0, 0, T0, live_after);
+        return 1;
+    case FC_TEST_I: case FC_TEST_ACC:
+        a = o->kind == FC_TEST_ACC ? g_rd(j, X64_RAX, T2) : rm_load(j, o, s, T2);
+        j_alu(j, 4, s, a, -1, 1, o->imm, T0, live_after);
+        return 1;
+    case FC_INCDEC: {
+        int dec = o->aop == 1;
+        if (live_after) {                                /* CF stays: the old one goes into lf_cf */
+            int cfc = -1;
+            if (j->nz == NZ_SUB) cfc = C_LO; else if (j->nz == NZ_ADD) cfc = C_HS;
+            if (j->nz == NZ_LOGIC) a_movz(w, T1, 0, 0, 1);
+            else if (cfc >= 0) a_cset(w, T1, cfc);
+            else { a_mov(w, T0, RC, 64); a_call(w, (const void *)jh_get_cf); a_mov(w, T1, T0, 64); }
+            a_str_x(w, T1, RC, OFF(lf_cf));
+        }
+        a = rm_load(j, o, s, T2);
+        if (a != T2) { a_mov(w, T2, a, 64); a = T2; }
+        a_rri(w, dec ? OPI_SUBS : OPI_ADDS, s, T0, a, 1);
+        j->nz = NZ_INCDEC;
+        if (live_after) { a_movz(w, T1, 1, 0, 1); store_lf(j, dec ? LF_DEC : LF_INC, s, T0, a, T1); }
+        if (o->isreg) g_wr(j, o->rm, T0, s);
+        else mem_access(j, 1, s / 8, T3, T0, 0);
+        return 1; }
+    case FC_SHIFT: {                                    /* shl/sal, shr, sar by an immediate, registers */
+        unsigned n = (unsigned)o->imm & (s == 64 ? 63u : 31u);
+        a = g_rd(j, o->rm, T2);
+        if (a != T2) { a_mov(w, T2, a, 64); a = T2; }
+        if (s == 32) a_mov(w, T2, T2, 32);               /* lf_a is the masked operand */
+        if (o->aop == 5) a_lsr_i(w, s, T0, T2, n);
+        else if (o->aop == 7) a_asr_i(w, s, T0, T2, n);
+        else a_lsl_i(w, s, T0, T2, n);
+        j->nz = NZ_NONE;
+        if (live_after) { a_movz(w, T1, n, 0, 1); store_lf(j, o->aop == 5 ? LF_SHR : o->aop == 7 ? LF_SAR : LF_SHL, s, T0, T2, T1); }
+        g_wr(j, o->rm, T0, s);
+        return 1; }
+    case FC_PUSH:
+        a = g_rd(j, o->reg, T1);
+        if (a != T1) { a_mov(w, T1, a, 64); }
+        push_reg(j, T1);
+        return 1;
+    case FC_PUSH_RM:
+        a = rm_load(j, o, 64, T1);
+        if (a != T1) a_mov(w, T1, a, 64);
+        push_reg(j, T1);
+        return 1;
+    case FC_POP:
+        pop_t0(j);
+        g_wr(j, o->reg, T0, 64);
+        return 1;
+    case FC_JMP:
+        exit_to(j, j->next + (uint64_t)o->imm);
+        return 1;
+    case FC_CALL:
+        a_mov_imm(w, T1, j->next);
+        push_reg(j, T1);
+        exit_to(j, j->next + (uint64_t)o->imm);
+        return 1;
+    case FC_RET:
+        pop_t0(j);
+        exit_to_reg(j, T0);
+        return 1;
+    case FC_CALL_IND:
+        a = rm_load(j, o, 64, T0);
+        a_mov(w, T0, a, 64);                             /* the target, read before the push (it may use rsp) */
+        a_mov_imm(w, T1, j->next);
+        push_reg(j, T1);                                 /* keeps x0 (its slow path too) */
+        exit_to_reg(j, T0);
+        return 1;
+    case FC_JMP_IND:
+        a = rm_load(j, o, 64, T0);
+        exit_to_reg(j, a);
+        return 1;
+    case FC_JCC: {
+        int hc = map_cc(j->nz, o->cc);
+        uint32_t *taken;
+        if (hc >= 0) taken = a_bcond_fix(w, hc);
+        else {
+            a_mov(w, T0, RC, 64);
+            a_movz(w, T1, o->cc, 0, 1);
+            a_call(w, (const void *)jh_cond);
+            taken = a_cbnz_fix(w, T0, 1);
+        }
+        exit_to(j, j->next);
+        fix_to(taken, w->p);
+        exit_to(j, j->next + (uint64_t)o->imm);
+        return 1; }
+    default:
+        return 0;
+    }
+}
+
+static void jit_report(void)
+{
+    fprintf(stderr, "[QRX64-JIT] blocks=%llu entries=%llu links=%llu failed=%llu flushes=%llu code=%lu KiB\n", (unsigned long long)jit_blocks,
+            (unsigned long long)jit_runs, (unsigned long long)jit_links, (unsigned long long)jit_fail, (unsigned long long)jit_resets,
+            (unsigned long)((jit_ptr - jit_arena) * 4u / 1024u));
+}
+/* the arena starts over: every translation is gone (the blocks' generation has moved, or it is full) */
+static void jit_flush(x64cpu *c)
+{
+    jit_ptr = (uint32_t *)jit_exit + 8;
+    jit_resets++;
+    jit_arena_gen = g_blk_gen;
+    jit_link_site = NULL;
+    jit_ibt_clear();
+    (void)c;
+}
+static void jit_reset(x64cpu *c)
+{
+    g_blk_gen++;                                         /* every block is decoded again, without its code */
+    jit_flush(c);
+}
+static int jit_init(void)
+{
+    jw w;
+    int flags = MAP_PRIVATE | MAP_ANONYMOUS;
+    void *m;
+    if (g_jit_on >= 0) return g_jit_on;
+    {   const char *e = getenv("QRX_X64_JIT"), *h = getenv("QRX_X64_JIT_HOT");
+        g_jit_on = !(e && !strcmp(e, "0"));
+        if (h && atoi(h) > 0) jit_hot = (uint32_t)atoi(h);
+        if (g_jit_on && getenv("QRX_X64_JIT_STATS")) atexit(jit_report); }
+    if (!g_jit_on) return 0;
+#if defined(__APPLE__)
+    flags |= MAP_JIT;
+#endif
+    m = mmap(NULL, JIT_ARENA, PROT_READ | PROT_WRITE | PROT_EXEC, flags, -1, 0);
+    jit_ibt = (jit_ibt_e *)calloc(JIT_IBT_N, sizeof *jit_ibt);
+    if (m == MAP_FAILED || !jit_ibt) { g_jit_on = 0; return 0; }
+    jit_arena = (uint32_t *)m;
+    jit_end = jit_arena + JIT_ARENA / 4u;
+    jit_w(1);
+    w.p = jit_arena; w.end = jit_end; w.fail = 0;
+    /* jit_enter(c, code): save x19-x30, x19 = c, jump to the block */
+    E(&w, 0xA9BA7BFDu);                                  /* stp x29, x30, [sp, #-96]! */
+    a_stp_x(&w, 19, 20, 31, 16); a_stp_x(&w, 21, 22, 31, 32); a_stp_x(&w, 23, 24, 31, 48);
+    a_stp_x(&w, 25, 26, 31, 64); a_stp_x(&w, 27, 28, 31, 80);
+    a_mov(&w, RC, T0, 64);
+    a_br(&w, T1);
+    jit_exit = w.p;
+    a_ldp_x(&w, 19, 20, 31, 16); a_ldp_x(&w, 21, 22, 31, 32); a_ldp_x(&w, 23, 24, 31, 48);
+    a_ldp_x(&w, 25, 26, 31, 64); a_ldp_x(&w, 27, 28, 31, 80);
+    E(&w, 0xA8C67BFDu);                                  /* ldp x29, x30, [sp], #96 */
+    E(&w, 0xD65F03C0u);                                  /* ret */
+    jit_enter = (void (*)(x64cpu *, const void *))(void *)jit_arena;
+    /* jit_disp: x0 = rip; x1 = &ibt[(rip ^ rip >> 13) & (N - 1)]; its chain entry when it is rip's */
+    jit_disp = w.p;
+    {   uint32_t enc; uint32_t *miss;
+        a_ldr_x(&w, T1, RC, OFF(jit_ibt));
+        E(&w, 0xCA400000u | (uint32_t)T0 << 16 | 13u << 10 | (uint32_t)T0 << 5 | T2);   /* eor x2, x0, x0, lsr #13 */
+        (void)a_logimm(JIT_IBT_N - 1u, 64, &enc);
+        a_logi(&w, OPL_AND, 64, T2, T2, enc);
+        a_add_lsl(&w, T1, T1, T2, 4);
+        a_ldp_x(&w, T2, T3, T1, 0);
+        a_rrr(&w, OP_SUBS, 64, XZR, T2, T0);
+        miss = a_bcond_fix(&w, C_NE);
+        a_br(&w, T3);
+        fix_to(miss, jit_exit);
+    }
+    jit_ptr = w.p + 8;
+    jit_arena_gen = g_blk_gen;
+    __builtin___clear_cache((char *)jit_arena, (char *)w.p);
+    jit_w(0);
+    return 1;
+}
+/* translate e (its ops, from e->rip); 1 when e->code is set */
+static int jit_compile(x64cpu *c, blk *e)
+{
+    static jc jj;
+    jc *j = &jj;
+    uint8_t live[BLK_MAX + 1];
+    uint32_t *jit_bail[2], *code;
+    int use[16], i, g, k, n = e->nop;
+    uint64_t pc;
+    if (!jit_init()) return 0;
+    if (jit_arena_gen != g_blk_gen) jit_flush(c);       /* code was written since: the old translations are void */
+    else if (jit_end - jit_ptr < 16384) { jit_reset(c); e->gen = g_blk_gen; }   /* full (a block's worst case is well below 64 KiB) */
+    memset(j, 0, sizeof *j);
+    j->c = c; j->e = e;
+    jit_w(1);
+    /* the ops, for jh_gen (the block cache reuses e->ops; a linked translation outlives its entry) */
+    jit_ptr = (uint32_t *)(((uintptr_t)jit_ptr + 7u) & ~(uintptr_t)7u);
+    memcpy(jit_ptr, e->ops, (size_t)n * sizeof(blkop));
+    j->ops = (const blkop *)(void *)jit_ptr;
+    jit_ptr += (size_t)n * sizeof(blkop) / 4u;
+    j->w.p = jit_ptr; j->w.end = jit_end;
+    /* flags liveness, backwards: the end of the block reads them */
+    live[n] = 1;
+    for (i = n - 1; i >= 0; i--) {
+        const blkop *o = &e->ops[i];
+        live[i] = op_reads_flags(o) ? 1 : op_writes_flags(o) ? 0 : live[i + 1];
+    }
+    /* the most used guest registers get x20..x28 */
+    memset(use, 0, sizeof use);
+    for (i = 0; i < n; i++) {
+        const blkop *o = &e->ops[i];
+        if (!jit_native(o)) continue;
+        if (o->base != FC_NOREG && !o->isreg && !o->ripr) use[o->base] += 2;
+        if (o->index != FC_NOREG && !o->isreg) use[o->index] += 2;
+        switch (o->kind) {
+        case FC_PUSH: case FC_POP: case FC_CALL: case FC_RET: case FC_PUSH_RM: case FC_CALL_IND: use[X64_RSP] += 3; break;
+        default: break;
+        }
+        if (o->kind == FC_ALU_ACC || o->kind == FC_TEST_ACC || o->kind == FC_CONV) use[X64_RAX] += 2;
+        if (o->kind == FC_LEAVE) { use[X64_RSP] += 3; use[X64_RBP] += 3; continue; }
+        if (o->kind == FC_CONV) { use[X64_RDX] += o->aop; continue; }
+        if (o->kind != FC_JCC && o->kind != FC_JMP && o->kind != FC_CALL && o->kind != FC_RET && o->kind != FC_NOP) {
+            use[o->reg & 15] += 2;
+            if (o->isreg) use[o->rm & 15] += 2;
+        }
+    }
+    for (g = 0; g < 16; g++) j->host[g] = -1;
+    for (k = 0; k < JIT_GREGS; k++) {
+        int best = -1;
+        for (g = 0; g < 16; g++) if (j->host[g] < 0 && use[g] > 0 && (best < 0 || use[g] > use[best])) best = g;
+        if (best < 0) break;
+        j->host[best] = (int8_t)(20 + k);
+        j->cached |= (uint16_t)(1u << best);
+    }
+    {   /* the chain entry: another translation jumps here; it ends there when chaining is off or the budget
+           is short (c->eip is already this block's), else it charges the block as blk_step does */
+        jw *w = &j->w;
+        uint32_t *b1, *b2;
+        a_ldr_w(w, T0, RC, OFF(jit_break));
+        b1 = a_cbnz_fix(w, T0, 0);
+        a_ldr_w(w, T0, RC, OFF(left));
+        a_rri(w, OPI_SUBS, 32, T0, T0, (unsigned)n);
+        b2 = a_bcond_fix(w, C_LO);
+        a_str_w(w, T0, RC, OFF(left));
+        jit_bail[0] = b1; jit_bail[1] = b2;
+    }
+    code = j->w.p;
+    reload_cached(j);
+    for (pc = e->rip, i = 0; i < n && !j->w.fail; i++) {
+        const blkop *o = &e->ops[i];
+        j->pc = pc; j->next = pc + o->len; j->idx = i;
+        if (!jit_op(j, o, live[i + 1], n - i - 1)) { jit_fail++; return 0; }
+        pc = j->next;
+    }
+    if (!fc_terminator(e->ops[n - 1].kind)) exit_to(j, pc);
+    fix_to(jit_bail[0], j->w.p); fix_to(jit_bail[1], j->w.p);
+    a_b_to(&j->w, jit_exit);
+    emit_slow(j);
+    if (j->w.fail) { jit_fail++; jit_w(0); return 0; }
+    __builtin___clear_cache((char *)jit_ptr, (char *)j->w.p);
+    jit_w(0);
+    e->code = code;
+    jit_ptr = j->w.p;
+    jit_blocks++;
+    return 1;
+}
+/* run e's translation; link the exit that led here, when it was a linkable one */
+static void jit_run(x64cpu *c, blk *e)
+{
+    uint32_t *code = (uint32_t *)e->code;
+    if (c->mem->id != jit_ibt_mem) { jit_ibt_clear(); jit_ibt_mem = c->mem->id; jit_link_site = NULL; }   /* another address space: other code at the same rips */
+    if (jit_link_site && jit_link_rip == e->rip) {
+        uint32_t *site = jit_link_site, *to = code - JIT_PRO;
+        jit_w(1);
+        *site = 0x14000000u | ((uint32_t)(to - site) & 0x03FFFFFFu);
+        jit_w(0);
+        __builtin___clear_cache((char *)site, (char *)(site + 1));
+        jit_links++;
+    }
+    jit_link_site = NULL;
+    c->jit_link = NULL;
+    c->jit_break = c->jit_nochain;
+    c->jit_ibt = jit_ibt;
+    {   jit_ibt_e *t = &jit_ibt[(e->rip ^ (e->rip >> 13)) & (JIT_IBT_N - 1u)];
+        t->rip = e->rip; t->entry = code - JIT_PRO; }
+    jit_runs++;
+    jit_enter(c, code);
+    if (c->jit_link) { jit_link_site = (uint32_t *)c->jit_link; jit_link_rip = c->eip; }
+}

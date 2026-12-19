@@ -1,0 +1,11 @@
+Emerald Ties (SAGE 2012) (2012)
+Original: Crossing Fates - SAGE 2012 (Emerald Team).zip
+Quelle: https://archive.org/details/emerald-ties-crossing-fates-sage-2012-demo
+
+Lizenz: Freeware (Bedingungen des Autors).
+Das Programm ist eine Windows-Demo, Test- oder Shareware-Version bzw. Freeware.
+Rechte und Bedingungen bleiben beim Rechteinhaber. Die Weitergabe als Teil von
+QRX OS One 64 hat der Nutzer am 2026-12-15 freigegeben ("Windows shareware und
+Demos ebenso", docs/compat/DISTFILES.md). Die Datei liegt unveraendert vor
+(Format=files: entpackt, Dateien ueber 95 MB in Teilen NAME.partNN).
+Kein Kopierschutz wurde entfernt oder umgangen.

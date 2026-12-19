@@ -228,6 +228,8 @@ def mountd(proc, u):
         return p.u32(0).opaque(fh_of(EXPORT)).u32(1).u32(1)
     if proc == 3:
         return p
+    if proc == 5:                                  # EXPORT (NG-nfs-handler asks first)
+        return p.u32(1).string(EXPNAME).u32(0).u32(0)
     return None
 
 

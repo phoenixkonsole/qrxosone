@@ -195,8 +195,8 @@ eigenen Icons) ist in `QRXAppStore.c` (`icon_gimp.h`).
 
 | | |
 |---|---|
-| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.854.596 Bytes, installiert 328,2 MB |
-| SHA-256 | `6378ca799a1d8e3a5118260ab135418b8d17dfa8de71872635c5c7310a9c7a2b` |
+| Datei | `gimp-3.2.8-qrx64-1.tar.xz`, 48.831.164 Bytes, installiert 328,2 MB |
+| SHA-256 | `d82cb982db14043ab76054cdc5e324a667e5c59740538f3ce7da25d81d3b7b83` |
 | Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-gimp-3.2.8-1/gimp-3.2.8-qrx64-1.tar.xz` |
 | Inhalt | `gimp/`: `bin/gimp`, `lib/gimp/3.0/gimp-plugins` (alle Plug-ins) mit den Starter-Dateien, `share/` (Daten, Icons, Schemas), Startskript `Start` (optional Dateien: `Execute APPS:gimp/Start Bild.png`), `logo.png`, `Start.info`, `NOTICE`, `COPYING` |
 
@@ -266,16 +266,22 @@ ID `pawhub`, Rubrik Develop, `arch` = `m68k64`; das Icon (die PawHub-Katze aus `
 
 | Feld | Wert |
 | --- | --- |
-| Datei | `pawhub-1.0-qrx64-1.tar.xz`, 2.853.512 Bytes, installiert 12.307.518 Bytes (auch in `dist/appstore/`) |
-| SHA-256 | `a4bdbc7bda281e944f8aa97a92d806c1e18f489560e5721624f6fd9604def8b8` |
-| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawhub-1.0-1/pawhub-1.0-qrx64-1.tar.xz` |
-| Inhalt | `pawhub/`: `pawhub-server`, `web/` (die Oberfläche), Startskript `Start` (optional ein Repository: `Execute APPS:pawhub/Start Work:projekt`), `Browser`, ThunderCat-Profil, `cacert.pem` (Mozillas CA-Zertifikate), `logo.png`, `Start.info`, `README.txt`, Lizenzen |
+| Datei | `pawhub-1.0-qrx64-2.tar.xz` (Revision 2), 2.867.124 Bytes, installiert 12.370.019 Bytes (auch in `dist/appstore/`) |
+| SHA-256 | `8f181c51012614a7562500a786524fd86132f88398e39288d3f056d61dadc6fb` |
+| Adresse | `https://github.com/phoenixkonsole/qrxosone/releases/download/appstore-pawhub-1.0-2/pawhub-1.0-qrx64-2.tar.xz` |
+| Inhalt | `pawhub/`: `pawhub-server`, `web/` (die Oberfläche), Startskript `Start` (optional ein Repository: `Execute APPS:pawhub/Start Work:projekt`), `Browser`, `Open`, ThunderCat-Profil, `cacert.pem` (Mozillas CA-Zertifikate), `logo.png`, `Start.info`, `README.txt`, Lizenzen |
 
 Einstellungen, Zugangsdaten, die globale Git-Konfiguration (`.gitconfig`) und das Browser-Profil liegen in
 `SYS:Home/PawHub` und bleiben bei Update oder Entfernen erhalten. Neu bauen: `tools/pawhub/build-deps.sh`,
-`build-server.sh`, `build-web.sh`, `package-appstore.sh OUT 1` (reproduzierbar).
+`build-server.sh`, `build-web.sh`, `package-appstore.sh OUT 2` (reproduzierbar).
 
-**Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawhub-1.0-1` anlegen und genau diese Datei anhängen.
+Revision 2 (19.12.2026): gebaut mit `prebuilt-toolchains` 5684e57; Start aus dem Desktop behoben (Stack,
+Adresse an das Browser-Skript, Server endet nicht mehr unter dem offenen Fenster); Repository-Liste und
+Einstellungen in `SYS:Home/PawHub/Storage` statt in Geckos IndexedDB. Im Desktop-System (4 GB, 2 Kerne)
+öffnet `Start` das PawHub-Fenster in ThunderCat und läuft ohne Abbruch (Einzelheiten in
+[tools/pawhub](../../tools/pawhub/README.md)).
+
+**Noch zu tun (von Hand):** Release mit dem Tag `appstore-pawhub-1.0-2` anlegen und genau diese Datei anhängen.
 Kein Produkt von GitHub; „GitHub“ ist eine Marke von GitHub, Inc., „Git“ eine Marke der Software Freedom Conservancy.
 
 ## PawSlic3 im Store (QRX OS One 64)

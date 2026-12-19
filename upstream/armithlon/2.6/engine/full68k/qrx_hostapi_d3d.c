@@ -288,6 +288,24 @@ DF(CreateDevice){
     x86_wr32(c,a[6],dev);
     return D3D_OK;
 }
+/* IDirect3DDevice8/9::Reset (this, presentparams): a new backbuffer size, the viewport back to
+   all of it. Unity creates the device at the small first window and resets it at 1024x768. */
+DF(DevReset){
+    uint32_t pp=a[1];
+    if(!pp)return D3DERR_INVALIDCALL;
+    unsigned w=x86_rd32(c,pp),h=x86_rd32(c,pp+4);
+    if(!w)w=bb_w;
+    if(!h)h=bb_h;
+    cur_rt_surf=0;cur_rt=0;
+    if(qrx_hg_render_target)qrx_hg_render_target(0);
+    if((w!=bb_w||h!=bb_h)&&!qrx_hg_open(w,h))return D3DERR_NOTAVAILABLE;
+    bb_w=w;bb_h=h;
+    ensure_state();
+    st.vx=st.vy=st.vw=st.vh=0;
+    st.depth_test=x86_rd32(c,pp+(is8?32u:36u))!=0;
+    if(rt_log())fprintf(stderr,"d3d: frame %llu Reset %ux%u\n",(unsigned long long)lg_frame,bb_w,bb_h);
+    return D3D_OK;
+}
 DF(Direct3DCreate9){
     NOARGS;is8=false;
     return d3d_obj=new_object(c,VT_D3D9,0);
@@ -1382,6 +1400,8 @@ static uint32_t create_texture(x86cpu *c,uint32_t w,uint32_t h,uint32_t levels,u
     next_obj++;
     objs[handle]=(D3DObj){.kind=3,.mem=mem,.size=fmt_size(fmt,w,h),.format=fmt,.w=w,.h=h,.pitch=fmt_pitch(fmt,w),.level=levels,.linear=true,.wrap_s=true,.wrap_t=true,.self=o};
     objs[handle].hg=qrx_hg_texture(0,w,h,NULL,true,true,true);
+    {static int tl=-1;if(tl<0)tl=getenv("QRX_D3D_TEXLOG")!=NULL;   /* debugging: which texture is which */
+     if(tl)fprintf(stderr,"[TEX] hg %u guest %08x %ux%u levels %u format %u\n",(unsigned)objs[handle].hg,(unsigned)o,(unsigned)w,(unsigned)h,(unsigned)levels,(unsigned)fmt);}
     pending_mem=0;
     x86_wr32(c,out,o);
     return D3D_OK;
@@ -2134,7 +2154,7 @@ static const Impl impls[]={
     {"Dev9","CreateRenderTarget",CreateRenderTarget9},{"Dev9","CreateDepthStencilSurface",CreateDepthStencil9},{"Dev9","CreateOffscreenPlainSurface",CreateOffscreenPlain9},
     {"Dev9","SetDepthStencilSurface",d3d_ok},{"Dev9","StretchRect",StretchRect9},{"Dev9","ColorFill",ColorFill9},{"Dev9","GetRenderTargetData",d3d_ok},
     {"Dev9","GetCreationParameters",GetCreationParameters},{"Dev9","SetCursorProperties",d3d_ok},{"Dev9","SetCursorPosition",d3d_ok},{"Dev9","ShowCursor",ShowCursor},
-    {"Dev9","Reset",d3d_ok},{"Dev9","GetRasterStatus",GetRasterStatus},{"Dev9","SetGammaRamp",d3d_ok},{"Dev9","GetGammaRamp",GetGammaRamp},
+    {"Dev9","Reset",DevReset},{"Dev9","GetRasterStatus",GetRasterStatus},{"Dev9","SetGammaRamp",d3d_ok},{"Dev9","GetGammaRamp",GetGammaRamp},
     {"Dev9","GetTransform",GetTransform},{"Dev9","MultiplyTransform",MultiplyTransform},{"Dev9","GetViewport",GetViewport},
     {"Dev9","GetMaterial",GetMaterial8},{"Dev9","GetLight",GetLight8},{"Dev9","GetLightEnable",GetLightEnable8},
     {"Dev9","SetClipPlane",d3d_ok},{"Dev9","GetClipPlane",Zero2},{"Dev9","SetClipStatus",d3d_ok},{"Dev9","GetClipStatus",Zero1},
@@ -2152,7 +2172,7 @@ static const Impl impls[]={
     {"","LockRect",Texture_LockRect},{"","UnlockRect",Texture_UnlockRect},{"","PreLoad",d3d_ok},{"","GetType",GetType},{"","GetDevice",GetDevice},
     {"Dev8","GetDirect3D",GetDirect3D},{"Dev9","GetDirect3D",GetDirect3D},{"Dev8","GetDisplayMode",GetDisplayMode},{"Dev9","GetDisplayMode",GetDisplayMode},
     {"Dev8","GetCreationParameters",GetCreationParameters},{"Dev8","SetCursorProperties",d3d_ok},{"Dev8","SetCursorPosition",d3d_ok},{"Dev8","ShowCursor",ShowCursor},
-    {"Dev8","Reset",d3d_ok},{"Dev8","GetRasterStatus",GetRasterStatus},{"Dev8","SetGammaRamp",d3d_ok},{"Dev8","GetGammaRamp",GetGammaRamp},
+    {"Dev8","Reset",DevReset},{"Dev8","GetRasterStatus",GetRasterStatus},{"Dev8","SetGammaRamp",d3d_ok},{"Dev8","GetGammaRamp",GetGammaRamp},
     {"Dev8","CreateRenderTarget",CreateRenderTarget8},{"Dev8","CreateDepthStencilSurface",CreateDepthStencil8},
     {"Dev8","GetTransform",GetTransform},{"Dev8","MultiplyTransform",MultiplyTransform},{"Dev8","GetViewport",GetViewport},
     {"Dev8","GetMaterial",GetMaterial8},{"Dev8","GetLight",GetLight8},{"Dev8","GetLightEnable",GetLightEnable8},

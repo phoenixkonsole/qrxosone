@@ -1184,8 +1184,8 @@ Offen: Iconoclasts (Testversion) brauchte `SearchPathA`; das liefert inzwischen 
 | Wretcher (Adventure Game Studio 3.21) | Zip, `configuration.exe` | Filter „3x nearest“ gespeichert, „Save and Run“ startet das Spiel | spielbar: neues Spiel, erster Raum, die Figur läuft mit den Pfeiltasten. Im Interpreter langsam (etwa 3 Bilder/s): das Spiel skaliert und färbt sein Bild mit eigenen, nicht optimierten Schleifen. Mit dem JIT auf dem Zielgerät läuft es schneller |
 | Freedom Planet (Demo 1.3, Multimedia Fusion 2, Direct3D 9) | Zip, `Settings.exe` | „Window 1x“ gewählt, „Apply“ schreibt das Profil | spielbar: Logo, Titel, Figurenwahl (Lilac), Stufenwahl, Dragon Valley mit Steuerung |
 | Emerald Ties (Multimedia Fusion 2) | Zip ohne Setup; die exe entpackt ihre Laufzeit selbst und startet sie als Kindprozess | – | spielbar: Titel, Spielstandwahl, Sparkling Seaside Zone Act 1 |
-| A Mystery Snowing Valley (Tomb Raider Level Editor, `tomb4.exe`) | Zip, eigener Setup-Dialog des Spiels | Einstellungen gespeichert | startet nicht ganz: Titel-Level wird geladen, danach wartet ein Thread auf ein Signal, das nie kommt; offen |
-| Cloudface (Unity 4.3, Mono) | Zip | – | startet nicht ganz: Fenster, Grafikgerät und Mono-Laufzeit starten, dann `NullReferenceException` im Spielcode und Absturzdialog von Unity; offen |
+| A Mystery Snowing Valley (Tomb Raider Level Editor, `tomb4.exe`) | Zip, eigener Setup-Dialog des Spiels | Einstellungen gespeichert | Titel mit Kameraflug, Musik und Menü; „New Game“ lädt das Schneetal: Lara rutscht den Hang hinab, eine Felskugel folgt ihr; mit einem Sprung (Alt) entkommt sie und steht im Tal. Spielbar (siehe Stand 2026-12-19) |
+| Cloudface (Unity 4.3, Mono) | Zip | – | Einstellungsdialog, „Play!“, Mono lädt Skripte und die erste Szene; das Spielbild erscheint in 1024×768 mit Herzen, HUD, Plattformen und Spielfigur. Mit Software-Renderer auf dem Testrechner nur etwa 0,3 Bilder/s (siehe Stand 2026-12-19) |
 
 ![Wretcher](screenshots/wretcher-qrxwin32.png)
 ![Freedom Planet](screenshots/freedomplanet-qrxwin32.png)
@@ -1231,11 +1231,12 @@ Eine sechste Demo, Undertale (Demo vom Mai 2013, GameMaker 8.1, Zip ohne Install
 bis zur Namenseingabe: Ladebild, Intro mit Bildern und Text, Titel, Anleitung und „Name the fallen
 human“ mit Eingabe über Z. Beim Start meldet sie „No sound device detected“ (ihre Audio-Erweiterung
 Caster findet über OpenAL kein Gerät); nach OK geht es weiter, Soundeffekte laufen über DirectSound.
-Ob die Pfeiltasten im Spiel wirken, ist noch nicht geprüft.
+Ob die Pfeiltasten im Spiel wirken, ist noch nicht geprüft. Nachtrag 2026-12-18: Die Meldung ist
+weg, Musik und Klänge laufen, die Pfeiltasten wirken (siehe unten).
 
 Factorio startet die Kampagne: Die Oberfläche (Schnellleiste, Inventarplätze, Lebensbalken) ist zu
 sehen, die Karte bleibt aber auch nach zehn Minuten schwarz, bei unter einem Bild pro Sekunde. Das
-ist noch offen.
+ist noch offen. Nachtrag 2026-12-18: Ursache gefunden und behoben (siehe unten).
 
 ![Richard & Alice](screenshots/richardalice-qrxwin32.png)
 ![Factorio, Ladebild](screenshots/factorio-loading-qrxwin32.png)
@@ -1302,6 +1303,89 @@ Fehler, die diese Demos aufgedeckt haben:
 
 Hinweis zum Testen: AGS-Spiele mit DirectInput-Maus bekommen ihre Klicks relativ. Das Skript
 schiebt die Maus erst mit `move -2000 -2000` in die Ecke und dann um den gewünschten Abstand.
+
+## Offene Demos 2012/2013 nachgearbeitet (Stand 2026-12-18)
+
+| Demo | vorher | jetzt |
+|---|---|---|
+| Undertale (GameMaker 8.1) | „No sound device detected“, Pfeiltasten ungeprüft | ohne Meldung; Musik und Klänge (OpenAL über DirectSound, dazu MCI-WAV), Pfeiltasten im Spiel geprüft |
+| Factorio 0.2.10 (Allegro 5, OpenGL) | Karte schwarz, unter 1 Bild/s | spielbar: Laden, Hauptmenü und Spielmenü mit 41 Bildern/s (Programmzeit), die Kampagne zeigt die Karte mit Wasser, Erz, Bäumen, Wrack und Spielfigur (6–9 Bilder/s) sowie den Einführungstext. Rechts und unten liegt der Rand der Demo-Karte |
+| A Mystery Snowing Valley (TRLE/TRNG) | Thread wartet ewig auf ein Signal | spielbar: Titel mit Kameraflug, Musik und Menü; „New Game“ lädt `Valley.TR4`. Lara rutscht den Hang hinab, eine Felskugel rollt hinterher; mit einem Sprung (Alt) entkommt sie (siehe Nachtrag 2026-12-19) |
+| Cloudface (Unity 4.3) | `NullReferenceException`, dann „Thread … is not registered with the GC“ | spielbar: Einstellungsdialog, „Play!“, das Spielbild mit HUD, Plattformen und Spielfigur in 1024×768 (nach `IDirect3DDevice9::Reset`, siehe unten). Langsam: etwa 0,3 Bilder/s mit dem Software-Renderer des Testrechners |
+| You Still Won't Make It | Spielfigur nicht zu sehen | unverändert offen: Die Textur der Figur (512×1024) wird angelegt, in den aufgezeichneten Bildern aber nie gezeichnet |
+
+![A Mystery Snowing Valley, Titel](screenshots/snowingvalley-title-qrxwin32.png)
+![Factorio, Karte](screenshots/factorio-map-qrxwin32.png)
+
+Behobene Fehler:
+
+- DirectMusic: `CLSID_DirectMusicPerformance` und `CLSID_DirectMusicLoader` liefern schlichte
+  Objekte (`InitAudio` gelingt, der Loader findet nichts). Der GameMaker-Runner von Undertale
+  zeigte sonst „No sound device detected“. `IDirectSound8::GetDeviceID` ist dazugekommen.
+- Threads:
+  - `DllMain` bekommt `DLL_THREAD_ATTACH`/`DLL_THREAD_DETACH`, außer nach
+    `DisableThreadLibraryCalls`. Mono meldet neue Threads so bei seinem GC an.
+  - `GetExitCodeThread` meldet für den Hauptthread `STILL_ACTIVE` (259). Monos GC hielt ihn
+    sonst für beendet und brach mit „Collecting from unknown thread“ ab.
+  - `OpenThread`, `GetThreadContext`, `SetThreadContext`.
+  - TLS-Slots von `TlsAlloc` liegen wie unter Windows bei TEB+0xE10.
+- Alertable Waits (`WaitForSingleObjectEx`, `WaitForMultipleObjectsEx`, `SleepEx`): APCs, die
+  während des Wartens mit `QueueUserAPC` ankommen, laufen sofort, und der Wait endet mit
+  `WAIT_IO_COMPLETION`. Vorher liefen sie nur beim Eintritt; `bass.dll` in Snowing Valley wartete
+  so endlos.
+- Raw Input (`RegisterRawInputDevices`, `GetRawInputData`, `WM_INPUT`) für Tastatur und Maus
+  (Unity 4).
+- OpenGL:
+  - `GL_EXT_framebuffer_object` über das Render-Target des Host-Renderers. Allegro 5 zeichnet
+    seine Bitmaps in Texturen; ohne FBO sperrte es sie und las sie mit `glGetTexImage`
+    zurück, das nichts tat. Daher war die Karte von Factorio schwarz.
+  - `glGetTexImage`, `glGetTexLevelParameteriv`, `glCopyTexSubImage2D`, `glRasterPos`/`glDrawPixels`,
+    `glPushClientAttrib`/`glPopClientAttrib`.
+  - `wglGetProcAddress` gibt Funktionen zurück, die der Host-GL kennt. `QRX_GL_EXTENSIONS`
+    überschreibt die Liste der Erweiterungen.
+  - `glScissor` begrenzt `glClear` (Allegro löscht mit `al_clear_to_color` nur den Clip-Bereich).
+    `QRX_GL_FBLOG=1` protokolliert Framebuffer-Wechsel; `QRX_GL_FBDUMP=<Verzeichnis>` schreibt die
+    Framebuffer-Texturen einmal als PPM.
+  - `glGetIntegerv` meldet `GL_UNPACK_ALIGNMENT`/`GL_PACK_ALIGNMENT`. Das `glu32.dll` aus
+    ReactOS teilt durch diesen Wert, und Lugaru stürzte beim Laden seiner Schrift mit einer
+    Division durch null ab.
+- msvcrt `__p__environ`.
+- `EnumDisplaySettings(ENUM_CURRENT_SETTINGS)` meldet den Desktop mit 1024×768 bei 32 Bit, wie
+  `GetSystemMetrics`. Allegro 5 zentriert sein Fenster daran; mit 640×480 lag das 1000×650-Fenster
+  von Factorio bei −180,−85.
+- `QRX_D3D_TEXLOG=1` protokolliert jede angelegte Direct3D-Textur, `QRX_NO_THREAD_ATTACH=1`
+  schaltet die Thread-Benachrichtigungen ab.
+
+Gegengeprüft: Land of Zombies (`tomb4.exe`), World of Goo, Lugaru und Gish laufen wie vorher.
+
+## Nachtrag (Stand 2026-12-19)
+
+- Cloudface: Unity legt das Direct3D-9-Gerät im kleinen ersten Fenster an (314×215) und ruft
+  dann `IDirect3DDevice9::Reset` mit 1024×768 auf. `Reset` war bisher ein leerer Stub, deshalb
+  war nur die linke obere Ecke des Spielbilds zu sehen (vorher wirkte das Bild schwarz, weil
+  nur die Einstellungsphase aufgezeichnet wurde). `Reset` (Direct3D 8 und 9) übernimmt jetzt die
+  neue Backbuffer-Größe, setzt Viewport und Render-Target zurück und liest
+  `EnableAutoDepthStencil` neu.
+- A Mystery Snowing Valley: Lara starb bisher gleich nach der Landung im Schnee. Der Grund ist
+  die erste Falle des Levels: Unter Laras Startpunkt liegt ein Trigger, der eine Felskugel
+  oben am Hang loslässt. Lara rutscht den Hang hinab, springt über die Kante am Ende
+  (die Leveldatei zeigt dort eine Stufe von etwa 1000 Einheiten), und die Kugel fällt auf sie
+  (`RollingBallCollision`, Lebenspunkte bis dahin unverändert 1000). Entkommen lässt sich nur
+  mit einem Sprung während der Rutschpartie. Die gespeicherte Tastenbelegung legt Springen auf
+  die rechte Alt-Taste (`DIK_RMENU`). Das Amiga-Backend und die Testskripte kennen aber nur
+  `VK_MENU` ohne Seite, und DirectInput meldete daraus nur die linke Alt-Taste. Jetzt meldet
+  DirectInput bei `VK_SHIFT`, `VK_CONTROL` und `VK_MENU` beide Tasten, `VK_RMENU` wird zu
+  `DIK_RMENU`, und der Ziffernblock (`VK_NUMPAD0`–`9`, `*`, `+`, `-`, `,`, `/`) hat seine
+  DirectInput-Codes. Mit Alt springt Lara, entkommt der Kugel und steht im Tal.
+- You Still Won't Make It: Der Selbstentpacker entpackt und startet das Spiel weiterhin. Im
+  Testlauf beendete aber das Testskript den Entpacker (und damit das Spiel), weil die
+  Programmzeit des wartenden Prozesses schneller ablief; mit direkt gestartetem Spiel
+  laufen Vorspann, Titel, Weltauswahl und Levelauswahl. Die Maskottchen-Figur ist in der
+  Levelauswahl zu sehen. Ins erste Level kam das Skript diesmal nicht; ob die Spielfigur dort
+  gezeichnet wird, ist weiter offen.
+
+![Cloudface, Spielbild](screenshots/cloudface-game-qrxwin32.png)
+![A Mystery Snowing Valley, im Level](screenshots/snowingvalley-level-qrxwin32.png)
 
 ## Nächste Schritte
 

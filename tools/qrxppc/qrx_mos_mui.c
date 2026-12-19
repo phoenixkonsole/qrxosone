@@ -1755,6 +1755,17 @@ static void method_to_host(qrx_mos_t *m, uint32_t mp, uint32_t n, IPTR *out)
     uint32_t i, method = RD32(mp);
     if (n > 16)
         n = 16;
+    if (method == QRX_MUIM_Application_PushMethod && n >= 3) {
+        /* a notification that pushes a method (LumiSMB: PushMethod, app, 3, MUIM_CallHook,
+         * hook, arg): the pushed method's own arguments are translated as such, else Zune
+         * later calls the guest's Hook as a host one */
+        uint32_t dest = RD32(mp + 4);
+        out[0] = method;
+        out[1] = host_obj(m, dest) ? (IPTR)host_obj(m, dest) : (IPTR)(SIPTR)(int32_t)dest;
+        out[2] = RD32(mp + 8);
+        method_to_host(m, mp + 12, n - 3, out + 3);
+        return;
+    }
     for (i = 0; i < n; i++) {
         uint32_t v = RD32(mp + i * 4);
         IPTR h;
@@ -3154,8 +3165,72 @@ static void mcc_alias(char *cls, size_t size)
         snprintf(cls, size, "%s", MUIC_String);
     else if (strcmp(cls, "Textinputscroll.mcc") == 0 || strcmp(cls, "Scintilla.mcc") == 0)
         snprintf(cls, size, "%s", "TextEditor.mcc");
-    else if (strcmp(cls, "ImageButton.mcc") == 0)
+    else if (strcmp(cls, "ImageButton.mcc") == 0 || strcmp(cls, "Urltext.mcc") == 0)
         snprintf(cls, size, "%s", MUIC_Text);
+}
+
+/* Urltext.mcc (Alfonso Ranieri's link class, not free to pass on) as a Text object: its
+ * MUIA_Urltext_Text, or MUIA_Urltext_Url without one, becomes MUIA_Text_Contents (UniPrefs) */
+#define QRX_MUIA_Urltext_Url 0xFEC900D0u
+#define QRX_MUIA_Urltext_Text 0xFEC900D1u
+static void urltext_tags(qrx_mos_t *m, uint32_t gtags, struct TagItem *t, char *buf, size_t size)
+{
+    uint32_t url = 0, txt = 0, g = gtags;
+    int k;
+    for (k = 0; g && k < 128 && qrx_mos_valid(m, g, 8); k++, g += 8) {
+        uint32_t tag = RD32(g), d = RD32(g + 4);
+        if (tag == TAG_DONE)
+            break;
+        if (tag == TAG_MORE) {
+            g = d - 8;
+            continue;
+        }
+        if (tag == QRX_MUIA_Urltext_Url)
+            url = d;
+        else if (tag == QRX_MUIA_Urltext_Text)
+            txt = d;
+    }
+    buf[0] = 0;
+    if (txt || url)
+        qrx_mos_str(m, txt ? txt : url, buf, (uint32_t)size);
+    for (k = 0; t && k < 128 && t[k].ti_Tag != TAG_DONE; k++)
+        if (t[k].ti_Tag == QRX_MUIA_Urltext_Text || (t[k].ti_Tag == QRX_MUIA_Urltext_Url && !txt)) {
+            t[k].ti_Tag = MUIA_Text_Contents;
+            t[k].ti_Data = (IPTR)buf;
+        } else if (t[k].ti_Tag == QRX_MUIA_Urltext_Url) {
+            t[k].ti_Tag = TAG_IGNORE;
+        }
+}
+
+/* OpenLibrary("mui/X.mcc") from a program that checks a class before it uses it (iGame:
+ * TextEditor.mcc v15): when Zune has the class (or the bridge an alias for it), one placeholder
+ * base answers for all of them; the objects are then made through MUI_NewObjectA as usual */
+static const qrx_mos_func_t zmcc_funcs[] = { { -30, "", 0, 0 } };
+const qrx_mos_libdef_t qrx_mos_zunemcc_lib = { "QRXZune.mcc", 30, 0, 256, zmcc_funcs, 1 };
+
+uint32_t qrx_mos_mui_mcc_open(qrx_mos_t *m, const char *path, uint32_t version)
+{
+    char cls[96];
+    const char *b = strrchr(path, '/'), *c = strrchr(path, ':');
+    size_t n;
+    uint32_t i;
+    b = b ? b + 1 : c ? c + 1 : path;
+    n = strlen(b);
+    if (n < 5 || n >= sizeof(cls) || (strcmp(b + n - 4, ".mcc") && strcmp(b + n - 4, ".mcp")))
+        return 0;
+    if (version > 30 || !libs(m))
+        return 0;
+    snprintf(cls, sizeof(cls), "%s", b);
+    mcc_alias(cls, sizeof(cls));
+    if (strcmp(cls, "Listtree.mcc") && strcmp(cls, "Piano.mcc") && !MUI_GetClass((ClassID)cls))
+        return 0;
+    for (i = 0; i < m->nlibs; i++)
+        if (m->libs[i].def == &qrx_mos_zunemcc_lib) {
+            uint32_t base = m->libs[i].base;
+            qrx_mos_wr16(m, base + 32, (uint16_t)(qrx_mos_rd16(m, base + 32) + 1));
+            return base;
+        }
+    return 0;
 }
 
 /* MUI_CreateCustomClass(base A0, supername A1, supermcc A2, datasize D0, dispatcher A3) */
@@ -3825,8 +3900,14 @@ static uint32_t mm_newobject(qrx_mos_t *m)
     qrx_mos_str(m, QRX_A(0), cls, sizeof(cls));
     if (strcmp(cls, MUIC_Process) == 0)
         return proc_object(m, QRX_A(1));
-    mcc_alias(cls, sizeof(cls));
-    t = tags_to_host(m, QRX_A(1));
+    {
+        int url = strcmp(cls, "Urltext.mcc") == 0;
+        static char ubuf[512];
+        mcc_alias(cls, sizeof(cls));
+        t = tags_to_host(m, QRX_A(1));
+        if (url)
+            urltext_tags(m, QRX_A(1), t, ubuf, sizeof(ubuf));
+    }
     if (m->trace && t) {
         int k;
         for (k = 0; k < 64 && t[k].ti_Tag != TAG_DONE; k++)
@@ -4175,6 +4256,8 @@ uint32_t qrx_mos_boopsi_newobject(qrx_mos_t *m)
         if (qrx_mos_reggae_new(m, cls, QRX_A(2), &rg))
             return rg;
     }
+    if (QRX_A(0) && qrx_mos_reggae_is_class(QRX_A(0)))
+        return qrx_mos_reggae_newcustom(m, QRX_A(0), QRX_A(2));
     if (!libs(m))
         return 0;
     if (QRX_A(0)) {

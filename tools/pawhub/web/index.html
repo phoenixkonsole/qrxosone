@@ -10,6 +10,7 @@
   </head>
   <body>
     <div id="desktop-app-container"></div>
-    <script src="{{PAWHUB_BASE}}renderer.js"></script>
+    <!-- storage.js fills IndexedDB and localStorage from PawHub's home, then loads renderer.js -->
+    <script src="{{PAWHUB_BASE}}storage.js"></script>
   </body>
 </html>

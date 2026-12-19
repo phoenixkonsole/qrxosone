@@ -457,10 +457,13 @@ int64_t plat_now_ms(void)
     return (int64_t)tv.tv_sec * 1000 + tv.tv_usec / 1000;
 }
 
-int plat_launch(const char *cmdline)
+int plat_launch(const char *cmdline, const char *log)
 {
-    /* the browser: asynchronously, with its own NIL: streams and a big stack (Gecko wants 2 MB) */
-    BPTR in = Open((CONST_STRPTR)"NIL:", MODE_OLDFILE), out = Open((CONST_STRPTR)"NIL:", MODE_NEWFILE);
+    /* the browser: asynchronously, with its own streams (NIL:, or the log file) and a big stack
+     * (Gecko wants 2 MB) */
+    BPTR in = Open((CONST_STRPTR)"NIL:", MODE_OLDFILE);
+    BPTR out = log ? Open((CONST_STRPTR)log, MODE_NEWFILE) : BNULL;
+    if (!out) out = Open((CONST_STRPTR)"NIL:", MODE_NEWFILE);
     LONG r = SystemTags((CONST_STRPTR)cmdline, SYS_Input, (IPTR)in, SYS_Output, (IPTR)out, SYS_Asynch, TRUE,
                         NP_StackSize, 2000000, NP_Name, (IPTR)"QRXCode browser", TAG_DONE);
     if (r == -1) { Close(in); Close(out); return -EIO; }
