@@ -18,6 +18,11 @@ now() { date +%s.%N; }
 fail=0
 a=$($RUN "$W" "$OUT/fist-test.exe" 2>/dev/null | md5sum); b=$(QRX86_NOJIT=1 $RUN "$W" "$OUT/fist-test.exe" 2>/dev/null | md5sum)
 [ "$a" = "$b" ] && echo "ok   fist/fild (JIT = interpreter)" || { echo "FAIL fist/fild"; fail=1; }
+# memory mapped after the JIT started (VirtualAlloc, malloc), protect and free: 2 rounds
+i686-w64-mingw32-gcc -O2 -static -o "$OUT/heap-test.exe" "$HERE/heap-test.c"
+a=$($RUN "$W" "$OUT/heap-test.exe" 2 2>/dev/null | md5sum); b=$(QRX86_NOJIT=1 $RUN "$W" "$OUT/heap-test.exe" 2 2>/dev/null | md5sum)
+[ "$a" = "$b" ] && echo "ok   heap/VirtualAlloc (JIT = interpreter)" || { echo "FAIL heap"; fail=1; }
+s=$(now); $RUN "$W" "$OUT/heap-test.exe" 2 >/dev/null 2>&1; echo "     heap-test with JIT: $(echo "$(now) - $s" | bc) s (must be far below the interpreter's time)"
 printf '%-8s %10s %12s %7s  %s\n' test "JIT s" "interp s" factor output
 for t in 1:paeth 2:nbody 3:mandel 4:int 5:mixer 6:mem; do
     n=${t%%:*}

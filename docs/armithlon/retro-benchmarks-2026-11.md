@@ -1441,6 +1441,15 @@ Neu nativ: `FILD m16`, `FIST/FISTP m16` und `FISTP m64` (Audio-Mixer, `_ftol` al
 jedem Rundungsmodus; NaN, Überlauf und ein von `FILD m64` exakt gefülltes Register gehen weiter an
 den Interpreter. `fist-test.c` vergleicht 22 Werte × 4 Rundungsmodi, JIT = Interpreter.
 
+**Fehler behoben: später angeforderter Speicher lief nie nativ.** Der JIT füllt seine flachen
+Seitentabellen beim Start. Hinter der Tür hält die Schatten-Seitentabelle sie aktuell, im Host-Build
+tat das niemand: Jeder Zugriff auf Heap, `VirtualAlloc`-Speicher oder Bildpuffer, die erst nach dem
+Start entstanden, ging Befehl für Befehl an den Interpreter (FNaF-Demo: 632 Mio. interpretierte
+Befehle, vorn `movzx`, `mov`; Kettou Danmaku: 460 Mio.). Eine freigegebene Seite behielt außerdem
+ihren alten Eintrag. Jetzt meldet der Kern jede Änderung (`x86_map`, `x86_map_ext`, `x86_protect`,
+`x86_unmap` → `x86_host_map_changed`, nur in diesem Build). `heap-test.c` (Schleife über 4 MB aus
+`VirtualAlloc` und `malloc`, 20 Runden): vorher 95 s (Interpreter 99 s), jetzt 1,0 s, gleiche Ausgabe.
+
 `tools/qrx86/retrobench/bench32.sh` baut alles, prüft JIT gegen Interpreter und misst. Unter
 qemu-aarch64 (beide Seiten emuliert; auf dem Pi sind die absoluten Zeiten andere):
 

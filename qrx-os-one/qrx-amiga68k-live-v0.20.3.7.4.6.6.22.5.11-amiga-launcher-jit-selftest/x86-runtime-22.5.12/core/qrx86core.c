@@ -98,6 +98,14 @@ void x86_free(x86cpu *c)
     }
 }
 
+/* A host JIT with its own flat page tables (retrobench/qrx86core_hostjit.c) follows every change. */
+#ifdef QRX86_HOST_MAP_HOOK
+static void x86_host_map_changed(x86cpu *c, uint32_t addr, uint64_t end);
+#define X86_MAP_CHANGED(c, addr, end) x86_host_map_changed((c), (addr), (end))
+#else
+#define X86_MAP_CHANGED(c, addr, end) ((void)0)
+#endif
+
 static x86page *pg(x86cpu *c, uint32_t a)
 {
     x86page *t = c->dir[a >> 22];
@@ -127,6 +135,7 @@ int x86_map(x86cpu *c, uint32_t addr, uint32_t size, int writable)
         t->flags = (t->flags & X86_PG_EXT) | (writable ? X86_PG_W : 0);
         if (a + X86_PAGE_SIZE < a) break;
     }
+    X86_MAP_CHANGED(c, addr, end);
     return 1;
 }
 
@@ -150,6 +159,7 @@ int x86_map_ext(x86cpu *c, uint32_t addr, uint32_t size, uint8_t *host, int writ
         t->mem = host + off;
         t->flags = X86_PG_EXT | (writable ? X86_PG_W : 0);
     }
+    X86_MAP_CHANGED(c, addr, (uint64_t)addr + size);
     return 1;
 }
 
@@ -164,6 +174,7 @@ int x86_protect(x86cpu *c, uint32_t addr, uint32_t size, int writable)
         if (p) p->flags = (p->flags & X86_PG_EXT) | (writable ? X86_PG_W : 0);
         if (a + X86_PAGE_SIZE < a) break;
     }
+    X86_MAP_CHANGED(c, addr, end);
     return 1;
 }
 
@@ -178,6 +189,7 @@ void x86_unmap(x86cpu *c, uint32_t addr, uint32_t size)
         if (p) { if (!(p->flags & X86_PG_EXT)) free(p->mem); p->mem = NULL; p->flags = 0; }
         if (a + X86_PAGE_SIZE < a) break;
     }
+    X86_MAP_CHANGED(c, addr, end);
 }
 
 int x86_is_mapped(x86cpu *c, uint32_t addr) { return pg(c, addr) != NULL; }
