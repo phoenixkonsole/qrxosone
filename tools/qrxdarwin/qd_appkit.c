@@ -1473,7 +1473,9 @@ static const qd_objc_method_t m_NSView[] = {
 static int title_h(int style) { return style & 1 ? 22 : 0; }     /* NSTitledWindowMask */
 /* the toolbar strip sits between the title bar and the content view (qd_controls.inc lays it out) */
 #define TOOLBAR_H 36
-static int toolbar_h(qd_t *q, ak_t *a) { return a->toolbar && akx(a->toolbar) && akx(a->toolbar)->visible ? TOOLBAR_H : 0; }
+/* toolbar height by display mode (cell_type): icon only 36, label only 28, icon and label 56 (small size 46) */
+static int toolbar_mode_h(ak_t *t) { return t->cell_type == 2 ? TOOLBAR_H : t->cell_type == 3 ? 28 : t->align == 2 ? 46 : 56; }
+static int toolbar_h(qd_t *q, ak_t *a) { return a->toolbar && akx(a->toolbar) && akx(a->toolbar)->visible ? toolbar_mode_h(akx(a->toolbar)) : 0; }
 static int frame_top(qd_t *q, ak_t *a) { return title_h(a->style) + toolbar_h(q, a); }
 static void win_toolbar_layout(qd_t *q, uint32_t w);
 static void win_apply_frame(qd_t *q, uint32_t w)
@@ -2014,16 +2016,22 @@ static void draw_view(qd_t *q, uint32_t v, uint32_t ctx)
     qd_cg_grestore(q, ctx);
 }
 static int displaying;
+static uint32_t displaying_win;
 static void display_window(qd_t *q, uint32_t w, int force)
 {
     ak_t *a = ak(q, w);
-    if (!a->visible || displaying) return;
+    if (!a->visible || displaying) {
+        if (getenv("QRX_DARWIN_TRACE_UI") && a->visible) fprintf(stderr, "qrx-darwin: display_window %08x skipped: already displaying %08x\n", w, displaying_win);
+        return;
+    }
     (void)force;
     win_ensure_ref(q, w);
     uint32_t port = qd_window_port(q, a->wref);
     uint32_t ctx = port ? qd_cg_context_for_port(q, port) : 0;
-    if (!ctx) return;
+    if (!ctx) { if (getenv("QRX_DARWIN_TRACE_UI")) fprintf(stderr, "qrx-darwin: display_window %08x: no context (port %08x)\n", w, port); return; }
+    if (getenv("QRX_DARWIN_TRACE_UI")) fprintf(stderr, "qrx-darwin: display_window %08x\n", w);
     displaying = 1;
+    displaying_win = w;
     a->views_dirty = 0;
     double bg[4] = { .91, .91, .91, 1 };
     if (a->bg) color_rgba(q, a->bg, bg);
@@ -2032,7 +2040,7 @@ static void display_window(qd_t *q, uint32_t w, int force)
     if (a->tbview && toolbar_h(q, a)) {
         float tw = a->wfr[2], ty = a->wfr[3] - frame_top(q, a);
         qd_cg_set_fill(q, ctx, .80, .80, .80, 1);
-        qd_cg_fill_rect(q, ctx, 0, ty, tw, TOOLBAR_H);
+        qd_cg_fill_rect(q, ctx, 0, ty, tw, toolbar_h(q, a));
         qd_cg_set_fill(q, ctx, .55, .55, .55, 1);
         qd_cg_fill_rect(q, ctx, 0, ty, tw, 1);
         draw_view(q, a->tbview, ctx);
@@ -2695,6 +2703,7 @@ static uint32_t next_event(qd_t *q, uint32_t mask, double until, int dequeue)
     for (;;) {
         sync_menus(q);
         display_all(q);
+        if (nposted) qd_host_pump(q);       /* a program that keeps posting its own events still gets its screen shown */
         for (int i = 0; i < nposted; i++) {
             uint32_t e = posted_events[i];
             if (mask & (1u << (qd_r32(q, e + EV_TYPE) & 31))) {
@@ -2864,8 +2873,8 @@ static void app_runModalForWindow(qd_t *q)
     int lvl = modal_push(w);
     if (getenv("QRX_DARWIN_TRACE_ACTIONS")) {
         ak_t *wa = ak(q, w);
-        fprintf(stderr, "qrx-darwin: runModalForWindow %08x (%s \"%s\" %.0f,%.0f %.0fx%.0f visible %d) level %d thread %08x\n", w,
-                qd_objc_class_name(q, w), S(q, wa->title), wa->wfr[0], wa->wfr[1], wa->wfr[2], wa->wfr[3], wa->visible, lvl, qd_thread_self(q));
+        fprintf(stderr, "qrx-darwin: runModalForWindow %08x (%s \"%s\" %.0f,%.0f %.0fx%.0f visible %d wref %08x front %08x) level %d thread %08x\n", w,
+                qd_objc_class_name(q, w), S(q, wa->title), wa->wfr[0], wa->wfr[1], wa->wfr[2], wa->wfr[3], wa->visible, wa->wref, qd_tb_front_window(), lvl, qd_thread_self(q));
     }
     if (lvl < 0) { RET((uint32_t)-1001); return; }
     while (modal_depth > lvl && modal_stack[lvl].running && !q->exited) {

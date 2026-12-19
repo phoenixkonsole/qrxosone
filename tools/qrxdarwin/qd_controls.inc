@@ -534,7 +534,31 @@ static void rep_initWithCoder(qd_t *q)
     }
     RET(self);
 }
-static void rep_dealloc(qd_t *q) { ak_t *a = akx(SELF); if (a) { release(q, a->img_data); ak_drop(SELF); } }
+int qd_cg_refcount(qd_t *q, uint32_t h, int delta);   /* qd_cg.c */
+static void rep_dealloc(qd_t *q)
+{
+    ak_t *a = akx(SELF);
+    if (!a) return;
+    release(q, a->img_data);
+    if (a->cgimg && a->tracking == 0x43474920) qd_cg_refcount(q, a->cgimg, -1);   /* the one -initWithCGImage: kept */
+    ak_drop(SELF);
+}
+/* -initWithCGImage: the rep keeps the image (ImageIO's icns, PNG, ... decoded for the program) */
+static void rep_initWithCGImage(qd_t *q)
+{
+    uint32_t self = SELF, cg = ARG(0);
+    ak_t *a = ak(q, self);
+    int w, h;
+    if (cg && qd_cg_image_dims(q, cg, &w, &h)) {
+        qd_cg_refcount(q, cg, 1);
+        a->cgimg = cg;
+        a->img_tried = 1;
+        a->tracking = 0x43474920;        /* 'CGI ': ours to release */
+        a->extra[0] = (uint32_t)w; a->extra[1] = (uint32_t)h;
+        a->f[2] = (float)w; a->f[3] = (float)h;
+    }
+    RET(self);
+}
 static const qd_objc_method_t m_NSImageRep[] = {
     { "+imageRepWithData:", repc_withData }, { "+imageRepWithContentsOfFile:", repc_withContentsOfFile },
     { "+imageRepsWithData:", nil_ret }, { "+imageRepClassForType:", nil_ret }, { "+imageUnfilteredTypes", nil_ret },
@@ -542,7 +566,7 @@ static const qd_objc_method_t m_NSImageRep[] = {
     { "-initWithData:", rep_initWithData }, { "-initWithCoder:", rep_initWithCoder },
     { "-initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bytesPerRow:bitsPerPixel:", rep_initWithPlanes },
     { "-initWithBitmapDataPlanes:pixelsWide:pixelsHigh:bitsPerSample:samplesPerPixel:hasAlpha:isPlanar:colorSpaceName:bitmapFormat:bytesPerRow:bitsPerPixel:", rep_initWithPlanes },
-    { "-initWithFocusedViewRect:", rep_initWithFocused }, { "-initWithCGImage:", rep_init_none },
+    { "-initWithFocusedViewRect:", rep_initWithFocused }, { "-initWithCGImage:", rep_initWithCGImage },
     { "-size", rep_size }, { "-setSize:", rep_setSize }, { "-pixelsWide", rep_pixelsWide }, { "-pixelsHigh", rep_pixelsHigh },
     { "-bitmapData", rep_bitmapData }, { "-bytesPerRow", rep_bytesPerRow }, { "-bitsPerPixel", rep_bitsPerPixel },
     { "-samplesPerPixel", rep_samplesPerPixel }, { "-hasAlpha", rep_hasAlpha }, { "-setAlpha:", noop },
@@ -4354,6 +4378,10 @@ static uint32_t tbl_nrows(qd_t *q, uint32_t tv)
     uint32_t ds = a->extra[0], n = 0;
     if (ds && responds(q, ds, "numberOfRowsInTableView:")) n = send1(q, ds, "numberOfRowsInTableView:", tv);
     if ((int32_t)n < 0 || n > 10000000) n = 0;
+    if (getenv("QRX_DARWIN_TRACE_UI"))
+        fprintf(stderr, "qrx-darwin: table %08x rows %u (data source %08x %s, delegate %08x %s%s)\n", tv, n, ds, ds ? qd_objc_class_name(q, ds) : "-",
+                ak(q, tv)->delegate, ak(q, tv)->delegate ? qd_objc_class_name(q, ak(q, tv)->delegate) : "-",
+                ak(q, tv)->delegate && responds(q, ak(q, tv)->delegate, "numberOfRowsInTableView:") ? " answers numberOfRows" : "");
     a = ak(q, tv);
     a->indent = (int)n;
     a->img_tried = 1;
@@ -4454,6 +4482,7 @@ static void tbl_initWithCoder(qd_t *q)
     uint32_t self = SELF, coder = ARG(0);
     view_decode(q, self, coder);
     tbl_defaults(q, self);
+    if (dec_has(q, coder, "NSTag")) ak(q, self)->tag = (int)dec_int(q, coder, "NSTag");   /* programs find their tables by it */
     uint32_t cols = dec_obj(q, coder, "NSTableColumns"), hv = dec_obj(q, coder, "NSHeaderView"), cv = dec_obj(q, coder, "NSCornerView");
     uint32_t bg = dec_obj(q, coder, "NSBackgroundColor"), gc = dec_obj(q, coder, "NSGridColor");
     uint32_t fl = dec_int(q, coder, "NSTvFlags");
@@ -4479,6 +4508,12 @@ static void tbl_initWithCoder(qd_t *q)
     a->alternate = (fl & 0x00800000u) != 0;
     if (dec_has(q, coder, "NSEnabled") && !dec_bool(q, coder, "NSEnabled")) ak(q, self)->disabled = 1;
     if (ak(q, self)->dextra[0] <= 0) ak(q, self)->dextra[0] = 17;
+    /* older nibs keep the delegate and data source in the table itself, not as connectors */
+    uint32_t del = dec_obj(q, coder, "NSDelegate"), ds = dec_obj(q, coder, "NSDataSource");
+    if (getenv("QRX_DARWIN_TRACE_NIB"))
+        fprintf(stderr, "qrx-darwin: nib: table %08x delegate %08x (%s) data source %08x (%s)\n", self, del, del ? qd_objc_class_name(q, del) : "-", ds, ds ? qd_objc_class_name(q, ds) : "-");
+    if (ds && !qd_objc_is_kind(q, ds, C(q, "NSString"))) send1(q, self, "setDataSource:", ds);
+    if (del && !qd_objc_is_kind(q, del, C(q, "NSString"))) send1(q, self, "setDelegate:", del);
     RET(self);
 }
 static void tbl_dataSource(qd_t *q) { RET(ak(q, SELF)->extra[0]); }
@@ -5048,14 +5083,66 @@ static const qd_objc_method_t m_NSCornerView[] = { { "-drawRect:", corner_drawRe
     { "NSTableColumn", "NSObject", 64, m_NSTableColumn }, \
     { "NSTableView", "NSControl", 220, m_NSTableView }, \
     { "NSTableHeaderView", "NSView", 100, m_NSTableHeaderView }, \
-    { "_NSCornerView", "NSView", 84, m_NSCornerView },
+    { "_NSCornerView", "NSView", 84, m_NSCornerView }, { "_QRXToolbarItemView", "NSView", 84, m_QRXToolbarItemView },
 
 /* ---- the toolbar strip of a window: item views (or a button per image item) in a row; flexible spaces and
    items with a larger maximum width share what is left ---- */
+/* an item without its own view, shown with icon and label: _QRXToolbarItemView (extra[0] = the item) */
+static int tbiv_selected(qd_t *q, uint32_t item)
+{
+    uint32_t tb = ak(q, item)->parent;
+    if (!tb || !ak(q, tb)->sel_item || !ak(q, item)->ident) return 0;
+    return !strcmp(S(q, ak(q, tb)->sel_item), S(q, ak(q, item)->ident));
+}
+static void tbiv_drawRect(qd_t *q)
+{
+    uint32_t v = SELF, item = ak(q, v)->extra[0];
+    ak_t *a = ak(q, v);
+    double W = a->b[2], H = a->b[3];
+    if (!item) return;
+    uint32_t tb = ak(q, item)->parent;
+    int mode = tb ? ak(q, tb)->cell_type : 0;
+    if (tbiv_selected(q, item)) fill_rgba(q, .72, .72, .74, 1, 1, 0, W - 2, H);
+    uint32_t img = ak(q, item)->image, lbl = ak(q, item)->label;
+    double ih = mode == 3 ? 0 : H - (mode == 2 ? 4 : 18);
+    if (img && ih > 0) img_fit(q, img, 2, 2, W - 4, ih > 32 ? 32 : ih);
+    if (mode != 2 && lbl) {
+        static const float black[4] = { 0, 0, 0, 1 }, grey[4] = { .5f, .5f, .5f, 1 };
+        int on = !ak(q, item)->disabled;
+        text_in_rect(q, S(q, lbl), 0, mode == 3 ? 0 : H - 16, W, 15, default_font(q, 11), on ? black : grey, 1);
+    }
+}
+static void tbiv_mouseDown(qd_t *q)
+{
+    uint32_t v = SELF, item = ak(q, v)->extra[0];
+    if (!item || ak(q, item)->disabled) return;
+    uint32_t tb = ak(q, item)->parent, del = tb ? ak(q, tb)->mdelegate : 0;
+    if (del && responds(q, del, "toolbarSelectableItemIdentifiers:")) {     /* a selectable item stays selected */
+        uint32_t ids = send1(q, del, "toolbarSelectableItemIdentifiers:", tb);
+        if (ids && (send1(q, ids, "containsObject:", ak(q, item)->ident) & 0xFF)) send1(q, tb, "setSelectedItemIdentifier:", ak(q, item)->ident);
+    }
+    send1(q, item, "qrxToolbarItemClicked:", v);
+    uint32_t sv = ak(q, v)->superview;
+    send1(q, sv ? sv : v, "setNeedsDisplay:", 1);
+}
+static const qd_objc_method_t m_QRXToolbarItemView[] = {
+    { "-drawRect:", tbiv_drawRect }, { "-mouseDown:", tbiv_mouseDown }, { "-isFlipped", yes_ret }, { NULL }
+};
 static uint32_t tbs_button(qd_t *q, uint32_t item)
 {
     ak_t *ia = ak(q, item);
     if (ia->extra[3]) return ia->extra[3];
+    uint32_t tb = ia->parent;
+    if (tb && ak(q, tb)->cell_type != 2) {
+        uint32_t lbl = ia->label;
+        double w = lbl ? text_width(q, S(q, lbl), default_font(q, 11)) + 12 : 0;
+        if (w < 40) w = 40;
+        uint32_t r[4] = { 0, 0, fw((float)w), fw((float)(toolbar_mode_h(ak(q, tb)) - 4)) };
+        uint32_t v = qd_objc_send(q, send0(q, C(q, "_QRXToolbarItemView"), "alloc"), "initWithFrame:", 4, r);
+        ak(q, v)->extra[0] = item;
+        ak(q, item)->extra[3] = v;
+        return v;
+    }
     uint32_t r[4] = { 0, 0, fw(30), fw(26) };
     uint32_t b = qd_objc_send(q, send0(q, C(q, "NSButton"), "alloc"), "initWithFrame:", 4, r);
     uint32_t img = ak(q, item)->image, lbl = ak(q, item)->label;
@@ -5092,7 +5179,8 @@ static void win_toolbar_layout(qd_t *q, uint32_t w)
     uint32_t tv = a->tbview;
     double W = a->wfr[2], top = a->wfr[3] - frame_top(q, a);
     ak(q, tv)->hidden = 0;
-    view_set_frame(q, tv, 0, top, W, TOOLBAR_H);
+    double TBH = toolbar_h(q, a);
+    view_set_frame(q, tv, 0, top, W, TBH);
     view_set_window(q, tv, w);
     uint32_t items = send0(q, tb, "items");
     uint32_t n = arr_n(q, items);
@@ -5104,13 +5192,14 @@ static void win_toolbar_layout(qd_t *q, uint32_t w)
         ak_t *ia = ak(q, it[i]);
         const char *id = S(q, ia->ident);
         vw[i] = 0; grow[i] = 0;
-        if (!strcmp(id, "NSToolbarFlexibleSpaceItem")) { width[i] = 0; grow[i] = 1e9; }
-        else if (!strcmp(id, "NSToolbarSpaceItem")) width[i] = 12;
-        else if (!strcmp(id, "NSToolbarSeparatorItem")) width[i] = 12;
+        if (!strncmp(id, "NSToolbarFlexibleSpaceItem", 26)) { width[i] = 0; grow[i] = 1e9; }   /* nibs store the ...Identifier spelling */
+        else if (!strncmp(id, "NSToolbarSpaceItem", 18)) width[i] = 12;
+        else if (!strncmp(id, "NSToolbarSeparatorItem", 22)) width[i] = 12;
         else {
             vw[i] = ia->represented ? ia->represented : tbs_button(q, it[i]);
             ia = ak(q, it[i]);
             double mn = ia->minsz[0] > 0 ? ia->minsz[0] : ak(q, vw[i])->f[2];
+            if (!ia->represented && ak(q, vw[i])->f[2] > mn) mn = ak(q, vw[i])->f[2];   /* the label needs its width */
             if (mn <= 0) mn = 30;
             width[i] = mn;
             if (ia->maxsz[0] > mn && ia->maxsz[0] < 1e29) grow[i] = ia->maxsz[0] - mn;
@@ -5134,12 +5223,12 @@ static void win_toolbar_layout(qd_t *q, uint32_t w)
     for (uint32_t i = 0; i < n; i++) {
         if (vw[i]) {
             ak_t *va = ak(q, vw[i]);
-            double h = va->f[3] > 0 && va->f[3] <= TOOLBAR_H - 4 ? va->f[3] : 24;
+            double h = va->f[3] > 0 && va->f[3] <= TBH - 4 ? va->f[3] : 24;
             if (ak(q, vw[i])->superview != tv) view_add(q, tv, vw[i], 1, 0);
-            view_set_frame(q, vw[i], x, (TOOLBAR_H - h) / 2, width[i], h);
+            view_set_frame(q, vw[i], x, (TBH - h) / 2, width[i], h);
         }
         if (getenv("QRX_DARWIN_TRACE_UI"))
-            fprintf(stderr, "qrx-darwin: toolbar item %s view %08x (%s) x %.0f w %.0f min %.0f max %.0f\n", S(q, ak(q, it[i])->ident), vw[i],
+            fprintf(stderr, "qrx-darwin: toolbar item %s image %08x view %08x (%s) x %.0f w %.0f min %.0f max %.0f\n", S(q, ak(q, it[i])->ident), ak(q, it[i])->image, vw[i],
                     vw[i] ? qd_objc_class_name(q, qd_r32(q, vw[i])) : "-", x, width[i], ak(q, it[i])->minsz[0], ak(q, it[i])->maxsz[0]);
         if (getenv("QRX_DARWIN_TRACE_UI") && vw[i]) {
             uint32_t sv = ak(q, vw[i])->subviews;

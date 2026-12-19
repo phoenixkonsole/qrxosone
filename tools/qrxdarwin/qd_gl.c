@@ -1886,6 +1886,21 @@ static void mb_draw(qd_t *q, uint32_t *desk, int W, int H)
 }
 
 void qd_host_mark_2d(void) { dirty_2d = 1; if (getenv("QRX_DARWIN_DEBUG_2D")) fprintf(stderr, "qrx-darwin: 2d dirty\n"); }
+/* debugging: QRX_DARWIN_SHOT_LAST=file keeps the newest 2D screen; written at most every 500 ms, a skipped frame is caught up later */
+static const uint32_t *last_desk;
+static int last_w, last_h, last_pending;
+static void dump_last(uint32_t now)
+{
+    static uint32_t last_dump;
+    if (!last_pending || !last_desk || now - last_dump < 500) return;
+    last_dump = now;
+    last_pending = 0;
+    FILE *f = fopen(getenv("QRX_DARWIN_SHOT_LAST"), "wb");
+    if (!f) return;
+    fprintf(f, "P6\n%d %d\n255\n", last_w, last_h);
+    for (int i = 0; i < last_w * last_h; i++) { uint8_t c[3] = { (uint8_t)last_desk[i], (uint8_t)(last_desk[i] >> 8), (uint8_t)(last_desk[i] >> 16) }; fwrite(c, 1, 3, f); }
+    fclose(f);
+}
 static void show_2d(qd_t *q)
 {
     uint32_t now = mono_ms();
@@ -1965,26 +1980,26 @@ static void show_2d(qd_t *q)
     glp_glPixelStorei(GL_UNPACK_SWAP_BYTES, 1);
     frames++;
     screenshot();
-    static uint32_t last_dump;
-    if (getenv("QRX_DARWIN_SHOT_LAST") && now - last_dump >= 500) {   /* debugging: the newest 2D screen as one file */
-        last_dump = now;
-        FILE *f = fopen(getenv("QRX_DARWIN_SHOT_LAST"), "wb");
-        if (f) {
-            fprintf(f, "P6\n%d %d\n255\n", W, H);
-            for (int i = 0; i < W * H; i++) { uint8_t c[3] = { (uint8_t)desk[i], (uint8_t)(desk[i] >> 8), (uint8_t)(desk[i] >> 16) }; fwrite(c, 1, 3, f); }
-            fclose(f);
-        }
-    }
+    if (getenv("QRX_DARWIN_SHOT_LAST")) { last_desk = desk; last_w = W; last_h = H; last_pending = 1; dump_last(now); }
     SDL_GL_SwapWindow(win);
 }
 
 void qd_host_pump(qd_t *q)
 {
     if (!start_ms) start_ms = mono_ms() ? mono_ms() : 1;
+    if (getenv("QRX_DARWIN_DEBUG_2D")) {
+        static unsigned n;
+        if (++n % 2000 == 0) fprintf(stderr, "qrx-darwin: pump %u dirty %d ctx %x prog %d t %u last %u\n", n, dirty_2d, current_ctx, gl_program, mono_ms(), last_2d_ms);
+    }
     scripted_keys();
     qd_sound_pump(q);
     qd_classic_pump(q);
+    if (dirty_2d && (current_ctx || gl_program) && getenv("QRX_DARWIN_DEBUG_2D")) {
+        static int told;
+        if (!told++) fprintf(stderr, "qrx-darwin: 2d compose blocked: gl context %08x, gl program %d\n", current_ctx, gl_program);
+    }
     if (dirty_2d && !current_ctx && !gl_program) show_2d(q);
+    if (last_pending) dump_last(mono_ms());
     if (!win) return;
     SDL_Event e;
     while (SDL_PollEvent(&e)) {
