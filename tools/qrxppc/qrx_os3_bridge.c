@@ -484,6 +484,47 @@ static int os3_p96(qrx_mos_t *m, const char *name, const uint32_t *arg, uint32_t
             }
         return 0;
     }
+    if (!strcmp(name, "p96AllocModeListTagList")) {
+        /* a List of struct P96Mode (Node, Description[48], Width 0x3e, Height 0x40, Depth 0x42,
+         * DisplayID 0x44): the chunky modes cybergraphics has, at 8, 16 and 24 bits. Built once;
+         * p96FreeModeList leaves it alone (Atari800-RTG looks for an 8-bit mode in it). */
+        static uint32_t modelist;
+        static const uint16_t sz[][2] = { { 320, 240 }, { 320, 256 }, { 640, 480 }, { 800, 600 }, { 1024, 768 } };
+        static const uint8_t dep[] = { 8, 16, 24 };
+        if (!modelist && (modelist = qrx_mos_alloc(m, 16, 1)) != 0) {
+            uint32_t prev = modelist, k, j, q = qrx_mos_alloc(m, 16, 1);
+            WR32(modelist + 4, 0);                 /* lh_Tail */
+            for (j = 0; q && j < sizeof dep; j++)
+                for (k = 0; k < sizeof sz / sizeof sz[0]; k++) {
+                    uint32_t node = qrx_mos_alloc(m, 0x48, 1), id, c;
+                    char desc[48];
+                    if (!node) break;
+                    WR32(q, 0x80050000u); WR32(q + 4, dep[j]);
+                    WR32(q + 8, 0x80050001u); WR32(q + 12, sz[k][0]);
+                    WR32(q + 16, 0x80050002u); WR32(q + 20, sz[k][1]);
+                    WR32(q + 24, 0);
+                    a[0] = q;
+                    id = qrx_os4_mos_call(m, "cybergraphics.library", -60, d, a);
+                    if (id == 0xFFFFFFFFu || !id) continue;
+                    snprintf(desc, sizeof desc, "QRX: %ux%u %ubit", sz[k][0], sz[k][1], dep[j]);
+                    for (c = 0; c < 47 && desc[c]; c++) qrx_mos_wr8(m, node + 0x0e + c, (uint8_t)desc[c]);
+                    WR32(node + 10, node + 0x0e);  /* ln_Name */
+                    qrx_mos_wr16(m, node + 0x3e, sz[k][0]);
+                    qrx_mos_wr16(m, node + 0x40, sz[k][1]);
+                    qrx_mos_wr16(m, node + 0x42, dep[j]);
+                    WR32(node + 0x44, id);
+                    WR32(node + 4, prev);          /* ln_Pred */
+                    WR32(prev, node);              /* the List's lh_Head, or the last node's ln_Succ */
+                    prev = node;
+                }
+            WR32(prev, modelist + 4);              /* last ln_Succ: &lh_Tail */
+            WR32(modelist + 8, prev);              /* lh_TailPred */
+        }
+        *r = modelist;
+        if (m->trace) qrx_mos_log(m, "p96AllocModeListTagList -> %08x", *r);
+        return 1;
+    }
+    if (!strcmp(name, "p96FreeModeList")) { *r = 0; return 1; }
     if (!strcmp(name, "p96GetModeIDAttr") && p96_id && arg[1] == p96_id && p96_d <= 8) {
         /* WIDTH, HEIGHT, DEPTH, BYTESPERPIXEL, BITSPERPIXEL, RGBFORMAT (CLUT), ISP96, BOARDNUMBER */
         uint32_t v[8] = { p96_w ? p96_w : 640, p96_h ? p96_h : 480, p96_d, 1, 8, 1, 1, 0 };

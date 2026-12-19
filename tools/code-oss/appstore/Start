@@ -1,10 +1,11 @@
-.key FOLDER
+.key FOLDER,VERBOSE/S
 .bra {
 .ket }
 ; Code - OSS for QRX OS One 64, from the QRX App Store (APPS:qrxcode)
 ; qrxcode-server serves the editor to ThunderCat (APPS:thundercat) and gives it files, search
 ; and shells; it ends by itself a few seconds after the editor's window was closed.
-; Start [FOLDER]   e.g. Start Work:projects/hello  (an AROS path; without one: the last folder)
+; Start [FOLDER] [VERBOSE]   e.g. Start Work:projects/hello  (an AROS path; without one: an empty
+; window). VERBOSE: the server logs every request to this console.
 FailAt 21
 Stack 1000000
 If NOT EXISTS APPS:thundercat/ThunderCat
@@ -34,4 +35,8 @@ If NOT EXISTS SYS:Home/QRXCode/chrome
 EndIf
 Copy >NIL: APPS:qrxcode/profile/user.js SYS:Home/QRXCode/user.js
 Copy >NIL: APPS:qrxcode/profile/chrome/userChrome.css SYS:Home/QRXCode/chrome/userChrome.css
-APPS:qrxcode/qrxcode-server --web APPS:qrxcode/web --ext APPS:qrxcode/qrx-host --config APPS:qrxcode/qrxcode.json --idle-exit 15 --browser "Execute APPS:qrxcode/Browser *"%u*"" {FOLDER}
+Set qrxv ""
+If "{VERBOSE}" NOT EQ ""
+  Set qrxv "-v --browser-log T:qrxcode-browser.log"
+EndIf
+APPS:qrxcode/qrxcode-server $qrxv --web APPS:qrxcode/web --ext APPS:qrxcode/qrx-host --config APPS:qrxcode/qrxcode.json --idle-exit 15 --browser "Execute APPS:qrxcode/Browser *"%u*"" {FOLDER}

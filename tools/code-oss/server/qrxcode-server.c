@@ -9,11 +9,13 @@
  *     --config FILE    workbench configuration template (default <web>/../qrxcode.json)
  *     --port N         port on 127.0.0.1 (default 8338; the next free one is taken)
  *     --browser CMD    start the browser, %u is the URL (default: none)
+ *     --browser-log F  the browser's output into file F (default: discarded)
  *     --threads N      search threads (default: number of cores)
  *     --poll MS        watcher interval (default 1500)
  *     --cache MB       memory for static files (default 96)
  *     --token TOKEN    fixed access token (default: random)
- *     --idle-exit S    end S seconds after the last connection closed (the browser was closed;
+ *     --idle-exit S    end S seconds after the last connection closed, once the workbench has
+ *                      called the API (before that: 30 minutes; the browser was closed;
  *                      the workbench always keeps a long poll open while it runs)
  *     -v               log requests
  *
@@ -67,7 +69,7 @@ static char *g_cfg_template;
 static int g_port = 8338, g_threads;
 static size_t g_cache_max = 96u << 20;
 static int g_idle_exit;                 /* seconds without a connection before the server ends, 0: never */
-static volatile int g_conns, g_seen_request;
+static volatile int g_conns, g_seen_api;   /* g_seen_api: the workbench is up (it called the API) */
 static pthread_mutex_t g_conn_mu = PTHREAD_MUTEX_INITIALIZER;
 
 /* ---------------------------------------------------------------- connection -------------- */
@@ -733,12 +735,22 @@ static void handle(conn_t *c, req_t *rq)
     size_t tl = strlen(g_token);
     if (!strncmp(p, "/api/", 5)) {
         if (strncmp(p + 5, g_token, tl) || p[5 + tl] != '/') { respond(c, rq, 403, NULL, NULL, "forbidden", 9); return; }
+        g_seen_api = 1;
         api(c, rq, p + 6 + tl);
         return;
     }
     if (strcmp(rq->method, "GET") && strcmp(rq->method, "HEAD")) { respond(c, rq, 405, NULL, NULL, "method", 6); return; }
     url_decode(p);
     if (!strcmp(p, "/") || !strcmp(p, "/index.html")) { serve_workbench(c, rq); return; }
+    /* /t/<token>: the start address handed to the browser. The same as /?tkn=<token>, without "?"
+     * and "=": AmigaDOS's argument parsing (Execute's .key) does not take an address with those */
+    if (!strncmp(p, "/t/", 3)) {
+        if (strcmp(p + 3, g_token)) { respond(c, rq, 403, NULL, NULL, "bad token", 9); return; }
+        char extra[256];
+        snprintf(extra, sizeof extra, "Set-Cookie: qrxtkn=%s; Path=/; HttpOnly; SameSite=Strict\r\nLocation: /\r\n", g_token);
+        respond(c, rq, 302, NULL, extra, NULL, 0);
+        return;
+    }
     size_t sl = strlen(g_static);
     if (!strncmp(p, "/static/", 8) && !strncmp(p + 8, g_static, sl) && p[8 + sl] == '/') {
         serve_static(c, rq, g_web, p + 9 + sl, 1);
@@ -758,7 +770,6 @@ static void conn_count(int d)
 {
     pthread_mutex_lock(&g_conn_mu);
     g_conns += d;
-    if (d > 0) g_seen_request = 1;
     pthread_mutex_unlock(&g_conn_mu);
 }
 
@@ -809,7 +820,7 @@ static int listen_on(int port)
 
 int main(int argc, char **argv)
 {
-    const char *browser = NULL, *token = NULL;
+    const char *browser = NULL, *token = NULL, *browser_log = NULL;
     int poll_ms = 0;
     plat_init();
     /* every mutex and condition variable is set up here, before the first thread: AROS 64's
@@ -838,6 +849,7 @@ int main(int argc, char **argv)
         else if (!strcmp(a, "--config")) { snprintf(g_cfgfile, sizeof g_cfgfile, "%s", v); i++; }
         else if (!strcmp(a, "--port")) { g_port = atoi(v); i++; }
         else if (!strcmp(a, "--browser")) { browser = v; i++; }
+        else if (!strcmp(a, "--browser-log")) { browser_log = v; i++; }
         else if (!strcmp(a, "--threads")) { g_threads = atoi(v); i++; }
         else if (!strcmp(a, "--poll")) { poll_ms = atoi(v); i++; }
         else if (!strcmp(a, "--cache")) { g_cache_max = (size_t)atoi(v) << 20; i++; }
@@ -895,14 +907,17 @@ int main(int argc, char **argv)
     if (ls < 0) { perror("qrxcode: listen"); return 1; }
     watch_init(poll_ms, 0);
     char url[256];
-    snprintf(url, sizeof url, "http://127.0.0.1:%d/?tkn=%s", g_port, g_token);
+    snprintf(url, sizeof url, "http://127.0.0.1:%d/t/%s", g_port, g_token);
     printf("QRXCODE READY %s\n", url);
     fflush(stdout);
     if (browser) {
         buf_t cmd; buf_init(&cmd);
         const char *pairs[] = { "%u", url, NULL };
         replace_all(&cmd, browser, pairs);
-        if (plat_launch(cmd.p)) fprintf(stderr, "qrxcode: could not start the browser: %s\n", cmd.p);
+        LOG("starting the browser: %s", cmd.p);
+        int lr = plat_launch(cmd.p, browser_log);
+        if (lr) fprintf(stderr, "qrxcode: could not start the browser (%d): %s\n", lr, cmd.p);
+        else LOG("browser started%s%s", browser_log ? ", output in " : "", browser_log ? browser_log : "");
         buf_free(&cmd);
     }
     pthread_attr_t at;
@@ -918,10 +933,13 @@ int main(int argc, char **argv)
         if (pr == 0 || (pr > 0 && !(pf.revents & POLLIN))) {
             if (g_idle_exit > 0) {
                 pthread_mutex_lock(&g_conn_mu);
-                int busy = g_conns > 0 || !g_seen_request;
+                int busy = g_conns > 0;
                 pthread_mutex_unlock(&g_conn_mu);
                 idle = busy ? 0 : idle + 1;
-                if (idle >= g_idle_exit) break;
+                /* the short limit only once the workbench runs (it called the API): its first
+                 * start on the emulated core can leave the server without a connection for a
+                 * while (JavaScript being compiled); before that, half an hour */
+                if (idle >= (g_seen_api ? g_idle_exit : 1800)) break;
             }
             continue;
         }
