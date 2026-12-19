@@ -617,10 +617,16 @@ void qrx_mos_dos_cleanup(qrx_mos_t *m)
     uint32_t i;
     for (i = 0; i < QRX_MOS_MAX_FILES; i++) {
         if (m->files[i].used) {
+            uint32_t k;
             if (m->files[i].is_std)
                 fflush(m->files[i].fp);
-            else
+            else if (m->files[i].fp && !pipe_close(m->files[i].fp)) {
+                /* two handles may share one FILE (both ends of a PIPE:, irssi): closed once */
                 fclose(m->files[i].fp);
+                for (k = i + 1; k < QRX_MOS_MAX_FILES; k++)
+                    if (m->files[k].used && m->files[k].fp == m->files[i].fp)
+                        m->files[k].fp = NULL;
+            }
             if (m->files[i].host) {
                 if (m->files[i].delete_on_close)
                     unlink(m->files[i].host);
@@ -1379,6 +1385,21 @@ static uint32_t d_endnotify(qrx_mos_t *m)
     return 0;
 }
 
+/* the device a --mount handler serves: its guest DeviceNode's dn_Name */
+static int dl_is_hbdev(qrx_mos_t *m, const char *name)
+{
+    uint32_t b = RD32(m->hb_devnode + 40) << 2, n, i;
+    if (!b || !qrx_mos_valid(m, b, 1))
+        return 0;
+    n = qrx_mos_rd8(m, b);
+    if (n != strlen(name))
+        return 0;
+    for (i = 0; i < n; i++)
+        if (tolower(qrx_mos_rd8(m, b + 1 + i)) != tolower((unsigned char)name[i]))
+            return 0;
+    return 1;
+}
+
 static uint32_t d_lockdoslist(qrx_mos_t *m)
 {
     uint32_t prev, e, k;
@@ -1389,7 +1410,8 @@ static uint32_t d_lockdoslist(qrx_mos_t *m)
     /* the last list goes (a program keeps no entry past UnLockDosList) */
     for (e = RD32(dl_head) << 2, k = 0; e && k < 512; k++) {
         uint32_t next = RD32(e) << 2;
-        qrx_mos_dealloc(m, e);
+        if (e != m->hb_devnode)           /* the --mount handler's own DeviceNode stays */
+            qrx_mos_dealloc(m, e);
         e = next;
     }
     WR32(dl_head, 0);
@@ -1409,7 +1431,12 @@ static uint32_t d_lockdoslist(qrx_mos_t *m)
             if (len > 0 && len < (int)sizeof(nm)) {
                 memcpy(nm, AROS_BSTR_ADDR(dl->dol_Name), (size_t)len);
                 nm[len] = 0;
-                dl_add(m, &prev, nm, t, dl->dol_Task);
+                if (t == DLT_DEVICE && m->hb_devnode && dl_is_hbdev(m, nm)) {
+                    WR32(m->hb_devnode, 0);           /* the handler finds its own DeviceNode */
+                    WR32(prev, m->hb_devnode >> 2);   /* (NG-nfs-handler ends when it is gone) */
+                    prev = m->hb_devnode;
+                } else
+                    dl_add(m, &prev, nm, t, dl->dol_Task);
             }
         }
         UnLockDosList(LDF_READ | LDF_ALL);

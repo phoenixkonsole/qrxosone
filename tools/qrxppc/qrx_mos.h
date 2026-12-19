@@ -296,6 +296,7 @@ typedef struct qrx_mos {
      * (AddDosEntry/RemDosEntry), and a message put to a port (PutMsg/ReplyPkt): 1 when it took it */
     void (*hb_dosentry)(struct qrx_mos *m, uint32_t dl, int add);
     int (*hb_put)(struct qrx_mos *m, uint32_t port, uint32_t msg);
+    uint32_t hb_devnode;   /* --mount: the handler's guest DeviceNode (in the DosList it walks) */
     void *jit;               /* qrx_ppc_jit64 on m68k64 (QRX OS One 64), else NULL */
     int no_jit;              /* --nojit */
     uint32_t fast_nl_pc;     /* QRXOS4: newlib.library's call window for the door's host (qrx_mos_fast.h) */
@@ -403,6 +404,7 @@ void qrx_mos_setreg(qrx_mos_t *m, unsigned off, uint32_t v);
 
 /* Guest heap (AllocMem semantics: MEMF_CLEAR = 1 << 16). */
 uint32_t qrx_mos_alloc(qrx_mos_t *m, uint32_t size, uint32_t flags);
+int qrx_mos_tracefn(const char *name);   /* QRX_MOS_TRACEFN lists it */
 /* free heap memory in total, and its largest block */
 uint32_t qrx_mos_heap_avail(qrx_mos_t *m, uint32_t *largest);
 /* PPC code changed (CacheClearU, a library loaded): forget its translation */
@@ -580,7 +582,8 @@ int qrx_mos_gui_active(qrx_mos_t *m);      /* windows are open */
 int qrx_mos_gui_pump(qrx_mos_t *m);        /* AROS IDCMP -> guest ports */
 void qrx_mos_gui_saga(qrx_mos_t *m, uint32_t fb, unsigned gfxmode, int32_t modulo);
 void qrx_mos_gui_argb(qrx_mos_t *m, const uint8_t *buf, uint32_t w, uint32_t h);
-uint32_t qrx_mos_gui_bitmap_argb(qrx_mos_t *m, uint32_t argb, uint32_t w, uint32_t h);   /* QRXOS3: a datatype picture as a graphics bitmap */
+uint32_t qrx_mos_gui_bitmap_argb(qrx_mos_t *m, uint32_t argb, uint32_t w, uint32_t h);
+int qrx_mos_gui_post(qrx_mos_t *m, uint32_t gwin, uint32_t cls, uint16_t code, const uint32_t *tags, unsigned n);   /* QRXOS3: a datatype picture as a graphics bitmap */
 void qrx_mos_gui_bitmap_free(qrx_mos_t *m, uint32_t gbm);   /* QRXOS3: the copper display */
 /* QRXOS3: the next key (RAWKEY code, -1: none; take 0 only looks) and the mouse buttons (bit 0 left,
  * bit 1 right) for a program that reads the chips */

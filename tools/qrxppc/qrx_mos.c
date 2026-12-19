@@ -1416,6 +1416,8 @@ static uint32_t lib_call(qrx_mos_t *m, uint32_t libi, int32_t lvo)
         int was = m->trace;
         if (!was && m->tracelib[0] && strstr(m->tracelib, lib->def->name))
             m->trace = 1;
+        if (!was && qrx_mos_tracefn(f->name))
+            m->trace = 1;
         if (!was && m->trace_left > 0 && m->cur == m->trace_task) {
             m->trace = 1;
             m->trace_left--;
@@ -2988,4 +2990,22 @@ int qrx_mos_run(qrx_mos_t *m, const char *args)
     if (!m->error[0])
         snprintf(m->error, sizeof(m->error), "stopped");
     return -1;
+}
+
+/* QRX_MOS_TRACEFN=Name1,Name2: whether calls of `name` are logged, whatever the library (the
+ * dispatcher above, QRXOS3's bridged Picasso96 calls) */
+int qrx_mos_tracefn(const char *name)
+{
+    static const char *fns;
+    static int fns_read;
+    const char *p;
+    size_t nl;
+    if (!fns_read) { fns = getenv("QRX_MOS_TRACEFN"); fns_read = 1; }
+    if (!fns || !name || !name[0])
+        return 0;
+    nl = strlen(name);
+    for (p = fns; (p = strstr(p, name)) != NULL; p += nl)
+        if ((p == fns || p[-1] == ',') && (p[nl] == ',' || !p[nl]))
+            return 1;
+    return 0;
 }

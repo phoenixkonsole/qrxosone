@@ -112,6 +112,11 @@ static uint32_t auto_mem_mb(uint32_t file_size)
 }
 
 #ifdef __AROS__
+static struct Library *mui_keep;
+#define QRX_OS4_SYS_RESERVE 256u      /* MB left to the system beside the guest memory */
+#endif
+
+#ifdef __AROS__
 /* The PowerPC program's hooks and MUI dispatchers run nested in QRXOS4's own C calls (Zune calls
  * the bridge, the bridge the PowerPC dispatcher, that one Zune again...): a deep MUI layout needs
  * far more than a shell's stack. QRXOS4 runs on its own stack of QRX_OS4_STACK bytes. */
@@ -271,6 +276,32 @@ static int qrx_main(int argc, char **argv)
         fprintf(stderr, "--mem must be 8..2048\n");
         return 2;
     }
+#ifdef __AROS__
+    /* a MUI program: Zune is opened before the guest memory is taken. After a large --mem
+     * (1200 MB) the 31-bit memory a library is loaded into is used up, and a muimaster.library
+     * opened then hung in the loader (iGame, LumiGram: no window, no message). */
+    {
+        uint32_t k;
+        for (k = 0; k + 17 <= size; k++)
+            if (data[k] == 'm' && !memcmp(data + k, "muimaster.library", 17)) {
+                mui_keep = OpenLibrary((CONST_STRPTR)"muimaster.library", 0);
+                break;
+            }
+    }
+#endif
+#ifdef __AROS__
+    {
+        /* a --mem larger than the largest free block less a reserve for the system (libraries,
+         * fonts, Zune's objects) is cut down: a malloc past it did not fail but hung AROS */
+        uint32_t largest = (uint32_t)(AvailMem(MEMF_ANY | MEMF_LARGEST) >> 20), most;
+        most = largest > QRX_OS4_SYS_RESERVE + 8u ? largest - QRX_OS4_SYS_RESERVE : 8u;
+        if (mem_mb > most) {
+            fprintf(stderr, "QRXOS4: --mem %u MB is more than this machine can spare, using %u MB\n",
+                    (unsigned)mem_mb, (unsigned)most);
+            mem_mb = most;
+        }
+    }
+#endif
     st = qrx_mos_init(&m, mem_mb << 20);
 #ifdef __AROS__
     if (st == QRX_MOS_OK && getenv("QRX_MOS_FAULTDUMP"))   /* the guest memory in the host's */
@@ -332,5 +363,9 @@ static int qrx_main(int argc, char **argv)
         fprintf(stderr, "QRXOS4: %llu instructions, %u interface calls, %u not implemented, heap peak %u bytes\n",
                 (unsigned long long)m.insns, o.calls, o.unknown, m.heap_peak);
     qrx_mos_free(&m);
+#ifdef __AROS__
+    if (mui_keep)
+        CloseLibrary(mui_keep);
+#endif
     return rc < 0 ? 20 : rc;
 }

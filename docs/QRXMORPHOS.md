@@ -1388,6 +1388,34 @@ and the demo's main() takes them as argc/argv: 20 "arguments" read through text 
   zufällig belegt, die Breite kam als 0x1D0038 an und die Funktion verwarf alle 64 Brettfelder. Die
   Brettfläche blieb grün, nur die Felder mit Figuren wurden gezeichnet.
 
+## Dateisystem-Handler als AROS-Geräte: `--mount` (2026-12-19)
+
+QRXMorphOS startet jetzt wie QRXOS3 einen MorphOS-DOS-Handler als echtes AROS-Gerät (gleiche
+Brücke, `qrx_os3_handler.c`):
+
+    Run >NIL: QRXMorphOS --mount NFS0: DEVS:DOSDrivers/NFS0
+    List NFS0:          ; oder über den Datenträger: List Linux:
+    QRXOS3 C/NFSDismount NFS0:   ; NG-nfs-handlers MorphOS-NFSDismount ist ein 68k-Programm
+
+![NG-nfs-handler 1.2.4 (MorphOS): Info, List und Type im QRX Terminal](compat/screenshots/ng-nfs-handler-1.2.4-mos-qrxdesktop.png)
+
+Getestet mit NG-nfs-handler 1.2.4 (Aminet `comm/net/NG-nfs-handler.lha`, PPC-ELF `MOS/L/nfs-handler`)
+gegen `tools/qrxppc/os3-tests/nfs/nfsd.py`: Info, List (auch ALL), Type, Copy hin und zurück
+(300 KB bitgleich), MakeDir, Echo in eine Datei, Rename, NFSDismount. Die 68k-Fassung aus demselben
+Archiv läuft so unter QRXOS3. Dafür geändert:
+
+- **Paket-Port**: NG-nfs-handler legt nach dem Startpaket einen eigenen Port an und trägt ihn in
+  `dn_Task` ein; die Brücke schickt die Pakete jetzt dorthin (sonst wie bisher an `pr_MsgPort`,
+  AmiNFSv3).
+- **Eigener DeviceNode in der DOS-Liste**: der Handler sucht seinen DeviceNode regelmäßig per
+  LockDosList/NextDosEntry und beendet sich, wenn er fehlt („orfano“). QRXMorphOS
+  (`d_lockdoslist`) und QRXOS3 (`dl_build`) setzen den Gast-DeviceNode an die Stelle des
+  AROS-Geräts (`m->hb_devnode`).
+- **WaitSelect**: ein Handler, der in `WaitSelect` wartet, bekam AROS' Pakete nie (die
+  Leerlaufschleife lief dort nicht); `wait_again` ruft jetzt `idle_pump` auf.
+- `nfsd.py` beantwortet MOUNTPROC3_EXPORT (NG-nfs-handler fragt die Exportliste zuerst ab).
+- Meldungen tragen den Programmnamen (`QRXMorphOS: NFS0: mounted`).
+
 ## QRXMorphOS: ReggaeTracker (2026-12-18)
 
 - **xpkmaster.library** (in `qrx_mos_xad.c`): die Vektoren der fd, ohne Packer. XpkPack, XpkUnpack,
@@ -1405,3 +1433,25 @@ and the demo's main() takes them as argc/argv: 20 "arguments" read through text 
   auf, wenn ein Lauf an einer Dienstadresse endet und bevor der Dienst ausgeführt wird. Ein Aufruf ins
   Programm aus einer Pumpe ließ seine Rücksprungadresse (0xFFF00084) in `fault_addr` stehen. Danach
   galt der anstehende Dienst (EmulCallDirect68k) als Speicherfehler.
+
+## MUI: Urltext.mcc als Text (2026-12-19)
+
+- `Urltext.mcc` ist nicht frei weitergebbar ("All Rights Reserved"), deshalb liefern wir die Klasse nicht mit. Der MUI-Bridge legt ein
+  `Text.mui`-Objekt an (`mcc_alias`); `MUIA_Urltext_Text` (oder `MUIA_Urltext_Url`, wenn kein Text
+  angegeben ist) wird zu `MUIA_Text_Contents`. Der Link ist damit sichtbar, aber nicht anklickbar
+  (UniPrefs, About-Seite).
+
+## QRXOS3: Atari800-RTG im Vollbild (2026-12-19)
+
+- `p96AllocModeListTagList` gibt jetzt eine Liste von `struct P96Mode` zurück (Breite 0x3e, Höhe 0x40, Tiefe 0x42, DisplayID 0x44). Die Liste hat 320x240 bis 1024x768 bei 8, 16 und 24 Bit, die IDs kommen aus cybergraphics `BestCModeIDTagList`. Sie wird einmal gebaut; `p96FreeModeList` gibt sie nicht frei.
+- audio.device: `ADCMD_ALLOCATE` (0x20) per DoIO teilt die erste Kanalmaske aus `ioa_Data` zu. `ADCMD_FREE`, `SETPREC` und `LOCK` werden ohne Fehler beantwortet. Bisher kam `IOERR_NOCMD` zurück, und Atari800 meldete "Paula unavailable".
+- Ergebnis: der Altirra-Bootschirm erscheint im Vollbild, der POKEY-Ton geht direkt über Paula (15977 Hz). Es läuft mit etwa 15 von 50 Bildern pro Sekunde.
+
+## QRXOS3: FireFront, Befund zu Magenta und WritePixel (2026-12-19)
+
+- Neue Testhilfe: `QRX_MOS_TRACEFN=Name1,Name2` protokolliert nur diese Bibliotheksfunktionen, egal aus welcher Bibliothek (zusammen mit `--log`).
+- Magenta: Die gemeinsame Bildpalette der `.ffg`-Dateien hat an Index 0 den Farbwert ff00ff (Transparenzfarbe). Die Vermutung, das magentafarbene HUD sei Originalverhalten, war falsch. Die Ursache war die Tabelle der 8-Bit-Bitmaps aus `p96AllocBitMap` in der QRXOS3-Brücke: Sie fasste nur 64 Einträge. FireFront legt deutlich mehr an (Sprites in allen Richtungen), der Rest wurde ARGB-Softbitmap, und dort kamen die Stifte als Grau bzw. gar nicht an.
+- WritePixel-Rückfall: Nach `p96WritePixelArray` liest das Spiel Stichproben mit `ReadPixel` zurück. Die 8-Bit-Bitmaps liegen beim Host als Truecolor-Bitmaps vor. `ReadPixel` liefert dort den ersten Stift mit derselben Farbe. Die Palette hat doppelte Einträge, z. B. liest `tank_01` an (2,0) 0x12 statt 0xca. Die Prüfung schlägt fehl, und das Spiel setzt das Bild Punkt für Punkt. Das Bild ist trotzdem richtig, nur langsamer.
+- Abhilfe (2026-12-19): `WriteChunkyPixels` behält eine Kopie der geschriebenen Stifte. `ReadPixel` antwortet aus dieser Kopie, solange niemand sonst auf diese BitMap gezeichnet hat (Zähler in `host_rp_ex`/`host_bm`). Ergebnis bei FireFront: Gegnergrafiken laden in 5,4 statt 17,4 s, das Spiel beginnt etwa 10 s früher.
+- Tabelle auf 1024 Einträge erweitert (`P96_MAXBM`). Neue Bitmaps aus graphics löschen einen veralteten Softbitmap-Eintrag an derselben Adresse (`qrx_os4_gfx_forget`). Ergebnis: Das HUD hat seine richtigen Farben, jede Ladephase dauert unter 1 s (vorher Tileset 28 s, Explosionen 20 s), und das Spiel beginnt im Batch-Lauf nach etwa 100 s statt 170 s.
+- `QRX_MOS_TRACEFN` gilt jetzt auch für die Picasso96-Aufrufe der QRXOS3-Brücke (`bridge Picasso96API/...`).

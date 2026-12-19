@@ -1,0 +1,11 @@
+Short:        Picture viewer for public screens.
+Author:       stefano.giovannozzi@gmail.com
+Uploader:     stefano giovannozzi gmail com
+Type:         gfx/show
+Version:      1.7
+Replaces:     1.5c
+Architecture: m68k-amigaos >= 3.0 (V39)
+Distribution: Aminet
+
+Yet another picture viewer that uses datatypes.
+It requires OS 3.0 or above, a 68000 CPU and some chip-ram.
