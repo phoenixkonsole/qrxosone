@@ -6,6 +6,8 @@
 set -eu
 . "$(dirname "$0")/env.sh"
 ares_link_lld
+# in the work directory: configure tests of the libraries leave files (libnull.a) where they run
+mkdir -p "$ARES_WORK" && cd "$ARES_WORK"
 B=$ARES_WORK/build/clamav
 step=${1:-all}
 # cargo through ClamAV's CMake: the custom target by name (RUST_TARGET_PATH), our cargo configuration

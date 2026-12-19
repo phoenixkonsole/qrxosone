@@ -6,6 +6,8 @@
 set -eu
 . "$(dirname "$0")/env.sh"
 ares_link_lld
+# in the work directory: configure tests of the libraries leave files (libnull.a) where they run
+mkdir -p "$ARES_WORK" && cd "$ARES_WORK"
 # AROS 64's pthread with this branch's fixes (TLS destructors without the key lock, static mutexes set
 # up once on SMP): build-pthread.sh rebuilds libpthread.a into the SDK when its marker names an older patch
 "$QRX_REPO/tools/armithlon/aros-qrx/build-pthread.sh" \

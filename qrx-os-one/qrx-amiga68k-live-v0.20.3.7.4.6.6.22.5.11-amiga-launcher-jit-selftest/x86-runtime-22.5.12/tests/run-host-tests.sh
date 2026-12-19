@@ -43,6 +43,9 @@ for seed in 64 65; do
   python3 "$HERE/tests/gen-diff-test64.py" d$seed.S d$seed.meta $seed 5 >/dev/null
   gcc -nostdlib -static -o d$seed d$seed.S && ./d$seed > dn$seed.bin && ./qrx-x64 ./d$seed > de$seed.bin
   if python3 "$HERE/tests/compare-diff64.py" d$seed.meta dn$seed.bin de$seed.bin > dc$seed.txt; then ok "x86-64 integer differential seed $seed: $(tail -1 dc$seed.txt)"; else ko "x86-64 integer differential seed $seed"; head -20 dc$seed.txt; fi
+  # the same without the block cache (QRX_X64_BLK=0): the plain interpreter must stay exact too
+  QRX_X64_BLK=0 ./qrx-x64 ./d$seed > de0$seed.bin
+  if python3 "$HERE/tests/compare-diff64.py" d$seed.meta dn$seed.bin de0$seed.bin > dc0$seed.txt; then ok "x86-64 integer differential seed $seed without block cache: $(tail -1 dc0$seed.txt)"; else ko "x86-64 integer differential seed $seed without block cache"; head -20 dc0$seed.txt; fi
   python3 "$HERE/tests/gen-simd-test64.py" x$seed.S x$seed.meta $seed 3 >/dev/null
   gcc -nostdlib -static -o x$seed x$seed.S && ./x$seed > xn$seed.bin && ./qrx-x64 ./x$seed > xe$seed.bin
   if python3 "$HERE/tests/compare-simd64.py" x$seed.meta xn$seed.bin xe$seed.bin > xc$seed.txt; then ok "x86-64 SIMD differential seed $seed: $(tail -1 xc$seed.txt)"; else ko "x86-64 SIMD differential seed $seed"; head -20 xc$seed.txt; fi
@@ -130,6 +133,21 @@ EOF2
 gcc -m32 -static -O3 -msse2 -mssse3 -mfpmath=sse -o vec32 vec.c -lm
 gcc -static -O3 -mssse3 -o vec64 vec.c -lm
 [[ "$(./vec64)" == "$(./qrx-x64 ./vec64)" ]] && ok "vectorised x86-64 program (SSE2/SSSE3) == native" || ko "vectorised x86-64 program"
+# straight-line flow test (flags dead and consumed through setcc/cmovcc/jcc/adc/sbb, 8..64 bits, mul/div,
+# shifts by CL, rotates) and rep movs/stos with overlaps and page crossings: with and without the block cache
+flow_ok=1
+for seed in 21 22; do
+  python3 "$HERE/tests/gen-flow-test64.py" $seed 3000 > fl$seed.S && gcc -nostdlib -static -o fl$seed fl$seed.S || flow_ok=0
+  n="$(./fl$seed | od -An -tx8)"
+  [[ -n "$n" && "$n" == "$(./qrx-x64 ./fl$seed | od -An -tx8)" && "$n" == "$(QRX_X64_BLK=0 ./qrx-x64 ./fl$seed | od -An -tx8)" ]] || flow_ok=0
+done
+[[ $flow_ok == 1 ]] && ok "x86-64 flow test (2 seeds x 3000 ops) == native, with and without block cache" || ko "x86-64 flow test"
+gcc -O1 -static -o repstr64 "$HERE/tests/x64/repstr.c"
+n="$(./repstr64)"
+[[ -n "$n" && "$n" == "$(./qrx-x64 ./repstr64)" && "$n" == "$(QRX_X64_BLK=0 ./qrx-x64 ./repstr64)" ]] && ok "x86-64 rep movs/stos (overlaps, page crossings, backwards) == native" || ko "x86-64 rep movs/stos"
+gcc -O1 -static -o smc64 "$HERE/tests/x64/smc.c"
+n="$(./smc64)"
+[[ -n "$n" && "$n" == "$(./qrx-x64 ./smc64)" && "$n" == "$(QRX_X64_BLK=0 ./qrx-x64 ./smc64)" ]] && ok "x86-64 self-modifying code (300 rewrites) == native" || ko "x86-64 self-modifying code"
 n="$(./vec32)"; e="$(./qrx-i386 ./vec32)"
 [[ "$n" == "$e" ]] && ok "vectorised SSE2/SSSE3 i386 program == native" || ko "vectorised program: '$n' vs '$e'"
 if command -v i686-w64-mingw32-gcc >/dev/null; then
@@ -252,6 +270,15 @@ EOC
       [[ "$out" == "$exp" ]] && ok "qrx-win64: COM apartments (STA/MTA in TEB OLE TLS, RPC_E_CHANGED_MODE, RoInitialize)" || ko "qrx-win64 COM apartments: '$out'"
     else sk "qrx-win64 COM apartments (clang cannot target x86_64-windows-gnu)"; fi
   else sk "qrx-win64 COM apartments (no clang)"; fi
+
+  # RegisterWaitForSingleObject: a late UnregisterWaitEx of a fired once-only wait must not cancel a newer wait
+  if command -v clang >/dev/null; then
+    if clang --target=x86_64-windows-gnu -fms-extensions -fuse-ld=lld -O2 -o rwait64.exe "$HERE/tests/x64/rwait.c" 2>/dev/null; then
+      out="$(timeout 60 ./qrx-win64 rwait64.exe 2>/dev/null)"
+      exp=$'1 a reg=1 fired=1\n2 b reg=1 distinct=1\n3 b fired=1\nDONE'
+      [[ "$out" == "$exp" ]] && ok "qrx-win64: RegisterWaitForSingleObject handles stay unique (late UnregisterWaitEx)" || ko "qrx-win64 RegisterWait: '$out'"
+    else sk "qrx-win64 RegisterWait (clang cannot target x86_64-windows-gnu)"; fi
+  else sk "qrx-win64 RegisterWait (no clang)"; fi
 else sk "qrx-win64 (no x86_64-w64-mingw32-gcc)"; fi
 
 echo "QRX-X86-HOST-TESTS pass=$pass fail=$fail skip=$skip"
