@@ -263,6 +263,10 @@ Neumessung 2026-12-18 (andere, langsamere VM, beide auf derselben Maschine): Lin
 (5 Läufe, rein CPU-gebunden), Windows 62,4–75,1 s (10 Läufe, nach dem Fix der Warte-Handles in
 qrx-win64, siehe `QRX_WIN64.md`). Unter QRX OS One 64 auf dem
 68100EC64 läuft beides etwa 70-mal langsamer als auf dem Host.
+Neumessung 2026-12-19 nach dem JIT-Umbau (x86-64-Host, alte und neue Binaries abwechselnd, je 3 Läufe):
+Linux 79,2 / 76,4 / 80,1 s (vorher 81,4 / 79,9 / 84,5 s), Windows 70,6 / 70,3 / 67,4 s (vorher 64,5 / 72,1 /
+75,5 s). Auf dem AArch64-Build unter `qemu-aarch64` braucht Spotify für Linux bis zur Login-Seite 399 s mit
+JIT und 500 s im Interpreter.
 
 ## Block-Cache des x86-64-Kerns: jetzt überall an und schneller (Stand 2026-12-19)
 
@@ -298,4 +302,4 @@ Login-Seite.
 
 ## x86-64 → AArch64-JIT (Stand 2026-12-19)
 
-Auf AArch64 (Pi 4) übersetzt der Kern heiße Blöcke direkt in AArch64-Code (`core/qrx64jit_a64.h`). Abschalten mit `QRX_X64_JIT=0`, die Schwelle setzt `QRX_X64_JIT_HOT=n`. Aufbau, Prüfungen und Zeiten stehen in `docs/armithlon/qrx64-umstieg.md` unter „x86-64 → AArch64-JIT im Kern“.
+Auf AArch64 (Pi 4) übersetzt der Kern heiße Blöcke direkt in AArch64-Code (`core/qrx64jit_a64.h`). Abschalten mit `QRX_X64_JIT=0`, die Schwelle setzt `QRX_X64_JIT_HOT=n` (Standard 256). SSE-Moves und Integer-SIMD übersetzt er nach NEON (`QRX_X64_JIT_SIMD=0` schaltet das ab). Aufbau, Prüfungen und Zeiten stehen in `docs/armithlon/qrx64-umstieg.md` unter „x86-64 → AArch64-JIT im Kern“.
