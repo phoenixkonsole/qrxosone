@@ -1184,8 +1184,8 @@ Offen: Iconoclasts (Testversion) brauchte `SearchPathA`; das liefert inzwischen 
 | Wretcher (Adventure Game Studio 3.21) | Zip, `configuration.exe` | Filter „3x nearest“ gespeichert, „Save and Run“ startet das Spiel | spielbar: neues Spiel, erster Raum, die Figur läuft mit den Pfeiltasten. Im Interpreter langsam (etwa 3 Bilder/s): das Spiel skaliert und färbt sein Bild mit eigenen, nicht optimierten Schleifen. Mit dem JIT auf dem Zielgerät läuft es schneller |
 | Freedom Planet (Demo 1.3, Multimedia Fusion 2, Direct3D 9) | Zip, `Settings.exe` | „Window 1x“ gewählt, „Apply“ schreibt das Profil | spielbar: Logo, Titel, Figurenwahl (Lilac), Stufenwahl, Dragon Valley mit Steuerung |
 | Emerald Ties (Multimedia Fusion 2) | Zip ohne Setup; die exe entpackt ihre Laufzeit selbst und startet sie als Kindprozess | – | spielbar: Titel, Spielstandwahl, Sparkling Seaside Zone Act 1 |
-| A Mystery Snowing Valley (Tomb Raider Level Editor, `tomb4.exe`) | Zip, eigener Setup-Dialog des Spiels | Einstellungen gespeichert | Titel mit Kameraflug, Musik und Menü; „New Game“ lädt das Schneetal (Lara fällt in den Schnee), nach etwa 25 s geht es zurück zum Titel; offen (siehe Stand 2026-12-18) |
-| Cloudface (Unity 4.3, Mono) | Zip | – | Einstellungsdialog, „Play!“, Mono lädt die Spielskripte und die erste Szene; das Bild bleibt schwarz, ein Bild dauert etwa 10 s Programmzeit; offen (siehe Stand 2026-12-18) |
+| A Mystery Snowing Valley (Tomb Raider Level Editor, `tomb4.exe`) | Zip, eigener Setup-Dialog des Spiels | Einstellungen gespeichert | Titel mit Kameraflug, Musik und Menü; „New Game“ lädt das Schneetal (Lara fällt in den Schnee), Lara stirbt gleich beim Aufprall, danach geht es zurück zum Titel; offen (siehe Stand 2026-12-19) |
+| Cloudface (Unity 4.3, Mono) | Zip | – | Einstellungsdialog, „Play!“, Mono lädt Skripte und die erste Szene; das Spielbild erscheint in 1024×768 mit Herzen, HUD, Plattformen und Spielfigur. Mit Software-Renderer auf dem Testrechner nur etwa 0,3 Bilder/s (siehe Stand 2026-12-19) |
 
 ![Wretcher](screenshots/wretcher-qrxwin32.png)
 ![Freedom Planet](screenshots/freedomplanet-qrxwin32.png)
@@ -1311,7 +1311,7 @@ schiebt die Maus erst mit `move -2000 -2000` in die Ecke und dann um den gewüns
 | Undertale (GameMaker 8.1) | „No sound device detected“, Pfeiltasten ungeprüft | ohne Meldung; Musik und Klänge (OpenAL über DirectSound, dazu MCI-WAV), Pfeiltasten im Spiel geprüft |
 | Factorio 0.2.10 (Allegro 5, OpenGL) | Karte schwarz, unter 1 Bild/s | spielbar: Laden, Hauptmenü und Spielmenü mit 41 Bildern/s (Programmzeit), die Kampagne zeigt die Karte mit Wasser, Erz, Bäumen, Wrack und Spielfigur (6–9 Bilder/s) sowie den Einführungstext. Rechts und unten liegt der Rand der Demo-Karte |
 | A Mystery Snowing Valley (TRLE/TRNG) | Thread wartet ewig auf ein Signal | Titel mit Kameraflug, Musik und Menü; „New Game“ lädt `Valley.TR4`. Lara fällt in den Schnee, nach etwa 25 s kehrt das Spiel zum Titel zurück (vermutlich stirbt sie beim Sturz); offen |
-| Cloudface (Unity 4.3) | `NullReferenceException`, dann „Thread … is not registered with the GC“ | Einstellungsdialog, „Play!“, Skripte und erste Szene werden geladen, kein Abbruch mehr. Das Bild bleibt schwarz, ein Bild dauert etwa 10 s Programmzeit (der Hauptthread steckt in Mono-Reflection); offen |
+| Cloudface (Unity 4.3) | `NullReferenceException`, dann „Thread … is not registered with the GC“ | spielbar: Einstellungsdialog, „Play!“, das Spielbild mit HUD, Plattformen und Spielfigur in 1024×768 (nach `IDirect3DDevice9::Reset`, siehe unten). Langsam: etwa 0,3 Bilder/s mit dem Software-Renderer des Testrechners |
 | You Still Won't Make It | Spielfigur nicht zu sehen | unverändert offen: Die Textur der Figur (512×1024) wird angelegt, in den aufgezeichneten Bildern aber nie gezeichnet |
 
 ![A Mystery Snowing Valley, Titel](screenshots/snowingvalley-title-qrxwin32.png)
@@ -1357,6 +1357,26 @@ Behobene Fehler:
   schaltet die Thread-Benachrichtigungen ab.
 
 Gegengeprüft: Land of Zombies (`tomb4.exe`), World of Goo, Lugaru und Gish laufen wie vorher.
+
+## Nachtrag (Stand 2026-12-19)
+
+- Cloudface: Unity legt das Direct3D-9-Gerät im kleinen ersten Fenster an (314×215) und ruft
+  dann `IDirect3DDevice9::Reset` mit 1024×768 auf. `Reset` war bisher ein leerer Stub, deshalb
+  war nur die linke obere Ecke des Spielbilds zu sehen (vorher wirkte das Bild schwarz, weil
+  nur die Einstellungsphase aufgezeichnet wurde). `Reset` (Direct3D 8 und 9) übernimmt jetzt die
+  neue Backbuffer-Größe, setzt Viewport und Render-Target zurück und liest
+  `EnableAutoDepthStencil` neu.
+- A Mystery Snowing Valley: Lara stirbt gleich nach dem Levelstart beim Aufprall im Schnee
+  (Sturz-Todespose, leerer Lebensbalken), auch ganz ohne Eingabe und auch mit Echtzeituhr
+  (`QRX_HL_REALTIME=1`). Am Takt liegt es also nicht; die Ursache ist offen.
+- You Still Won't Make It: Der Selbstentpacker entpackt und startet das Spiel weiterhin. Im
+  Testlauf beendete aber das Testskript den Entpacker (und damit das Spiel), weil die
+  Programmzeit des wartenden Prozesses schneller ablief; mit direkt gestartetem Spiel
+  laufen Vorspann, Titel, Weltauswahl und Levelauswahl. Die Maskottchen-Figur ist in der
+  Levelauswahl zu sehen. Ins erste Level kam das Skript diesmal nicht; ob die Spielfigur dort
+  gezeichnet wird, ist weiter offen.
+
+![Cloudface, Spielbild](screenshots/cloudface-game-qrxwin32.png)
 
 ## Nächste Schritte
 
