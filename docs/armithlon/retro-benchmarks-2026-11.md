@@ -1450,6 +1450,14 @@ ihren alten Eintrag. Jetzt meldet der Kern jede Änderung (`x86_map`, `x86_map_e
 `x86_unmap` → `x86_host_map_changed`, nur in diesem Build). `heap-test.c` (Schleife über 4 MB aus
 `VirtualAlloc` und `malloc`, 20 Runden): vorher 95 s (Interpreter 99 s), jetzt 1,0 s, gleiche Ausgabe.
 
+Nach dieser Korrektur blieben in den Läufen der Spiele einfache Befehle im Interpreter (Kettou
+Danmaku 65 Mio., FNaF 322 Mio.). Jetzt nativ: `INC`/`DEC`, wenn das Carry danach noch gelesen wird
+(das Carry von vorher geht in den Lazy-Zustand; vorher fiel der Befehl an den Interpreter, sobald
+ein `ret` oder indirekter Sprung folgte), `LOOP`, `LODS`/`STOS`/`MOVS` ohne `REP` (Bytes und
+Doppelworte, vorwärts), `CLD`/`STD`, und `RCL`/`RCR` sowie Rotationen mit später gelesenen Flags
+auf Registern (über `shift()` des Interpreters als leichter Aufruf). `ops-test.c` prüft das gegen
+den Interpreter.
+
 `tools/qrx86/retrobench/bench32.sh` baut alles, prüft JIT gegen Interpreter und misst. Unter
 qemu-aarch64 (beide Seiten emuliert; auf dem Pi sind die absoluten Zeiten andere):
 

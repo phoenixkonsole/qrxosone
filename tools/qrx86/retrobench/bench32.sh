@@ -18,6 +18,10 @@ now() { date +%s.%N; }
 fail=0
 a=$($RUN "$W" "$OUT/fist-test.exe" 2>/dev/null | md5sum); b=$(QRX86_NOJIT=1 $RUN "$W" "$OUT/fist-test.exe" 2>/dev/null | md5sum)
 [ "$a" = "$b" ] && echo "ok   fist/fild (JIT = interpreter)" || { echo "FAIL fist/fild"; fail=1; }
+# inc/dec keeping CF, LOOP, LODS/STOS/MOVS in both directions, rotates through carry
+i686-w64-mingw32-gcc -O1 -fno-omit-frame-pointer -static -o "$OUT/ops-test.exe" "$HERE/ops-test.c"
+a=$($RUN "$W" "$OUT/ops-test.exe" 2>/dev/null | md5sum); b=$(QRX86_NOJIT=1 $RUN "$W" "$OUT/ops-test.exe" 2>/dev/null | md5sum)
+[ "$a" = "$b" ] && echo "ok   inc/dec+CF, loop, lods/stos/movs, rcl/rcr/rol/ror (JIT = interpreter)" || { echo "FAIL ops"; fail=1; }
 # memory mapped after the JIT started (VirtualAlloc, malloc), protect and free: 2 rounds
 i686-w64-mingw32-gcc -O2 -static -o "$OUT/heap-test.exe" "$HERE/heap-test.c"
 a=$($RUN "$W" "$OUT/heap-test.exe" 2 2>/dev/null | md5sum); b=$(QRX86_NOJIT=1 $RUN "$W" "$OUT/heap-test.exe" 2 2>/dev/null | md5sum)
