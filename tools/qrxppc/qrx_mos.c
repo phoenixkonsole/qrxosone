@@ -1643,6 +1643,8 @@ static void save_task(qrx_mos_t *m)
     t->sig_alloc = m->sig_alloc;
     t->sig_recvd = m->sig_recvd;
     t->forbid = m->forbid;
+    if (m->tdnest_at)
+        t->tdnest = (uint8_t)(qrx_mos_rd8(m, m->tdnest_at) + 1u);
     t->io_err = m->io_err;
     t->cur_dir = m->cur_dir;
 }
@@ -1658,6 +1660,8 @@ static void load_task(qrx_mos_t *m, int i)
     m->sig_alloc = t->sig_alloc;
     m->sig_recvd = t->sig_recvd;
     m->forbid = t->forbid;
+    if (m->tdnest_at)
+        qrx_mos_wr8(m, m->tdnest_at, (uint8_t)(t->tdnest - 1u));
     m->io_err = t->io_err;
     m->cur_dir = t->cur_dir;
     qrx_mos_wr32(m, m->sysbase + 276, m->process); /* ThisTask */
@@ -2407,7 +2411,8 @@ static int exec_loop(qrx_mos_t *m)
         }
         if (m->slice_used >= TASK_SLICE && m->ntasks > 1 &&
             (m->depth == 0 || (m->ext_magic && !m->cpu68_run && m->depth == 1)) &&
-            m->forbid == 0 && st == QRX_PPC_OK) {
+            m->forbid == 0 && !(m->tdnest_at && (int8_t)qrx_mos_rd8(m, m->tdnest_at) >= 0) &&
+            st == QRX_PPC_OK) {
             /* the running task stays a candidate (last in the round
              * robin): without it, a slice end with only time-out waiters
              * elsewhere slept until their deadline instead of running on */

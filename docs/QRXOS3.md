@@ -1113,3 +1113,66 @@ qrx_ec64_run). QRXOS3 mit `--heartbeat 60` schreibt `QRXBT anchor` und `[libmap]
 Log; mit `llvm-nm` des Binaries (Anker `qrx_bt_anchor`) bzw. der Bibliothek (Vektor 1 =
 `*_1_*OpenLib`, Offset in `.text`) lassen sich die Rücksprungadressen auf dem Stack Funktionen
 zuordnen.
+
+## ixemul 80.1 und TeX Live 2025 (68k): Pakete an den Handler, USP (2026-12-19)
+
+Die 68k-Programme von TeX Live 2025 (kpsewhich, pdftex, tex, bibtex ...) laufen mit der echten
+ixemul.library 80.1 aus `TeX:Libs`. ixemul ruft für Dateien keine dos.library-Funktionen auf,
+sondern schickt DOS-Pakete direkt an den Handler (`GetDeviceProc` → `dvp_Port`, dann
+`PutMsg`). `qrx_mos_dos_packet` beantwortet jetzt:
+
+| Paket | Bedeutung | Umsetzung |
+|---|---|---|
+| 8 LOCATE_OBJECT | Lock auf Name relativ zum Lock | `qrx_mos_dos_lock_path` auf den vollen Namen |
+| 15, 19, 23, 24, 29 | FREE_LOCK, COPY_DIR, EXAMINE_OBJECT/NEXT, PARENT | UnLock, DupLock, Examine, ExNext, ParentDir |
+| 16, 17, 21, 22 | DELETE, RENAME, SET_PROTECT, CREATE_DIR | die dos.library-Funktion mit vollen Namen |
+| 28, 34 | SET_COMMENT, SET_DATE | DOSTRUE (nicht gespeichert) |
+| 40, 1027 | SAME_LOCK, IS_FILESYSTEM | Hostpfad-Vergleich, DOSTRUE |
+| 1004–1006 | FINDUPDATE/INPUT/OUTPUT | `Open`; die FileHandle des Programms übernimmt die Datei (`foreign`), END 1007 schließt sie |
+| 1030, 1031, 1034 | COPY_DIR_FH, PARENT_FH, EXAMINE_FH | DupLockFromFH (neu, -372), ParentOfFH, ExamineFH |
+
+Ein Name mit Gerät („TeXBin:share“) zählt ab der Wurzel des Locks, den `GetDeviceProc` lieferte.
+
+ixemuls `longjmp` (auch das Ende von `vfork`) setzt den Stack über `Supervisor()` mit
+`MOVE An,USP` und `RTE`. QRXOS3 merkt sich deshalb beim Eintritt in den Supervisor-Modus (Trap,
+`Supervisor()`) den Rahmen und den USP; das RTE des äußersten Rahmens kehrt auf den (evtl.
+geänderten) USP zurück, ein Trap innerhalb eines Supervisor-Abschnitts lässt den USP stehen.
+Supervisor-Abschnitte laufen im lokalen Interpreter, weil die Tür (Board-Dienst 19) USP und das
+S-Bit nicht überträgt. Vorher stand der Stack nach `longjmp` 16 Bytes daneben, und pdftex/kpsewhich
+stürzten beim Beenden in `vfork_done` ab.
+
+Programme mit vollem Pfad starten (`TeX:bin/m68k-amigaos/kpsewhich`, nicht `TeXBin:kpsewhich`):
+kpathsea leitet `SELFAUTOPARENT` (`/TeX`) aus dem Programmpfad ab und findet so
+`texmf-dist/web2c/texmf.cnf`.
+
+Fehlersuche: `Set QRX_OS3_BREAK "=12bdde"` setzt einen Haltepunkt auf eine absolute Adresse (auch
+in einer nachgeladenen Bibliothek; das Gleichheitszeichen in Anführungszeichen). Haltepunkte
+brauchen 6 Bytes Abstand und dürfen nicht auf 2-Byte-Befehlen wie `jsr (a0)` liegen.
+
+`GetDeviceProc(name, prev)` gibt wie bei AmigaOS das vorige DevProc frei, wenn kein weiterer
+Eintrag folgt. Vorher blieb dabei ein Lock liegen; nach ~25 Minuten pdflatex-Formatbau war die
+Lock-Tabelle (256) voll und `pdflatex.fmt` „could not be written“. Eine volle Tabelle steht jetzt
+einmal im Log.
+
+### Schnellere Bibliotheksaufrufe
+
+Jeder HLE-Aufruf verlässt die Tür, und der Code danach läuft im emulierten QRX OS One 64.
+Ein Aufruf kostete dort ~190 µs (nativ 0,6 µs). Ein malloc von ixemul braucht sechs davon,
+TeX braucht Millionen. Drei Änderungen:
+
+* exec-Fastpaths in 68k-Code (`exec_fast`, abschaltbar mit `QRX_OS3_NOFASTEXEC=1`):
+  * Forbid/Permit zählen in ExecBase->TDNestCnt (-1 = frei). Der Scheduler liest den Zähler, und
+    jeder Task behält seinen eigenen.
+  * FindTask(0) liest ThisTask.
+  * ObtainSemaphore nimmt eine freie Semaphore oder schachtelt in die eigene.
+  * ReleaseSemaphore zählt geschachtelte Halter herunter.
+  * Alles andere geht weiter an die HLE.
+* VBL und Chipset-Ticks laufen bei dicht aufeinanderfolgenden Aufrufen nur noch bei jedem 16.
+  Aufruf, nach normalen Zeitscheiben wie bisher.
+* Das Reggae-Polling läuft nur, solange eine Ausgabe spielt.
+* `blib_of` berechnet den Index jetzt aus der Adresse.
+
+Messung im Gast:
+* 400 000 Forbid/Permit brauchten 75 s, jetzt unter 1 s.
+* SetSignal kostet 150 statt 190 µs pro Aufruf.
+* Ein ixemul-malloc kostet jetzt 2 statt 6 HLE-Aufrufe.

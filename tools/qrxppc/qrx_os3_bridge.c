@@ -303,13 +303,14 @@ const unsigned qrx_os3_nblibs = NBLIBS;
 
 static const blib_t *blib_of(qrx_mos_t *m, uint32_t libi)
 {
-    unsigned k;
+    uintptr_t d, b0 = (uintptr_t)&qrx_os3_blib_defs[0];
     if (libi >= m->nlibs)
         return NULL;
-    for (k = 0; k < NBLIBS; k++)
-        if (m->libs[libi].def == &qrx_os3_blib_defs[k])
-            return &blibs[k];
-    return NULL;
+    /* (an index from the address: this runs before every library call of a 68k program) */
+    d = (uintptr_t)m->libs[libi].def;
+    if (d < b0 || d >= (uintptr_t)&qrx_os3_blib_defs[NBLIBS] || (d - b0) % sizeof(qrx_os3_blib_defs[0]))
+        return NULL;
+    return &blibs[(d - b0) / sizeof(qrx_os3_blib_defs[0])];
 }
 
 /* called before qrx_mos_init (qrx_mos_libs.c appends these definitions to the library list) */
