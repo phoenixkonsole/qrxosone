@@ -7,6 +7,7 @@
 
 #include <errno.h>
 #include <fcntl.h>
+#include <time.h>
 #include <stdlib.h>
 #include <string.h>
 #include <dirent.h>
@@ -582,6 +583,27 @@ static void f_FSRenameUnicode(qd_t *q)
     if (strcmp(src, dst) && !access(dst, F_OK)) { RET(-48); return; }   /* dupFNErr */
     if (rename(src, dst)) { RET(oserr(errno)); return; }
     if (A(4)) make_ref(q, A(4), dst);
+    RET(noErr);
+}
+/* FSExchangeObjects(ref, destRef): the two files swap their contents, the names (and refs) stay;
+ * iTunes saves its library like this. Atomic through renameat2(RENAME_EXCHANGE), else three renames. */
+static void f_FSExchangeObjects(qd_t *q)
+{
+    const char *pa = ref_path(q, A(0)), *pb;
+    if (!pa) { RET(paramErr); return; }
+    char a[4096], b[4096], t[4200];
+    snprintf(a, sizeof a, "%s", pa);
+    pb = ref_path(q, A(1));
+    if (!pb) { RET(paramErr); return; }
+    snprintf(b, sizeof b, "%s", pb);
+    if (getenv("QRX_DARWIN_TRACE_FILES")) fprintf(stderr, "qrx-darwin: FSExchangeObjects %s <-> %s\n", a, b);
+#ifdef RENAME_EXCHANGE
+    if (!renameat2(AT_FDCWD, a, AT_FDCWD, b, RENAME_EXCHANGE)) { RET(noErr); return; }
+#endif
+    snprintf(t, sizeof t, "%s.qrx-exchange", a);
+    if (rename(a, t)) { RET(oserr(errno)); return; }
+    if (rename(b, a)) { int e = errno; rename(t, a); RET(oserr(e)); return; }
+    if (rename(t, b)) { RET(oserr(errno)); return; }
     RET(noErr);
 }
 /* FNNotify(const FSRef *, FNMessage, OptionBits): nobody watches folders here */
@@ -1929,6 +1951,7 @@ const qd_export_t qd_carbon_files[] = {
     { "_FSGetCatalogInfo", f_FSGetCatalogInfo }, { "_FSGetVolumeInfo", f_FSGetVolumeInfo }, { "_FSGetVolumeParms", f_FSGetVolumeParms }, { "_FSOpenIterator", f_FSOpenIterator }, { "_FSCloseIterator", f_FSCloseIterator }, { "_FSGetCatalogInfoBulk", f_FSGetCatalogInfoBulk }, { "_FSCreateFileUnicode", f_FSCreateFileUnicode },
     { "_FSCreateDirectoryUnicode", f_FSCreateDirectoryUnicode }, { "_FSDeleteObject", f_FSDeleteObject },
     { "_FSMoveObject", f_FSMoveObject }, { "_FNNotify", f_FNNotify }, { "_FSRenameUnicode", f_FSRenameUnicode },
+    { "_FSExchangeObjects", f_FSExchangeObjects },
     { "_FSResolveAlias", f_FSResolveAlias }, { "_FSNewAlias", f_FSNewAlias }, { "_FSNewAliasMinimal", f_FSNewAliasMinimal },
     { "_FSNewAliasFromPath", f_FSNewAliasFromPath }, { "_FSUpdateAlias", f_FSUpdateAlias }, { "_GetAliasSize", f_GetAliasSize },
 #define P(n) { "_" #n, f_##n }

@@ -581,11 +581,54 @@ static uint32_t next_word(args_t *a)
     return qd_arg(a->q, a->reg++);
 }
 
+/* UTF-16 code unit(s) to UTF-8; returns the bytes written (at most 4) */
+static int utf8_of(uint32_t c, char *o)
+{
+    if (c < 0x80) { o[0] = (char)c; return 1; }
+    if (c < 0x800) { o[0] = (char)(0xC0 | c >> 6); o[1] = (char)(0x80 | (c & 63)); return 2; }
+    if (c < 0x10000) { o[0] = (char)(0xE0 | c >> 12); o[1] = (char)(0x80 | (c >> 6 & 63)); o[2] = (char)(0x80 | (c & 63)); return 3; }
+    o[0] = (char)(0xF0 | c >> 18); o[1] = (char)(0x80 | (c >> 12 & 63)); o[2] = (char)(0x80 | (c >> 6 & 63)); o[3] = (char)(0x80 | (c & 63));
+    return 4;
+}
+
+/* positional arguments (%2$@): the word offset of each argument number, from the conversions' sizes */
+#define FMT_MAXPOS 32
+static int format_positions(const char *f, int *off)
+{
+    int words[FMT_MAXPOS + 1] = { 0 }, maxp = 0;
+    while ((f = strchr(f, '%'))) {
+        f++;
+        if (*f == '%') { f++; continue; }
+        int pos = 0;
+        const char *d = f;
+        while (isdigit((unsigned char)*d)) pos = pos * 10 + (*d++ - '0');
+        if (*d != '$' || pos < 1 || pos > FMT_MAXPOS) return 0;      /* mixed or too many: no positions */
+        f = d + 1;
+        int lng = 0;
+        while (*f && strchr("-+ #0'.*123456789", *f)) f++;
+        for (;; f++) {
+            if (*f == 'l') lng++;
+            else if (*f == 'q' || *f == 'j') lng = 2;
+            else if (!strchr("hztL", *f) || !*f) break;
+        }
+        char c = *f ? *f++ : 0;
+        words[pos] = strchr("eEfFgGaA", c) || (lng >= 2 && strchr("diuxXoc", c)) ? 2 : 1;
+        if (pos > maxp) maxp = pos;
+    }
+    off[1] = 0;
+    for (int i = 2; i <= maxp + 1 && i <= FMT_MAXPOS; i++)
+        off[i] = off[i - 1] + (words[i - 1] ? words[i - 1] : 1);
+    return maxp;
+}
+
 /* format into a host buffer (grows); returns the length */
 static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
 {
     size_t cap = 256, len = 0;
     char *buf = malloc(cap);
+    int posoff[FMT_MAXPOS + 2];
+    int npos = strchr(fmt, '$') ? format_positions(fmt, posoff) : 0;
+    const args_t base = *a;
     #define PUT(s, n) do { size_t _n = (n); while (len + _n + 1 > cap) buf = realloc(buf, cap *= 2); \
                            memcpy(buf + len, (s), _n); len += _n; } while (0)
     while (*fmt) {
@@ -599,6 +642,16 @@ static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
         char spec[64];
         int sl = 0, lng = 0, h = 0;
         spec[sl++] = *fmt++;
+        if (npos && isdigit((unsigned char)*fmt)) {      /* %N$: jump to argument N */
+            int pos = 0;
+            const char *d = fmt;
+            while (isdigit((unsigned char)*d)) pos = pos * 10 + (*d++ - '0');
+            if (*d == '$' && pos >= 1 && pos <= npos) {
+                *a = base;
+                if (a->mem) a->mem += 4 * (uint32_t)posoff[pos]; else a->reg += posoff[pos];
+                fmt = d + 1;
+            }
+        }
         while (*fmt && strchr("-+ #0'", *fmt) && sl < 40)
             spec[sl++] = *fmt++;
         if (*fmt == '*') { sl += snprintf(spec + sl, 12, "%d", (int32_t)next_word(a)); fmt++; }
@@ -655,9 +708,25 @@ static size_t format(qd_t *q, const char *fmt, args_t *a, char **out)
             free(t);
             continue;
         }
-        case 'C': case 'S':
-            next_word(a);
+        case 'C':       /* unichar */
+            n = utf8_of(next_word(a) & 0xFFFF, tmp);
             break;
+        case 'S': {     /* zero-terminated UTF-16 (big-endian in PowerPC memory) */
+            uint32_t p = next_word(a);
+            if (!p) { PUT("(null)", 6); continue; }
+            for (int i = 0; i < 1 << 20; i++, p += 2) {
+                uint32_t c = (uint32_t)qd_ptr(q, p)[0] << 8 | qd_ptr(q, p)[1];
+                if (!c) break;
+                if (c >= 0xD800 && c < 0xDC00) {
+                    uint32_t c2 = (uint32_t)qd_ptr(q, p + 2)[0] << 8 | qd_ptr(q, p + 2)[1];
+                    if (c2 >= 0xDC00 && c2 < 0xE000) { c = 0x10000 + ((c - 0xD800) << 10) + (c2 - 0xDC00); p += 2; }
+                }
+                char u[4];
+                int m = utf8_of(c, u);
+                PUT(u, (size_t)m);
+            }
+            continue;
+        }
         case 'n':
             qd_w32(q, next_word(a), (uint32_t)len);
             break;

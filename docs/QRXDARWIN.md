@@ -570,11 +570,23 @@ NSOutlineView mit Ordnern, Aufklappen und Auto-Click-Checkboxen; der Verlauf ist
   schon beendet wurde), `QRX_DARWIN_TRACE_LOCKEY=Schlüssel` (wer `CFBundleCopyLocalizedString` danach fragt),
   `QRX_DARWIN_TRACE_SETSTR=Text` (wer einer Zelle diesen Text gibt), `QRX_DARWIN_TRACE_ERRNO=n`.
 
-Stand: Eine selbst erzeugte WAV-Datei (Sinuston) in „Automatically Add to iTunes“ wird importiert, nach
-`iTunes Media/Music/Unknown Artist/Unknown Album/` verschoben und mit Länge, Bitrate und Abtastrate in die
-Bibliothek eingetragen; Bibliothek und XML werden geschrieben. Offen: Die Titelliste rechts bleibt noch leer
-(iTunes zeichnet sie mit eigenem View-System in `ITBackingHostView`), Wiedergabe ungetestet; die Dialoge „unknown
-error (-50)“ und „could not connect to the iTunes Store“ kommen aus dem Store-Code (HTTP-Streams fehlen).
+- **Formatierung:** printf/CFString-Formate verstehen Positionsangaben (`%2$@`, iTunes' Statuszeile
+  „%1$S, %2$S, %3$S“) sowie `%S` (nullterminiertes UTF-16) und `%C` (unichar).
+- **Locale:** `CFLocaleGetValue` kennt auch die Schreibweise der exportierten Konstanten
+  (`kCFLocaleDecimalSeparator` …); `GetIntlResource` liefert `itl0` (Dezimal-/Tausendertrennzeichen, Datumsreihenfolge,
+  12/24 Stunden, metrisch) und `itl1` (Tages-/Monatsnamen) aus der globalen Locale von QRX OS One.
+  Debug: `QRX_DARWIN_TRACE_LOCALE=1`.
+- **Dateien:** `FSExchangeObjects` (tauscht Inhalte, Namen bleiben; über `renameat2(RENAME_EXCHANGE)`) – so speichert
+  iTunes Bibliothek und XML nach einer Änderung.
+- **Maus:** `GetCurrentButtonState`/`GetCurrentEventButtonState` (iTunes' eigene Knöpfe verfolgen damit die Maus).
+
+Stand: Eine selbst erzeugte WAV-Datei (Sinuston 440/660 Hz) in „Automatically Add to iTunes“ wird importiert,
+nach `iTunes Media/Music/Unknown Artist/Unknown Album/` verschoben und mit Länge, Bitrate und Abtastrate in die
+Bibliothek eingetragen; Bibliothek und XML werden geschrieben und beim nächsten Start gelesen. Die Titelliste
+zeigt den Titel, die Statuszeile „1 song, 8 seconds, 1.4 MB“. **Play spielt den Titel ab:** das LCD zeigt Titel und
+Fortschritt, die Ausgabe-Unit von CoreAudio liefert die Samples (mit `SDL_AUDIODRIVER=disk` nachgeprüft: 8 s,
+links 440 Hz, rechts 660 Hz). Offen: die Dialoge „unknown error (-50)“ und „could not connect to the iTunes Store“
+kommen aus dem Store-Code (HTTP-Streams fehlen); Cover Flow, iPod und AAC-Kodierung fehlen.
 
 ## Fahrplan
 

@@ -9,6 +9,7 @@
  */
 #define _GNU_SOURCE
 #include "qd.h"
+#include "../qrxlocale/qrx_syslocale.h"
 
 #include <math.h>
 #include <stdio.h>
@@ -575,7 +576,53 @@ static void f_GetIndString(qd_t *q)
     for (int i = 1; i < index; i++) s += 1 + *qd_ptr(q, s);
     memcpy(qd_ptr(q, out), qd_ptr(q, s), 1 + *qd_ptr(q, s));
 }
-static void f_GetIntlResource(qd_t *q) { uint32_t h = new_handle(q, 256); memset(qd_ptr(q, deref(q, h)), 0, 256); RET(h); }
+/* GetIntlResource(id): 'itl0' (numbers, time) and 'itl1' (day and month names) from the global locale
+ * of QRX OS One; other ids are zero-filled. One handle per id, like the System file's resources. */
+const qrx_syslocale_t *qd_sys_locale(void);
+static char intl_char(const char *s, char dflt) { return s[0] && !(s[0] & 0x80) && !s[1] ? s[0] : dflt; }
+static void f_GetIntlResource(qd_t *q)
+{
+    static uint32_t cache[8];
+    int id = (int16_t)A(0);
+    if (id >= 0 && id < 8 && cache[id]) { RET(cache[id]); return; }
+    uint32_t h = new_handle(q, 512), p = deref(q, h);
+    uint8_t *r = qd_ptr(q, p);
+    memset(r, 0, 512);
+    const qrx_syslocale_t *l = qd_sys_locale();
+    if (id == 0) {                      /* Intl0Rec */
+        int h24 = strstr(l->time_fmt, "%H") != NULL;
+        r[0] = (uint8_t)intl_char(l->decimal, '.');
+        r[1] = (uint8_t)intl_char(l->group, ',');
+        r[2] = r[0] == ',' ? ';' : ',';                     /* list separator */
+        r[3] = !strcmp(l->currency, "EUR") ? 0xDB : (uint8_t)intl_char(l->currency_sign, '$');   /* euro in MacRoman */
+        r[6] = 0xA0;                                        /* currSymLead | currNegSym */
+        const char *d = l->date_short;                      /* dateOrder: 0 mdy, 1 dmy, 2 ymd */
+        const char *pd = strstr(d, "%d"), *pm = strstr(d, "%m"), *py = strstr(d, "%Y");
+        if (!py) py = strstr(d, "%y");
+        r[7] = py && pm && py < pm ? 2 : pd && pm && pd < pm ? 1 : 0;
+        r[8] = 0x60;                                        /* century | monthLeadingZero... */
+        r[9] = pd && pd[2] && pd[2] != '%' ? (uint8_t)pd[2] : '/';
+        r[10] = h24 ? 0 : 255;                              /* timeCycle: 0 = 24 hours, 255 = 12 hours */
+        r[11] = 0xE0;                                       /* leading zeros */
+        memcpy(r + 12, "AM\0\0", 4);
+        memcpy(r + 16, "PM\0\0", 4);
+        r[20] = ':';
+        r[29] = l->metric ? 255 : 0;
+        r[30] = 0; r[31] = 0;
+    } else if (id == 1) {               /* Intl1Rec: days[7] and months[12] as Str15 */
+        static const char *days[7] = { "Sunday", "Monday", "Tuesday", "Wednesday", "Thursday", "Friday", "Saturday" };
+        static const char *mons[12] = { "January", "February", "March", "April", "May", "June", "July", "August",
+                                        "September", "October", "November", "December" };
+        for (int i = 0; i < 7; i++) { r[i * 16] = (uint8_t)strlen(days[i]); memcpy(r + i * 16 + 1, days[i], strlen(days[i])); }
+        for (int i = 0; i < 12; i++) { r[112 + i * 16] = (uint8_t)strlen(mons[i]); memcpy(r + 112 + i * 16 + 1, mons[i], strlen(mons[i])); }
+        r[307] = 3;                                         /* abbrLen */
+        memcpy(r + 312, ", ", 2);                           /* st1..st3: separators of the long date (4-byte fields) */
+        memcpy(r + 316, " ", 1);
+        memcpy(r + 320, ", ", 2);
+    }
+    if (id >= 0 && id < 8) cache[id] = h;
+    RET(h);
+}
 static void f_CopyPascalStringToC(qd_t *q)
 {
     uint8_t n = *qd_ptr(q, A(0));
