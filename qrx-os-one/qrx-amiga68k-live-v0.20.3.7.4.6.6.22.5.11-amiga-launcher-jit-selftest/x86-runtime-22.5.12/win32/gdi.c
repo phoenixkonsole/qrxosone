@@ -630,6 +630,49 @@ FN(g_GetGlyphIndicesA) {
     for (i = 0; i < a[2] && i < 0x10000u; i++) x86_wr16(C, a[3] + i * 2, x86_rd8(C, a[1] + i));
     return a[2];
 }
+/* GetCharacterPlacement(hdc, str, count, max extent, GCP_RESULTS*, flags): left to right, one
+   glyph per character (the glyph index is the character), the advances from the font. Returns
+   height << 16 | width. D3DX's ID3DXFont lays out its text so. */
+static uint32_t char_placement(qwin *w, uint32_t *a, int wide)
+{
+    uint32_t r = a[4], n = a[2], i, x = 0, fit = 0, outs, order, dx, caret, cls, glyphs, maxg;
+    qdc *d = DCP(w, a[0]);
+    int bold = 0, fi = d ? font_of(w, d, &bold) : 0;
+    if (n > 0x10000u) n = 0x10000u;
+    maxg = r ? RD32(r + 28) : n;
+    if (r && maxg < n) n = maxg;
+    outs = r ? RD32(r + 4) : 0; order = r ? RD32(r + 8) : 0; dx = r ? RD32(r + 12) : 0;
+    caret = r ? RD32(r + 16) : 0; cls = r ? RD32(r + 20) : 0; glyphs = r ? RD32(r + 24) : 0;
+    for (i = 0; i < n; i++) {
+        uint32_t ch = wide ? x86_rd16(C, a[1] + i * 2u) : x86_rd8(C, a[1] + i);
+        int cw = char_w(w, a[0], ch);
+        if ((a[5] & 0x00080000u) && a[3] && x + (uint32_t)cw > a[3]) break;   /* GCP_MAXEXTENT */
+        if (outs) { if (wide) x86_wr16(C, outs + i * 2u, (uint16_t)ch); else x86_wr8(C, outs + i, (uint8_t)ch); }
+        if (order) WR32(order + i * 4u, i);
+        if (dx) WR32(dx + i * 4u, (uint32_t)cw);
+        if (caret) WR32(caret + i * 4u, x);
+        if (cls) x86_wr8(C, cls + i, 0);
+        if (glyphs) x86_wr16(C, glyphs + i * 2u, (uint16_t)ch);
+        x += (uint32_t)cw; fit++;
+    }
+    if (r) { WR32(r + 28, fit); WR32(r + 32, fit); }
+    return (uint32_t)FD(fi)->height << 16 | (x & 0xFFFFu);
+}
+FN(g_GetCharacterPlacementW) { return char_placement(w, a, 1); }
+FN(g_GetCharacterPlacementA) { return char_placement(w, a, 0); }
+/* GetFontUnicodeRanges(hdc, GLYPHSET*): the built-in fonts cover Basic Latin and Latin-1. With no
+   buffer it answers the size needed. D3DX looks this function up before its first font and fails
+   that font without it (Rocket Club). */
+FN(g_GetFontUnicodeRanges)
+{
+    static const uint16_t rg[][2] = { { 0x20, 0x5F }, { 0xA0, 0x60 } };
+    uint32_t g = a[1], i, n = 2, size = 16u + 4u * n;
+    (void)w;
+    if (!g) return size;
+    WR32(g, size); WR32(g + 4, 0); WR32(g + 8, 0x5Fu + 0x60u); WR32(g + 12, n);
+    for (i = 0; i < n; i++) { x86_wr16(C, g + 16 + i * 4u, rg[i][0]); x86_wr16(C, g + 18 + i * 4u, rg[i][1]); }
+    return size;
+}
 FN(g_GetTextExtentExPointW) {            /* (hdc, str, n, max extent, *fit, *widths, *size) */
     uint32_t b[4];
     wchar16 t[512];
@@ -754,7 +797,9 @@ FN(g_ExtTextOutW) {      /* (hdc, x, y, options, lprect, lpString, count, lpDx) 
     if (n > 1023) n = 1023;
     for (i = 0; i < n; i++) t[i] = x86_rd16(C, a[5] + (uint32_t)i * 2);
     bk = d->bkmode;
-    if (a[3] & 2) d->bkmode = 1;           /* ETO_OPAQUE already filled the rectangle */
+    if ((a[3] & 2) && a[4]) d->bkmode = 1; /* ETO_OPAQUE already filled the rectangle; without one
+                                              the background mode paints the cells (D3DX's glyph
+                                              cache draws each glyph so over the last one) */
     text_out(w, d, (int32_t)a[1], (int32_t)a[2], t, n);
     d->bkmode = bk;
     return 1;
@@ -837,8 +882,29 @@ static uint32_t make_font(qwin *w, int32_t height, int weight, int pitch)
     else if (ht <= 17) f = F_UI16;
     else if (ht <= 22) f = F_UI20;
     else f = F_UI25;
-    if (o) { o->font = f; o->width = weight; }
+    if (o) { o->font = f; o->width = weight; o->x = height; o->y = pitch; }
     return h;
+}
+/* GetObject of a font: the LOGFONT it was made from, as far as it is kept (height, weight,
+   pitch), with the face name "Tahoma". Wide: LOGFONTW (92 bytes), else LOGFONTA (60). Uniscribe
+   asks so for the font selected in a DC (D3DX's ID3DXFont, Rocket Club). */
+uint32_t qw_font_logfont(qwin *w, uint32_t h, uint32_t size, uint32_t buf, int wide)
+{
+    static const char face[] = "Tahoma";
+    qobj *o = O(w, h, GO_FONT);
+    uint32_t need = wide ? 92u : 60u, i;
+    if (!o) return 0;
+    if (!buf) return need;
+    if (size < need) need = size;
+    for (i = 0; i + 4 <= need; i += 4) WR32(buf + i, 0);
+    for (; i < need; i++) x86_wr8(C, buf + i, 0);
+    if (need >= 4) WR32(buf, (uint32_t)o->x);
+    if (need >= 20) WR32(buf + 16, (uint32_t)(o->width ? o->width : 400));
+    if (need >= 28) x86_wr8(C, buf + 27, (uint8_t)(o->y & 3));
+    for (i = 0; face[i] && 28u + (i + 1u) * (wide ? 2u : 1u) <= need; i++) {
+        if (wide) x86_wr16(C, buf + 28 + i * 2u, (uint8_t)face[i]); else x86_wr8(C, buf + 28 + i, (uint8_t)face[i]);
+    }
+    return need;
 }
 FN(g_CreateFontW) { UNUSED; return make_font(w, (int32_t)a[0], (int)a[4], (int)(a[12] & 3)); }
 FN(g_CreateFontIndirectW) { return make_font(w, (int32_t)RD32(a[0]), (int)RD32(a[0] + 16), x86_rd8(C, a[0] + 27) & 3); }
@@ -915,6 +981,7 @@ FN(g_GetBitmapBits) {
 FN(g_GetObjectW) {
     qobj *o = O(w, a[0], 0);
     if (!o) return 0;
+    if (o->type == GO_FONT) return qw_font_logfont(w, a[0], a[1], a[2], 1);
     if (o->type == GO_BITMAP && a[1] >= 24) {
         uint32_t i;
         for (i = 0; i < 24; i += 4) WR32(a[2] + i, 0);
@@ -1761,7 +1828,7 @@ const qhle qw_gdi32[] = {
     G("SetTextAlign", g_SetTextAlign, 2), G("SetROP2", g_SetROP2, 2), G("GetROP2", g_GetROP2, 1),
     G("GetGlyphOutlineW", g_GetGlyphOutlineW, 7), G("GetGlyphOutlineA", g_GetGlyphOutlineA, 7), G("GetCharABCWidthsW", g_GetCharABCWidthsW, 4), G("GetCharABCWidthsA", g_GetCharABCWidthsW, 4), G("GetCharABCWidthsI", g_GetCharABCWidthsI, 5), G("GetCharWidthI", g_GetCharWidthI, 5),
     G("GetCharWidth32W", g_GetCharWidth32W, 4), G("GetCharWidth32A", g_GetCharWidth32W, 4), G("GetCharWidthW", g_GetCharWidth32W, 4),
-    G("GetGlyphIndicesW", g_GetGlyphIndicesW, 5), G("GetGlyphIndicesA", g_GetGlyphIndicesA, 5),
+    G("GetGlyphIndicesW", g_GetGlyphIndicesW, 5), G("GetGlyphIndicesA", g_GetGlyphIndicesA, 5), G("GetCharacterPlacementW", g_GetCharacterPlacementW, 6), G("GetCharacterPlacementA", g_GetCharacterPlacementA, 6), G("GetFontUnicodeRanges", g_GetFontUnicodeRanges, 2),
     G("GetTextExtentPoint32W", g_GetTextExtentPoint32W, 4), G("GetTextExtentPointW", g_GetTextExtentPoint32W, 4), G("GetTextExtentExPointW", g_GetTextExtentExPointW, 7), G("StretchDIBits", g_StretchDIBits, 13), G("SetDIBitsToDevice", g_SetDIBitsToDevice, 12), G("SetDIBits", g_SetDIBits, 7),
     G("GetTextMetricsW", g_GetTextMetricsW, 2), G("GetObjectType", g_GetObjectType, 1), G("GetTextFaceA", g_GetTextFaceA, 3), G("GetTextFaceW", g_GetTextFaceW, 3), G("GdiGetCharDimensions", g_GdiGetCharDimensions, 3), G("TextOutW", g_TextOutW, 5), G("ExtTextOutW", g_ExtTextOutW, 8),
     G("EnumFontFamiliesExW", g_EnumFontFamiliesExW, 5), G("EnumFontFamiliesExA", g_EnumFontFamiliesExA, 5),

@@ -24,9 +24,19 @@ static uint32_t g_scratch;
 const QRXHostApi qrx_api_vk[] = { { NULL, 0, NULL } };
 const QRXHostApi qrx_api_vk_procs[] = { { NULL, 0, NULL } };
 
+/* For Direct3D: a window's client size, height << 16 | width (0 if it is no window) */
+static qwin *g_inproc_w;
+static uint32_t inproc_client_size(uint32_t hwnd)
+{
+    qwnd *x = g_inproc_w ? W(g_inproc_w, hwnd) : NULL;
+    if (!x || x->cw <= 0 || x->ch <= 0) return 0;
+    return (uint32_t)(x->ch & 0xFFFF) << 16 | (uint32_t)(x->cw & 0xFFFF);
+}
+
 int qw_inproc_api(qwin *w, uint32_t op, uint32_t idx, const char *name)
 {
     const QRXHostApi *f = qrx_hostapi_find(name);
+    {   extern uint32_t (*qrx_d3d_client_size)(uint32_t hwnd); g_inproc_w = w; qrx_d3d_client_size = inproc_client_size; }
     extern uint64_t qrx_hg_pixels(void);
     qw_gpu_pixels = qrx_hg_pixels;         /* the headless clock charges the GPU's work */
     {   extern uint64_t qrx_hg_frames(void); qw_gpu_frames = qrx_hg_frames; }
@@ -79,7 +89,7 @@ int qw_inproc_call(qwin *w, x86cpu *c, uint32_t idx)
         extern int qrx_d3d8_tracing(void);
         if (qrx_d3d8_tracing()) fprintf(stderr, "[D3DC] %s(%08x, %08x, %08x, %08x, %08x) = %08x\n", f->name ? f->name : "?", a[0], a[1], a[2], a[3], a[4], r);
     }
-    if (w->trace) qw_log(w, "host %s(%08x, %08x, %08x, %08x) = %08x", f->name ? f->name : "?", a[0], a[1], a[2], a[3], r);
+    if (w->trace && !getenv("QRX_TRACE_NOHOST")) qw_log(w, "host %s(%08x, %08x, %08x, %08x) = %08x", f->name ? f->name : "?", a[0], a[1], a[2], a[3], r);
     if (c->fault) return 1;
     c->r[X86_EAX] = r;
     c->r[X86_ESP] = sp + 4u + (f->nargs > 0 ? (uint32_t)f->nargs * 4u : 0u);

@@ -1394,7 +1394,7 @@ Gegengeprüft: Land of Zombies (`tomb4.exe`), World of Goo, Lugaru und Gish lauf
 | Mini Metro alpha 12 (Unity) | Zip, Unity-Konfigurationsdialog „MiniMetro Configuration“ | Auflösung gewählt, „Play!“ | spielbar: Hinweis „Warning: Prerelease!“, Karte mit Fluss und Stationen, Fahrgäste, die Wochentage laufen, am Ende „Game Over“ wegen überfüllter Station. Die Registerkarten im Konfigurationsdialog bleiben leer (nur Darstellung) |
 | Five Nights at Freddy's (Demo 1.13, Clickteam Fusion 2.5, Direct3D 9) | Clickteam Install Creator | Willkommen, Ziel (Verzeichnis anlegen), Bestätigung, Installation (221 MB), „successfully installed“ | spielbar: Menü mit Rauschen, Zeitungsintro, Nacht 1 im Büro mit Türen, Licht, Stromanzeige und Uhr (12 → 1 AM); die Ansicht folgt der Maus |
 | Liberation '71 (Unity, frei) | Zip ohne Installer | – | Hauptmenü; „Start Game“ lädt das erste Level (im Interpreter sehr langsam) |
-| Rocket Club (Demo) | WISE-artiger Selbstentpacker, dazu das Visual-C++-2005-Redistributable von Microsoft (`vcredist_x86.exe`, IExpress + Windows Installer) | Spiel: alle Seiten, 15 MB nach `C:\games\RocketClub`; Redistributable: Lizenz „Yes“, msiexec installiert MFC80, CRT, ATL und OpenMP nach `C:\WINDOWS\winsxs` | läuft: MFC-Hauptfenster mit Menü, die Direct3D-9-Szene zeigt das Sonnensystem mit Sonne, Umlaufbahnen und Sternen. Die D3DX-Schrift erscheint noch als Blöcke |
+| Rocket Club (Demo) | WISE-artiger Selbstentpacker, dazu das Visual-C++-2005-Redistributable von Microsoft (`vcredist_x86.exe`, IExpress + Windows Installer) | Spiel: alle Seiten, 15 MB nach `C:\games\RocketClub`; Redistributable: Lizenz „Yes“, msiexec installiert MFC80, CRT, ATL und OpenMP nach `C:\WINDOWS\winsxs` | spielbar: MFC-Hauptfenster mit Menü, „Blast Off“ → „Pick Your Galaxy“ → „Solo“. Im Spiel stimmen HUD, Radar, Knopfleiste und die D3DX-Schrift (Bobs Begrüßung „Welcome to Rocket Club!“). „ok“ schließt den Dialog, danach fliegt man im Sternsystem (rund 22–27 Bilder/s laut Spielanzeige) |
 | 決闘弾幕 (Kettou Danmaku, C86-Probeversion, DX Library) | von der CD-ISO | – | startet ohne Absturz, lädt aber im Interpreter zu langsam: das Dekodieren der PNG-Bilder aus `Img.dat` (61 MB) dauert länger als der Testlauf |
 
 ![Mini Metro, Spiel](screenshots/minimetro-game-qrxwin32.png)
@@ -1405,6 +1405,8 @@ Gegengeprüft: Land of Zombies (`tomb4.exe`), World of Goo, Lugaru und Gish lauf
 ![Rocket Club, Setup](screenshots/rocketclub-setup-qrxwin32.png)
 ![Rocket Club, Hauptfenster (MFC 8)](screenshots/rocketclub-window-qrxwin32.png)
 ![Rocket Club, Direct3D-Szene](screenshots/rocketclub-game-qrxwin32.png)
+![Rocket Club, Begrüßung im Spiel (D3DX-Schrift)](screenshots/rocketclub-welcome-qrxwin32.png)
+![Rocket Club, im Sternsystem](screenshots/rocketclub-ingame-qrxwin32.png)
 
 Fehler, die diese Demos aufgedeckt haben:
 
@@ -1418,12 +1420,23 @@ Fehler, die diese Demos aufgedeckt haben:
 - Große Blöcke, die nicht mehr in den 512-MB-Heap des Programms passen, kommen in den
   Oberflächenbereich über 2 GB statt zu scheitern: Five Nights at Freddy's hält rund 700 MB
   Bilder des Büros (je 1600×720 Pixel) im Speicher.
+- Rocket Club, D3DX-Schrift: `GetFontUnicodeRanges` fehlte, deshalb scheiterte das erste
+  `D3DXCreateFont`. Uniscribe (usp10) braucht `GetObjectW/A` für Schriften (LOGFONT). Außerdem
+  malt `ExtTextOutW` mit `ETO_OPAQUE` ohne Rechteck jetzt den Hintergrund der Zelle. Vorher
+  blieb die vorige Glyphe in der DIB-Section stehen.
+- Z-Reihenfolge der Kindfenster wie unter Windows: neue Kinder kommen nach unten,
+  `SetWindowPos`/`BringWindowToTop` ordnen um, und das Hit-Testing folgt dieser Reihenfolge.
+  Vorher bekam eine zweite, später angelegte MFC-Ansicht die Mausklicks.
+- Direct3D 8/9 im Fenstermodus mit Backbuffer 0×0: Die Größe kommt jetzt wie unter Windows aus
+  dem Client-Bereich des Fensters (Rocket Club: 758×528 statt 640×480). Rocket Club prüft die
+  Klicks in Backbuffer-Pixeln.
+- `CW_USEDEFAULT` ergibt jetzt 3/4 des Bildschirms.
 
 Noch offen: Five Nights at Freddy's skaliert sein 1280×720-Bild auf das 1024×768-Fenster, am
 linken Rand fehlen dabei etwa 64 Pixel. Kettou Danmaku und das Laden der Unity-Level brauchen
-einen schnelleren 32-Bit-Kern (siehe den 32-Bit-JIT unten). Rocket Club: die Glyphen der
-D3DX-Schrift (Microsofts `d3dx9_39.dll` zeichnet sie über GDI in eine DIB-Section) kommen als
-Blöcke an, und der Fenster-Schnappschuss zeigt die Direct3D-Ausgabe nicht im Fenster.
+einen schnelleren 32-Bit-Kern (siehe den 32-Bit-JIT unten). Rocket Club: Der
+Fenster-Schnappschuss zeigt die Direct3D-Ausgabe nicht im Fenster (die Bilder oben stammen aus
+der Direct3D-Aufnahme), und Dialogtitel werden auf einen Buchstaben gekürzt.
 
 ### Windows Installer: DLL-Custom-Actions (Stand 2026-12-20)
 

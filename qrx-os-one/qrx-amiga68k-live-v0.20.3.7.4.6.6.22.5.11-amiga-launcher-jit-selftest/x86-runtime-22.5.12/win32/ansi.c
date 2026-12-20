@@ -296,7 +296,11 @@ FN(a_FindResourceA) {
    resource of each name is all there is. 3DMark2001's setup asks so. */
 FN(a_FindResourceExA) { uint32_t b2[3]; b2[0] = a[0]; b2[1] = a[2]; b2[2] = a[1]; return a_FindResourceA(w, b2); }
 FN(a_FindResourceExW) { uint32_t b2[3]; b2[0] = a[0]; b2[1] = a[2]; b2[2] = a[1]; return callw(w, "kernel32", "FindResourceW", b2); }
-FN(a_GetObjectA) { return callw(w, "gdi32", "GetObjectW", a); }    /* bitmaps: identical layout */
+uint32_t qw_font_logfont(qwin *w, uint32_t h, uint32_t size, uint32_t buf, int wide);
+FN(a_GetObjectA) {                     /* bitmaps: identical layout; fonts: LOGFONTA */
+    uint32_t r = qw_font_logfont(w, a[0], a[1], a[2], 0);
+    return r ? r : callw(w, "gdi32", "GetObjectW", a);
+}
 FN(a_CreateFontA) { return callw(w, "gdi32", "CreateFontW", a); }  /* face name is not used */
 FN(a_CreateFontIndirectA) { return callw(w, "gdi32", "CreateFontIndirectW", a); }   /* first 28 bytes identical */
 FN(a_GetTextMetricsA) {

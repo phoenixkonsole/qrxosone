@@ -40,12 +40,14 @@ const QRXHostApi *qrx_d3d_thunks[HOST_THUNK_LAST+1u];
 static uint32_t next_thunk=HOST_THUNK_FIRST;
 typedef struct { const char *iface,*method; QRXHostApiFn fn; } Impl;
 static const Impl impls[];
+static QRXHostApiFn sb_wrap(const char *iface,const char *method,QRXHostApiFn fn);
 static const QRXHostApi *make_entry(const char *iface,const VMethod *m){
     QRXHostApi *e=malloc(sizeof(*e));
     QRXHostApiFn fn=NULL;
     extern uint32_t qrx_d3d_unimpl(x86cpu*,const uint32_t*);
     for(const Impl *i=impls;i->iface;i++)
         if(!strcmp(i->method,m->name)&&(!i->iface[0]||!strcmp(i->iface,iface))){fn=i->fn;break;}
+    if(fn)fn=sb_wrap(iface,m->name,fn);
     e->name=m->name;e->nargs=m->nargs;e->fn=fn?fn:qrx_d3d_unimpl;
     return e;
 }
@@ -81,7 +83,9 @@ static uint32_t ensure_vtable(x86cpu *c,unsigned which){
     v->vt=mem;v->count=n;
     return mem;
 }
+static uint32_t sb_scratch;       /* guest memory for the pointer arguments of a replayed Set call */
 void qrx_d3d_new_process(void){
+    sb_scratch=0;
     for(size_t i=0;i<sizeof(vtables)/sizeof(vtables[0]);i++)vtables[i].vt=0;
 }
 /* For function pointers handed out at run time, such as vkGetInstanceProcAddr's. */
@@ -268,14 +272,31 @@ DF(GetDevice){
 }
 /* d3d8!DebugSetMute: the debug runtime's switch, nothing to do */
 DF(DebugSetMute){NOARGS;return 0;}
+/* The client size of a window (height << 16 | width), 0 if unknown: set by a host that has the
+   windows (qrx-win32's in-process build). */
+uint32_t (*qrx_d3d_client_size)(uint32_t hwnd);
+/* A windowed backbuffer of width or height 0 takes the client area of the device window (the
+   focus window when the parameters name none), as in Direct3D 8/9: Rocket Club leaves both 0
+   and hit-tests its mouse in backbuffer pixels. */
+static void bb_from_window(x86cpu *c,uint32_t pp,uint32_t focus,unsigned *w,unsigned *h){
+    uint32_t win,hw,sz;
+    if(*w&&*h)return;
+    win=x86_rd32(c,pp+(is8?28u:32u));hw=x86_rd32(c,pp+(is8?24u:28u));
+    if(!win||!qrx_d3d_client_size)return;
+    sz=qrx_d3d_client_size(hw?hw:focus);
+    if(!sz)return;
+    if(!*w)*w=sz&0xFFFFu;
+    if(!*h)*h=sz>>16;
+}
 DF(CreateDevice){
     /* this, adapter, type, hwnd, flags, presentparams, out */
     uint32_t pp=a[5];
     cur_rt_surf=0;
+    is8=x86_rd32(c,a[0])==vtables[VT_D3D8].vt;
     bb_w=x86_rd32(c,pp);bb_h=x86_rd32(c,pp+4);
+    bb_from_window(c,pp,a[3],&bb_w,&bb_h);
     if(!bb_w)bb_w=640;
     if(!bb_h)bb_h=480;
-    is8=x86_rd32(c,a[0])==vtables[VT_D3D8].vt;
     uint32_t dev=new_object(c,is8?VT_DEV8:VT_DEV9,0);
     if(!dev)return 0;
     ensure_state();
@@ -294,6 +315,7 @@ DF(DevReset){
     uint32_t pp=a[1];
     if(!pp)return D3DERR_INVALIDCALL;
     unsigned w=x86_rd32(c,pp),h=x86_rd32(c,pp+4);
+    bb_from_window(c,pp,0,&w,&h);
     if(!w)w=bb_w;
     if(!h)h=bb_h;
     cur_rt_surf=0;cur_rt=0;
@@ -526,7 +548,9 @@ static uint8_t blend_of(uint32_t v){
    POINTSCALE_A/B/C 158-160, POINTSIZE_MAX 166 (floats as their bits) */
 static float pt_size=1.f,pt_min=1.f,pt_max=64.f,pt_a=1.f,pt_b=0.f,pt_c=0.f;
 static bool pt_sprite,pt_scale;
-static uint32_t rs8[256],tss8[8][32];   /* as the program set them, for the Get calls */
+static uint32_t rs8[256];   /* as the program set them, for the Get calls */
+/* texture stage states, from Direct3D's defaults: stage 0 modulates, the others are off */
+static uint32_t tss8[8][32]={[0]={[1]=4,[2]=2,[4]=2,[5]=2,[11]=0},[1]={[1]=1,[2]=2,[4]=1,[5]=2,[11]=1},[2]={[1]=1,[2]=2,[4]=1,[5]=2,[11]=2},[3]={[1]=1,[2]=2,[4]=1,[5]=2,[11]=3},[4]={[1]=1,[2]=2,[4]=1,[5]=2,[11]=4},[5]={[1]=1,[2]=2,[4]=1,[5]=2,[11]=5},[6]={[1]=1,[2]=2,[4]=1,[5]=2,[11]=6},[7]={[1]=1,[2]=2,[4]=1,[5]=2,[11]=7}};
 static uint32_t cur_vs8,cur_tex_obj,cur_vb_obj,cur_ib_obj;
 DF(SetRenderState){
     NOARGS;ensure_state();
@@ -910,8 +934,6 @@ DF(GetVertexShader9){x86_wr32(c,a[1],cur_vs9);if(cur_vs9)x86_wr32(c,cur_vs9+8,x8
 DF(SetPixelShader9){NOARGS;cur_ps9=a[1];return D3D_OK;}
 DF(GetPixelShader9){x86_wr32(c,a[1],cur_ps9);if(cur_ps9)x86_wr32(c,cur_ps9+8,x86_rd32(c,cur_ps9+8)+1);return D3D_OK;}
 DF(GetFunction9){NOARGS;if(a[2])x86_wr32(c,a[2],0);return D3D_OK;}
-/* Direct3D 9 state blocks: objects that record nothing (as the Direct3D 8 tokens) */
-DF(EndStateBlock9){uint32_t o=new_object(c,VT_SB9,1);if(!o)return 0;x86_wr32(c,a[1],o);return D3D_OK;}
 /* Queries: the GPU here has always finished (events), and everything is visible (occlusion) */
 DF(CreateQuery9){
     uint32_t t=a[1];
@@ -930,7 +952,6 @@ DF(Query9_GetData){
     }
     return D3D_OK;
 }
-DF(CreateStateBlock9){uint32_t o=new_object(c,VT_SB9,1);if(!o)return 0;x86_wr32(c,a[2],o);return D3D_OK;}
 DF(TestCooperativeLevel){NOARGS;return D3D_OK;}
 /* ---- geometry */
 static unsigned fvf_stride(uint32_t f){
@@ -1343,6 +1364,163 @@ DF(SetStreamSource8){
 }
 DF(SetIndices9){index_ib=a[1]?HANDLE(a[1]):0;return D3D_OK;}
 DF(SetIndices8){cur_ib_obj=a[1];index_ib=a[1]?HANDLE(a[1]):0;base_vertex=(int32_t)a[2];return D3D_OK;}
+
+/* ---- state blocks (Direct3D 8 and 9). Every Set call of the device is noted with its arguments
+   (pointer arguments with the data they point to). A block is a list of such calls: recorded
+   between BeginStateBlock and EndStateBlock (not applied then), or a snapshot of the noted state
+   for CreateStateBlock; Capture takes the current values of its calls, Apply replays them. The
+   DirectX SDK's CD3DFont sets its font texture and states so (Rocket Club). */
+enum { SBK_RS=1,SBK_TSS,SBK_SAMP,SBK_TEX,SBK_FVF,SBK_TRANS,SBK_VP,SBK_VS,SBK_PS,SBK_DECL,SBK_STREAM,SBK_IDX,
+       SBK_VSF,SBK_VSI,SBK_VSB,SBK_PSF,SBK_PSI,SBK_PSB,SBK_VSC8 };
+typedef struct { uint32_t k,seq; QRXHostApiFn fn; uint32_t a[6]; uint8_t bl,bi,used; uint8_t blob[64]; } SbEnt;
+typedef struct { SbEnt *e; unsigned n,cap; int type; bool live; } SBlock;
+#define SB_CUR 16384u
+static SbEnt sb_cur[SB_CUR];
+static SBlock *sbs; static unsigned sbs_n;
+static unsigned sb_rec;           /* the block being recorded (index+1), 0 none */
+static uint32_t sb_seq;
+static bool sb_pixel_kind(uint32_t k){k>>=24;return k==SBK_RS||k==SBK_TSS||k==SBK_SAMP||k==SBK_PS||k==SBK_PSF||k==SBK_PSI||k==SBK_PSB;}
+static bool sb_vertex_kind(uint32_t k){k>>=24;return k==SBK_RS||k==SBK_FVF||k==SBK_VS||k==SBK_DECL||k==SBK_VSF||k==SBK_VSI||k==SBK_VSB||k==SBK_VSC8||k==SBK_TSS;}
+static SbEnt *sb_cur_slot(uint32_t k,bool add){
+    uint32_t i=(k*2654435761u)>>18&(SB_CUR-1u);
+    for(unsigned n=0;n<SB_CUR;n++,i=(i+1u)&(SB_CUR-1u)){
+        if(sb_cur[i].used&&sb_cur[i].k==k)return &sb_cur[i];
+        if(!sb_cur[i].used){if(!add)return NULL;sb_cur[i].used=1;sb_cur[i].k=k;return &sb_cur[i];}
+    }
+    return NULL;
+}
+static SbEnt *sb_blk_slot(SBlock *b,uint32_t k){
+    for(unsigned i=0;i<b->n;i++)if(b->e[i].k==k)return &b->e[i];
+    if(b->n==b->cap){unsigned nc=b->cap?b->cap*2u:32u;SbEnt *ne=realloc(b->e,nc*sizeof(SbEnt));if(!ne)return NULL;b->e=ne;b->cap=nc;}
+    SbEnt *e=&b->e[b->n++];memset(e,0,sizeof(*e));e->k=k;e->used=1;return e;
+}
+static void sb_fill(SbEnt *e,x86cpu *c,const uint32_t *a,unsigned na,QRXHostApiFn fn,unsigned bi,unsigned bl){
+    e->fn=fn;e->seq=++sb_seq;
+    for(unsigned i=0;i<6;i++)e->a[i]=i<na?a[i]:0;
+    e->bi=(uint8_t)bi;e->bl=(uint8_t)bl;
+    for(unsigned i=0;i<bl;i++)e->blob[i]=x86_rd8(c,a[bi]+i);
+}
+/* one Set call: its key(s), arguments and data */
+static void sb_note(x86cpu *c,const uint32_t *a,unsigned kind,QRXHostApiFn fn,SBlock *b){
+    uint32_t key=0;unsigned na=2,bi=0,bl=0,per=0;
+    switch(kind){
+    case SBK_RS:key=a[1];na=3;break;
+    case SBK_TSS:case SBK_SAMP:key=a[1]<<8|(a[2]&255u);na=4;break;
+    case SBK_TEX:key=a[1];na=3;break;
+    case SBK_TRANS:key=a[1];na=3;bi=2;bl=64;break;
+    case SBK_VP:bi=1;bl=24;break;
+    case SBK_STREAM:key=a[1];na=5;break;
+    case SBK_IDX:na=3;break;
+    case SBK_VSF:case SBK_VSI:case SBK_PSF:case SBK_PSI:case SBK_VSC8:per=16;break;
+    case SBK_VSB:case SBK_PSB:per=4;break;
+    default:break;
+    }
+    if(per){                           /* shader constants: one entry per register */
+        for(uint32_t i=0;i<a[3]&&i<256u;i++){
+            uint32_t k=(uint32_t)kind<<24|((a[1]+i)&0xFFFFFFu);
+            SbEnt *e=b?sb_blk_slot(b,k):sb_cur_slot(k,true);
+            if(!e)return;
+            uint32_t aa[4]={a[0],a[1]+i,a[2]+i*per,1};
+            sb_fill(e,c,aa,4,fn,2,per);
+        }
+        return;
+    }
+    uint32_t k=(uint32_t)kind<<24|(key&0xFFFFFFu);
+    SbEnt *e=b?sb_blk_slot(b,k):sb_cur_slot(k,true);
+    if(e)sb_fill(e,c,a,na,fn,bi,bl);
+}
+static uint32_t sb_call(x86cpu *c,const uint32_t *a,unsigned kind,QRXHostApiFn fn){
+    if(sb_rec&&sb_rec<=sbs_n){sb_note(c,a,kind,fn,&sbs[sb_rec-1u]);return D3D_OK;}
+    uint32_t r=fn(c,a);
+    if(r==D3D_OK)sb_note(c,a,kind,fn,NULL);
+    return r;
+}
+#define SBW(name,kind,real) DF(name){return sb_call(c,a,kind,real);}
+SBW(sbw_RS,SBK_RS,SetRenderState) SBW(sbw_TSS,SBK_TSS,SetTextureStageState) SBW(sbw_SAMP,SBK_SAMP,SetSamplerState)
+SBW(sbw_TEX,SBK_TEX,SetTexture) SBW(sbw_FVF,SBK_FVF,SetFVF) SBW(sbw_TRANS,SBK_TRANS,SetTransform) SBW(sbw_VP,SBK_VP,SetViewport)
+SBW(sbw_VS8,SBK_VS,SetVertexShader8) SBW(sbw_VS9,SBK_VS,SetVertexShader9) SBW(sbw_PS9,SBK_PS,SetPixelShader9) SBW(sbw_DECL,SBK_DECL,SetVertexDeclaration9)
+SBW(sbw_ST9,SBK_STREAM,SetStreamSource9) SBW(sbw_ST8,SBK_STREAM,SetStreamSource8) SBW(sbw_IB9,SBK_IDX,SetIndices9) SBW(sbw_IB8,SBK_IDX,SetIndices8)
+SBW(sbw_VSF,SBK_VSF,SetVSConstF9) SBW(sbw_VSI,SBK_VSI,SetVSConstI9) SBW(sbw_VSB,SBK_VSB,SetVSConstB9)
+SBW(sbw_PSF,SBK_PSF,SetPSConstF9) SBW(sbw_PSI,SBK_PSI,SetPSConstI9) SBW(sbw_PSB,SBK_PSB,SetPSConstB9) SBW(sbw_VSC8,SBK_VSC8,SetVertexShaderConstant8)
+static QRXHostApiFn sb_wrap(const char *iface,const char *method,QRXHostApiFn fn){
+    static const struct { QRXHostApiFn real,w; } map[]={
+        {SetRenderState,sbw_RS},{SetTextureStageState,sbw_TSS},{SetSamplerState,sbw_SAMP},{SetTexture,sbw_TEX},{SetFVF,sbw_FVF},
+        {SetTransform,sbw_TRANS},{SetViewport,sbw_VP},{SetVertexShader8,sbw_VS8},{SetVertexShader9,sbw_VS9},{SetPixelShader9,sbw_PS9},
+        {SetVertexDeclaration9,sbw_DECL},{SetStreamSource9,sbw_ST9},{SetStreamSource8,sbw_ST8},{SetIndices9,sbw_IB9},{SetIndices8,sbw_IB8},
+        {SetVSConstF9,sbw_VSF},{SetVSConstI9,sbw_VSI},{SetVSConstB9,sbw_VSB},{SetPSConstF9,sbw_PSF},{SetPSConstI9,sbw_PSI},{SetPSConstB9,sbw_PSB},
+        {SetVertexShaderConstant8,sbw_VSC8},
+    };
+    (void)method;
+    if(strcmp(iface,"Dev8")&&strcmp(iface,"Dev9"))return fn;
+    if(getenv("QRX_D3D_NOSTATEBLOCK"))return fn;
+    for(size_t i=0;i<sizeof(map)/sizeof(map[0]);i++)if(map[i].real==fn)return map[i].w;
+    return fn;
+}
+static unsigned sb_new(int type){
+    SBlock *nb=realloc(sbs,(sbs_n+1u)*sizeof(SBlock));
+    if(!nb)return 0;
+    sbs=nb;memset(&sbs[sbs_n],0,sizeof(SBlock));sbs[sbs_n].type=type;sbs[sbs_n].live=true;
+    return ++sbs_n;
+}
+static int sb_cmp(const void *x,const void *y){const SbEnt *p=x,*q=y;return p->seq<q->seq?-1:p->seq>q->seq;}
+/* the noted state of a type (1 all, 2 pixel, 3 vertex) into the block, in the order it was set */
+static void sb_snapshot(SBlock *b){
+    b->n=0;
+    for(unsigned i=0;i<SB_CUR;i++){
+        SbEnt *s=&sb_cur[i];
+        if(!s->used||!s->fn)continue;
+        if(b->type==2&&!sb_pixel_kind(s->k))continue;
+        if(b->type==3&&!sb_vertex_kind(s->k))continue;
+        SbEnt *e=sb_blk_slot(b,s->k);
+        if(e)*e=*s;
+    }
+    if(b->n>1)qsort(b->e,b->n,sizeof(SbEnt),sb_cmp);
+}
+static void sb_capture(SBlock *b){
+    if(b->type){sb_snapshot(b);return;}
+    for(unsigned i=0;i<b->n;i++){SbEnt *s=sb_cur_slot(b->e[i].k,false);if(s&&s->fn)b->e[i]=*s;}
+}
+static uint32_t sb_apply(x86cpu *c,SBlock *b){
+    if(!sb_scratch){NEED(p,256u);sb_scratch=p;}
+    for(unsigned i=0;i<b->n;i++){
+        SbEnt *e=&b->e[i];
+        uint32_t aa[6];
+        memcpy(aa,e->a,sizeof(aa));
+        if(e->bl){for(unsigned j=0;j<e->bl;j++)x86_wr8(c,sb_scratch+j,e->blob[j]);aa[e->bi]=sb_scratch;}
+        if(e->fn(c,aa)==D3D_OK){SbEnt *s=sb_cur_slot(e->k,true);if(s){*s=*e;s->seq=++sb_seq;s->used=1;}}
+    }
+    return D3D_OK;
+}
+static SBlock *sb_of(uint32_t id){return id&&id<=sbs_n&&sbs[id-1u].live?&sbs[id-1u]:NULL;}
+static void sb_free(uint32_t id){SBlock *b=sb_of(id);if(b){free(b->e);b->e=NULL;b->n=b->cap=0;b->live=false;}}
+static int sb_log(void){static int on=-1;if(on<0)on=getenv("QRX_SB_LOG")!=NULL;return on;}
+DF(BeginStateBlock){NOARGS;if(sb_log())fprintf(stderr,"[SB] Begin (recording %u)\n",sb_rec);if(sb_rec)return D3DERR_INVALIDCALL;sb_rec=sb_new(0);return D3D_OK;}
+DF(EndStateBlock9){
+    if(!sb_rec)return D3DERR_INVALIDCALL;
+    uint32_t o=new_object(c,VT_SB9,sb_rec);if(!o)return 0;     /* re-run after an allocation: still recording */
+    if(sb_log())fprintf(stderr,"[SB] End9 block %u, %u calls\n",sb_rec,sbs[sb_rec-1u].n);
+    x86_wr32(c,a[1],o);sb_rec=0;return D3D_OK;
+}
+DF(CreateStateBlock9){
+    unsigned id=sb_new((int)(a[1]>=1u&&a[1]<=3u?a[1]:1u));
+    if(!id)return D3DERR_INVALIDCALL;
+    uint32_t o=new_object(c,VT_SB9,id);
+    if(!o){sb_free(id);return 0;}
+    sb_snapshot(&sbs[id-1u]);
+    x86_wr32(c,a[2],o);return D3D_OK;
+}
+DF(SB9_Capture){SBlock *b=sb_of(HANDLE(a[0]));if(b)sb_capture(b);return D3D_OK;}
+DF(SB9_Apply){SBlock *b=sb_of(HANDLE(a[0]));return b?sb_apply(c,b):D3D_OK;}
+DF(SB9_Release){uint32_t r=x86_rd32(c,a[0]+8);if(r)r--;x86_wr32(c,a[0]+8,r);if(!r)sb_free(HANDLE(a[0]));return r;}
+DF(EndStateBlock8){if(!sb_rec)return D3DERR_INVALIDCALL;x86_wr32(c,a[1],sb_rec);sb_rec=0;return D3D_OK;}
+DF(CreateStateBlock8){
+    unsigned id=sb_new((int)(a[1]>=1u&&a[1]<=3u?a[1]:1u));
+    if(!id)return D3DERR_INVALIDCALL;
+    sb_snapshot(&sbs[id-1u]);x86_wr32(c,a[2],id);return D3D_OK;
+}
+DF(ApplyStateBlock8){SBlock *b=sb_of(a[1]);return b?sb_apply(c,b):D3D_OK;}
+DF(CaptureStateBlock8){SBlock *b=sb_of(a[1]);if(b)sb_capture(b);return D3D_OK;}
+DF(DeleteStateBlock8){sb_free(a[1]);return D3D_OK;}
 /* ---- resources */
 static uint32_t next_handle(void){return next_obj<OBJ_MAX?next_obj++:0;}
 static uint32_t pending_mem,pending_size;
@@ -1394,6 +1572,7 @@ static uint32_t create_texture(x86cpu *c,uint32_t w,uint32_t h,uint32_t levels,u
     if(!fmt_ok(fmt)||!w||!h){fprintf(stderr,"[D3D] CreateTexture %ux%u levels %u format %u: refused\n",(unsigned)w,(unsigned)h,(unsigned)levels,(unsigned)fmt);return D3DERR_INVALIDCALL;}
     uint32_t mem=alloc_block(fmt_size(fmt,w,h));
     if(!mem)return 0;
+    {static int tl=-1;if(tl<0)tl=getenv("QRX_TEX_LOG")!=NULL;if(tl)fprintf(stderr,"[D3D] CreateTexture %ux%u levels %u format %u -> %u\n",(unsigned)w,(unsigned)h,(unsigned)levels,(unsigned)fmt,(unsigned)next_obj);}
     uint32_t handle=next_obj;
     uint32_t o=new_object(c,vt,handle);
     if(!o)return 0;
@@ -1716,6 +1895,7 @@ DF(GetViewport){
     return D3D_OK;
 }
 DF(GetRenderState8){x86_wr32(c,a[2],a[1]<256?rs8[a[1]]:0);return D3D_OK;}
+DF(AutoGenFilter){NOARGS;return 2;}            /* D3DTEXF_LINEAR */
 DF(GetTextureStageState8){x86_wr32(c,a[3],a[1]<8&&a[2]<32?tss8[a[1]][a[2]]:0);return D3D_OK;}
 DF(GetTexture8){return addref_out(c,a[2],a[1]==0?cur_tex_obj:0);}
 DF(GetVertexShader8){x86_wr32(c,a[1],cur_vs8?cur_vs8:fvf);return D3D_OK;}
@@ -1731,9 +1911,6 @@ DF(GetMaterial8){for(uint32_t i=0;i<68;i+=4)x86_wr32(c,a[1]+i,0);return D3D_OK;}
 DF(GetLight8){for(uint32_t i=0;i<104;i+=4)x86_wr32(c,a[2]+i,0);return D3D_OK;}
 DF(GetLightEnable8){x86_wr32(c,a[2],0);return D3D_OK;}
 /* State blocks: handed out, recorded nothing (the programs re-set what they need) */
-static uint32_t next_sb=1;
-DF(CreateStateBlock8){x86_wr32(c,a[2],next_sb++);return D3D_OK;}
-DF(EndStateBlock8){x86_wr32(c,a[1],next_sb++);return D3D_OK;}
 DF(CreatePixelShader8){x86_wr32(c,a[2],1);return D3D_OK;}
 DF(GetPixelShader8){x86_wr32(c,a[1],0);return D3D_OK;}
 DF(Buffer_GetDesc8){
@@ -2137,7 +2314,7 @@ static const Impl impls[]={
     {"Surf8","UnlockRect",Surface_UnlockRect},{"Surf9","UnlockRect",Surface_UnlockRect},
     {"","GetSurfaceLevel",GetSurfaceLevel},{"","ValidateDevice",ValidateDevice},{"Dev8","SetPixelShader",d3d_ok},{"","GetLevelDesc",Texture_GetLevelDesc},{"","GetLevelCount",GetLevelCount},{"Dev8","CreateImageSurface",CreateImageSurface},{"Dev8","CopyRects",CopyRects},
     {"","UpdateTexture",UpdateTexture},{"","GetAvailableTextureMem",GetAvailableTextureMem},
-    {"","QueryInterface",com_QI},{"","AddRef",com_AddRef},{"","Release",com_Release},
+    {"","QueryInterface",com_QI},{"","AddRef",com_AddRef},{"SB9","Release",SB9_Release},{"","Release",com_Release},
     {"D3D9","GetAdapterCount",d3d_one},{"D3D8","GetAdapterCount",d3d_one},{"D3D9","GetAdapterIdentifier",GetAdapterIdentifier},{"D3D8","GetAdapterIdentifier",GetAdapterIdentifier},
     {"D3D9","GetAdapterModeCount",GetAdapterModeCount},{"D3D8","GetAdapterModeCount",GetAdapterModeCount},{"D3D9","EnumAdapterModes",EnumAdapterModes9},{"D3D8","EnumAdapterModes",EnumAdapterModes8},
     {"D3D9","GetAdapterDisplayMode",GetAdapterDisplayMode},{"D3D8","GetAdapterDisplayMode",GetAdapterDisplayMode},
@@ -2158,8 +2335,8 @@ static const Impl impls[]={
     {"Dev9","GetTransform",GetTransform},{"Dev9","MultiplyTransform",MultiplyTransform},{"Dev9","GetViewport",GetViewport},
     {"Dev9","GetMaterial",GetMaterial8},{"Dev9","GetLight",GetLight8},{"Dev9","GetLightEnable",GetLightEnable8},
     {"Dev9","SetClipPlane",d3d_ok},{"Dev9","GetClipPlane",Zero2},{"Dev9","SetClipStatus",d3d_ok},{"Dev9","GetClipStatus",Zero1},
-    {"Dev9","GetRenderState",GetRenderState8},{"Dev9","GetTexture",GetTexture8},{"Dev9","EvictManagedResources",d3d_ok},
-    {"Dev9","SetScissorRect",d3d_ok},{"Dev9","BeginStateBlock",d3d_ok},{"Dev9","EndStateBlock",EndStateBlock9},{"Dev9","CreateStateBlock",CreateStateBlock9},{"SB9","Capture",d3d_ok},{"Dev9","CreateQuery",CreateQuery9},{"Query9","GetType",Query9_GetType},{"Query9","GetDataSize",Query9_GetDataSize},{"Query9","Issue",d3d_ok},{"Query9","GetData",Query9_GetData},{"SB9","Apply",d3d_ok},{"Dev9","SetSoftwareVertexProcessing",d3d_ok},{"Dev9","SetNPatchMode",d3d_ok},{"Dev9","SetDialogBoxMode",d3d_ok},
+    {"Dev9","GetRenderState",GetRenderState8},{"Dev9","GetTexture",GetTexture8},{"Dev9","GetTextureStageState",GetTextureStageState8},{"","GetAutoGenFilterType",AutoGenFilter},{"","SetAutoGenFilterType",d3d_ok},{"","GenerateMipSubLevels",d3d_ok},{"Dev9","EvictManagedResources",d3d_ok},
+    {"Dev9","SetScissorRect",d3d_ok},{"Dev9","BeginStateBlock",BeginStateBlock},{"Dev9","EndStateBlock",EndStateBlock9},{"Dev9","CreateStateBlock",CreateStateBlock9},{"SB9","Capture",SB9_Capture},{"Dev9","CreateQuery",CreateQuery9},{"Query9","GetType",Query9_GetType},{"Query9","GetDataSize",Query9_GetDataSize},{"Query9","Issue",d3d_ok},{"Query9","GetData",Query9_GetData},{"SB9","Apply",SB9_Apply},{"Dev9","SetSoftwareVertexProcessing",d3d_ok},{"Dev9","SetNPatchMode",d3d_ok},{"Dev9","SetDialogBoxMode",d3d_ok},
     {"Dev9","SetVertexShaderConstantF",SetVSConstF9},{"Dev9","SetVertexShaderConstantI",SetVSConstI9},{"Dev9","SetVertexShaderConstantB",SetVSConstB9},
     {"Dev9","SetPixelShaderConstantF",SetPSConstF9},{"Dev9","SetPixelShaderConstantI",SetPSConstI9},{"Dev9","SetPixelShaderConstantB",SetPSConstB9},
     {"Dev9","GetVertexShaderConstantF",GetVSConstF9},{"Dev9","GetPixelShaderConstantF",GetPSConstF9},{"Dev9","GetSamplerState",GetSamplerState9},
@@ -2178,8 +2355,8 @@ static const Impl impls[]={
     {"Dev8","GetMaterial",GetMaterial8},{"Dev8","GetLight",GetLight8},{"Dev8","GetLightEnable",GetLightEnable8},
     {"Dev8","SetClipPlane",d3d_ok},{"Dev8","GetClipPlane",Zero2},{"Dev8","SetClipStatus",d3d_ok},{"Dev8","GetClipStatus",Zero1},
     {"Dev8","GetRenderState",GetRenderState8},{"Dev8","GetTextureStageState",GetTextureStageState8},{"Dev8","GetTexture",GetTexture8},
-    {"Dev8","BeginStateBlock",d3d_ok},{"Dev8","EndStateBlock",EndStateBlock8},{"Dev8","ApplyStateBlock",d3d_ok},{"Dev8","CaptureStateBlock",d3d_ok},
-    {"Dev8","DeleteStateBlock",d3d_ok},{"Dev8","CreateStateBlock",CreateStateBlock8},
+    {"Dev8","BeginStateBlock",BeginStateBlock},{"Dev8","EndStateBlock",EndStateBlock8},{"Dev8","ApplyStateBlock",ApplyStateBlock8},{"Dev8","CaptureStateBlock",CaptureStateBlock8},
+    {"Dev8","DeleteStateBlock",DeleteStateBlock8},{"Dev8","CreateStateBlock",CreateStateBlock8},
     {"Dev8","SetPaletteEntries",d3d_ok},{"Dev8","SetCurrentTexturePalette",d3d_ok},{"Dev8","DrawIndexedPrimitiveUP",DrawIndexedPrimitiveUP9},
     {"Dev8","GetVertexShader",GetVertexShader8},{"Dev8","GetStreamSource",GetStreamSource8},{"Dev8","GetIndices",GetIndices8},
     {"Dev8","CreatePixelShader",CreatePixelShader8},{"Dev8","GetPixelShader",GetPixelShader8},{"Dev8","DeletePixelShader",d3d_ok},{"Dev8","SetPixelShaderConstant",d3d_ok},

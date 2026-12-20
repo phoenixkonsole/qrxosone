@@ -460,6 +460,12 @@ static int hle_hook(x86cpu *c, uint32_t idx)
                 while (p && (p = strstr(p, e->name))) { if ((p == l || p[-1] == ',') && (p[n] == ',' || !p[n])) { tskip[idx] = 2; break; } p += n; } }
             trace_on = tskip[idx] == 1;
         } else trace_on = w->trace;
+        /* QRX_TRACE_RET=lo-hi (hex): only calls made from code in that range (one DLL) */
+        if (trace_on) {
+            static int have = -1; static uint32_t lo, hi;
+            if (have < 0) { const char *r = getenv("QRX_TRACE_RET"); have = r && sscanf(r, "%x-%x", &lo, &hi) == 2; }
+            if (have && (ret < lo || ret >= hi)) trace_on = 0;
+        }
     }
     if (trace_on) qw_log(w, "-> %s(%08x, %08x, %08x, %08x, %08x, %08x, %08x) ret=%08x esp=%08x", e->name, a[0], a[1], a[2], a[3], a[4], a[5], a[6], ret, sp);
     if (w->verbose) {

@@ -924,6 +924,7 @@ const qhle qw_extra[] = {
     G("SetDeviceGammaRamp", x_ok0, 2), G("GetSystemPaletteEntries", qw_gdi_GetSystemPaletteEntries, 4), G("GetSystemPaletteUse", x_ok1, 1),
     G("SetSystemPaletteUse", x_ok1, 2), G("SetDIBColorTable", x_SetDIBColorTable, 4), G("SetPaletteEntries", qw_gdi_SetPaletteEntries, 4),
     G("UnrealizeObject", x_ok1, 1),
+    G("GetFontLanguageInfo", x_ok0, 1),        /* no GCP_ capabilities: plain left-to-right text (Rocket Club) */
     W_("timeGetTime", x_timeGetTime, 0), W_("timeBeginPeriod", x_ok0, 1), W_("timeEndPeriod", x_ok0, 1), W_("timeSetEvent", x_timeSetEvent, 5),
     /* Video for Windows: no codecs and no MCI video window, so programs skip their films (Age of Empires). */
     { "msvfw32", "ICInfo", 3, x_ok0 }, { "msvfw32", "MCIWndCreateA", 4, x_ok0 }, { "msvfw32", "MCIWndCreate", 4, x_ok0 },
