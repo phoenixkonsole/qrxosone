@@ -1433,10 +1433,11 @@ Fehler, die diese Demos aufgedeckt haben:
 - `CW_USEDEFAULT` ergibt jetzt 3/4 des Bildschirms.
 
 Noch offen: Five Nights at Freddy's skaliert sein 1280×720-Bild auf das 1024×768-Fenster, am
-linken Rand fehlen dabei etwa 64 Pixel. Kettou Danmaku und das Laden der Unity-Level brauchen
-einen schnelleren 32-Bit-Kern (siehe den 32-Bit-JIT unten). Rocket Club: Der
-Fenster-Schnappschuss zeigt die Direct3D-Ausgabe nicht im Fenster (die Bilder oben stammen aus
-der Direct3D-Aufnahme), und Dialogtitel werden auf einen Buchstaben gekürzt.
+linken Rand fehlen dabei etwa 64 Pixel. Kettou Danmaku und das Laden der Unity-Level sind
+im Interpreter (x86-64-Host) langsam; auf AArch64 übernimmt das der 32-Bit-Host-JIT (Abschnitt
+„32-Bit-JIT im Host-Build“). Rocket Club: Der Fenster-Schnappschuss zeigt die Direct3D-Ausgabe
+nicht im Fenster (die Bilder oben stammen aus der Direct3D-Aufnahme), und Dialogtitel werden auf
+einen Buchstaben gekürzt.
 
 ### Windows Installer: DLL-Custom-Actions (Stand 2026-12-20)
 
@@ -1473,19 +1474,67 @@ Das ganze Setup `vcredist_x86.exe` läuft auf einem leeren Laufwerk C: durch: IE
 msiexec installiert (Exit-Code 0, „INSTALL. Return value 1“), die Custom Action `SxsInstallCA`
 endet mit 1, und in `winsxs` liegen MFC, MFCLOC, CRT, ATL und OpenMP 8.0.50727.6195.
 
-### 32-Bit-JIT (Stand 2026-12-19)
+## 32-Bit-JIT im Host-Build: Messung und Ergänzung (Stand 2026-12-19)
 
-Der Host-JIT für 32-Bit-x86 (`full68k/qrx86_hostjit.c`, AArch64) ist jetzt in qrx-win32 aktiv.
-Gemessen unter qemu-aarch64 mit denselben Skripten: wie viele Befehle trotz JIT noch der
-Interpreter ausführt, in drei Ständen des JIT:
+Für die 32-Bit-Titel (PE32, `qrx-win32`) gibt es keinen zweiten JIT: Der x86→AArch64-JIT aus
+`full68k/qrx86_hostjit.c` (siehe oben, „x86-JIT für den Host“) deckt Ganzzahl, x87 und SSE bereits
+nativ ab. Er ist nur im AArch64-Build aktiv. Auf einem x86-64-Rechner läuft immer der Interpreter;
+dort bekommt man den JIT nur als AArch64-Build unter qemu:
 
-| Demo | JIT anfangs | nach der Speicher-Abbildung | jetzt (INC/DEC/LOOP/LODS) |
-|---|---|---|---|
-| Five Nights at Freddy's (bis Bild 600) | 633 Mio. | 322 Mio. | 0,59 Mio. |
-| Kettou Danmaku (Ladephase) | 460 Mio. | 65 Mio. | 6,7 Mio. (Rest: `rep movsb`) |
+```
+CC=aarch64-linux-gnu-gcc QRX_OPT="-O3 -static" bash tools/qrx86/retrobench/build-host.sh OUT
+qemu-aarch64 OUT/qrx-win32-hg spiel.exe            # JIT
+QRX86_NOJIT=1 qemu-aarch64 OUT/qrx-win32-hg ...    # Interpreter
+QRX86_JIT_STATS=1 ...                              # am Ende: Blöcke und interpretierte Opcodes
+```
 
-Five Nights at Freddy's bis Bild 600: 725 s ohne JIT, 329 s mit JIT. Die Bilder 200, 400 und 600
-sind mit und ohne JIT pixelgleich.
+`QRX86_JIT_STATS=1` gibt die Statistik jetzt auch im Host-Build aus (vorher nur hinter der Tür).
+
+Neu nativ: `FILD m16`, `FIST/FISTP m16` und `FISTP m64` (Audio-Mixer, `_ftol` alter Compiler), in
+jedem Rundungsmodus; NaN, Überlauf und ein von `FILD m64` exakt gefülltes Register gehen weiter an
+den Interpreter. `fist-test.c` vergleicht 22 Werte × 4 Rundungsmodi, JIT = Interpreter.
+
+**Fehler behoben: später angeforderter Speicher lief nie nativ.** Der JIT füllt seine flachen
+Seitentabellen beim Start. Hinter der Tür hält die Schatten-Seitentabelle sie aktuell, im Host-Build
+tat das niemand: Jeder Zugriff auf Heap, `VirtualAlloc`-Speicher oder Bildpuffer, die erst nach dem
+Start entstanden, ging Befehl für Befehl an den Interpreter (FNaF-Demo: 632 Mio. interpretierte
+Befehle, vorn `movzx`, `mov`; Kettou Danmaku: 460 Mio.). Eine freigegebene Seite behielt außerdem
+ihren alten Eintrag. Jetzt meldet der Kern jede Änderung (`x86_map`, `x86_map_ext`, `x86_protect`,
+`x86_unmap` → `x86_host_map_changed`, nur in diesem Build). `heap-test.c` (Schleife über 4 MB aus
+`VirtualAlloc` und `malloc`, 20 Runden): vorher 95 s (Interpreter 99 s), jetzt 1,0 s, gleiche Ausgabe.
+
+Nach dieser Korrektur blieben in den Läufen der Spiele einfache Befehle im Interpreter (Kettou
+Danmaku 65 Mio., FNaF 322 Mio.). Jetzt nativ: `INC`/`DEC`, wenn das Carry danach noch gelesen wird
+(das Carry von vorher geht in den Lazy-Zustand; vorher fiel der Befehl an den Interpreter, sobald
+ein `ret` oder indirekter Sprung folgte), `LOOP`, `LODS`/`STOS`/`MOVS` ohne `REP` (Bytes und
+Doppelworte, vorwärts), `CLD`/`STD`, und `RCL`/`RCR` sowie Rotationen mit später gelesenen Flags
+auf Registern (über `shift()` des Interpreters als leichter Aufruf). `ops-test.c` prüft das gegen
+den Interpreter.
+
+Gemessen von der Retro-Demo-Session mit echten Titeln (AArch64-Build unter qemu, interpretierte
+Befehle): FNaF-Demo 633 Mio. → 0,59 Mio., bis Bild 600 jetzt 329 s (Interpreter 725 s), Bilder 200,
+400 und 600 pixelgleich mit dem Interpreter. Kettou Danmaku 460 Mio. → 6,7 Mio., übrig fast nur
+`rep movsb` mit kurzen Längen (läuft über `xj_rep_fast`).
+
+Der Zufallstest des JIT (`engine/tests/qrx86_jit_tests.c`, JIT gegen Interpreter) brauchte bisher
+den ganzen Engine-Build mit Musashi und GL. `tools/qrx86/retrobench/jit-tests.sh` baut ihn allein
+(`CC=aarch64-linux-gnu-gcc RUN=qemu-aarch64` für den Cross-Lauf). Stand jetzt: 200 000 Fälle,
+0 Abweichungen, dazu selbstmodifizierender Code, Budget, API-Thunks und große `REP`-Befehle.
+
+`tools/qrx86/retrobench/bench32.sh` baut alles, prüft JIT gegen Interpreter und misst. Unter
+qemu-aarch64 (beide Seiten emuliert; auf dem Pi sind die absoluten Zeiten andere):
+
+| Test (`bench32.c`) | JIT | Interpreter | Faktor |
+| --- | --- | --- | --- |
+| Paeth-Filter (libpng, 4 Bytes/Pixel) | 0,72 s | 51,2 s | 71 |
+| N-Body (x87 double) | 0,98 s | 12,6 s | 13 |
+| Mandelbrot (x87) | 0,36 s | 5,3 s | 15 |
+| Ganzzahl-Mix | 0,13 s | 5,3 s | 42 |
+| Float-Mixer (x87 + `fistp m16`) | 0,52 s (vorher 1,94 s) | 11,0 s | 21 |
+| memcpy/strlen/memcmp | 2,86 s | 2,98 s | 1 (läuft in msvcrt des Hosts) |
+
+Die Ausgaben sind in allen Fällen gleich. Auf dem Pi 4:
+`sudo apt install -y gcc gcc-mingw-w64-i686 && bash tools/qrx86/retrobench/bench32.sh`.
 
 ## Nächste Schritte
 

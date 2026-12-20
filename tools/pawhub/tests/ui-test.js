@@ -26,14 +26,10 @@ async function main() {
   const errors = []
   page.on('console', m => { if (m.type() === 'error' || m.type() === 'warning') errors.push(`[${m.type()}] ${m.text()}`) })
   page.on('pageerror', e => errors.push(`[pageerror] ${e.stack || e.message}`))
-  await page.addInitScript(() => {
-    if (!localStorage.getItem('pawhub-test-init')) {
-      localStorage.setItem('pawhub-test-init', '1')
-      localStorage.setItem('has-shown-welcome-flow', '1')
-      localStorage.setItem('stats-opt-out', '1')
-      localStorage.setItem('has-seen-usage-stats-note', '1')
-    }
-  })
+  // PawHub keeps localStorage in <home>/Storage (web/shims/storage.js): the welcome flow is done
+  fs.mkdirSync(`${home}/Storage`)
+  fs.writeFileSync(`${home}/Storage/localstorage.json`, JSON.stringify({
+    'has-shown-welcome-flow': '1', 'stats-opt-out': '1', 'has-seen-usage-stats-note': '1' }))
   const t0 = Date.now()
   await page.goto(`http://127.0.0.1:${port}/?tkn=${token}`)
   await page.waitForTimeout(6000)
@@ -71,6 +67,19 @@ async function main() {
     await page.waitForSelector('.pawhub-dialog', { timeout: 15000 })
     await page.locator('.pawhub-dialog input').fill('ghp_test_token')
     await page.screenshot({ path: `${out}/9b-token.png` })
+  })
+  // PawHub's storage: the repository list (IndexedDB) and the settings (localStorage) are in files of
+  // the home and come back after a reload
+  await step('10-storage-reload', async () => {
+    await page.keyboard.press('Escape'); await page.keyboard.press('Escape')
+    await page.evaluate(() => window.PAWHUB_STORAGE.save())
+    const idb = JSON.parse(fs.readFileSync(`${home}/Storage/indexeddb.json`, 'utf8'))
+    const repos = idb.databases.find(d => d.name === 'Database')
+    const n = repos && repos.stores.find(s => s.name === 'repositories')
+    if (!n || !n.values.length) throw new Error('no repository in indexeddb.json')
+    await page.reload()
+    await page.waitForSelector('text=Commit from PawHub UI test', { timeout: 30000 })
+    if (await page.locator('text=Welcome to PawHub').count()) throw new Error('welcome flow again')
   })
   await browser.close()
   srv.kill()

@@ -5,7 +5,9 @@ QRX OS One 64 (64-Bit-AROS auf dem 68100EC64, mehrere Kerne), mit einem Paket f�
 Änderungen und Diffs, zeilenweises Stagen, Commits, Verlauf, Branches, Merge, Rebase, Cherry-Pick,
 Stash, Tags, Fetch/Pull/Push/Clone, Anmeldung bei GitHub mit Token.
 
-![Änderungen und Diff](../../docs/armithlon/screenshots/pawhub-changes-diff.png)
+![PawHub in ThunderCat auf QRX OS One 64: Änderungen und Diff](../../docs/armithlon/screenshots/pawhub-qrxos64-diff.png)
+
+*PawHub im Desktop von QRX OS One 64 (68100EC64, 2 Kerne), aus dem Desktop-Test mit Mausklicks.*
 
 ## Aufbau
 
@@ -31,6 +33,15 @@ Entscheidend: GitHub Desktop ruft Git über rund 150 Kommandozeilen auf und pars
 ändert daran nichts. `pawhub-server` nimmt genau diese Kommandozeilen entgegen und erzeugt dieselben Bytes
 wie git (Fehlertexte eingeschlossen, auf die Desktop per Regex reagiert). Dadurch braucht Desktops
 TypeScript-Code nur vier kleine Patches.
+
+**Speicher der Oberfläche:** GitHub Desktop hält die Repository-Liste, GitHub-Konten, Pull Requests und
+Issues in IndexedDB (Dexie) und seine Einstellungen in localStorage. Gecko kann auf AROS die
+`storage.sqlite` des Quota-Managers nicht anlegen (`NS_ERROR_STORAGE_IOERR`, wie bei ThunderRaven). PawHub
+führt deshalb beides selbst: `web/shims/storage.js` läuft vor dem Renderer, setzt `fake-indexeddb` (im
+Speicher) an die Stelle von `window.indexedDB` und eine eigene `localStorage`, lädt beide aus
+`SYS:Home/PawHub/Storage/indexeddb.json` und `localstorage.json` und schreibt sie nach jeder Änderung
+zurück (über den Server, erst `.new`, dann umbenannt). Die Repository-Liste übersteht so auch ein
+zurückgesetztes Browser-Profil.
 
 Pfade sind in der Oberfläche und für libgit2 Unix-Pfade (`/Work/src/repo` = `Work:src/repo`); der Server
 läuft dafür im *nix-Modus der AROS-C-Bibliothek (`nixmain.o`, wie GIMP).
@@ -84,7 +95,37 @@ Kollisionserkennung wie git, ohne SSH.
 Optional `PAWHUB_OAUTH_CLIENT_ID` beim Web-Build und `--oauth-client-id` beim Server: Anmeldung per
 Device-Flow über eine **eigene** PawHub-OAuth-App. GitHub Desktops OAuth-App wird nicht verwendet.
 
-## Tests (Stand 29.11.2026)
+## Revision 2 (19.12.2026)
+
+Neu gebaut mit `prebuilt-toolchains` 5684e57: LLVM mit den Korrekturen für Division und Tail Calls, die
+libpthread mit sicher eingerichteten statischen Mutexen (`_pthread_*_lazyinit`), AROS 64 mit mehr als 2 GB
+RAM. Dazu:
+
+- **Start aus dem Desktop:** `pawhub-server` läuft jetzt in einem Thread mit 1 MB Stack. Über `Run` ohne
+  `Stack` gestartet, brach er sonst mit „Stack extends out of range“ ab.
+- **Browser-Start:** AROS' `Execute` gibt die `.key`-Argumente eines Skripts über den Eingabepuffer der
+  Standardeingabe der Shell weiter. Bei einem Skript, das ein Programm startet (Eingabe `NIL:`), oder aus
+  der Boot-Shell kommen sie nicht an: `<URL>` blieb stehen (und galt obendrein als Umleitung), ThunderCat
+  endete sofort. ENV: für globale Variablen gibt es im System nicht. Der Server schreibt deshalb ein
+  kleines Skript (`SYS:Home/PawHub/Launch-Browser`, `Launch-Open`), das die lokale Variable `PawHubURL`
+  setzt und `APPS:pawhub/Browser` bzw. `Open` in derselben Shell ausführt. Variablennamen nur aus Buchstaben
+  und Ziffern: `$name_mit_unterstrich` ersetzt die Shell nicht (nur `${…}`). Links und GitHubs
+  Anmeldeseite öffnet `APPS:pawhub/Open` mit dem eigenen ThunderCat-Profil des Benutzers.
+  Ein nicht ersetztes `{REPOSITORY}` von `Start` übergeht der Server.
+- **Speicher der Oberfläche** in Dateien statt in Geckos IndexedDB (oben); `BroadcastChannel` ist für
+  die Seite ausgeblendet (Dexie meldet Änderungen dann über DOM-Ereignisse; PawHub hat ein Fenster).
+- **Server endet nicht mehr unter dem offenen Fenster:** `--idle-exit` zählt offene Verbindungen. Code - OSS
+  hält immer eine offen, PawHubs Seite aber schickt nichts, solange sie auf den Benutzer wartet (etwa im
+  Willkommensdialog): nach 15 s endete der Server. In diesen Läufen brach Gecko danach ab („IPC I/O
+  Parent“, `MOZ_CRASH` in `ipc_channel_posix.cc`). Die Seite fragt jetzt alle 5 s `ping`, `Start` gibt
+  60 s. Seitdem kein Abbruch mehr.
+- **ThunderCat-Profil:** keine Hilfsprozesse (Übersetzungen, ML, RDD/Utility/GMP, Netz- und GPU-Prozess),
+  keine Abfragen an Mozillas Server (Region, Experimente, Remote Settings). AROS kann keine Kindprozesse
+  starten.
+- Der Testmodus `--git` holt seinen 64-KB-Puffer vom Heap (vorher lagen 67 KB im Stack-Rahmen von
+  `server_main`).
+
+## Tests (Stand 19.12.2026)
 
 - **Git-Ausgabe gegen git (Bau-Rechner, git 2.43): 136/136 PASS.** `tests/difftest.py` baut Testrepos
   (leer, sauber, mit allen Änderungsarten, Umlaute im Namen, Upstream mit ahead/behind, Konflikt,
@@ -107,12 +148,33 @@ Device-Flow über eine **eigene** PawHub-OAuth-App. GitHub Desktops OAuth-App wi
   Semaphor zerstören und beide Kerne anhalten (`tools/armithlon/aros-qrx/README.md`, „pthread: statically
   initialised mutexes on SMP“). Das Paket ist mit der behobenen libpthread gelinkt (`_pthread_*_lazyinit`).
 - **Oberfläche (Chromium mit abgeschaltetem WebAssembly wie ThunderCat, gegen `pawhub-server.host`):
-  9/9 Schritte PASS.** `tests/ui-test.js`: Repository öffnen (Kommandozeilen-Argument), Änderungen, Diff
+  10/10 Schritte PASS.** `tests/ui-test.js`: Repository öffnen (Kommandozeilen-Argument), Änderungen, Diff
   mit Syntaxfarben, Commit, Verlauf, Branch-Liste, Menüleiste, neuer Branch über `Strg+Umschalt+N`,
-  Anmeldedialog.
-- **Noch nicht im Gast getestet:** die Oberfläche in ThunderCat selbst (der Gecko-Build dauert Stunden),
-  HTTPS-Fetch/Push gegen github.com aus dem Gast (die Bauumgebung hat kein Netz zu GitHubs Git-Hosts),
-  der ASL-Ordnerdialog.
+  Anmeldedialog; danach Neuladen: Repository-Liste und letzter Commit kommen aus `SYS:Home/PawHub/Storage`
+  zurück, kein Willkommensdialog.
+- **Revision 2 im Gast (qrxboot):** `tests/run-guest-server.sh` mit dem endgültigen Server PASS auf 4 Kernen
+  (32 gleichzeitige Aufrufe, keiner falsch); der Rev-2-Bau davor auch auf 2 Kernen und mit 4 GB RAM.
+  `difftest.py` 136/136.
+- **Im Desktop-System (19.12.2026):** `tests/run-qrxos64.sh` setzt den `qrxos64`-Baum aus
+  `prebuilt-toolchains` mit ThunderCat (Rev. 2) und PawHub aus ihren App-Store-Archiven zusammen, legt ein
+  Repository an und startet `APPS:pawhub/Start SYS:Home/proj` aus der Startup-Sequence (4 GB, 2 Kerne).
+  Ergebnis: das Fenster „PawHub – ThunderCat for AROS“ mit dem Willkommensdialog. Es blieb 21 Minuten
+  ohne Abbruch offen, der Server lief weiter. Mit `QRX_SKIP_WELCOME=1` (Willkommen als erledigt in
+  `Storage/localstorage.json`) öffnet PawHub den Dialog „Add local repository“ mit `/SYS/Home/proj`; dorthin
+  führen git `--version`, `rev-parse`, `worktree list`.
+- **Mit Maus und Tastatur im Desktop-System: PASS.** `QRX_COMMIT_TEST=1` schickt über `--events` der
+  Engine (gelesen von `C:EC64Input`) zu festen Zeiten Klicks und Tasten: „Add repository“, `src/main.c`
+  (Diff mit Syntaxfarben im Highlighter-Worker), die Zusammenfassung „Commit from QRX OS One 64“ getippt,
+  „Commit 2 files to main“. Danach prüft git auf dem Host: der Commit ist da (Autor aus
+  `SYS:Home/PawHub/.gitconfig`), `src/main.c` hat die Änderung, nichts mehr offen, `git fsck --strict`
+  sauber. Das erste Fenster nimmt den ersten Klick zum Aktivieren, deshalb zwei weitere. Die Zeiten passen
+  zum Bau-Rechner (Dialog nach rund 450 s, Repository-Ansicht nach rund 650 s); `QRX_EVENTS_SHIFT`
+  verschiebt sie. Bilder: `docs/armithlon/screenshots/pawhub-qrxos64-diff.png`, `…-committed.png`.
+  `QRX_TRACE=1` protokolliert jeden Schritt von
+  `Browser`, die Server-Aufrufe und die Seite selbst (`SYS:Home/PawHub/trace-js.log`, aus
+  `web/shims/storage.js`, nur wenn die Datei `trace-js` da ist).
+- **Noch nicht im Gast getestet:** HTTPS-Fetch/Push gegen github.com aus dem Gast (die Bauumgebung hat
+  kein Netz zu GitHubs Git-Hosts), der ASL-Ordnerdialog.
 
 ### Im Gast gefundene und behobene Punkte
 
@@ -151,7 +213,10 @@ github.com) und in der Herkunftsangabe („based on GitHub Desktop“).
 
 ## Offen
 
-- Oberfläche in ThunderCat im Gast messen (Start mit/ohne Bytecode-Cache) und Gecko-spezifische Fehler beheben.
+- Im Desktop-Test weitere Wege klicken (Verlauf, Branches, Menüleiste, Anmeldedialog); Startzeit
+  mit/ohne Bytecode-Cache messen (im Test: Fenster mit Dialog rund 7 Minuten nach dem Einschalten des emulierten Rechners).
+- Geckos „IPC I/O Parent“-Abbruch selbst (ThunderCat): er trat nur auf, nachdem der Server beendet war.
+  Seine Ursache in Gecko ist nicht geklärt.
 - HTTPS-Remotes aus dem Gast gegen github.com prüfen (Clone/Fetch/Push, Fortschritt, Fehlertexte).
 - Git-Hooks, Git LFS, SSH-Remotes, signierte Commits, Copilot: nicht vorhanden; externer Editor und
   Terminal (z. B. Code - OSS, AROS-Shell) über den Server starten.

@@ -39,7 +39,16 @@ static uint32_t new_handle(qd_t *q, int kind, void *rec)
 {
     int i;
     for (i = 1; i < MAXOBJ && objs[i]; i++) ;
-    if (i == MAXOBJ) return 0;
+    if (i == MAXOBJ) {
+        static int told;
+        if (!told++) {                       /* once: which kind fills the table */
+            int n[16] = { 0 };
+            for (int k = 1; k < MAXOBJ; k++) n[kinds[k] & 15]++;
+            fprintf(stderr, "qrx-darwin: CG object table full (ctx %d path %d cs %d image %d provider %d function %d shading %d pattern %d font %d color %d)\n",
+                    n[K_CTX], n[K_PATH], n[K_CS], n[K_IMAGE], n[K_PROVIDER], n[K_FUNCTION], n[K_SHADING], n[K_PATTERN], n[K_FONT], n[K_COLOR]);
+        }
+        return 0;
+    }
     objs[i] = rec;
     kinds[i] = (uint8_t)kind;
     uint32_t h = qd_malloc(q, 16);
@@ -871,9 +880,9 @@ static void f_CGColorGetConstantColor(qd_t *q)
     static uint32_t white, black, clear;
     const char *n = qd_cf_cstr(q, A(0));
     if (!n) { RET(0); return; }
-    if (!strcmp(n, "kCGColorWhite")) { if (!white) white = color_make(q, 1, 1, 1, 1); RET(white); }
-    else if (!strcmp(n, "kCGColorClear")) { if (!clear) clear = color_make(q, 0, 0, 0, 0); RET(clear); }
-    else { if (!black) black = color_make(q, 0, 0, 0, 1); RET(black); }
+    if (!strcmp(n, "kCGColorWhite")) { if (!white) retain_count(q, white = color_make(q, 1, 1, 1, 1), 1 << 30); RET(white); }
+    else if (!strcmp(n, "kCGColorClear")) { if (!clear) retain_count(q, clear = color_make(q, 0, 0, 0, 0), 1 << 30); RET(clear); }
+    else { if (!black) retain_count(q, black = color_make(q, 0, 0, 0, 1), 1 << 30); RET(black); }
 }
 static void f_CGColorGetAlpha(qd_t *q) { color_t *k = get(q, A(0), K_COLOR); qd_fret(q, k ? k->c.a : 1); }
 /* CGColorGetComponents: r g b a as CGFloats (floats on 32-bit PowerPC) the color keeps */
@@ -881,7 +890,7 @@ static void f_CGColorGetComponents(qd_t *q)
 {
     color_t *k = get(q, A(0), K_COLOR);
     if (!k) { RET(0); return; }
-    if (!k->mem) k->mem = qd_data_alloc(q, 16, 4);
+    if (!k->mem) k->mem = qd_malloc(q, 16);
     float v[4] = { k->c.r, k->c.g, k->c.b, k->c.a };
     for (int i = 0; i < 4; i++) { uint32_t w; memcpy(&w, &v[i], 4); qd_w32(q, k->mem + 4 * i, w); }
     RET(k->mem);
@@ -899,6 +908,17 @@ static void f_CGColorCreateCopyWithAlpha(qd_t *q)
     color_t *k = get(q, A(0), K_COLOR);
     RET(k ? color_make(q, k->c.r, k->c.g, k->c.b, qd_farg(q, 0)) : 0);
 }
+/* CGColorRelease / CFRelease: the record and its slot go with the last reference */
+static void color_release(qd_t *q, uint32_t h)
+{
+    color_t *k = get(q, h, K_COLOR);
+    if (!k || retain_count(q, h, -1) > 0) return;
+    if (k->mem) qd_free(q, k->mem);
+    free(k);
+    drop(q, h);
+}
+static void f_CGColorRelease(qd_t *q) { color_release(q, A(0)); }
+static void f_CGColorRetain(qd_t *q) { if (get(q, A(0), K_COLOR)) retain_count(q, A(0), 1); RET(A(0)); }
 static void f_CGColorCreateCopy(qd_t *q) { color_t *k = get(q, A(0), K_COLOR); RET(k ? color_make(q, k->c.r, k->c.g, k->c.b, k->c.a) : 0); }
 static void kcol_init(qd_t *q, uint32_t a, const char *n) { qd_w32(q, a, qd_cf_string(q, n)); }
 static void kcol_white(qd_t *q, uint32_t a) { kcol_init(q, a, "kCGColorWhite"); }
@@ -1784,6 +1804,7 @@ int qd_cg_refcount(qd_t *q, uint32_t h, int delta)
     case K_CTX: ctx_release(q, h); break;
     case K_PATH: { uint32_t a = h; q->p.cpu.gpr[3] = a; f_CGPathRelease(q); break; }
     case K_IMAGE: q->p.cpu.gpr[3] = h; f_CGImageRelease(q); break;
+    case K_COLOR: color_release(q, h); break;
     default: retain_count(q, h, -1); break;
     }
     return 0;
@@ -2682,7 +2703,7 @@ const qd_export_t qd_cg[] = {
     X(CGContextSetCMYKFillColor), X(CGContextSetCMYKStrokeColor), X(CGContextSetFillColorSpace), X(CGContextSetStrokeColorSpace),
     X(CGContextSetFillColor), X(CGContextSetStrokeColor), X(CGContextSetFillPattern), X(CGContextSetStrokePattern),
     X(CGContextSetPatternPhase), X(CGColorCreate), X(CGContextSetFillColorWithColor), X(CGContextSetStrokeColorWithColor),
-    { "_CGColorRelease", noop_ }, { "_CGColorRetain", f_CGColorSpaceRetain },
+    { "_CGColorRelease", f_CGColorRelease }, { "_CGColorRetain", f_CGColorRetain },
     X(CGContextBeginPath), X(CGContextMoveToPoint), X(CGContextAddLineToPoint), X(CGContextAddCurveToPoint),
     X(CGContextAddQuadCurveToPoint), X(CGContextClosePath), X(CGContextAddRect), X(CGContextAddRects), X(CGContextAddLines),
     X(CGContextAddArc), X(CGContextAddEllipseInRect), X(CGContextIsPathEmpty), X(CGContextAddPath),

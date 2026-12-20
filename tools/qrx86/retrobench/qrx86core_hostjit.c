@@ -14,6 +14,9 @@
 #ifndef _GNU_SOURCE
 #define _GNU_SOURCE 1                /* dladdr in the JIT profiler */
 #endif
+#if (defined(__aarch64__) || defined(__arm64__)) && defined(QRX86_HOST_JIT)
+#define QRX86_HOST_MAP_HOOK 1        /* x86_map/_map_ext/_protect/_unmap report to x86_host_map_changed below */
+#endif
 #include "qrx86core.c"
 
 #if (defined(__aarch64__) || defined(__arm64__)) && defined(QRX86_HOST_JIT)   /* build-host.sh sets it for every file: it changes x86cpu */
@@ -34,6 +37,26 @@ static bool door_thunk_bound(uint32_t index) { (void)index; return false; }
 #ifdef QRX86_HOST_JIT_ACTIVE
 static void xj_notify_all(QRXFullCPU *c, uint32_t addr, uint32_t len) { xj_ram_written(c, addr, len); }
 static void xj_regate_all(QRXFullCPU *c) { xj_regate(c); }
+
+/* The JIT's flat page tables are filled when it starts. Behind the door the shadow page table keeps
+ * them current; here the core reports every mapping change. Without this, memory mapped later
+ * (VirtualAlloc, heap growth, frame buffers) never reached the tables and every access to it ran in
+ * the interpreter, and an unmapped page kept its stale entry. Pages with translated code keep their
+ * mark (x86_map and x86_protect reset the flags); unmapped ones lose their blocks. */
+static void x86_host_map_changed(x86cpu *c, uint32_t addr, uint64_t end)
+{
+    if (!sa_cpu || !xj.on) return;
+    c = sa_cpu;                      /* the JIT's CPU; thread clones share its page tables */
+    for (uint64_t a = addr & ~X86_PAGE_MASK; a < end && a <= 0xFFFFF000u; a += X86_PAGE_SIZE) {
+        uint32_t vpage = (uint32_t)(a >> 12);
+        x86page *t = c->dir[vpage >> 10], *p = t ? &t[vpage & 1023u] : NULL;
+        if (xj.page_blocks[vpage]) {
+            if (p && p->mem) p->flags |= X86_PG_CODE;
+            else { xj_kill_page(vpage); continue; }
+        }
+        xj_table_page(vpage, p);
+    }
+}
 
 static uint8_t sa_gate[16];
 static QRXFullCPU sa_machine = { sa_gate, sa_gate, NULL, { { 0 } } };

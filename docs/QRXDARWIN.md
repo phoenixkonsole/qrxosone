@@ -120,7 +120,7 @@ Mit llvmpipe (Software-GL, ohne GPU) etwa 25 Bilder/s. Neu:
 
 Bauen auf dem Raspberry Pi 4 (Raspberry Pi OS / Debian, 64 Bit):
 
-    sudo apt install libsdl2-dev libavformat-dev libavcodec-dev libswresample-dev
+    sudo apt install libsdl2-dev zlib1g-dev libavformat-dev libavcodec-dev libswresample-dev
     tools/qrxdarwin/build.sh
 
 Kreuzübersetzt (Ubuntu, arm64-Multiarch mit `libsdl2-dev:arm64` usw.):
@@ -489,6 +489,125 @@ Ansichtsknöpfe, Suchfeld, Seitenleiste mit Symbolen und Texten (Mediathek, Stor
 Wiedergabelisten) und die untere Leiste. Ohne Netz meldet iTunes danach korrekt „could not connect to the iTunes
 Store“. Offen sind ein Fehlerdialog „An unknown error occurred (-50)“ beim Anlegen der Mediathek (die Ursache liegt
 in iTunes' asynchroner Fehlerwarteschlange) und NSTableView für die Titelliste.
+
+#### iTunes-Einstellungen und NSTableView (2026-12-19)
+- **NSTableView/NSTableColumn/NSTableHeaderView** (`qd_controls.inc`, Präfix `tbl_`/`tc_`/`th_`): Datenquelle
+  (`numberOfRowsInTableView:`, `tableView:objectValueForTableColumn:row:`), Delegate-Zellen
+  (`dataCellForTableColumn:row:`, `willDisplayCell:`), Auswahl mit Cmd/Shift, Checkboxen über
+  `tableView:setObjectValue:forTableColumn:row:`, Doppelklick, Pfeiltasten, Gitter, Wechselfarben, Kopfzeile mit
+  Klick an den Delegate. `NSScrollView` legt Kopf-Clip und Eckview dazu. Aus Nibs werden `NSTag` (iTunes findet
+  Tabellen per `viewWithTag:`) sowie eingebettete `NSDelegate`/`NSDataSource` gelesen. Dazu **NSIndexSet** und
+  **NSMutableIndexSet**.
+- **Modale Sitzungen als Stapel:** `runModalForWindow:`, `beginModalSessionForWindow:`/`runModalSession:`/
+  `endModalSession:`, `stopModal`, `stopModalWithCode:`, `abortModal`; während einer Sitzung gehen Mausklicks nur
+  an das modale Fenster.
+- **Hauptmenü aus dem Nib:** das Objekt „MainMenu“ bzw. „Main Menu“ der Namenstabelle wird `setMainMenu:`; der
+  Nib-Owner wird nach dem Laden aus den Objektlisten entfernt (vorher blieb er für immer festgehalten, und iTunes'
+  Dialog-Controller wurde nie freigegeben). Tastenkürzel fallen auf Carbon-Menüs zurück; Modifier werden je
+  Taste festgehalten, Modifier-Tasten selbst sind `flagsChanged`.
+- **Toolbars aus Nibs:** `NSToolbar`/`NSToolbarItem` werden dekodiert (`NSWindowTemplate` legt die Toolbar unter
+  „NSViewClass“ ab). Einträge ohne eigene View zeigen Symbol und Beschriftung (`_QRXToolbarItemView`), auswählbare
+  Einträge bleiben markiert; die Höhe richtet sich nach dem Anzeigemodus (Symbol+Text 56, nur Symbol 36,
+  nur Text 28).
+- **CGColor-Freigabe:** `CGColorRelease`/`CFRelease` geben Farben frei. iTunes erzeugt tausende; vorher lief die
+  CG-Objekttabelle (8192) voll, danach bekam kein Fenster mehr einen Zeichenkontext (leeres Einstellungsfenster,
+  fehlendes LCD). Läuft die Tabelle voll, meldet `qrx-darwin` einmal, welche Objektart sie füllt.
+- **icns-Decoder** (`qd_toolbox.c`): PNG-Einträge und die klassischen RLE-Formate `is32`/`il32`/`ih32`/`it32` mit
+  Masken; `NSBitmapImageRep initWithCGImage:` behält das Bild (iTunes lädt so seine Einstellungssymbole).
+- Debug: `QRX_DARWIN_OBJC=Wort,Wort` filtert die Nachrichten-Trace nach Klasse oder Selektor („Klasse sel“ für
+  beides), `QRX_DARWIN_TRACE_RC=Klasse` zeigt retain/release mit Zähler, `QRX_DARWIN_DEBUG_2D=1` die
+  2D-Komposition, `QRX_DARWIN_SHOT_LAST` holt einen gedrosselten letzten Frame nach.
+
+Stand: Cmd+, öffnet iTunes' Einstellungen; alle sieben Bereiche (Allgemein, Wiedergabe, Freigabe, Store,
+Kindersicherung, Geräte, Erweitert) lassen sich umschalten, das Fenster passt seine Größe an, und unter „Freigabe“
+zeigt die NSTableView die 14 Wiedergabelisten mit Checkboxen.
+
+#### Safari: Einstellungen und Lesezeichen (NSPreferences, NSOutlineView) (2026-12-19)
+- **NSPreferences/NSPreferencesModule** (private AppKit-Klassen, die Safari als `WBPreferences` nutzt):
+  `+sharedPreferences`, `addPreferenceNamed:owner:`, `showPreferencesPanel` baut ein Fenster mit Toolbar (ein Eintrag
+  je Modul). Beim Umschalten lädt das Modul sein Nib (`preferencesNibName`, Outlet `preferencesView`), bekommt
+  `initializeFromDefaults`/`willBeDisplayed`/`moduleWasInstalled`, und das Fenster passt seine Größe an (obere Kante
+  bleibt). Die AppKit-Systembilder einiger Toolbar-Symbole gehören Apple und werden nicht mitgeliefert.
+- **Checkboxen in neueren Nibs:** nur `NSAlternateImage` (`NSSwitch`/`NSRadioButton`) verrät den Typ; ein
+  `NSButtonCell`-Objektwert ist sein Zustand (CFNumber oder CFBoolean), nicht sein Titel.
+- **NSOutlineView** (`qd_controls.inc`, Präfix `ol_`): eine NSTableView, deren Zeilen die sichtbaren Knoten eines
+  Baums sind. Bei jedem Neuaufbau wird der Baum über `outlineView:numberOfChildrenOfItem:`/`child:ofItem:`/
+  `isItemExpandable:` flach gelegt; Werte kommen aus `outlineView:objectValueForTableColumn:byItem:`, Delegate-Zellen
+  aus `outlineView:willDisplayCell:forTableColumn:item:`. Einrückung je Ebene, Aufklapp-Dreieck in der
+  Outline-Spalte (Klick, Opt+Klick für alle Unterknoten, Pfeil links/rechts), `expandItem:`/`collapseItem:` mit
+  `shouldExpandItem:` und den Will/Did-Notifications, `itemAtRow:`, `rowForItem:`, `levelForItem:`, `parentForItem:`;
+  die Auswahl folgt beim Auf- und Zuklappen ihren Knoten. Nib-Schlüssel: Outline-Spalte und Einrückung.
+- **NSBox** führt ihren Inhalts-View immer mit (wie Cocoa, unabhängig von dessen Autoresizing-Maske),
+  **NSSplitView** ist geflippt (oberer Bereich zuerst), **NSCalendarDate** hat Kalenderfelder
+  (`dayOfMonth`, `dayOfCommonEra`, `dateByAddingYears:…`, `descriptionWithCalendarFormat:`), und Klassenkonstruktoren
+  von NSDate liefern die Klasse des Empfängers. `_CACFViewCreate` (Cover Flow) gibt ein leeres CF-Objekt zurück –
+  Cover Flow bleibt grau, die Liste darunter funktioniert.
+- **NSComboBox/NSComboBoxCell:** Textfeld mit Werteliste (aus dem Nib `NSPopUpListData`, per
+  `addItemsWithObjectValues:` oder über eine Datenquelle); der Pfeil rechts schaltet wie bei unseren Pop-up-Knöpfen
+  zum nächsten Wert und meldet `comboBoxSelectionDidChange:`. **NSFormatter/NSNumberFormatter** (Format „0.00“,
+  Minimum/Maximum, `allowsFloats`, aus Nibs `NS.positiveformat`/`NS.min`/`NS.max`) prüft Eingaben und formatiert
+  Zellwerte; **NSDecimalNumber** liefert CFNumbers (`decimalNumberWithMantissa:exponent:isNegative:` u. a.).
+- Debug: `QRX_DARWIN_DUMP_VIEWS=Datei` schreibt höchstens einmal pro Sekunde den View-Baum des zuletzt gezeichneten
+  Fensters (Klasse, Frame, Autoresizing-Maske).
+
+Stand: Cmd+, öffnet Safaris Einstellungen mit zehn Toolbar-Einträgen, die Bereiche lassen sich umschalten.
+Cmd+Opt+B zeigt die Lesezeichen: Sammlungen links (Verlauf, Lesezeichenleiste, Lesezeichenmenü …), rechts die
+NSOutlineView mit Ordnern, Aufklappen und Auto-Click-Checkboxen; der Verlauf ist nach Tagen gruppiert.
+
+#### iTunes: Musik importieren, Bibliothek speichern, Beenden (2026-12-19)
+- **zlib** (`qd_libsystem.c`, Präfix `zs_`): `deflate*`/`inflate*`, `compress`/`uncompress`, `crc32`, `adler32`
+  laufen über die zlib des Hosts (`-lz`, Paket `zlib1g-dev`). Der `z_stream` des Programms (56 Byte, big-endian)
+  wird je Gastadresse auf einen Host-Stream gespiegelt; vor und nach jedem Aufruf werden Zeiger und Zähler
+  übertragen. iTunes speichert damit `iTunes Library.itl` (komprimiert) und `iTunes Music Library.xml`.
+- **Aliase:** `FSNewAlias`, `FSNewAliasMinimal`, `FSNewAliasFromPath`, `FSUpdateAlias`, `GetAliasSize` bauen einen
+  Alias-Datensatz Version 2 (Volume „QRX“, Blattname, Mac-Pfad Tag 2, POSIX-Pfad Tag 18); `FSResolveAlias` liest
+  Tag 18 zuerst. iTunes merkt sich so die importierten Dateien.
+- **Text Encoding Converter:** `CreateUnicodeToTextInfo(ByEncoding)`, `ConvertFromUnicodeToText` (UTF-8 und
+  MacRoman, `kTECOutputBufferFullStatus` bei vollem Puffer), `DisposeUnicodeToTextInfo`.
+- **Beenden:** antwortet `applicationShouldTerminate:` mit `NSTerminateLater` (iTunes, solange ein Dialog offen
+  ist), wartet NSApplication auf `replyToApplicationShouldTerminate:` und beendet erst dann.
+- Debug: `QRX_DARWIN_FAULT_CHAIN=1` (PowerPC-Rücksprungkette bei Speicherfehlern, „after exit“ wenn das Programm
+  schon beendet wurde), `QRX_DARWIN_TRACE_LOCKEY=Schlüssel` (wer `CFBundleCopyLocalizedString` danach fragt),
+  `QRX_DARWIN_TRACE_SETSTR=Text` (wer einer Zelle diesen Text gibt), `QRX_DARWIN_TRACE_ERRNO=n`.
+
+- **Formatierung:** printf/CFString-Formate verstehen Positionsangaben (`%2$@`, iTunes' Statuszeile
+  „%1$S, %2$S, %3$S“) sowie `%S` (nullterminiertes UTF-16) und `%C` (unichar).
+- **Locale:** `CFLocaleGetValue` kennt auch die Schreibweise der exportierten Konstanten
+  (`kCFLocaleDecimalSeparator` …); `GetIntlResource` liefert `itl0` (Dezimal-/Tausendertrennzeichen, Datumsreihenfolge,
+  12/24 Stunden, metrisch) und `itl1` (Tages-/Monatsnamen) aus der globalen Locale von QRX OS One.
+  Debug: `QRX_DARWIN_TRACE_LOCALE=1`.
+- **Dateien:** `FSExchangeObjects` (tauscht Inhalte, Namen bleiben; über `renameat2(RENAME_EXCHANGE)`) – so speichert
+  iTunes Bibliothek und XML nach einer Änderung.
+- **Maus:** `GetCurrentButtonState`/`GetCurrentEventButtonState` (iTunes' eigene Knöpfe verfolgen damit die Maus).
+- **Beenden von Opera (Cmd+Q):** zwei Fehler im Ablauf nach `main`:
+  - Endete ein Programm-Thread und lebte danach nur noch der Hauptthread, gab der endende Thread die CPU nie ab
+    (`yield_` kehrt bei einem einzigen lebenden Thread sofort zurück) – das Programm hing. Der endende Thread
+    übergibt jetzt immer an einen lebenden.
+  - `crt1` prüft `__cxa_atexit`, indem es einen Handler mit einer Stack-Adresse als `dso` registriert und sofort
+    `__cxa_finalize(dso)` aufruft. `__cxa_finalize` tat nichts, der Handler blieb liegen und stürzte bei `exit` ab.
+    atexit- und `__cxa_atexit`-Handler stehen jetzt in einer gemeinsamen Liste (LIFO wie libc), `__cxa_finalize`
+    führt die eines `dso` aus und entfernt sie. Debug: `QRX_DARWIN_TRACE_ATEXIT=1`.
+  - `AERemoveEventHandler` entfernt installierte AppleEvent-Handler.
+- **HTTP-Streams** (`qd_cfnet.c`, Präfix `hs_`): `CFReadStreamCreateForHTTPRequest` lädt über libcurl (Multi-
+  Schnittstelle, angetrieben aus dem Run-Loop wie NSURLConnection). Methode, Kopfzeilen und Rumpf kommen aus der
+  CFHTTPMessage; der Client-Callback hört OpenCompleted, HasBytesAvailable, EndEncountered oder ErrorOccurred;
+  `kCFStreamPropertyHTTPResponseHeader` liefert die Antwort als CFHTTPMessage, `…HTTPFinalURL` die URL nach
+  Umleitungen. `CFReadStreamRead` blockiert wie bei CFNetwork, bis Daten oder das Ende da sind. Fehler: NetDB
+  bei unbekannten Hosts, sonst POSIX. Debug: `QRX_DARWIN_TRACE_HTTP=1`.
+- **CFXMLParser-Baum:** `CFXMLTreeCreateFromData` (Elemente mit Attributen und `CFXMLElementInfo`, Text,
+  Leerraum, Kommentare, CDATA, Processing Instructions, DOCTYPE; Entitäten ersetzt) mit `CFTreeGetChildCount`,
+  `…ChildAtIndex`, `…FirstChild`, `…NextSibling`, `…Parent`, `CFTreeFindRoot`, `CFXMLNodeGetTypeCode`/`…String`/
+  `…InfoPtr`, `CFXMLCreateStringByEscapingEntities`. Debug: `QRX_DARWIN_TRACE_XML=1`.
+- `CFHTTPCookieCopyRequestHeaderFields`, `CFDateFormatterGetFormat` (ICU-Muster der Stile).
+
+Stand: Eine selbst erzeugte WAV-Datei (Sinuston 440/660 Hz) in „Automatically Add to iTunes“ wird importiert,
+nach `iTunes Media/Music/Unknown Artist/Unknown Album/` verschoben und mit Länge, Bitrate und Abtastrate in die
+Bibliothek eingetragen; Bibliothek und XML werden geschrieben und beim nächsten Start gelesen. Die Titelliste
+zeigt den Titel, die Statuszeile „1 song, 8 seconds, 1.4 MB“. **Play spielt den Titel ab:** das LCD zeigt Titel und
+Fortschritt, die Ausgabe-Unit von CoreAudio liefert die Samples (mit `SDL_AUDIODRIVER=disk` nachgeprüft: 8 s,
+links 440 Hz, rechts 660 Hz). Offen: der Dialog „unknown error (-50)“ beim Start (asynchroner Startpfad, nicht
+XML oder HTTP); der Store braucht Netz zu Apple-Hosts (hier gesperrt, die Anfragen scheitern sauber); Cover Flow,
+iPod und AAC-Kodierung fehlen.
 
 ## Fahrplan
 

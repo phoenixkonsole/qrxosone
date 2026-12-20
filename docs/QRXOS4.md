@@ -571,3 +571,66 @@ plugin hangs the program, hence `-P none`. A new game (it starts `freeciv-server
 Still open: Hollywood programs that load their plugins with LoadSeg (Image2PDF, SilkRAW) reject
 them after loading. MegaZoid needs minigl.library, XmasLights the Workbench compositing, and
 KickstartStudio camd.library.
+
+## amiga-news releases up to 18.12. (2026-12-18)
+
+State per app in `docs/compat/apps.tsv`. Run in QRX OS One 64:
+
+- MCAmiga 1.0 shows both of its file lists (`compat/screenshots/mcamiga-1.0-os4-qrxdesktop.png`).
+- Amelinium 2.0.3 (OS4Depot) and 2.0.4 (Aminet) show the language choice on the first start
+  and then the browser window (`compat/screenshots/amelinium-2.0.4-os4-qrxdesktop.png`).
+- iGame 3.0.0 shows its main window with the filter, the games list, the genres and the menus
+  (`compat/screenshots/igame-3.0.0-os4-qrxdesktop.png`).
+- TeX Live 2025: `pdftex -ini` builds `pdflatex.fmt`, then pdfLaTeX sets a one-page PDF
+  (`compat/screenshots/texlive-2025-os4-hello-pdf.png`, the page it wrote).
+- irssi 1.4.5 opens its own terminal window when started from a shell
+  (`compat/screenshots/irssi-1.4.5-os4-qrxdesktop.png`).
+
+markdown.datatype 1.3.1 is a PPC datatype class, which QRXOS4 does not load. Its MarkdownPrefs
+program opens its ReAction window on the host.
+
+Urltext.mcc, render.library and guigfx are missing for iGame, but it does without them. The
+Blackflow full version is sold on itch.io, which cannot be reached from here.
+
+Fixed for these programs:
+
+- A MUI custom class that a program opens as a library (`mui/TextEditor.mcc`,
+  `mui/NListview.mcc` ...) is now a library base when Zune has the class in
+  `SYS:Classes/Zune`. MUI here is the host's Zune, which creates these objects itself.
+- intuition `GadgetBox` gives a gadget's box. irssi's terminal gadget, a class of its own in a
+  ReAction layout, reads its size from it; before that it stayed empty.
+- utility `Strlen` was missing.
+- A `--mem` larger than the largest free block less 256 MB is cut down, with a message.
+  Earlier, iGame and LumiGram stopped without a window after `--mem 1200`, because the
+  `muimaster.library` opened after that could no longer be loaded. A program that names
+  muimaster.library now gets Zune opened before its guest memory is taken.
+- When two DOS handles share one host `FILE` (both ends of a `PIPE:`, irssi), it is closed only
+  once at exit (the host aborted with a double free).
+
+## Faster library calls: mutexes, CopyMem, MoveMem/SetMem on the host (2026-12-19)
+
+A call from the PowerPC code into a QRXOS4 interface normally costs a round trip into the guest
+(about 17 µs). The call statistics now measure the time as well as the count:
+
+- `QRX_OS4_CALLSTAT=1`: per interface method, the top 15 by calls and by time, every 20 s and at exit.
+- `QRX_MOS_CALLSTATS=1` (QRXMorphOS): the same per library function (top 30).
+
+TeX Live (`pdflatex hello.tex`) spent most of its time in clib4's stdio locks: 114,000
+`MutexObtain`/`MutexRelease` and 84,000 `AttemptSemaphore` for one page, plus 48,000 `MoveMem`,
+40,000 `CopyMem` and 27,000 `SetMem`. The door's host (`qrx_mos_fast.h`) now answers these itself:
+
+- exec: `MutexObtain`, `MutexRelease`, `MutexAttempt`, `AttemptSemaphore` (uncontended: the
+  semaphore is free or this task's; otherwise the guest does it), `CopyMem`, `CopyMemQuick`.
+- utility: `MoveMem`, `SetMem` (a call window of its own, `QRX_PPCD_UTPC`).
+
+The door block says so with `"FAS3"` in `QRX_PPCD_HLE` (slots in `QRX_PPCD_EXSLOT2`, the
+utility window in `QRX_PPCD_UTPC`/`UTSLOT`); an engine that reads `"FAS1"`/`"FAS2"` leaves those
+calls to the guest, as before. `QRX_OS4_NOFASTEXEC=1` switches all of it off.
+
+| pdflatex hello.tex (guest) | first run | second run |
+|---|---|---|
+| before | 19 s | 10 s |
+| after | 4 s | 4 s |
+
+4.2 million library calls of that run are answered on the host. What is left is the guest's file
+system (ExamineDir and Lock cost about 2 ms each through AROS' DOS).

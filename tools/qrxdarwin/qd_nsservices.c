@@ -96,10 +96,12 @@ static double date_t(qd_t *q, uint32_t o) { return o ? dget(q, o + 4) : 0; }
 uint32_t qd_ns_date(qd_t *q, double t) { return date_new(q, t); }
 double qd_ns_date_value(qd_t *q, uint32_t o) { return date_t(q, o); }
 static void datec_alloc(qd_t *q) { RET(qd_objc_alloc(q, SELF, 8)); }
-static void datec_date(qd_t *q) { RET(ar(q, date_new(q, now_ref()))); }
-static void datec_sinceNow(qd_t *q) { RET(ar(q, date_new(q, now_ref() + qd_farg(q, 0)))); }
-static void datec_sinceRef(qd_t *q) { RET(ar(q, date_new(q, qd_farg(q, 0)))); }
-static void datec_since1970(qd_t *q) { RET(ar(q, date_new(q, qd_farg(q, 0) - 978307200.0))); }
+/* class constructors make the receiver's class, so +[NSCalendarDate date...] gives an NSCalendarDate */
+static uint32_t date_of(qd_t *q, uint32_t cls, double t) { uint32_t o = qd_objc_alloc(q, cls, 8); dput(q, o + 4, t); return o; }
+static void datec_date(qd_t *q) { RET(ar(q, date_of(q, SELF, now_ref()))); }
+static void datec_sinceNow(qd_t *q) { RET(ar(q, date_of(q, SELF, now_ref() + qd_farg(q, 0)))); }
+static void datec_sinceRef(qd_t *q) { RET(ar(q, date_of(q, SELF, qd_farg(q, 0)))); }
+static void datec_since1970(qd_t *q) { RET(ar(q, date_of(q, SELF, qd_farg(q, 0) - 978307200.0))); }
 static void datec_distantFuture(qd_t *q) { static uint32_t d; if (!d) d = retain(q, date_new(q, 63113904000.0)); RET(d); }
 static void datec_distantPast(qd_t *q) { static uint32_t d; if (!d) d = retain(q, date_new(q, -63114076800.0)); RET(d); }
 static void datec_refNow(qd_t *q) { qd_fret(q, now_ref()); }
@@ -111,7 +113,7 @@ static void date_ref(qd_t *q) { qd_fret(q, date_t(q, SELF)); }
 static void date_sinceNow(qd_t *q) { qd_fret(q, date_t(q, SELF) - now_ref()); }
 static void date_since1970(qd_t *q) { qd_fret(q, date_t(q, SELF) + 978307200.0); }
 static void date_sinceDate(qd_t *q) { qd_fret(q, date_t(q, SELF) - date_t(q, ARG(0))); }
-static void date_adding(qd_t *q) { RET(ar(q, date_new(q, date_t(q, SELF) + qd_farg(q, 0)))); }
+static void date_adding(qd_t *q) { RET(ar(q, date_of(q, qd_r32(q, SELF), date_t(q, SELF) + qd_farg(q, 0)))); }
 static void date_compare(qd_t *q) { double a = date_t(q, SELF), b = date_t(q, ARG(0)); RET(a < b ? (uint32_t)-1 : a > b); }
 static void date_earlier(qd_t *q) { RET(date_t(q, SELF) <= date_t(q, ARG(0)) ? SELF : ARG(0)); }
 static void date_later(qd_t *q) { RET(date_t(q, SELF) >= date_t(q, ARG(0)) ? SELF : ARG(0)); }
@@ -127,6 +129,7 @@ static void date_description(qd_t *q)
 }
 static void date_copy(qd_t *q) { RET(retain(q, SELF)); }
 static void date_hash(qd_t *q) { RET((uint32_t)(int64_t)date_t(q, SELF)); }
+static void date_withCalendarFormat(qd_t *q);
 static const qd_objc_method_t m_NSDate[] = {
     { "+alloc", datec_alloc }, { "+allocWithZone:", datec_alloc }, { "+date", datec_date },
     { "+dateWithTimeIntervalSinceNow:", datec_sinceNow }, { "+dateWithTimeIntervalSinceReferenceDate:", datec_sinceRef },
@@ -139,7 +142,264 @@ static const qd_objc_method_t m_NSDate[] = {
     { "-addTimeInterval:", date_adding }, { "-dateByAddingTimeInterval:", date_adding },
     { "-compare:", date_compare }, { "-earlierDate:", date_earlier }, { "-laterDate:", date_later },
     { "-isEqual:", date_isEqual }, { "-isEqualToDate:", date_isEqual }, { "-hash", date_hash },
-    { "-description", date_description }, { "-copyWithZone:", date_copy }, { NULL }
+    { "-description", date_description }, { "-copyWithZone:", date_copy },
+    { "-dateWithCalendarFormat:timeZone:", date_withCalendarFormat }, { NULL }
+};
+
+/* ---- NSCalendarDate: an NSDate shown in the local time zone ---- */
+static void cal_tm(qd_t *q, uint32_t o, struct tm *tm)
+{
+    time_t t = (time_t)floor(date_t(q, o) + 978307200.0);
+    localtime_r(&t, tm);
+}
+static double cal_make(int y, int mo, int d, int h, int mi, double sec)
+{
+    struct tm tm = { 0 };
+    tm.tm_year = y - 1900; tm.tm_mon = mo - 1; tm.tm_mday = d; tm.tm_hour = h; tm.tm_min = mi; tm.tm_sec = 0; tm.tm_isdst = -1;
+    return (double)mktime(&tm) - 978307200.0 + sec;
+}
+static void cal_year(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)(tm.tm_year + 1900)); }
+static void cal_month(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)(tm.tm_mon + 1)); }
+static void cal_day(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)tm.tm_mday); }
+static void cal_hour(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)tm.tm_hour); }
+static void cal_minute(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)tm.tm_min); }
+static void cal_second(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)tm.tm_sec); }
+static void cal_weekday(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)tm.tm_wday); }
+static void cal_yday(qd_t *q) { struct tm tm; cal_tm(q, SELF, &tm); RET((uint32_t)(tm.tm_yday + 1)); }
+static void cal_era_day(qd_t *q)
+{
+    struct tm tm;
+    cal_tm(q, SELF, &tm);
+    /* days since 1 Jan 1 (proleptic Gregorian), counting from 1 */
+    long y = tm.tm_year + 1900 - 1;
+    RET((uint32_t)(y * 365 + y / 4 - y / 100 + y / 400 + tm.tm_yday + 1));
+}
+static void cal_with_ymd(qd_t *q)   /* +dateWithYear:month:day:hour:minute:second:timeZone: */
+{
+    RET(ar(q, date_of(q, SELF, cal_make((int)ARG(0), (int)ARG(1), (int)ARG(2), (int)ARG(3), (int)ARG(4), (int)ARG(5)))));
+}
+static void cal_init_ymd(qd_t *q) { dput(q, SELF + 4, cal_make((int)ARG(0), (int)ARG(1), (int)ARG(2), (int)ARG(3), (int)ARG(4), (int)ARG(5))); RET(SELF); }
+static void cal_adding(qd_t *q)   /* -dateByAddingYears:months:days:hours:minutes:seconds: */
+{
+    struct tm tm;
+    cal_tm(q, SELF, &tm);
+    double frac = date_t(q, SELF) - floor(date_t(q, SELF));
+    double t = cal_make(tm.tm_year + 1900 + (int)ARG(0), tm.tm_mon + 1 + (int)ARG(1), tm.tm_mday + (int)ARG(2),
+                        tm.tm_hour + (int)ARG(3), tm.tm_min + (int)ARG(4), tm.tm_sec + (int)ARG(5) + frac);
+    RET(ar(q, date_of(q, qd_r32(q, SELF), t)));
+}
+static void cal_format(qd_t *q, uint32_t o, uint32_t fmt)
+{
+    const char *f = fmt ? qd_ns_cstr(q, fmt) : NULL;
+    char b[256];
+    struct tm tm;
+    cal_tm(q, o, &tm);
+    if (!f) f = "%Y-%m-%d %H:%M:%S %z";
+    /* the NSCalendarDate format is strftime's, plus %F (milliseconds) */
+    char g[256]; size_t k = 0;
+    for (const char *p = f; *p && k < sizeof g - 4; p++) {
+        if (p[0] == '%' && p[1] == 'F') { int ms = (int)((date_t(q, o) - floor(date_t(q, o))) * 1000); k += (size_t)snprintf(g + k, sizeof g - k, "%03d", ms); p++; }
+        else g[k++] = *p;
+    }
+    g[k] = 0;
+    strftime(b, sizeof b, g, &tm);
+    RET(str(q, b));
+}
+static void cal_descriptionWithFormat(qd_t *q) { cal_format(q, SELF, ARG(0)); }
+static void cal_description(qd_t *q) { cal_format(q, SELF, 0); }
+static void cal_timeZone(qd_t *q) { RET(qd_objc_send(q, qd_objc_class(q, "NSTimeZone"), "localTimeZone", 0, NULL)); }
+static void date_withCalendarFormat(qd_t *q) { RET(ar(q, date_of(q, qd_objc_class(q, "NSCalendarDate"), date_t(q, SELF)))); }
+static const qd_objc_method_t m_NSCalendarDate[] = {
+    { "+calendarDate", datec_date }, { "+dateWithYear:month:day:hour:minute:second:timeZone:", cal_with_ymd },
+    { "-initWithYear:month:day:hour:minute:second:timeZone:", cal_init_ymd },
+    { "-yearOfCommonEra", cal_year }, { "-monthOfYear", cal_month }, { "-dayOfMonth", cal_day }, { "-hourOfDay", cal_hour },
+    { "-minuteOfHour", cal_minute }, { "-secondOfMinute", cal_second }, { "-dayOfWeek", cal_weekday }, { "-dayOfYear", cal_yday },
+    { "-dayOfCommonEra", cal_era_day }, { "-dateByAddingYears:months:days:hours:minutes:seconds:", cal_adding },
+    { "-descriptionWithCalendarFormat:", cal_descriptionWithFormat }, { "-description", cal_description },
+    { "-timeZone", cal_timeZone }, { "-setTimeZone:", noop }, { "-setCalendarFormat:", noop },
+    { NULL }
+};
+
+/* ---- NSFormatter / NSNumberFormatter: isa, +4 format, +8 minimum, +12 maximum, +16 flags (1 allows floats,
+ * 2 set), +20 max fraction digits (-1 from the format), +24 min fraction digits, +28 number style ---- */
+#define NF_FORMAT 4
+#define NF_MIN 8
+#define NF_MAX 12
+#define NF_FLAGS 16
+#define NF_MAXFRAC 20
+#define NF_MINFRAC 24
+#define NF_STYLE 28
+static uint32_t snd(qd_t *q, uint32_t o, const char *s, int n, uint32_t a, uint32_t b)
+{
+    uint32_t args[2] = { a, b };
+    return o ? qd_objc_send(q, o, s, n, args) : 0;
+}
+static void fmt_stringFor(qd_t *q) { uint32_t v = ARG(0); RET(v ? (qd_cf_type(q, v) == QD_TID_STRING ? v : snd(q, v, "description", 0, 0, 0)) : 0); }
+static void fmt_editingString(qd_t *q) { RET(snd(q, SELF, "stringForObjectValue:", 1, ARG(0), 0)); }
+static void fmt_getObject(qd_t *q) { if (ARG(0)) qd_w32(q, ARG(0), ARG(1)); RET(1); }
+static void fmt_copy(qd_t *q) { RET(retain(q, SELF)); }
+static const qd_objc_method_t m_NSFormatter[] = {
+    { "-stringForObjectValue:", fmt_stringFor }, { "-editingStringForObjectValue:", fmt_editingString },
+    { "-attributedStringForObjectValue:withDefaultAttributes:", nil_ret },
+    { "-getObjectValue:forString:errorDescription:", fmt_getObject },
+    { "-isPartialStringValid:newEditingString:errorDescription:", yes_ret },
+    { "-initWithCoder:", self_ret }, { "-encodeWithCoder:", noop }, { "-copyWithZone:", fmt_copy },
+    { NULL }
+};
+static void nf_defaults(qd_t *q, uint32_t o)
+{
+    qd_w32(q, o + NF_FLAGS, 1);
+    qd_w32(q, o + NF_MAXFRAC, (uint32_t)-1);
+}
+static void nf_init(qd_t *q) { nf_defaults(q, SELF); RET(SELF); }
+static void nf_set_obj(qd_t *q, uint32_t o, uint32_t off, uint32_t v)
+{
+    uint32_t old = qd_r32(q, o + off);
+    qd_w32(q, o + off, retain(q, v));
+    release(q, old);
+}
+static void nf_initWithCoder(qd_t *q)
+{
+    uint32_t self = SELF, coder = ARG(0);
+    nf_defaults(q, self);
+    if (snd(q, coder, "containsValueForKey:", 1, str(q, "NS.allowsfloats"), 0) & 0xFF)
+        qd_w32(q, self + NF_FLAGS, (snd(q, coder, "decodeBoolForKey:", 1, str(q, "NS.allowsfloats"), 0) & 0xFF) ? 1 : 0);
+    uint32_t f = snd(q, coder, "decodeObjectForKey:", 1, str(q, "NS.positiveformat"), 0);
+    uint32_t mn = snd(q, coder, "decodeObjectForKey:", 1, str(q, "NS.min"), 0), mx = snd(q, coder, "decodeObjectForKey:", 1, str(q, "NS.max"), 0);
+    if (f) nf_set_obj(q, self, NF_FORMAT, f);
+    if (mn) nf_set_obj(q, self, NF_MIN, mn);
+    if (mx) nf_set_obj(q, self, NF_MAX, mx);
+    RET(self);
+}
+static void nf_dealloc(qd_t *q)
+{
+    uint32_t self = SELF;
+    release(q, qd_r32(q, self + NF_FORMAT)); release(q, qd_r32(q, self + NF_MIN)); release(q, qd_r32(q, self + NF_MAX));
+    qd_w32(q, self + NF_FORMAT, 0); qd_w32(q, self + NF_MIN, 0); qd_w32(q, self + NF_MAX, 0);
+}
+static void nf_format(qd_t *q) { uint32_t f = qd_r32(q, SELF + NF_FORMAT); RET(f ? f : str(q, "")); }
+static void nf_setFormat(qd_t *q) { nf_set_obj(q, SELF, NF_FORMAT, ARG(0)); }
+static void nf_minimum(qd_t *q) { RET(qd_r32(q, SELF + NF_MIN)); }
+static void nf_setMinimum(qd_t *q) { nf_set_obj(q, SELF, NF_MIN, ARG(0)); }
+static void nf_maximum(qd_t *q) { RET(qd_r32(q, SELF + NF_MAX)); }
+static void nf_setMaximum(qd_t *q) { nf_set_obj(q, SELF, NF_MAX, ARG(0)); }
+static void nf_allowsFloats(qd_t *q) { RET(qd_r32(q, SELF + NF_FLAGS) & 1); }
+static void nf_setAllowsFloats(qd_t *q) { uint32_t f = qd_r32(q, SELF + NF_FLAGS); qd_w32(q, SELF + NF_FLAGS, (ARG(0) & 0xFF) ? f | 1 : f & ~1u); }
+static void nf_style(qd_t *q) { RET(qd_r32(q, SELF + NF_STYLE)); }
+static void nf_setStyle(qd_t *q) { qd_w32(q, SELF + NF_STYLE, ARG(0)); }
+static void nf_maxFrac(qd_t *q) { int32_t m = (int32_t)qd_r32(q, SELF + NF_MAXFRAC); RET(m < 0 ? 3 : m); }
+static void nf_setMaxFrac(qd_t *q) { qd_w32(q, SELF + NF_MAXFRAC, ARG(0)); }
+static void nf_minFrac(qd_t *q) { RET(qd_r32(q, SELF + NF_MINFRAC)); }
+static void nf_setMinFrac(qd_t *q) { qd_w32(q, SELF + NF_MINFRAC, ARG(0)); }
+static double nf_num(qd_t *q, uint32_t v)
+{
+    if (!v) return 0;
+    int t = qd_cf_type(q, v);
+    if (t == QD_TID_NUMBER) return qd_cf_number_value(q, v);
+    if (t == QD_TID_STRING) return atof(S(q, v));
+    return (double)(int32_t)snd(q, v, "intValue", 0, 0, 0);
+}
+/* fraction digits: max/min set explicitly, else from the format ("0.00" -> 2), else none without floats */
+static void nf_digits(qd_t *q, uint32_t o, int *mn, int *mx)
+{
+    int32_t m = (int32_t)qd_r32(q, o + NF_MAXFRAC);
+    *mn = (int)qd_r32(q, o + NF_MINFRAC);
+    if (m >= 0) { *mx = m; return; }
+    uint32_t f = qd_r32(q, o + NF_FORMAT);
+    const char *s = f ? S(q, f) : "", *dot = strchr(s, '.');
+    *mx = 0;
+    if (dot) {
+        int k = 0;
+        for (const char *p = dot + 1; *p == '0' || *p == '#'; p++) { k++; if (*p == '0') (*mn)++; }
+        *mx = k;
+    } else if (!*s && (qd_r32(q, o + NF_FLAGS) & 1)) *mx = 6;
+}
+static void nf_stringFor(qd_t *q)
+{
+    uint32_t self = SELF, v = ARG(0);
+    if (!v) { RET(0); return; }
+    if (qd_cf_type(q, v) == QD_TID_STRING) { RET(v); return; }
+    double d = nf_num(q, v);
+    int mn, mx;
+    nf_digits(q, self, &mn, &mx);
+    if (!(qd_r32(q, self + NF_FLAGS) & 1)) mx = mn = 0;
+    char b[64];
+    snprintf(b, sizeof b, "%.*f", mx, d);
+    if (mx > mn && strchr(b, '.')) {   /* drop optional trailing zeros */
+        char *e = b + strlen(b) - 1, *dot = strchr(b, '.');
+        while (e > dot + mn && *e == '0') *e-- = 0;
+        if (e == dot) *e = 0;
+    }
+    RET(str(q, b));
+}
+static void nf_stringFromNumber(qd_t *q) { nf_stringFor(q); }
+static int nf_parse(qd_t *q, uint32_t self, const char *s, double *out, const char **err)
+{
+    while (*s == ' ') s++;
+    char *end;
+    double d = strtod(s, &end);
+    while (*end == ' ') end++;
+    if (!*s || *end) { *err = "Invalid number"; return 0; }
+    if (!(qd_r32(q, self + NF_FLAGS) & 1) && d != floor(d)) { *err = "Floating point numbers are not allowed"; return 0; }
+    uint32_t mn = qd_r32(q, self + NF_MIN), mx = qd_r32(q, self + NF_MAX);
+    if (mn && d < nf_num(q, mn)) { *err = "Value too small"; return 0; }
+    if (mx && d > nf_num(q, mx)) { *err = "Value too large"; return 0; }
+    *out = d;
+    return 1;
+}
+static void nf_getObject(qd_t *q)
+{
+    uint32_t self = SELF, out = ARG(0), s = ARG(1), errp = ARG(2);
+    double d;
+    const char *err = NULL;
+    if (!nf_parse(q, self, S(q, s), &d, &err)) {
+        if (errp) qd_w32(q, errp, ar(q, str(q, err)));
+        RET(0);
+        return;
+    }
+    if (out) qd_w32(q, out, ar(q, qd_cf_number(q, d)));
+    RET(1);
+}
+static void nf_numberFromString(qd_t *q)
+{
+    double d;
+    const char *err;
+    RET(nf_parse(q, SELF, S(q, ARG(0)), &d, &err) ? ar(q, qd_cf_number(q, d)) : 0);
+}
+static const qd_objc_method_t m_NSNumberFormatter[] = {
+    { "-init", nf_init }, { "-initWithCoder:", nf_initWithCoder }, { "-dealloc", nf_dealloc },
+    { "-format", nf_format }, { "-setFormat:", nf_setFormat }, { "-positiveFormat", nf_format }, { "-setPositiveFormat:", nf_setFormat },
+    { "-setNegativeFormat:", noop }, { "-minimum", nf_minimum }, { "-setMinimum:", nf_setMinimum },
+    { "-maximum", nf_maximum }, { "-setMaximum:", nf_setMaximum }, { "-allowsFloats", nf_allowsFloats },
+    { "-setAllowsFloats:", nf_setAllowsFloats }, { "-numberStyle", nf_style }, { "-setNumberStyle:", nf_setStyle },
+    { "-maximumFractionDigits", nf_maxFrac }, { "-setMaximumFractionDigits:", nf_setMaxFrac },
+    { "-minimumFractionDigits", nf_minFrac }, { "-setMinimumFractionDigits:", nf_setMinFrac },
+    { "-setFormatterBehavior:", noop }, { "-formatterBehavior", nil_ret }, { "-setGeneratesDecimalNumbers:", noop },
+    { "-setLocalizesFormat:", noop }, { "-setHasThousandSeparators:", noop }, { "-setLenient:", noop },
+    { "-setUsesGroupingSeparator:", noop }, { "-setLocale:", noop }, { "-setRoundingMode:", noop },
+    { "-stringForObjectValue:", nf_stringFor }, { "-stringFromNumber:", nf_stringFromNumber },
+    { "-getObjectValue:forString:errorDescription:", nf_getObject }, { "-numberFromString:", nf_numberFromString },
+    { NULL }
+};
+/* ---- NSDecimalNumber: the values are plain CFNumbers (doubles) ---- */
+static void dn_mantissa(qd_t *q)   /* +decimalNumberWithMantissa:(unsigned long long) exponent:(short) isNegative:(BOOL) */
+{
+    double m = (double)((uint64_t)ARG(0) << 32 | ARG(1));
+    int e = (int16_t)ARG(2);
+    double v = m * pow(10, e);
+    RET(ar(q, qd_cf_number(q, (ARG(3) & 0xFF) ? -v : v)));
+}
+static void dn_string(qd_t *q) { RET(ar(q, qd_cf_number(q, ARG(0) ? atof(S(q, ARG(0))) : 0))); }
+static void dn_zero(qd_t *q) { RET(ar(q, qd_cf_number(q, 0))); }
+static void dn_one(qd_t *q) { RET(ar(q, qd_cf_number(q, 1))); }
+static void dn_nan(qd_t *q) { RET(ar(q, qd_cf_number(q, NAN))); }
+static void dn_max(qd_t *q) { RET(ar(q, qd_cf_number(q, 1e300))); }
+static void dn_min(qd_t *q) { RET(ar(q, qd_cf_number(q, -1e300))); }
+static const qd_objc_method_t m_NSDecimalNumber[] = {
+    { "+decimalNumberWithMantissa:exponent:isNegative:", dn_mantissa }, { "+decimalNumberWithString:", dn_string },
+    { "+decimalNumberWithString:locale:", dn_string }, { "+zero", dn_zero }, { "+one", dn_one }, { "+notANumber", dn_nan },
+    { "+maximumDecimalNumber", dn_max }, { "+minimumDecimalNumber", dn_min },
+    { NULL }
 };
 
 /* ---- NSProcessInfo ---- */
@@ -1837,8 +2097,10 @@ static const qd_objc_method_t m_NSPropertyListSerialization[] = {
 
 /* ---- the classes ---- */
 const qd_objc_ncls_t qd_foundation_classes2[] = {
-    { "NSDate", "NSObject", 12, m_NSDate }, { "NSCalendarDate", "NSDate", 12, NULL },
+    { "NSDate", "NSObject", 12, m_NSDate }, { "NSCalendarDate", "NSDate", 12, m_NSCalendarDate },
     { "NSProcessInfo", "NSObject", 4, m_NSProcessInfo },
+    { "NSFormatter", "NSObject", 4, m_NSFormatter }, { "NSNumberFormatter", "NSFormatter", 64, m_NSNumberFormatter },
+    { "NSDecimalNumber", "NSNumber", 4, m_NSDecimalNumber },
     { "NSBundle", "NSObject", 16, m_NSBundle },
     { "NSUserDefaults", "NSObject", 4, m_NSUserDefaults },
     { "NSNotification", "NSObject", 16, m_NSNotification },

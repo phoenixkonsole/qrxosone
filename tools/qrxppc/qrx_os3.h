@@ -42,6 +42,8 @@ uint32_t qrx_os3_internalloadseg(qrx_mos_t *m, uint32_t fh, uint32_t funcs, uint
 uint32_t qrx_os3_open68(qrx_mos_t *m, const char *path, uint32_t version);
 int qrx_os3_is68(qrx_mos_t *m, uint32_t base);
 void qrx_os3_close68(qrx_mos_t *m, uint32_t base);
+/* 68k picture datatypes (qrx_os3_dt68.c) */
+void qrx_os3_dt68_init(qrx_mos_t *m);
 /* Before qrx_mos_init: the libraries QRXOS3 adds to QRXMorphOS' list. */
 void qrx_os3_prepare(void);
 /* Free the 68k CPU. */

@@ -54,7 +54,7 @@ typedef struct { uint32_t *site, *stub; } XLink;
 typedef struct XjState {
     bool on, failed;
     uint32_t *arena, *next, *end;
-    uint32_t *enter_code, *epi_link, *epi_plain, *interp_thunk, *cond_thunk, *fpu_thunk, *ibt_stub, *arena_blocks;
+    uint32_t *enter_code, *epi_link, *epi_plain, *interp_thunk, *cond_thunk, *fpu_thunk, *shift_thunk, *ibt_stub, *arena_blocks;
     XBlock *hash[XJ_HASH];
     XBlock **page_blocks;            /* per x86 page */
     uint8_t *page_kills;             /* per x86 page */
@@ -105,7 +105,11 @@ enum {
     K_FPU,                           /* more x87, op = FP_*, rm = the ST index */
     K_FCMP,                          /* x87 compares: op = FC_*, rm = ST index, cc = pops, src_sz for memory */
     K_SAHF,                          /* SF ZF AF PF CF from AH into NZCV (NZ_SAHF); only while no lazy reader needs OF */
-    K_SSE                            /* SSE/SSE2 on NEON: op = SS_*, reg = xmm, rm = xmm or GPR, cc = NEON op index */
+    K_SSE,                           /* SSE/SSE2 on NEON: op = SS_*, reg = xmm, rm = xmm or GPR, cc = NEON op index */
+    K_LOOP,                          /* E2: ECX - 1, branch while not zero; no flags */
+    K_STR,                           /* LODS, STOS, MOVS without REP, bytes or dwords, forward (DF set: interpreter); op = opcode */
+    K_DF,                            /* CLD (op 0), STD (op 1): eflags.DF, which is never lazy */
+    K_SHX                            /* RCL, RCR, and rotates whose flags are read later, on a register: the interpreter's shift() */
 };
 /* SSE forms the JIT runs natively. Everything else of MMX/SSE stays with the interpreter. */
 enum {
@@ -179,6 +183,7 @@ typedef struct {
     bool writes;                     /* ALU: result is stored (not CMP or TEST) */
     bool imm_cl;                     /* shift count in CL */
     bool need_lf;
+    bool keep_cf;                    /* INC, DEC: CF is read later, the lazy state gets the one from before */
     bool native_cc;
     uint8_t src_sz;
     bool src_signed;
@@ -528,7 +533,17 @@ static bool xj_decode1(uint32_t eip, XIns *x) {
         break;
     case 0xA4: case 0xA5: case 0xA6: case 0xA7: case 0xAA: case 0xAB: case 0xAC: case 0xAD: case 0xAE: case 0xAF:
         x->kind = K_FALL;
+        if (!rep && !seg && (b <= 0xA5 || (b >= 0xAA && b <= 0xAD)) && (!(b & 1) || osz == 32)) {
+            x->kind = K_STR; x->op = b; x->sz = (b & 1) ? 32 : 8;
+        }
         break;
+    case 0xFC: case 0xFD: x->kind = K_DF; x->op = b & 1; break;
+    case 0xE2: {
+        uint32_t d;
+        if (!xj_imm(q, room, &pos, 1, true, &d)) return false;
+        if (osz == 32) { x->kind = K_LOOP; x->target = eip + pos + d; }
+        break;
+    }
     case 0xC0: case 0xC1: case 0xD0: case 0xD1: case 0xD2: case 0xD3:
         if (!xj_modrm(q, room, &pos, x, seg)) return false;
         x->kind = K_SHIFT; x->op = x->reg; x->rm_dst = true;
@@ -537,7 +552,7 @@ static bool xj_decode1(uint32_t eip, XIns *x) {
         else if (b <= 0xD1) { x->imm = 1; x->has_imm = true; }
         else x->imm_cl = true;
         /* RCL, RCR and undefined /6, and rotates of small operands */
-        if (x->op == 2 || x->op == 3 || x->op == 6 || (x->op < 2 && x->sz != 32)) x->kind = K_FALL;
+        if (x->op == 2 || x->op == 3 || x->op == 6 || (x->op < 2 && x->sz != 32)) x->kind = x->op == 6 || x->has_mem ? K_FALL : K_SHX;
         break;
     case 0xC2: x->kind = K_RET; x->has_imm = true; if (!xj_imm(q, room, &pos, 2, false, &x->imm)) return false; if (osz != 32) x->kind = K_FALL_END; break;
     case 0xC3: x->kind = K_RET; if (osz != 32) x->kind = K_FALL_END; break;
@@ -708,6 +723,7 @@ static unsigned xj_peek_live(uint32_t addr) {
         case K_INCDEC: mask &= ~L_OTHER; addr = y.next; break;
         case K_MOV: case K_MOVX: case K_LEA: case K_PUSH: case K_POP: case K_NOT: case K_NOP: case K_CDQ: case K_CWDE:
         case K_XCHG: case K_LEAVE: case K_FLD_M: case K_FSTP_M: case K_FARITH_M: case K_FARITH_ST: case K_FPU: case K_SSE:
+        case K_STR: case K_DF:
             addr = y.next;
             break;
         case K_JMP: addr = y.target; break;
@@ -760,7 +776,7 @@ static void xj_analyse(XIns *ins, int n, unsigned end_live) {
                 x->native_cc = !x->has_mem && xj_a64_cc(nz, x->cc) >= 0;
                 if (!x->native_cc) nz = NZ_NONE;
                 break;
-            case K_SHIFT: case K_IMUL: case K_MUL1: case K_FALL: case K_FALL_END: nz = NZ_NONE; break;
+            case K_SHIFT: case K_IMUL: case K_MUL1: case K_FALL: case K_FALL_END: case K_SHX: nz = NZ_NONE; break;
             default: break;
             }
         }
@@ -774,13 +790,13 @@ static void xj_analyse(XIns *ins, int n, unsigned end_live) {
                 live = (x->op == 2 || x->op == 3) ? L_CF : 0;   /* ADC, SBB read CF */
                 break;
             case K_INCDEC:
-                if (live & L_CF) { x->kind = K_FALL; changed = true; live = L_ALL; break; }
+                x->keep_cf = (live & L_CF) != 0;   /* then the CF from before goes into the lazy state */
                 x->need_lf = live != 0;
-                live = 0;
+                live = x->keep_cf ? L_CF : 0;
                 break;
             case K_SHIFT:
                 if (x->op < 4) {             /* rotate: CF and OF differ, the lazy state stays */
-                    if (live) { x->kind = K_FALL; changed = true; live = L_ALL; }
+                    if (live) { x->kind = x->has_mem ? K_FALL : K_SHX; changed = true; live = L_ALL; }
                     break;
                 }
                 if (xj_kills_all(x)) { x->need_lf = live != 0; live = 0; }
@@ -807,7 +823,7 @@ static void xj_analyse(XIns *ins, int n, unsigned end_live) {
             case K_JCC: case K_SETCC: case K_CMOV:
                 if (!x->native_cc) live |= xj_cc_reads(x->cc);
                 break;
-            case K_FALL: case K_FALL_END:
+            case K_FALL: case K_FALL_END: case K_SHX:
                 live = L_ALL;
                 break;
             default:
@@ -1032,6 +1048,11 @@ static void gen_incdec(XT *t, const XIns *x) {
     XE *e = &t->e;
     unsigned sz = x->sz, sh = 32u - sz;
     int addr = -1, a;
+    if (x->keep_cf) {                              /* before anything else: the call uses the temporaries */
+        mov_w(e, 1, 2);                            /* condition B: CF */
+        bl_to(e, xj.cond_thunk);
+        movr(e, 12, 0);
+    }
     if (x->has_mem) {
         addr = ea(t, &x->m);
         if (addr == 0) { movr(e, 5, 0); addr = 5; }
@@ -1046,9 +1067,10 @@ static void gen_incdec(XT *t, const XIns *x) {
     if (x->has_mem) store(t, 0, addr, sz);
     else reg_write(e, x->rm, sz, 0);
     if (x->need_lf) {
-        /* CF is dead here by construction, so lf_cf need not be correct. */
+        /* Without keep_cf, CF is dead here by construction, so lf_cf need not be correct. */
         mov_w(e, 2, 1);
         lf_store(e, x->op ? LF_DEC : LF_INC, sz, 0, x->has_mem ? 1 : (sz == 32 ? 2 : 1), 2);
+        if (x->keep_cf) str_cpu(e, 12, offsetof(x86cpu, lf_cf));
     }
 }
 
@@ -1783,6 +1805,45 @@ static void gen_ins(XT *t, XIns *x, int *nz, XOut *outs, int *nouts) {
         exit_direct(t, outs, nouts, x->target);
         break;
     }
+    case K_LOOP: {
+        sub_i(e, XR(X86_ECX), XR(X86_ECX), 1);     /* no flags */
+        uint32_t *skip = e->p;
+        E(e, 0x35000000u | (uint32_t)XR(X86_ECX)); /* cbnz ecx,taken */
+        exit_direct(t, outs, nouts, x->next);
+        *skip |= (uint32_t)(e->p - skip) << 5;
+        exit_direct(t, outs, nouts, x->target);
+        break;
+    }
+    case K_STR: {
+        unsigned sz = x->sz, step = sz / 8u;
+        bool src = x->op <= 0xA5 || x->op >= 0xAC, dst = x->op <= 0xAB;   /* MOVS both, STOS dst, LODS src */
+        int v = 1;
+        ldr_cpu(e, 9, offsetof(x86cpu, eflags));
+        tbnz_stub(t, 9, 10);                       /* DF: backwards, the interpreter's */
+        if (src) load(t, 1, XR(X86_ESI), sz, false);
+        else v = reg_read(e, X86_EAX, sz, 1);
+        if (dst) store(t, v, XR(X86_EDI), sz);
+        else reg_write(e, X86_EAX, sz, 1);
+        if (src) add_i(e, XR(X86_ESI), XR(X86_ESI), step);
+        if (dst) add_i(e, XR(X86_EDI), XR(X86_EDI), step);
+        break;
+    }
+    case K_DF:
+        ldr_cpu(e, 9, offsetof(x86cpu, eflags));
+        mov_w(e, 10, X86_DF);
+        E(e, R3(x->op ? 0x2A000000u : 0x0A200000u, 9, 9, 10));   /* orr / bic */
+        str_cpu(e, 9, offsetof(x86cpu, eflags));
+        break;
+    case K_SHX: {
+        int a = reg_read(e, x->rm, x->sz, 1);
+        if (a != 1) movr(e, 1, a);
+        if (x->imm_cl) movr(e, 3, XR(X86_ECX)); else mov_w(e, 3, x->imm);
+        mov_w(e, 2, (uint32_t)x->op | ((uint32_t)x->sz << 8));
+        bl_to(e, xj.shift_thunk);
+        reg_write(e, x->rm, x->sz, 0);
+        *nz = NZ_NONE;
+        break;
+    }
     case K_JMP: exit_direct(t, outs, nouts, x->target); break;
     case K_CALL:
         mov_w(e, 1, x->next);
@@ -1934,6 +1995,8 @@ static uint64_t xj_interp_helper(x86cpu *c, uint32_t eip, uint32_t next) {
     return (uint64_t)(c->xj_abort != 0 || c->eip != next);
 }
 static uint64_t xj_cond_helper(x86cpu *c, uint32_t cc) { return (uint64_t)cond(c, (int)cc); }
+/* A rotate or shift on a register value, flags as the interpreter keeps them: code = op | size << 8 */
+static uint64_t xj_shift_helper(x86cpu *c, uint32_t a, uint32_t code, uint32_t n) { return (uint64_t)shift(c, (int)(code & 7u), a, n, (int)(code >> 8)); }
 static void xj_fpu_helper(x86cpu *c, uint32_t sub) { (void)fpu_d9_misc(c, (uint8_t)sub); }
 
 static inline unsigned xj_hash(uint32_t eip) { return (eip ^ (eip >> 15)) & (XJ_HASH - 1u); }
@@ -2093,6 +2156,15 @@ static bool xj_gen_runtime(void) {
     E(&e, 0xF84107FEu);                            /* ldr x30,[sp],#16 */
     E(&e, 0xD65F03C0u);
 
+    /* w1 = value, w2 = op | size << 8, w3 = count: w0 = the result, flags in the lazy state */
+    xj.shift_thunk = e.p;
+    E(&e, 0xF81F0FFEu);                            /* str x30,[sp,#-16]! */
+    E(&e, R3(0xAA0003E0u, 0, 0, XCPU));
+    mov_x(&e, 16, (uint64_t)(uintptr_t)xj_shift_helper);
+    E(&e, 0xD63F0000u | (16u << 5));
+    E(&e, 0xF84107FEu);                            /* ldr x30,[sp],#16 */
+    E(&e, 0xD65F03C0u);
+
     /* w1 = target eip of an indirect branch */
     xj.ibt_stub = e.p;
     str_cpu(&e, 1, offsetof(x86cpu, eip));
@@ -2212,12 +2284,12 @@ static XBlock *xj_translate(uint32_t eip) {
         XIns *x = &ins[n];
         if (a >> 12 != vpage || !xj_decode(a, x)) break;
         if (x->kind != K_FALL && x->kind != K_FALL_END && ((xj_off_mask() >> x->kind) & 1u)) {
-            bool control = x->kind == K_JCC || x->kind == K_JMP || x->kind == K_CALL || x->kind == K_RET || x->kind == K_JMPI || x->kind == K_CALLI;
+            bool control = x->kind == K_JCC || x->kind == K_JMP || x->kind == K_CALL || x->kind == K_RET || x->kind == K_JMPI || x->kind == K_CALLI || x->kind == K_LOOP;
             x->kind = control ? K_FALL_END : K_FALL;
         }
         n++;
         if (x->kind == K_FALL_END || x->kind == K_JCC || x->kind == K_JMP || x->kind == K_CALL ||
-            x->kind == K_RET || x->kind == K_JMPI || x->kind == K_CALLI) break;
+            x->kind == K_RET || x->kind == K_JMPI || x->kind == K_CALLI || x->kind == K_LOOP) break;
         a = x->next;
         /* A fall-through into the HLE window ends here; the dispatcher handles it. */
         if (a - host.hle_base < host.hle_count) break;
@@ -2231,7 +2303,7 @@ static XBlock *xj_translate(uint32_t eip) {
     XIns *last = &ins[n - 1];
     unsigned live = L_ALL;
     switch (last->kind) {
-    case K_JCC: live = xj_peek_live(last->target) | xj_peek_live(last->next); break;
+    case K_JCC: case K_LOOP: live = xj_peek_live(last->target) | xj_peek_live(last->next); break;
     case K_JMP: case K_CALL: live = xj_peek_live(last->target); break;
     case K_FALL_END: case K_RET: case K_JMPI: case K_CALLI: live = L_ALL; break;
     default: live = xj_peek_live(last->next); break;
@@ -2268,7 +2340,7 @@ static XBlock *xj_translate(uint32_t eip) {
     /* A block cut by the instruction limit, page end or HLE window goes on directly. */
     t.cur = n - 1;
     if (last->kind != K_FALL_END && last->kind != K_JCC && last->kind != K_JMP && last->kind != K_CALL &&
-        last->kind != K_RET && last->kind != K_JMPI && last->kind != K_CALLI) {
+        last->kind != K_RET && last->kind != K_JMPI && last->kind != K_CALLI && last->kind != K_LOOP) {
         exit_direct(&t, outs, &nouts, last->next);
     }
 
@@ -2283,7 +2355,7 @@ static XBlock *xj_translate(uint32_t eip) {
         mov_w(e, 2, x->next);
         bl_to(e, xj.interp_thunk);
         bool control = x->kind == K_JMP || x->kind == K_CALL || x->kind == K_RET || x->kind == K_JMPI ||
-                       x->kind == K_CALLI || x->kind == K_JCC;
+                       x->kind == K_CALLI || x->kind == K_JCC || x->kind == K_LOOP;
         bool setter = x->kind == K_ALU || x->kind == K_INCDEC || x->kind == K_SHIFT || x->kind == K_NEG || x->kind == K_IMUL || x->kind == K_MUL1 ||
                       (x->kind == K_FCMP && x->op == FC_FCOMI);
         if (control || setter || i == n - 1) {
