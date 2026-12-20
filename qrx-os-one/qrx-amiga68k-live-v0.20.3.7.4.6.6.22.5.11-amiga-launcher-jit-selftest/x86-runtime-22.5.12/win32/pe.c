@@ -100,6 +100,16 @@ static void native_oleaut_for(const uint8_t *b, size_t n)
         if ((b[i] == 'M' || b[i] == 'm') && !strncasecmp((const char *)b + i, "msvbvm", 6) && (b[i + 6] == '5' || b[i + 6] == '6') && b[i + 7] == '0' && !strncasecmp((const char *)b + i + 8, ".dll", 4)) { g_native_oleaut = 1; return; }
 }
 
+/* ReactOS's rpcrt4 instead of the HLE one once msi.dll is in the process: Windows Installer
+   runs DLL custom actions in a msiexec child that calls back over ncalrpc (named pipes).
+   QRX_NATIVE_RPCRT4=1 always, =0 never. */
+static int g_msi_loaded;
+int qw_native_rpcrt4(void)
+{
+    const char *e = getenv("QRX_NATIVE_RPCRT4");
+    if (e && *e) return *e == '1';
+    return g_msi_loaded;
+}
 int qw_is_hle_dll(const char *dll)
 {
     static const char *hle[] = { "lz32", "kernel32", "user32", "gdi32", "advapi32", "msvcrt", "comctl32", "shell32", "winmm", "ntdll",
@@ -111,7 +121,7 @@ int qw_is_hle_dll(const char *dll)
     n[k] = 0;
     if (g_native_crt && !strcmp(n, "msvcrt")) return 0;
     if ((!strcmp(n, "oleaut32") || !strcmp(n, "olepro32")) && qw_native_oleaut()) return 0;
-    if (!strcmp(n, "rpcrt4") && getenv("QRX_NATIVE_RPCRT4") && *getenv("QRX_NATIVE_RPCRT4") == '1') return 0;   /* ncalrpc over named pipes (MSI custom actions) */
+    if (!strcmp(n, "rpcrt4") && qw_native_rpcrt4()) return 0;   /* ncalrpc over named pipes (MSI custom actions) */
     for (i = 0; hle[i]; i++) if (!strcmp(n, hle[i])) return 1;
     return 0;
 }
@@ -242,7 +252,7 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
     const char *sl = strrchr(w->exe_path, '/');
     DIR *d;
     struct dirent *e;
-    int searched_cwd = 0, searched_asm = 0, sys_stage = 0;
+    int searched_cwd = 0, searched_asm = 0, searched_sxs = 0, sys_stage = 0;
     lower_base(want, name, sizeof(want));
     /* A full path such as C:\WINDOWS\is-XXXX.tmp\_shfoldr.dll (Inno Setup) is where the file
        manager maps it, as for CreateFile. */
@@ -346,6 +356,50 @@ static int find_dll_file(qwin *w, const char *name, char *out, size_t max)
         }
         if (hit) return 1;
     }
+    /* Then the shared side-by-side assemblies an installer put in C:\WINDOWS\winsxs (the
+       Visual C++ 2005/2008 redistributables: MFC80, ATL80, OpenMP), the highest version of
+       those that have it; the C runtime too, as on Windows (QRX_NATIVE_MSVCR80=0 keeps QRX's own
+       msvcrt for it). */
+    if (!searched_sxs) {
+        char sxs[1200], best[1200], bestver[64] = "";
+        DIR *xd;
+        searched_sxs = 1;
+        best[0] = 0;
+        qw_fs_map(w, "C:\\WINDOWS\\winsxs", sxs, sizeof(sxs));
+        if ((strncmp(want, "msvcr", 5) || !getenv("QRX_NATIVE_MSVCR80") || *getenv("QRX_NATIVE_MSVCR80") != '0') && (xd = opendir(sxs)) != NULL) {
+            struct dirent *xe;
+            while ((xe = readdir(xd)) != NULL) {
+                char sub[1200], ver[64], fname[256];
+                const char *v;
+                DIR *sd;
+                struct dirent *se;
+                int have = 0;
+                size_t k;
+                if (strncasecmp(xe->d_name, "x86_", 4)) continue;
+                snprintf(sub, sizeof(sub), "%s/%s", sxs, xe->d_name);
+                if (!(sd = opendir(sub))) continue;
+                while ((se = readdir(sd)) != NULL) if (!strcasecmp(se->d_name, want)) { have = 1; snprintf(fname, sizeof(fname), "%s", se->d_name); break; }
+                closedir(sd);
+                if (!have) continue;
+                /* x86_Name_publickeytoken_VERSION_lang_hash: compare the version numerically */
+                v = xe->d_name;
+                for (k = 0; k < 3 && v; k++) { v = strchr(v, '_'); if (v) v++; }
+                for (k = 0; v && v[k] && v[k] != '_' && k + 1 < sizeof(ver); k++) ver[k] = v[k];
+                ver[k] = 0;
+                {
+                    unsigned a1 = 0, b1 = 0, c1 = 0, d1 = 0, a2 = 0, b2 = 0, c2 = 0, d2 = 0;
+                    sscanf(ver, "%u.%u.%u.%u", &a1, &b1, &c1, &d1);
+                    sscanf(bestver, "%u.%u.%u.%u", &a2, &b2, &c2, &d2);
+                    if (!best[0] || a1 > a2 || (a1 == a2 && (b1 > b2 || (b1 == b2 && (c1 > c2 || (c1 == c2 && d1 > d2)))))) {
+                        snprintf(best, sizeof(best), "%s/%s", sub, fname);
+                        snprintf(bestver, sizeof(bestver), "%s", ver);
+                    }
+                }
+            }
+            closedir(xd);
+        }
+        if (best[0]) { snprintf(out, max, "%s", best); if (w->verbose) qw_log(w, "%s from winsxs %s", want, bestver); return 1; }
+    }
     /* Then the current directory, as Windows does: Max Payne changes into its driver folder. */
     if (!searched_cwd) {
         extern int qw_fs_cwd_host(qwin *w, char *out, size_t max);
@@ -412,6 +466,7 @@ qmod *pe_load_dll(qwin *w, const char *name)
     }
     lower_base(low, name, sizeof(low));
     if (!find_dll_file(w, name, path, sizeof(path))) return NULL;
+    if (!strcmp(low, "msi.dll")) g_msi_loaded = 1;
     f = fopen(path, "rb");
     if (!f) return NULL;
     fseek(f, 0, SEEK_END); n = ftell(f); fseek(f, 0, SEEK_SET);

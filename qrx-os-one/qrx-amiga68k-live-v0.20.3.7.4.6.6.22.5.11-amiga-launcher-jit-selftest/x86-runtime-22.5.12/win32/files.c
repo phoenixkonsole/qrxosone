@@ -516,6 +516,11 @@ FILE *qw_stream_host(qwin *w, uint32_t gfile)
     for (i = 0; i < QF_MAX; i++) if (g_f[i].type == QF_FILE && g_f[i].gfile == gfile) return g_f[i].f;
     return NULL;
 }
+#ifdef QRX_UPIPE
+static void pipe_pending_drop(qwin *w, uint32_t h);
+static void lis_release(const char *path, int fd);
+static void pipe_event(qwin *w, uint32_t ev, int set);
+#endif
 int qw_file_close(qwin *w, uint32_t h)
 {
     qfile *f = by_handle(h, QF_FILE);
@@ -531,9 +536,10 @@ int qw_file_close(qwin *w, uint32_t h)
     f = by_handle(h, QF_PIPE);
     if (f) {
 #ifdef QRX_UPIPE
+        pipe_pending_drop(w, h);
         if (f->fd2 >= 0) close(f->fd2);
-        if (f->fd >= 0) close(f->fd);
-        if (f->pserver && f->host[0]) unlink(f->host);
+        if (f->pserver && f->host[0]) lis_release(f->host, f->fd);
+        else if (f->fd >= 0) close(f->fd);
 #endif
         f->type = QF_FREE; f->host[0] = 0; f->fd = f->fd2 = -1; f->pserver = 0;
         return 1;
@@ -597,7 +603,229 @@ static int pipe_set_path(qfile *pf, const char *path)
     snprintf(pf->host, sizeof(pf->host), "%s", path);
     return 1;
 }
+/* Every instance of one pipe name (CreateNamedPipe again with the same name, as rpcrt4's ncalrpc
+   does for each new client) shares one listening socket; each instance accepts one connection. */
+static struct { char path[1100]; int fd, refs; } g_lis[32];
+static int lis_get(const char *path)
+{
+    int i;
+    for (i = 0; i < 32; i++) if (g_lis[i].refs > 0 && !strcmp(g_lis[i].path, path)) { g_lis[i].refs++; return g_lis[i].fd; }
+    return -1;
+}
+static void lis_add(const char *path, int fd)
+{
+    int i;
+    for (i = 0; i < 32; i++) if (g_lis[i].refs <= 0) { snprintf(g_lis[i].path, sizeof(g_lis[i].path), "%s", path); g_lis[i].fd = fd; g_lis[i].refs = 1; return; }
+}
+static void lis_release(const char *path, int fd)
+{
+    int i;
+    for (i = 0; i < 32; i++) if (g_lis[i].refs > 0 && !strcmp(g_lis[i].path, path)) {
+        if (--g_lis[i].refs <= 0) { close(g_lis[i].fd); unlink(path); }
+        return;
+    }
+    close(fd); unlink(path);                         /* not shared (should not happen) */
+}
+static void set_nonblock(int fd) { int fl = fcntl(fd, F_GETFL, 0); if (fl >= 0) fcntl(fd, F_SETFL, fl | O_NONBLOCK); }
+/* the server instance takes the next waiting client: 1 connected, 0 none yet, -1 error */
+static int pipe_try_accept(qfile *pp)
+{
+    int c;
+    if (pp->fd2 >= 0) return 1;
+    if (pp->fd < 0) return -1;
+    c = accept(pp->fd, NULL, NULL);
+    if (c < 0) return (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR) ? 0 : -1;
+    set_nonblock(c);
+    pp->fd2 = c;
+    if (getenv("QRX_PIPE_DEBUG")) fprintf(stderr, "qrx-win32: pipe %s: client accepted\n", pp->host);
+    return 1;
+}
+static int pipe_data_fd(qfile *pp) { return pp->pserver ? pp->fd2 : pp->fd; }
+/* Read from a pipe without stopping the other guest threads: waits for data (and, on a server
+   instance, for its client). full: until n bytes or the end; else what is there once something is.
+   Returns the bytes read, or -1 when the pipe is broken before any. */
+static int pipe_read_coop(qwin *w, qfile *pp, uint32_t gbuf, uint32_t n, int full)
+{
+    uint32_t got = 0;
+    uint8_t buf[4096];
+    while (got < n) {
+        int fd;
+        ssize_t r;
+        if (pp->pserver && pipe_try_accept(pp) <= 0) { if (w->exiting) break; qw_thread_block(w, 2); continue; }
+        fd = pipe_data_fd(pp);
+        if (fd < 0) break;
+        r = recv(fd, buf, n - got < sizeof(buf) ? n - got : (uint32_t)sizeof(buf), MSG_DONTWAIT);
+        if (r > 0) { x86_write_mem(C, gbuf + got, buf, (uint32_t)r); got += (uint32_t)r; if (!full) { if (got && recv(fd, buf, 1, MSG_PEEK | MSG_DONTWAIT) <= 0) break; } continue; }
+        if (r == 0) break;                           /* the other end closed */
+        if (errno != EAGAIN && errno != EWOULDBLOCK && errno != EINTR) break;
+        if (got && !full) break;
+        if (w->exiting) break;
+        qw_thread_block(w, 2);
+    }
+    if (getenv("QRX_PIPE_DEBUG")) qw_log(w, "pipe %s read %u/%u%s", pp->host, got, n, full ? " (full)" : "");
+    return got ? (int)got : (n ? -1 : 0);
+}
+static int pipe_write_coop(qwin *w, qfile *pp, uint32_t gbuf, uint32_t n)
+{
+    uint32_t done = 0;
+    uint8_t buf[4096];
+    while (done < n) {
+        int fd;
+        ssize_t r;
+        uint32_t k = n - done < sizeof(buf) ? n - done : (uint32_t)sizeof(buf);
+        if (pp->pserver && pipe_try_accept(pp) <= 0) { if (w->exiting) return -1; qw_thread_block(w, 2); continue; }
+        fd = pipe_data_fd(pp);
+        if (fd < 0) return -1;
+        x86_read_mem(C, gbuf + done, buf, k);
+#ifdef MSG_NOSIGNAL
+        r = send(fd, buf, k, MSG_NOSIGNAL | MSG_DONTWAIT);
+#else
+        r = send(fd, buf, k, MSG_DONTWAIT);
 #endif
+        if (r > 0) { done += (uint32_t)r; continue; }
+        if (r < 0 && (errno == EAGAIN || errno == EWOULDBLOCK || errno == EINTR)) { if (w->exiting) return -1; qw_thread_block(w, 2); continue; }
+        return done ? (int)done : -1;
+    }
+    if (getenv("QRX_PIPE_DEBUG")) qw_log(w, "pipe %s wrote %u", pp->host, done);
+    return (int)done;
+}
+/* event of an overlapped/NT I/O: set (or reset) through kernel32's own SetEvent */
+static void pipe_event(qwin *w, uint32_t ev, int set)
+{
+    const qhle *e;
+    uint32_t args[1];
+    if (!ev) return;
+    args[0] = ev;
+    if ((e = qw_find_hle("kernel32", set ? "SetEvent" : "ResetEvent"))) e->fn(w, args);
+}
+/* FSCTL_PIPE_LISTEN in flight (rpcrt4's ncalrpc server waits for its clients this way):
+   completed from qw_pipe_poll, which every blocking wait calls */
+static struct { uint32_t h, ev, iosb; int used; } g_pl[32];
+static void pipe_pending_drop(qwin *w, uint32_t h)
+{
+    int i;
+    (void)w;
+    for (i = 0; i < 32; i++) if (g_pl[i].used && g_pl[i].h == h) g_pl[i].used = 0;
+}
+#endif
+void qw_pipe_poll(qwin *w)
+{
+#ifdef QRX_UPIPE
+    int i;
+    for (i = 0; i < 32; i++) {
+        qfile *pp;
+        int c;
+        if (!g_pl[i].used) continue;
+        if (!(pp = by_handle(g_pl[i].h, QF_PIPE))) { g_pl[i].used = 0; continue; }
+        if (!(c = pipe_try_accept(pp))) continue;
+        g_pl[i].used = 0;
+        if (getenv("QRX_PIPE_DEBUG")) qw_log(w, "pipe %s: listen of %08x done (%d), event %08x", pp->host, g_pl[i].h, c, g_pl[i].ev);
+        if (g_pl[i].iosb) { WR32(g_pl[i].iosb, c > 0 ? 0u : 0xC000014Bu); WR32(g_pl[i].iosb + 4, 0); }
+        pipe_event(w, g_pl[i].ev, 1);
+    }
+#else
+    (void)w;
+#endif
+}
+/* NtReadFile(h, event, apc, apcctx, iosb, buf, len, offset, key): pipes only, done before it
+   returns (the waiting is cooperative); other handles go to ReadFile */
+FN(nt_NtReadFile) {
+#ifdef QRX_UPIPE
+    qfile *pp = by_handle(a[0], QF_PIPE);
+    if (pp) {
+        int got;
+        pipe_event(w, a[1], 0);
+        got = pipe_read_coop(w, pp, a[5], a[6], 1);
+        if (a[4]) { WR32(a[4], got >= 0 ? 0u : 0xC000014Bu); WR32(a[4] + 4, got > 0 ? (uint32_t)got : 0); }
+        pipe_event(w, a[1], 1);
+        return got >= 0 ? 0u : 0xC000014Bu;           /* STATUS_PIPE_BROKEN */
+    }
+#endif
+    {
+        const qhle *e = qw_find_hle("kernel32", "ReadFile");
+        uint32_t args[5], n = qw_alloc(w, 4), ok;
+        args[0] = a[0]; args[1] = a[5]; args[2] = a[6]; args[3] = n; args[4] = 0;
+        ok = e ? e->fn(w, args) : 0;
+        if (a[4]) { WR32(a[4], ok ? 0u : 0xC0000001u); WR32(a[4] + 4, ok ? RD32(n) : 0); }
+        qw_free(w, n);
+        pipe_event(w, a[1], 1);
+        return ok ? (RD32(a[4] + 4) || !a[6] ? 0u : 0xC0000011u) : 0xC0000001u;   /* STATUS_END_OF_FILE */
+    }
+}
+FN(nt_NtWriteFile) {
+#ifdef QRX_UPIPE
+    qfile *pp = by_handle(a[0], QF_PIPE);
+    if (pp) {
+        int done;
+        pipe_event(w, a[1], 0);
+        done = pipe_write_coop(w, pp, a[5], a[6]);
+        if (a[4]) { WR32(a[4], done >= 0 ? 0u : 0xC000014Bu); WR32(a[4] + 4, done > 0 ? (uint32_t)done : 0); }
+        pipe_event(w, a[1], 1);
+        return done >= 0 ? 0u : 0xC000014Bu;
+    }
+#endif
+    {
+        const qhle *e = qw_find_hle("kernel32", "WriteFile");
+        uint32_t args[5], n = qw_alloc(w, 4), ok;
+        args[0] = a[0]; args[1] = a[5]; args[2] = a[6]; args[3] = n; args[4] = 0;
+        ok = e ? e->fn(w, args) : 0;
+        if (a[4]) { WR32(a[4], ok ? 0u : 0xC0000001u); WR32(a[4] + 4, ok ? RD32(n) : 0); }
+        qw_free(w, n);
+        pipe_event(w, a[1], 1);
+        return ok ? 0u : 0xC0000001u;
+    }
+}
+/* NtFsControlFile(h, event, apc, apcctx, iosb, code, in, inlen, out, outlen) */
+FN(nt_NtFsControlFile) {
+#ifdef QRX_UPIPE
+    qfile *pp = by_handle(a[0], QF_PIPE);
+    if (!pp) return 0xC0000008u;                       /* STATUS_INVALID_HANDLE */
+    if (a[5] == 0x110008u) {                           /* FSCTL_PIPE_LISTEN */
+        int c, i;
+        if (!pp->pserver) return 0xC0000010u;
+        pipe_event(w, a[1], 0);
+        c = pipe_try_accept(pp);
+        if (c != 0) {
+            if (a[4]) { WR32(a[4], c > 0 ? 0u : 0xC000014Bu); WR32(a[4] + 4, 0); }
+            pipe_event(w, a[1], 1);
+            return c > 0 ? 0u : 0xC000014Bu;
+        }
+        for (i = 0; i < 32 && g_pl[i].used; i++) ;
+        if (i == 32) return 0xC000009Au;               /* STATUS_INSUFFICIENT_RESOURCES */
+        g_pl[i].used = 1; g_pl[i].h = a[0]; g_pl[i].ev = a[1]; g_pl[i].iosb = a[4];
+        if (getenv("QRX_PIPE_DEBUG")) qw_log(w, "pipe %s: listen of %08x pending, event %08x", pp->host, a[0], a[1]);
+        if (a[4]) WR32(a[4], 0x103u);
+        return 0x103u;                                 /* STATUS_PENDING */
+    }
+    if (a[5] == 0x110004u) {                           /* FSCTL_PIPE_DISCONNECT */
+        if (pp->fd2 >= 0) { close(pp->fd2); pp->fd2 = -1; }
+        if (a[4]) { WR32(a[4], 0); WR32(a[4] + 4, 0); }
+        return 0;
+    }
+    if (w->verbose) qw_log(w, "NtFsControlFile: code %08x not done", a[5]);
+#else
+    (void)w; (void)a;
+#endif
+    return 0xC0000010u;                                /* STATUS_INVALID_DEVICE_REQUEST */
+}
+/* NtCancelIoFile(h, iosb) / NtCancelIoFileEx(h, iosb_of_request, iosb) */
+static uint32_t cancel_io(qwin *w, uint32_t h, uint32_t only)
+{
+#ifdef QRX_UPIPE
+    int i;
+    for (i = 0; i < 32; i++) if (g_pl[i].used && g_pl[i].h == h && (!only || g_pl[i].iosb == only)) {
+        g_pl[i].used = 0;
+        if (g_pl[i].iosb) { WR32(g_pl[i].iosb, 0xC0000120u); WR32(g_pl[i].iosb + 4, 0); }   /* STATUS_CANCELLED */
+        pipe_event(w, g_pl[i].ev, 1);
+    }
+#else
+    (void)w; (void)h; (void)only;
+#endif
+    return 0;
+}
+FN(nt_NtCancelIoFile) { if (a[1]) { WR32(a[1], 0); WR32(a[1] + 4, 0); } return cancel_io(w, a[0], 0); }
+FN(nt_NtCancelIoFileEx) { if (a[2]) { WR32(a[2], 0); WR32(a[2] + 4, 0); } return cancel_io(w, a[0], a[1]); }
+FN(k_CancelIo) { cancel_io(w, a[0], 0); return 1; }
 
 /* Open the client end of \\.\pipe\NAME. Returns a QF_PIPE handle, or
    INVALID_HANDLE (with last_error set) if no server is listening. */
@@ -620,6 +848,7 @@ static uint32_t pipe_open_client(qwin *w, const char *win)
         return INVALID_HANDLE;
     }
     if ((i = slot_new(QF_PIPE)) < 0) { close(fd); w->last_error = 4; return INVALID_HANDLE; }
+    set_nonblock(fd);
     g_f[i].fd = fd; g_f[i].fd2 = -1; g_f[i].pserver = 0;
     w->last_error = 0;
     if (w->verbose) qw_log(w, "CreateFile(%s): connected to pipe %s", win, path);
@@ -687,15 +916,11 @@ FN(f_ReadFile) {
     {
         qfile *pp = by_handle(a[0], QF_PIPE);
         if (pp) {
-            int pfd = pp->fd2 >= 0 ? pp->fd2 : pp->fd;
-            ssize_t got = 0;
-            if (pfd >= 0 && a[2]) {
-                chunk = a[2] < sizeof(buf) ? a[2] : (uint32_t)sizeof(buf);
-                got = recv(pfd, buf, chunk, 0);
-            }
-            if (got > 0) x86_write_mem(C, a[1], buf, (uint32_t)got);
+            int got = pipe_read_coop(w, pp, a[1], a[2], 0);
+            (void)buf; (void)chunk;
             if (a[3]) WR32(a[3], got > 0 ? (uint32_t)got : 0);
-            if (got <= 0) { w->last_error = 109; return 0; }   /* ERROR_BROKEN_PIPE */
+            if (a[4]) { WR32(a[4], got >= 0 ? 0u : 0xC000014Bu); WR32(a[4] + 4, got > 0 ? (uint32_t)got : 0); }
+            if (got < 0) { w->last_error = 109; return 0; }    /* ERROR_BROKEN_PIPE */
             return 1;
         }
     }
@@ -721,18 +946,9 @@ FN(f_WriteFile) {
     {
         qfile *pp = by_handle(a[0], QF_PIPE);
         if (pp) {
-            int pfd = pp->fd2 >= 0 ? pp->fd2 : pp->fd;
-            uint32_t done = 0;
-            while (done < a[2]) {
-                uint8_t buf[4096];
-                uint32_t k = a[2] - done < sizeof(buf) ? a[2] - done : (uint32_t)sizeof(buf);
-                ssize_t wr;
-                x86_read_mem(C, a[1] + done, buf, k);
-                wr = pfd >= 0 ? send(pfd, buf, k, 0) : -1;
-                if (wr <= 0) { w->last_error = 109; if (a[3]) WR32(a[3], done); return 0; }   /* ERROR_BROKEN_PIPE */
-                done += (uint32_t)wr;
-            }
-            if (a[3]) WR32(a[3], done);
+            int done = pipe_write_coop(w, pp, a[1], a[2]);
+            if (a[3]) WR32(a[3], done > 0 ? (uint32_t)done : 0);
+            if (done < 0 || (uint32_t)done < a[2]) { w->last_error = 232; return 0; }   /* ERROR_NO_DATA: closing */
             return 1;
         }
     }
@@ -765,16 +981,22 @@ static uint32_t pipe_create_server(qwin *w, const char *win)
     if (!pipe_sock_path(win, path, sizeof(path))) { w->last_error = 87; return INVALID_HANDLE; }
     fd = socket(AF_UNIX, SOCK_STREAM, 0);
     if (fd < 0) { w->last_error = 5; return INVALID_HANDLE; }
+    {   int shared = lis_get(path);
+        if (shared >= 0) { close(fd); fd = shared; goto have_fd; }   /* another instance of the same name */
+    }
     memset(&sa, 0, sizeof(sa));
     sa.sun_family = AF_UNIX;
     snprintf(sa.sun_path, sizeof(sa.sun_path), "%s", path);
     unlink(path);
-    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(fd, 8) != 0) {
+    if (bind(fd, (struct sockaddr *)&sa, sizeof(sa)) != 0 || listen(fd, 16) != 0) {
         close(fd); w->last_error = 5;
         if (w->verbose) qw_log(w, "CreateNamedPipe(%s): bind/listen failed", win);
         return INVALID_HANDLE;
     }
-    if ((i = slot_new(QF_PIPE)) < 0) { close(fd); unlink(path); w->last_error = 4; return INVALID_HANDLE; }
+    set_nonblock(fd);
+    lis_add(path, fd);
+have_fd:
+    if ((i = slot_new(QF_PIPE)) < 0) { lis_release(path, fd); w->last_error = 4; return INVALID_HANDLE; }
     g_f[i].fd = fd; g_f[i].fd2 = -1; g_f[i].pserver = 1;
     pipe_set_path(&g_f[i], path);
     w->last_error = 0;
@@ -792,15 +1014,13 @@ FN(f_ConnectNamedPipe) {
     qfile *pp = by_handle(a[0], QF_PIPE);
     if (!pp || !pp->pserver || pp->fd < 0) { w->last_error = 6; return 0; }
     if (pp->fd2 >= 0) { w->last_error = 535; return 0; }   /* ERROR_PIPE_CONNECTED: already up */
-    {
-        fd_set rs; struct timeval tv; int c;
-        FD_ZERO(&rs); FD_SET(pp->fd, &rs);
-        tv.tv_sec = 60; tv.tv_usec = 0;                    /* bound the wait so a stray server can't hang forever */
-        c = select(pp->fd + 1, &rs, NULL, NULL, &tv);
-        if (c <= 0) { w->last_error = 121; return 0; }      /* ERROR_SEM_TIMEOUT */
-        pp->fd2 = accept(pp->fd, NULL, NULL);
-        if (pp->fd2 < 0) { w->last_error = 5; return 0; }
+    for (;;) {                                         /* the other guest threads go on meanwhile */
+        int c = pipe_try_accept(pp);
+        if (c > 0) break;
+        if (c < 0 || w->exiting) { w->last_error = 5; return 0; }
+        qw_thread_block(w, 2);
     }
+    if (a[1]) { pipe_event(w, RD32(a[1] + 16), 1); WR32(a[1], 0); WR32(a[1] + 4, 0); }   /* OVERLAPPED: done */
     w->last_error = 0;
     return 1;
 #else
@@ -1643,6 +1863,8 @@ const qhle qw_files[] = {
     K("CreateNamedPipeW", f_CreateNamedPipeW, 8), K("CreateNamedPipeA", f_CreateNamedPipeA, 8),
     K("ConnectNamedPipe", f_ConnectNamedPipe, 2), K("DisconnectNamedPipe", f_DisconnectNamedPipe, 1),
     K("WaitNamedPipeW", f_WaitNamedPipeW, 2), K("WaitNamedPipeA", f_WaitNamedPipeA, 2),
+    { "ntdll", "NtReadFile", 9, nt_NtReadFile }, { "ntdll", "NtWriteFile", 9, nt_NtWriteFile }, { "ntdll", "NtFsControlFile", 10, nt_NtFsControlFile },
+    { "ntdll", "NtCancelIoFile", 2, nt_NtCancelIoFile }, { "ntdll", "NtCancelIoFileEx", 3, nt_NtCancelIoFileEx }, K("CancelIo", k_CancelIo, 1),
     K("PeekNamedPipe", f_PeekNamedPipe, 6), K("SetNamedPipeHandleState", f_SetNamedPipeHandleState, 4),
     M("fopen", f_fopen), M("_wfopen", f_wfopen), M("fclose", f_fclose), M("fread", f_fread), M("fseek", f_fseek), M("ftell", f_ftell),
     M("rewind", f_rewind), M("feof", f_feof), M("ferror", f_ferror), M("clearerr", f_clearerr), M("fgetc", f_fgetc), M("getc", f_fgetc),

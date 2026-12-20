@@ -203,6 +203,15 @@ WA(w_SearchPathW, "kernel32", "SearchPathA", "s.s.s...b3..")
 WA(w_CreateFileMappingW, "kernel32", "CreateFileMappingA", "..........s.")
 FN(w_GetSystemWow64DirectoryW) { UNUSED; w->last_error = 120; return 0; }   /* not a 64-bit Windows */
 FN(w_IsWow64Process) { UNUSED; if (a[1]) WR32(a[1], 0); return 1; }
+/* Activation contexts (side-by-side manifests): one context that changes nothing, so that
+   MFC 8, which wants the whole set or none of it, gets the whole set */
+FN(w_CreateActCtx) { UNUSED; return 0x7E3D0001u; }
+FN(w_ActivateActCtx) { UNUSED; if (a[1]) WR32(a[1], 0x7E3D1000u); return 1; }
+FN(w_GetCurrentActCtx) { UNUSED; if (a[0]) WR32(a[0], 0); return 1; }
+/* FindActCtxSectionString stays missing: the Visual C++ 2005/2008 runtimes check with it that
+   they were loaded through a manifest (R6034) only where kernel32 has it */
+/* CreateProcessAsUserW(token, ...): the token changes nothing here (msi starts its custom-action helper so) */
+FN(w_CreateProcessAsUserW) { const qhle *e = qw_find_hle("kernel32", "CreateProcessW"); return e ? e->fn(w, a + 1) : 0; }
 FN(w_Wow64Disable) { UNUSED; if (a[0]) WR32(a[0], 0); return 1; }
 FN(w_GetNativeSystemInfo) { return call_a(w, "kernel32", "GetSystemInfo", a); }
 FN(w_GlobalMemoryStatusEx) {                       /* MEMORYSTATUSEX: 512 MB, half of it free */
@@ -634,7 +643,7 @@ const qhle qw_wbridge[] = {
     ADV("ConvertSidToStringSidW", w_ConvertSidToStringSidW, 2), ADV("LookupAccountNameW", w_fail0, 7),
     ADV("CreateServiceW", w_fail0, 13), ADV("StartServiceW", w_fail0, 3), ADV("QueryServiceStatusEx", w_fail0, 5),
     ADV("ChangeServiceConfig2W", w_fail0, 3), ADV("EnumDependentServicesW", w_fail0, 6), ADV("GetServiceDisplayNameW", w_fail0, 4),
-    ADV("CreateProcessAsUserW", w_fail0, 11),
+    ADV("CreateProcessAsUserW", w_CreateProcessAsUserW, 11),
     K("GetComputerNameW", w_GetComputerNameW, 2), K("GetDiskFreeSpaceExW", w_GetDiskFreeSpaceExW, 4), K("GetDiskFreeSpaceW", w_GetDiskFreeSpaceW, 5), K("OpenProcess", w_fail0, 3), { "user32", "FindWindowExW", 4, w_fail0 },
     K("GetLogicalDriveStringsW", w_GetLogicalDriveStringsW, 2), K("GetPrivateProfileStringW", w_GetPrivateProfileStringW, 6),
     K("WritePrivateProfileStringW", w_WritePrivateProfileStringW, 4), K("GetShortPathNameW", w_GetShortPathNameW, 3), K("GetLongPathNameW", w_GetShortPathNameW, 3),
@@ -646,7 +655,9 @@ const qhle qw_wbridge[] = {
     K("GetNativeSystemInfo", w_GetNativeSystemInfo, 1), K("GlobalMemoryStatusEx", w_GlobalMemoryStatusEx, 1),
     K("GetTickCount64", w_GetTickCount64, 0), { "kernel32_vista", "GetTickCount64", 0, w_GetTickCount64 },
     K("TzSpecificLocalTimeToSystemTime", w_TzSpecificLocalTimeToSystemTime, 3), K("EnumResourceNamesW", w_EnumResourceNamesW, 4), K("EnumResourceNamesA", w_EnumResourceNamesA, 4),
-    K("FindActCtxSectionGuid", w_fail0, 5), K("QueryActCtxW", w_fail0, 7), K("ReleaseActCtx", w_ok1, 1),
+    K("FindActCtxSectionGuid", w_fail0, 5), K("QueryActCtxW", w_fail0, 7), K("ReleaseActCtx", w_ok1, 1), K("CreateActCtxA", w_CreateActCtx, 1), K("CreateActCtxW", w_CreateActCtx, 1),
+    K("ActivateActCtx", w_ActivateActCtx, 2), K("DeactivateActCtx", w_ok1, 2), K("GetCurrentActCtx", w_GetCurrentActCtx, 1),
+    K("AddRefActCtx", w_ok1, 1), K("ZombifyActCtx", w_ok1, 1),
     /* CreateNamedPipeW / ConnectNamedPipe: real implementations live in files.c
        (AF_UNIX-backed named pipes, with the handle + ReadFile/WriteFile plumbing). */
     { "ntdll", "RtlGetVersion", 1, w_RtlGetVersion }, { "ntdll", "RtlFreeHeap", 3, w_RtlFreeHeap },

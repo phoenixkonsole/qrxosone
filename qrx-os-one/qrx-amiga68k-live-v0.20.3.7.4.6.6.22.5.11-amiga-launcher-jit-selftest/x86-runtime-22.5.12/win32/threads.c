@@ -38,6 +38,9 @@ typedef struct qthread {
     jmp_buf *jb;
     /* The last errors while switched out; the running thread's are in qwin. */
     uint32_t last_error, net_error;
+    /* the handle is closed: once the thread has ended its slot can be used again */
+    int closed;
+    uint32_t gstack, gstack_bytes;
 } qthread;
 
 static qthread g_t[QT_MAX];
@@ -194,10 +197,28 @@ void qw_thread_yield(qwin *w)
     if (n >= 0) switch_to(w, n);
 }
 /* From the API path and the door loop: a thread that never blocks must share the CPU too. */
+/* QRX_THREAD_DUMP=1: every 5 s, where each thread is (waits that never end) */
+static void thread_dump(qwin *w)
+{
+    static int dump = -1;
+    static uint64_t last;
+    int i;
+    if (dump < 0) dump = getenv("QRX_THREAD_DUMP") != NULL;
+    if (!dump || w->be->now(w) - last < 5000) return;
+    last = w->be->now(w);
+    for (i = 0; i < QT_MAX; i++) {
+        const qthread *t = &g_t[i];
+        uint32_t eip = i == g_cur ? C->eip : t->eip, esp = i == g_cur ? C->r[X86_ESP] : t->r[X86_ESP];
+        if (!t->used || t->done) continue;
+        qw_log(w, "thread %d (id %u)%s%s eip %08x [esp] %08x %08x %08x", i, t->id, t->waiting ? " waiting" : "", t->suspended ? " suspended" : "",
+               eip, x86_is_mapped(C, esp) ? x86_rd32(C, esp) : 0, x86_is_mapped(C, esp + 4) ? x86_rd32(C, esp + 4) : 0, x86_is_mapped(C, esp + 8) ? x86_rd32(C, esp + 8) : 0);
+    }
+}
 void qw_thread_tick(qwin *w)
 {
     if (g_live <= 1) return;
     g_st_tick++;
+    thread_dump(w);
     static uint32_t slice;
     if (!slice) { const char *e = getenv("QRX_THREAD_SLICE_MS"); slice = e && atoi(e) > 0 ? (uint32_t)atoi(e) : QT_SLICE_MS; }
     if (w->be->now(w) - g_slice_start >= slice) {
@@ -224,21 +245,8 @@ void qw_thread_block(qwin *w, uint32_t max_rest_ms)
     qevent ev;
     g_t[g_cur].waiting = 1;
     g_st_block++;
-    {   /* QRX_THREAD_DUMP=1: every 5 s, where each thread is (waits that never end) */
-        static int dump = -1;
-        static uint64_t last;
-        if (dump < 0) dump = getenv("QRX_THREAD_DUMP") != NULL;
-        if (dump && w->be->now(w) - last >= 5000) {
-            last = w->be->now(w);
-            for (i = 0; i < QT_MAX; i++) {
-                const qthread *t = &g_t[i];
-                uint32_t eip = i == g_cur ? C->eip : t->eip, esp = i == g_cur ? C->r[X86_ESP] : t->r[X86_ESP];
-                if (!t->used || t->done) continue;
-                qw_log(w, "thread %d (id %u)%s%s eip %08x [esp] %08x %08x %08x", i, t->id, t->waiting ? " waiting" : "", t->suspended ? " suspended" : "",
-                       eip, x86_is_mapped(C, esp) ? x86_rd32(C, esp) : 0, x86_is_mapped(C, esp + 4) ? x86_rd32(C, esp + 4) : 0, x86_is_mapped(C, esp + 8) ? x86_rd32(C, esp + 8) : 0);
-            }
-        }
-    }
+    qw_pipe_poll(w);
+    thread_dump(w);
     for (i = 0; i < QT_MAX; i++) {
         if (g_t[i].used && !g_t[i].done && !g_t[i].suspended && !g_t[i].waiting) { all = 0; break; }
     }
@@ -268,6 +276,7 @@ int qw_be_wait(qwin *w, uint32_t timeout, qevent *ev)
     uint64_t end;
     extern void (*qw_com_idle)(qwin *w);
     if (qw_com_idle) qw_com_idle(w);                 /* COM calls from another process */
+    thread_dump(w);
     qw_sent_dispatch(w);                             /* SendMessage from other threads */
     if (g_live <= 1) return w->be->wait(w, timeout, ev);
     unsigned seq = g_input_seq;
@@ -276,7 +285,11 @@ int qw_be_wait(qwin *w, uint32_t timeout, qevent *ev)
     for (;;) {
         int r = w->be->wait(w, 0, ev);
         uint64_t now;
-        if (r) return r;
+        if (r > 0) return r;
+        if (r < 0) {                                 /* the script has ended: the others still run */
+            if (timeout) qw_thread_block(w, timeout < 10 ? timeout : 10);
+            return r;
+        }
         now = w->be->now(w);
         if (now >= end || w->exiting) return 0;
         if (seq != g_input_seq) return 0;            /* a click or key went in meanwhile */
@@ -294,6 +307,7 @@ static void thread_exit_current(qwin *w)
     if (!t->cfn && !w->exiting) pe_thread_dlls(w, 3);   /* DLL_THREAD_DETACH */
     t->done = 1;
     g_live--;
+    { extern void qw_thread_report_exit(int idx, uint32_t code); qw_thread_report_exit(g_cur, t->exit_code); }
     if (getenv("QRX_THREAD_DUMP")) qw_log(w, "thread %d (id %u, start %08x param %08x) ends, code %u", g_cur, t->id, t->start, t->param, t->exit_code);
     n = next_runnable(g_cur);
     if (n < 0) n = 0;
@@ -337,14 +351,22 @@ static int thread_new(qwin *w, uint32_t start, uint32_t param, void (*cfn)(qwin 
     qthread *t;
     uint32_t stack, teb, top;
     ensure_init(w);
-    for (i = 1; i < QT_MAX; i++) if (!g_t[i].used) break;
-    if (i >= QT_MAX) return -1;
-    t = &g_t[i];
     if (!stack_bytes || stack_bytes < 64u * 1024u) stack_bytes = QT_GUEST_STACK;
-    stack = qw_alloc(w, stack_bytes);
-    teb = qw_alloc(w, 0x2000);
+    for (i = 1; i < QT_MAX; i++) if (!g_t[i].used) break;
+    if (i >= QT_MAX) {      /* all used: take one that has ended and whose handle is closed (thread pools) */
+        for (i = 1; i < QT_MAX; i++) if (g_t[i].used && g_t[i].done && g_t[i].closed && i != g_cur && g_t[i].gstack_bytes >= stack_bytes) break;
+        if (i >= QT_MAX) return -1;
+        t = &g_t[i];
+        free(t->cstack);
+        stack = t->gstack; stack_bytes = t->gstack_bytes; teb = t->teb;
+    } else {
+        t = &g_t[i];
+        stack = qw_alloc(w, stack_bytes);
+        teb = qw_alloc(w, 0x2000);
+    }
     t->cstack = malloc(QT_CSTACK);
-    if (!stack || !teb || !t->cstack) { free(t->cstack); t->cstack = NULL; return -1; }
+    if (!stack || !teb || !t->cstack) { free(t->cstack); t->cstack = NULL; t->used = 0; return -1; }
+    t->gstack = stack; t->gstack_bytes = stack_bytes; t->closed = 0;
     top = (stack + stack_bytes - 64u) & ~15u;
     memset(x86_host_ptr(C, teb), 0, 0x1000);
     x86_wr32(C, teb + 0x00, 0xFFFFFFFFu);
@@ -388,6 +410,8 @@ int qw_thread_handle_index(uint32_t h)
     return i < QT_MAX && g_t[i].used ? (int)i : -1;
 }
 int qw_thread_finished(int idx) { return g_t[idx].done; }
+void qw_thread_handle_closed(int idx) { if (idx > 0 && idx < QT_MAX) g_t[idx].closed = 1; }
+uint32_t qw_thread_id_of(int idx) { return g_t[idx].id; }
 int qw_thread_guest_alive(uint32_t id)
 {
     int i;
@@ -499,6 +523,11 @@ FN(qw_api_GetExitCodeThread)
     int i;
     ensure_init(w);
     i = a[0] == 0xFFFFFFFEu ? g_cur : qw_thread_handle_index(a[0]);
-    if (a[1]) x86_wr32(C, a[1], i >= 0 ? g_t[i].exit_code : 0u);
+    if (i < 0) {                                    /* a thread of a child process (DuplicateHandle) */
+        extern int qw_rthread_exit_code(qwin *w, uint32_t h, uint32_t *code);
+        uint32_t code;
+        if (qw_rthread_exit_code(w, a[0], &code)) { if (a[1]) x86_wr32(C, a[1], code); return 1; }
+    }
+    if (a[1]) x86_wr32(C, a[1], i >= 0 ? (g_t[i].done ? g_t[i].exit_code : 259u) : 0u);   /* STILL_ACTIVE */
     return i >= 0;
 }

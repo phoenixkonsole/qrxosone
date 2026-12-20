@@ -437,11 +437,13 @@ int qw_net_call(struct qwin *w, uint32_t *q, uint32_t op);
 void qw_thread_yield(qwin *w);
 void qw_thread_tick(qwin *w);
 void qw_thread_block(qwin *w, uint32_t max_rest_ms);
+void qw_pipe_poll(qwin *w);              /* files.c: named-pipe listens in flight */
 void qw_thread_sleep(qwin *w, uint32_t ms);
 int  qw_be_wait(qwin *w, uint32_t timeout, qevent *ev);
 void qw_thread_spawn_service(qwin *w, void (*fn)(qwin *));
 uint32_t qw_thread_current_handle(qwin *w);
 uint32_t qw_thread_current_id(void);
+uint32_t qw_thread_id_of(int idx);
 uint32_t qw_thread_current_teb(void);
 int  qw_thread_handle_index(uint32_t h);
 int  qw_thread_finished(int idx);

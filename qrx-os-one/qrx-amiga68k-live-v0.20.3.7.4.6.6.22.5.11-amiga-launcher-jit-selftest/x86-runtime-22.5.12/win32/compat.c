@@ -483,7 +483,7 @@ static int map_close(uint32_t h);
 FN(c_CloseHandle) {
     qsync *s = sync_of(a[0]);
     if (s) { if (--s->refs <= 0) s->type = S_FREE; return 1; }
-    if (qw_thread_handle_index(a[0]) >= 0) return 1;
+    if (qw_thread_handle_index(a[0]) >= 0) { extern void qw_thread_handle_closed(int idx); qw_thread_handle_closed(qw_thread_handle_index(a[0])); return 1; }
     if (qw_proc_close(a[0])) return 1;
     if (map_close(a[0])) return 1;
     return qw_file_close(w, a[0]);
@@ -522,9 +522,48 @@ static void proc_poll(qwin *w, qproc *p)
         fclose(f);
     }
 }
+/* A thread of a child process, from DuplicateHandle(child, its thread handle): it has ended when
+   the child wrote "<file>.x.t<index>" (qrx_win32_main.c, qw_thread_report_exit). */
+#define QR_MAX 32
+#define QR_BASE 0x7E3C0000u
+typedef struct qrthread { int used, done; uint32_t code; char file[80]; uint64_t next_poll; } qrthread;
+static qrthread g_rt[QR_MAX];
+static qrthread *rthread_of(uint32_t h) { uint32_t i = h - QR_BASE; return i < QR_MAX && g_rt[i].used ? &g_rt[i] : NULL; }
+static int rthread_poll(qwin *w, qrthread *r)
+{
+    FILE *f;
+    uint64_t now = w->be->now(w);
+    if (r->done || now < r->next_poll) return r->done;
+    r->next_poll = now + 10;
+    if ((f = fopen(r->file, "r"))) {
+        unsigned code;
+        if (fscanf(f, "%u", &code) == 1) { r->code = code; r->done = 1; }
+        fclose(f);
+    }
+    return r->done;
+}
+int qw_rthread_exit_code(qwin *w, uint32_t h, uint32_t *code)
+{
+    qrthread *r = rthread_of(h);
+    if (!r) return 0;
+    *code = rthread_poll(w, r) ? r->code : 259u;    /* STILL_ACTIVE */
+    return 1;
+}
+static uint32_t rthread_new(qproc *p, uint32_t th)
+{
+    int i;
+    for (i = 0; i < QR_MAX; i++) if (!g_rt[i].used) {
+        memset(&g_rt[i], 0, sizeof(g_rt[i]));
+        g_rt[i].used = 1;
+        snprintf(g_rt[i].file, sizeof(g_rt[i].file), "%s.x.t%u", p->file, th - 0x7E200000u);
+        return QR_BASE + (uint32_t)i;
+    }
+    return 0;
+}
 int qw_proc_signalled(qwin *w, uint32_t h)
 {
     qproc *p = proc_of(h);
+    { qrthread *r = rthread_of(h); if (r) return rthread_poll(w, r); }
     if (!p) return -1;
     proc_poll(w, p);
     return p->done;
@@ -532,6 +571,7 @@ int qw_proc_signalled(qwin *w, uint32_t h)
 int qw_proc_close(uint32_t h)
 {
     qproc *p = proc_of(h);
+    { qrthread *r = rthread_of(h); if (r) { if (r->done) remove(r->file); r->used = 0; return 1; } }
     if (!p) return 0;
     if (--p->open <= 0) {
         if (p->done) { char x[80]; snprintf(x, sizeof(x), "%s.x", p->file); remove(x); }
@@ -646,17 +686,23 @@ static int find_exe(qwin *w, const char *name, char *host, size_t hmax, char *wi
     int k;
     char dir[600];
     uint32_t n;
-    if (strchr(name, ':') || name[0] == '\\' || name[0] == '/') return try_exe(w, "", name, host, hmax, win, wmax);
-    qw_fs_cwd_win(w, dir, sizeof(dir));
-    if ((k = try_exe(w, dir, name, host, hmax, win, wmax))) return k;
-    if (w->exe_win[0]) {
-        snprintf(dir, sizeof(dir), "%s", w->exe_win);
-        n = (uint32_t)(strrchr(dir, '\\') ? strrchr(dir, '\\') - dir : 0);
-        dir[n] = 0;
-    } else snprintf(dir, sizeof(dir), "C:\\");
-    if ((k = try_exe(w, dir, name, host, hmax, win, wmax))) return k;
-    if ((k = try_exe(w, "C:\\WINDOWS\\SYSTEM", name, host, hmax, win, wmax))) return k;
-    if ((k = try_exe(w, "C:\\WINDOWS", name, host, hmax, win, wmax))) return k;
+    if (strchr(name, ':') || name[0] == '\\' || name[0] == '/') {
+        if ((k = try_exe(w, "", name, host, hmax, win, wmax))) return k;
+        /* C:\WINDOWS\SYSTEM32\msiexec.exe and the like: the ReactOS program, below */
+        if (strncasecmp(name, "C:\\WINDOWS\\SYSTEM32\\", 20) && strncasecmp(name, "C:\\WINDOWS\\SYSTEM\\", 18)) return 0;
+        name = strrchr(name, '\\') + 1;
+    } else {
+        qw_fs_cwd_win(w, dir, sizeof(dir));
+        if ((k = try_exe(w, dir, name, host, hmax, win, wmax))) return k;
+        if (w->exe_win[0]) {
+            snprintf(dir, sizeof(dir), "%s", w->exe_win);
+            n = (uint32_t)(strrchr(dir, '\\') ? strrchr(dir, '\\') - dir : 0);
+            dir[n] = 0;
+        } else snprintf(dir, sizeof(dir), "C:\\");
+        if ((k = try_exe(w, dir, name, host, hmax, win, wmax))) return k;
+        if ((k = try_exe(w, "C:\\WINDOWS\\SYSTEM", name, host, hmax, win, wmax))) return k;
+        if ((k = try_exe(w, "C:\\WINDOWS", name, host, hmax, win, wmax))) return k;
+    }
     {   /* last, the ReactOS programs QRX runs as they are (msiexec.exe for .msi packages) */
         const char *ros = getenv("QRX_REACTOS_DIR");
         const char *b = strrchr(name, '\\') ? strrchr(name, '\\') + 1 : name;
@@ -1036,7 +1082,21 @@ FN(c_InitializeCriticalSectionEx) { return c_InitializeCriticalSection(w, a); }
 FN(c_SystemTimeToTzSpecificLocalTime) { uint32_t i; for (i = 0; i < 16; i += 4) WR32(a[2] + i, RD32(a[1] + i)); return 1; }
 FN(c_TlsGetValue) { return a[0] < 64 ? RD32(qw_thread_current_teb() + 0xE10 + a[0] * 4) : 0; }
 FN(c_TlsSetValue) { if (a[0] < 64) WR32(qw_thread_current_teb() + 0xE10 + a[0] * 4, a[1]); return 1; }
-FN(c_DuplicateHandle) { qsync *s = sync_of(a[1]); if (s && !(a[6] & 1)) s->refs++;   /* DUPLICATE_CLOSE_SOURCE: the same count */ if (a[3]) WR32(a[3], a[1] == 0xFFFFFFFEu ? qw_thread_current_handle(w) : a[1]); return 1; }
+static uint32_t dup_child_thread(uint32_t proc, uint32_t th)
+{
+    qproc *p = proc_of(proc);
+    if (!p || proc == 0xFFFFFFFFu || th < 0x7E200000u || th >= 0x7E200000u + 0x100u) return 0;
+    return rthread_new(p, th);
+}
+FN(c_DuplicateHandle) {
+    uint32_t rt = dup_child_thread(a[0], a[1]);
+    qsync *s;
+    if (rt) { if (a[3]) WR32(a[3], rt); return 1; }
+    s = sync_of(a[1]);
+    if (s && !(a[6] & 1)) s->refs++;   /* DUPLICATE_CLOSE_SOURCE: the same count */
+    if (a[3]) WR32(a[3], a[1] == 0xFFFFFFFEu ? qw_thread_current_handle(w) : a[1]);
+    return 1;
+}
 
 /* ================================================================ registry */
 /* One registry for all programs, as on Windows: an installer's entries must reach the
@@ -2186,6 +2246,28 @@ FN(c_ImageList_Read) {
     qw_free(w, buf);
     return h;
 }
+/* ImageList_LoadImageA/W(hinst, name, cx, grow, mask, type, flags): as many cx wide images as
+   the bitmap holds (MFC's CToolBar::LoadToolBar, CImageList::Create(nBitmapID, ...)) */
+static uint32_t iml_load(qwin *w, uint32_t *a, int wide)
+{
+    uint32_t li[6], go[3], buf, hbm, n = 1, cy = a[2];
+    li[0] = a[0]; li[1] = a[1]; li[2] = a[5]; li[3] = 0; li[4] = 0; li[5] = a[6] & ~0x10u;   /* not LR_LOADFROMFILE */
+    if (a[6] & 0x10u) li[5] = a[6];
+    hbm = call_api(w, "user32", wide ? "LoadImageW" : "LoadImageA", li);
+    if (!hbm) return 0;
+    buf = qw_alloc(w, 32);
+    go[0] = hbm; go[1] = 24; go[2] = buf;
+    if (buf && call_api(w, "gdi32", "GetObjectA", go)) {
+        uint32_t bw = RD32(buf + 4), bh = RD32(buf + 8);
+        if (!a[2] && bh) a[2] = bh;
+        if (a[2]) n = bw / a[2];
+        cy = bh;
+    }
+    if (buf) qw_free(w, buf);
+    return iml_new((int)a[2], (int)cy, (int)(n ? n : 1));
+}
+FN(c_ImageList_LoadImageA) { return iml_load(w, a, 0); }
+FN(c_ImageList_LoadImageW) { return iml_load(w, a, 1); }
 FN(c_ImageList_Duplicate) { return iml_new(IML(a[0])->cx, IML(a[0])->cy, IML(a[0])->n); }
 FN(c_SendNotifyMessageA) { return send_notify(w, a, "SendMessageA"); }
 FN(c_SendNotifyMessageW) { return send_notify(w, a, "SendMessageW"); }
@@ -5278,12 +5360,77 @@ FN(c_CommandLineToArgvW) {             /* the Windows rules for quotes and backs
     return blk;
 }
 
+/* ---- what ReactOS's rpcrt4 (MSI DLL custom actions over ncalrpc) needs besides the pipes */
+FN(c_RtlLengthSid) { UNUSED; return a[0] ? 8u + 4u * RD8(a[0] + 1) : 0; }
+FN(c_RtlNtStatusToDosError)
+{
+    UNUSED;
+    switch (a[0]) {
+    case 0: return 0;
+    case 0x103: return 997;                 /* ERROR_IO_PENDING */
+    case 0xC0000008u: return 6;
+    case 0xC0000017u: return 8;
+    case 0xC0000022u: return 5;
+    case 0xC0000034u: return 2;
+    case 0xC000003Au: return 3;
+    case 0xC0000120u: return 995;           /* ERROR_OPERATION_ABORTED */
+    case 0xC000014Bu: return 109;           /* ERROR_BROKEN_PIPE */
+    case 0xC00000B0u: return 233;           /* ERROR_PIPE_NOT_CONNECTED */
+    case 0xC0000011u: return 38;            /* ERROR_HANDLE_EOF */
+    case 0xC000000Du: return 87;
+    case 0xC0000010u: return 1;
+    }
+    return (a[0] & 0xFFFF0000u) == 0x80070000u ? (a[0] & 0xFFFF) : 317;   /* ERROR_MR_MID_NOT_FOUND */
+}
+/* RTL_RESOURCE: the guest threads are coroutines, so exclusive ownership is always granted */
+FN(c_RtlInitializeResource) { UNUSED; if (a[0]) { uint32_t i; for (i = 0; i < 0x38; i += 4) WR32(a[0] + i, 0); } return 0; }
+FN(c_RtlAcquireResource) { UNUSED; return 1; }
+FN(c_RtlVoid1) { UNUSED; return 0; }
+FN(c_SystemFunction036) { uint32_t i; static uint32_t x = 0x9E3779B9u; UNUSED; x ^= (uint32_t)w->be->now(w) * 2654435761u;
+    for (i = 0; i < a[1]; i++) { x ^= x << 13; x ^= x >> 17; x ^= x << 5; WR8(a[0] + i, (uint8_t)x); } return 1; }
+FN(c_GetThreadId)
+{
+    int idx;
+    UNUSED;
+    if (a[0] == 0xFFFFFFFEu) return qw_thread_current_id();
+    idx = qw_thread_handle_index(a[0]);
+    return idx >= 0 ? qw_thread_id_of(idx) : 0;
+}
+/* QueueUserWorkItem(fn, ctx, flags): a thread of its own per item */
+FN(c_QueueUserWorkItem)
+{
+    const qhle *e = qw_find_hle("kernel32", "CreateThread");
+    uint32_t args[6], h;
+    args[0] = 0; args[1] = 0; args[2] = a[0]; args[3] = a[1]; args[4] = 0; args[5] = 0;
+    h = e ? e->fn(w, args) : 0;
+    if (h) { const qhle *cl = qw_find_hle("kernel32", "CloseHandle"); uint32_t c1[1]; c1[0] = h; if (cl) cl->fn(w, c1); }
+    return h ? 1 : 0;
+}
+/* MakeSelfRelativeSD(abs, rel, *len): the descriptors here are already self-contained enough */
+FN(c_MakeSelfRelativeSD)
+{
+    uint32_t need = 20, have;
+    UNUSED;
+    if (!a[2]) return 0;
+    have = RD32(a[2]);
+    if (have < need || !a[1]) { WR32(a[2], need); w->last_error = 122; return 0; }
+    WR8(a[1], 1); WR8(a[1] + 1, 0); WR16(a[1] + 2, (uint16_t)(RD16(a[0] + 2) | 0x8000u));
+    WR32(a[1] + 4, 0); WR32(a[1] + 8, 0); WR32(a[1] + 12, 0); WR32(a[1] + 16, 0);
+    return 1;
+}
+
 #define K(n, f, c) { "kernel32", n, c, f }
 #define U(n, f, c) { "user32", n, c, f }
 #define G(n, f, c) { "gdi32", n, c, f }
 #define ADV(n, f, c) { "advapi32", n, c, f }
 #define WM(n, f, c) { "winmm", n, c, f }
 const qhle qw_compat[] = {
+    { "ntdll", "RtlLengthSid", 1, c_RtlLengthSid }, { "ntdll", "RtlNtStatusToDosError", 1, c_RtlNtStatusToDosError },
+    { "ntdll", "RtlInitializeResource", 1, c_RtlInitializeResource }, { "ntdll", "RtlDeleteResource", 1, c_RtlVoid1 },
+    { "ntdll", "RtlAcquireResourceExclusive", 2, c_RtlAcquireResource }, { "ntdll", "RtlAcquireResourceShared", 2, c_RtlAcquireResource },
+    { "ntdll", "RtlReleaseResource", 1, c_RtlVoid1 }, ADV("SystemFunction036", c_SystemFunction036, 2),
+    K("GetThreadId", c_GetThreadId, 1), K("QueueUserWorkItem", c_QueueUserWorkItem, 3), K("PostQueuedCompletionStatus", c_ok1, 4),
+    ADV("ImpersonateNamedPipeClient", c_ok1, 1), ADV("MakeSelfRelativeSD", c_MakeSelfRelativeSD, 3), ADV("RegSetValueW", c_ok0, 5),
     /* the C runtime of Visual C++ 2015 and later */
     K("EncodePointer", c_EncodePointer, 1), K("DecodePointer", c_EncodePointer, 1),
     K("InitializeSListHead", c_InitializeSListHead, 1), K("InterlockedPushEntrySList", c_InterlockedPushEntrySList, 2),
@@ -5432,7 +5579,7 @@ const qhle qw_compat[] = {
     { "comctl32", "FlatSB_ShowScrollBar", 3, c_FlatSB_ShowScrollBar }, { "comctl32", "FlatSB_EnableScrollBar", 3, c_FlatSB_EnableScrollBar },
     { "comctl32", "ImageList_Create", 5, c_ImageList_Create }, { "comctl32", "ImageList_Add", 3, c_ImageList_Add }, { "comctl32", "ImageList_Remove", 2, c_ImageList_Remove },
     { "comctl32", "ImageList_AddMasked", 3, c_ImageList_Add }, { "comctl32", "ImageList_Destroy", 1, c_ImageList_Destroy },
-    { "comctl32", "ImageList_Read", 1, c_ImageList_Read }, { "comctl32", "ImageList_Write", 2, c_ok1 }, { "comctl32", "ImageList_Duplicate", 1, c_ImageList_Duplicate },
+    { "comctl32", "ImageList_Read", 1, c_ImageList_Read }, { "comctl32", "ImageList_Write", 2, c_ok1 }, { "comctl32", "ImageList_Duplicate", 1, c_ImageList_Duplicate }, { "comctl32", "ImageList_LoadImageA", 7, c_ImageList_LoadImageA }, { "comctl32", "ImageList_LoadImageW", 7, c_ImageList_LoadImageW },
     { "comctl32", "ImageList_GetImageCount", 1, c_ImageList_GetImageCount }, { "comctl32", "ImageList_SetImageCount", 2, c_ImageList_SetImageCount },
     { "comctl32", "ImageList_GetIconSize", 3, c_ImageList_GetIconSize }, { "comctl32", "ImageList_SetIconSize", 3, c_ImageList_SetIconSize },
     { "comctl32", "ImageList_SetBkColor", 2, c_ok0 }, { "comctl32", "ImageList_GetBkColor", 1, c_ok0 }, { "comctl32", "ImageList_Draw", 6, c_ok1 },

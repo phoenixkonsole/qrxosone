@@ -678,6 +678,39 @@ FN(m_swscanf) { return (uint32_t)qscan(w, a[0], 1, a[1], 1, C->r[X86_ESP] + 12);
 FN(m_sscanf) { return (uint32_t)qscan(w, a[0], 0, a[1], 0, C->r[X86_ESP] + 12); }
 FN(m_finite) { double d = dbl(a, 0); UNUSED; return isfinite(d) ? 1 : 0; }
 FN(m_isnan) { double d = dbl(a, 0); UNUSED; return isnan(d) ? 1 : 0; }
+/* _fpclass: _FPCLASS_SNAN 1, QNAN 2, NINF 4, NN 8, ND 0x10, NZ 0x20, PZ 0x40, PD 0x80, PN 0x100, PINF 0x200 */
+FN(m_fpclass)
+{
+    double d = dbl(a, 0);
+    int neg = signbit(d) != 0;
+    UNUSED;
+    switch (fpclassify(d)) {
+    case FP_NAN: return 2;
+    case FP_INFINITE: return neg ? 4 : 0x200;
+    case FP_ZERO: return neg ? 0x20 : 0x40;
+    case FP_SUBNORMAL: return neg ? 0x10 : 0x80;
+    default: return neg ? 8 : 0x100;
+    }
+}
+FN(m_isleadbyte) { UNUSED; return 0; }
+FN(m_iswalpha) { UNUSED; return (a[0] < 128 && isalpha((int)a[0])) || (a[0] >= 0xC0 && a[0] != 0xD7 && a[0] != 0xF7) ? 0x103 : 0; }
+FN(m_iswpunct) { UNUSED; return a[0] < 128 && ispunct((int)a[0]) ? 0x10 : 0; }
+FN(m_wctomb) { UNUSED; if (!a[0]) return 0; x86_wr8(C, a[0], (uint8_t)(a[1] < 256 ? a[1] : '?')); return 1; }
+/* _strdate / _strtime: "MM/DD/YY", "HH:MM:SS" */
+FN(m_strdate_time)
+{
+    time_t t = time(NULL);
+    struct tm *tm = localtime(&t);
+    char b[16];
+    UNUSED;
+    if (!tm) return a[0];
+    if (!a[1]) snprintf(b, sizeof(b), "%02d/%02d/%02d", tm->tm_mon + 1, tm->tm_mday, tm->tm_year % 100);
+    else snprintf(b, sizeof(b), "%02d:%02d:%02d", tm->tm_hour, tm->tm_min, tm->tm_sec);
+    x86_write_mem(C, a[0], b, 9);
+    return a[0];
+}
+FN(m_strdate) { uint32_t b[2]; b[0] = a[0]; b[1] = 0; return m_strdate_time(w, b); }
+FN(m_strtime) { uint32_t b[2]; b[0] = a[0]; b[1] = 1; return m_strdate_time(w, b); }
 #define MATH1(nm, f) FN(nm) { return retd(w, f(dbl(a, 0))); }
 MATH1(m_sin, sin) MATH1(m_cos, cos) MATH1(m_tan, tan) MATH1(m_asin, asin) MATH1(m_acos, acos) MATH1(m_atan, atan)
 MATH1(m_sinh, sinh) MATH1(m_cosh, cosh) MATH1(m_tanh, tanh) MATH1(m_exp, exp) MATH1(m_log, log) MATH1(m_log10, log10)
@@ -938,7 +971,7 @@ static uint32_t modhandle_for(const char *name)
         const char *bb = strrchr(low, '\\');
         bb = bb ? bb + 1 : low;
         if ((!strncmp(bb, "oleaut32", 8) || !strncmp(bb, "olepro32", 8)) && qw_native_oleaut()) return 0;
-        if (!strncmp(bb, "rpcrt4", 6) && getenv("QRX_NATIVE_RPCRT4") && *getenv("QRX_NATIVE_RPCRT4") == '1') return 0;
+        { extern int qw_native_rpcrt4(void); if (!strncmp(bb, "rpcrt4", 6) && qw_native_rpcrt4()) return 0; }
     }
     {   const char *bb = strrchr(low, '\\');
         if (riched_native(bb ? bb + 1 : low)) return 0;
@@ -2325,7 +2358,8 @@ const qhle qw_misc[] = {
     MS("strncpy_s", m_strncpy_s), MS("wcsncpy_s", m_wcsncpy_s), MS("memcpy_s", m_memcpy_s),
     MS("vfprintf", m_vfprintf), MS("fprintf", m_fprintf), MS("printf", m_printf), MS("fwrite", m_fwrite), MS("fputc", m_fputc),
     MS("fflush", m_fflush), MS("puts", m_puts), MS("swscanf", m_swscanf), MS("sscanf", m_sscanf),
-    MS("_finite", m_finite), MS("_isnan", m_isnan),
+    MS("_finite", m_finite), MS("_isnan", m_isnan), MS("_fpclass", m_fpclass), MS("isleadbyte", m_isleadbyte), MS("iswalpha", m_iswalpha), MS("iswpunct", m_iswpunct),
+    MS("wctomb", m_wctomb), MS("_strdate", m_strdate), MS("_strtime", m_strtime),
     MS("ldexp", m_ldexp), MS("frexp", m_frexp), MS("sin", m_sin), MS("cos", m_cos), MS("tan", m_tan), MS("asin", m_asin), MS("acos", m_acos), MS("atan", m_atan), MS("atan2", m_atan2),
     MS("sinh", m_sinh), MS("cosh", m_cosh), MS("tanh", m_tanh), MS("exp", m_exp), MS("log", m_log), MS("log10", m_log10),
     MS("sqrt", m_sqrt), MS("floor", m_floor), MS("ceil", m_ceil), MS("fabs", m_fabs), MS("pow", m_pow), MS("fmod", m_fmod), MS("modf", m_modf),

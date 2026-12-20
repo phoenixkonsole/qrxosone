@@ -28,6 +28,17 @@ static void usage(void)
 
 /* Started by another Windows program: everything is in the file it wrote (see compat.c). */
 static char g_status[80];
+/* A child that reports its exit code also reports each thread's ("<file>.x.t<index>"): its parent
+   may wait on one of them through DuplicateHandle (msiexec -Embedding hands the custom action
+   thread to the msi.dll that started it). */
+void qw_thread_report_exit(int idx, uint32_t code)
+{
+    char t[100];
+    FILE *f;
+    if (!g_status[0]) return;
+    snprintf(t, sizeof(t), "%s.t%d", g_status, idx);
+    if ((f = fopen(t, "w"))) { fprintf(f, "%u\n", (unsigned)code); fclose(f); }
+}
 static char g_cmdline[1100];
 static int read_child_file(qwin *w, const char *file, char **argv)
 {

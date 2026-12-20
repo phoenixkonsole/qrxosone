@@ -1394,7 +1394,7 @@ Gegengeprüft: Land of Zombies (`tomb4.exe`), World of Goo, Lugaru und Gish lauf
 | Mini Metro alpha 12 (Unity) | Zip, Unity-Konfigurationsdialog „MiniMetro Configuration“ | Auflösung gewählt, „Play!“ | spielbar: Hinweis „Warning: Prerelease!“, Karte mit Fluss und Stationen, Fahrgäste, die Wochentage laufen, am Ende „Game Over“ wegen überfüllter Station. Die Registerkarten im Konfigurationsdialog bleiben leer (nur Darstellung) |
 | Five Nights at Freddy's (Demo 1.13, Clickteam Fusion 2.5, Direct3D 9) | Clickteam Install Creator | Willkommen, Ziel (Verzeichnis anlegen), Bestätigung, Installation (221 MB), „successfully installed“ | spielbar: Menü mit Rauschen, Zeitungsintro, Nacht 1 im Büro mit Türen, Licht, Stromanzeige und Uhr (12 → 1 AM); die Ansicht folgt der Maus |
 | Liberation '71 (Unity, frei) | Zip ohne Installer | – | Hauptmenü; „Start Game“ lädt das erste Level (im Interpreter sehr langsam) |
-| Rocket Club (Demo) | WISE-artiger Selbstentpacker | alle Seiten, 15 MB nach `C:\games\RocketClub`, „successfully installed“ | startet nicht: `Rocket.exe` braucht `MFC80.DLL` (Visual C++ 2005), die weder das Setup noch das System mitbringt |
+| Rocket Club (Demo) | WISE-artiger Selbstentpacker, dazu das Visual-C++-2005-Redistributable von Microsoft (`vcredist_x86.exe`, IExpress + Windows Installer) | Spiel: alle Seiten, 15 MB nach `C:\games\RocketClub`; Redistributable: Lizenz „Yes“, msiexec installiert MFC80, CRT, ATL und OpenMP nach `C:\WINDOWS\winsxs` | läuft: MFC-Hauptfenster mit Menü, die Direct3D-9-Szene zeigt das Sonnensystem mit Sonne, Umlaufbahnen und Sternen. Die D3DX-Schrift erscheint noch als Blöcke |
 | 決闘弾幕 (Kettou Danmaku, C86-Probeversion, DX Library) | von der CD-ISO | – | startet ohne Absturz, lädt aber im Interpreter zu langsam: das Dekodieren der PNG-Bilder aus `Img.dat` (61 MB) dauert länger als der Testlauf |
 
 ![Mini Metro, Spiel](screenshots/minimetro-game-qrxwin32.png)
@@ -1403,6 +1403,8 @@ Gegengeprüft: Land of Zombies (`tomb4.exe`), World of Goo, Lugaru und Gish lauf
 ![Five Nights at Freddy's, Nacht 1](screenshots/fnaf-office-qrxwin32.png)
 ![Liberation '71, Hauptmenü](screenshots/liberation71-menu-qrxwin32.png)
 ![Rocket Club, Setup](screenshots/rocketclub-setup-qrxwin32.png)
+![Rocket Club, Hauptfenster (MFC 8)](screenshots/rocketclub-window-qrxwin32.png)
+![Rocket Club, Direct3D-Szene](screenshots/rocketclub-game-qrxwin32.png)
 
 Fehler, die diese Demos aufgedeckt haben:
 
@@ -1419,8 +1421,58 @@ Fehler, die diese Demos aufgedeckt haben:
 
 Noch offen: Five Nights at Freddy's skaliert sein 1280×720-Bild auf das 1024×768-Fenster, am
 linken Rand fehlen dabei etwa 64 Pixel. Kettou Danmaku und das Laden der Unity-Level brauchen
-einen schnelleren 32-Bit-Kern. Der neue JIT von qrx64 übersetzt nur x86-64-Code und läuft nur auf
-AArch64, die 32-Bit-Demos haben davon noch nichts.
+einen schnelleren 32-Bit-Kern (siehe den 32-Bit-JIT unten). Rocket Club: die Glyphen der
+D3DX-Schrift (Microsofts `d3dx9_39.dll` zeichnet sie über GDI in eine DIB-Section) kommen als
+Blöcke an, und der Fenster-Schnappschuss zeigt die Direct3D-Ausgabe nicht im Fenster.
+
+### Windows Installer: DLL-Custom-Actions (Stand 2026-12-20)
+
+Das Visual-C++-2005-Redistributable installiert seine Assemblies mit der DLL-Custom-Action
+`SxsInstallCA`. Windows Installer (hier msi.dll und msiexec.exe von ReactOS) führt solche Aktionen
+in einem zweiten Prozess `msiexec -Embedding <pid>` aus. Der Kindprozess ruft den Installer über
+RPC (`ncalrpc`, also Named Pipes `\\.\pipe\lrpc\msi<pid>`) zurück, um Eigenschaften zu lesen und
+Meldungen ins Protokoll zu schreiben. Damit das läuft, hat qrx-win32 jetzt:
+
+- Named Pipes mit mehreren Instanzen eines Namens (ein gemeinsamer AF_UNIX-Socket); Warten,
+  Lesen und Schreiben blockieren nicht mehr den ganzen Prozess, die anderen Gast-Threads laufen
+  weiter. Dazu `NtReadFile`, `NtWriteFile`, `NtFsControlFile` (`FSCTL_PIPE_LISTEN` asynchron mit
+  Event, `FSCTL_PIPE_DISCONNECT`), `NtCancelIoFile(Ex)` und `CancelIo`.
+- Thread-Handles über Prozessgrenzen: `DuplicateHandle` mit dem Thread des Kindprozesses;
+  `WaitForSingleObject` und `GetExitCodeThread` darauf sehen das Ende des Threads im Kind.
+- `CreateProcessAsUserW` (msi startet den Kindprozess so), `C:\WINDOWS\SYSTEM32\msiexec.exe`
+  findet das ReactOS-Programm.
+- ReactOS' rpcrt4 statt der HLE-Fassung, sobald msi.dll geladen wird (`QRX_NATIVE_RPCRT4=1`
+  erzwingt, `=0` verbietet es), und was es braucht: `RtlLengthSid`, `RtlNtStatusToDosError`,
+  die `RtlResource`-Funktionen, `SystemFunction036`, `GetThreadId`, `QueueUserWorkItem`,
+  `MakeSelfRelativeSD` u. a.
+- Beendete Threads, deren Handle geschlossen ist, geben ihren Platz frei, wenn alle 64 belegt
+  sind: rpcrt4 startet für jeden Aufruf einen Arbeits-Thread.
+- Wenn das Testskript zu Ende ist, laufen die anderen Threads in `MsgWaitForMultipleObjects`
+  weiter (vorher drehte sich der Hauptthread dort, ohne sie dranzulassen).
+
+Was die Installation ablegt, findet der Lader: DLLs aus `C:\WINDOWS\winsxs\x86_*` (die
+höchste Version), auch `msvcr80.dll` (`QRX_NATIVE_MSVCR80=0` behält dafür die eigene msvcrt).
+Für MFC 8 gibt es jetzt `CreateActCtxA/W`, `ActivateActCtx`, `DeactivateActCtx` und
+`GetCurrentActCtx`; MFC verlangt die ganze Gruppe oder keine. Dazu `ImageList_LoadImageA/W`
+und aus msvcrt `_fpclass`, `_strdate`, `_strtime`, `iswalpha`, `iswpunct`, `isleadbyte`, `wctomb`.
+
+Das ganze Setup `vcredist_x86.exe` läuft auf einem leeren Laufwerk C: durch: IExpress entpackt,
+msiexec installiert (Exit-Code 0, „INSTALL. Return value 1“), die Custom Action `SxsInstallCA`
+endet mit 1, und in `winsxs` liegen MFC, MFCLOC, CRT, ATL und OpenMP 8.0.50727.6195.
+
+### 32-Bit-JIT (Stand 2026-12-19)
+
+Der Host-JIT für 32-Bit-x86 (`full68k/qrx86_hostjit.c`, AArch64) ist jetzt in qrx-win32 aktiv.
+Gemessen unter qemu-aarch64 mit denselben Skripten: wie viele Befehle trotz JIT noch der
+Interpreter ausführt, in drei Ständen des JIT:
+
+| Demo | JIT anfangs | nach der Speicher-Abbildung | jetzt (INC/DEC/LOOP/LODS) |
+|---|---|---|---|
+| Five Nights at Freddy's (bis Bild 600) | 633 Mio. | 322 Mio. | 0,59 Mio. |
+| Kettou Danmaku (Ladephase) | 460 Mio. | 65 Mio. | 6,7 Mio. (Rest: `rep movsb`) |
+
+Five Nights at Freddy's bis Bild 600: 725 s ohne JIT, 329 s mit JIT. Die Bilder 200, 400 und 600
+sind mit und ohne JIT pixelgleich.
 
 ## Nächste Schritte
 
