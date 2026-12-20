@@ -829,6 +829,7 @@ static void conn_finish(qd_t *q, conn_t *c)
 static int pumping;
 void qd_nsurl_pump(qd_t *q)
 {
+    qd_cfhttp_pump(q);
     if (pumping || !conns) return;
     pumping = 1;
 #ifdef QD_HAVE_CURL

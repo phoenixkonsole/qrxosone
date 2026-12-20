@@ -70,7 +70,7 @@ int plat_random(void *buf, size_t n);
 int64_t plat_now_ms(void);
 void plat_init(void);
 /* starts a program in the background (the browser); returns 0 or -errno */
-int plat_launch(const char *cmdline);
+int plat_launch(const char *cmdline, const char *log);   /* log: file for its output, NULL: none */
 
 /* ---- terminals (plat_*.c) ----------------------------------------------------------------- */
 typedef struct term term_t;

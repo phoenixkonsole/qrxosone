@@ -99,6 +99,11 @@
 #define QEC64_HOST_QD3D         20u
 #define QEC64_FEATURE_QD3D      2048u
 
+/* Service 21 (qrx_ec64_x64door.h): the x86-64 code of qrx-x64 and qrx-win64 runs on the host, on AArch64
+ * with the x86-64 JIT (the request block: the runtime's core/qrx64door.h) */
+#define QEC64_HOST_X64          21u
+#define QEC64_FEATURE_X64       8192u
+
 /* Sound: 48 kHz stereo, 16 bit. A frame is one big endian 32-bit word, left << 16 | right. The guest
  * writes the address and count of a run of frames, then GO queues them on the host's ring; frames that
  * do not fit are dropped, so a driver reads QUEUED first and keeps it near its target. */

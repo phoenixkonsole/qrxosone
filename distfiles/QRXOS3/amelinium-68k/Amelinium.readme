@@ -2,10 +2,10 @@ Short:        Web browser with JS + HTML mail client
 Author:       Juen/APX+NAH+R3D (Pawel Nowak)
 Uploader:     biuro cdlabel info (Pawel Nowak)
 Type:         comm/www
-Version:      2.0.0
+Version:      2.0.4
 Architecture: m68k-amigaos; ppc-amigaos; ppc-morphos; ppc-powerup; ppc-warpup; i386-aros
 
-Amelinium 2.0.0 - web browser AND mail client for classic Amiga
+Amelinium 2.0.4 - web browser AND mail client for classic Amiga
 ===============================================================
 
 Support me: http://juen.in/support
@@ -86,6 +86,11 @@ Builds:
 - Amelinium_020_JS    - 68020+ with built-in JavaScript
 - Amelinium_040_JS    - 68040 WITH FPU, with built-in JavaScript
 - Amelinium_060_JS    - 68060 WITH FPU, with built-in JavaScript
+- Amelinium_080_JS    - Apollo 68080 (Vampire), with built-in JavaScript
+                        It uses the 68080's own instructions and its AMMX
+                        unit for pictures and video, so it runs only on a
+                        68080. Floating point is done in software, so
+                        JavaScript maths stays exact.
 - Emalinium           - the mail client (any 68020+)
 
   The 040 and 060 builds use the maths coprocessor, so they need a full
@@ -251,19 +256,25 @@ Video:
   groove to jump. Sound goes through Paula, or through AHI when chosen in
   Settings -> Sound output. The picture is decoded in the
   background and shown as often as the machine manages - Settings -> Video
-  playback chooses how often it tries, and "Key frames only" (the default)
-  costs least. The 68000 and 020 builds do not play video.
+  playback chooses how often it tries: "6 fps" is the default, "Key frames
+  only" costs least. The 68000 and 020 builds do not play video.
 
-  A YouTube watch address (youtube.com/watch?v=..., youtu.be/...) opens in
-  Amelinium's own player page, because the player on youtube.com itself is far
-  too heavy to be usable here. Settings -> Video quality chooses 144p (the
-  default), 240p, 360p or sound only; a smaller picture decodes much faster.
-  In the builds with JavaScript, 144p and 240p play in full, fetched the way
-  YouTube's own embedded player fetches them - this runs YouTube's player
-  code, which is downloaded once (about 2 MB) and again whenever YouTube
-  changes it. Without JavaScript (Amelinium_040, Amelinium_060) a long film
-  comes as 360p whatever you choose, and the page says so. The page links back
-  to the original youtube.com page as well.
+  A YouTube watch address (youtube.com/watch?v=..., youtu.be/...) opens a
+  page built by Amelinium, with the title and a picture of the movie. Click
+  the picture and the movie plays right there, in Amelinium's own player.
+  For a movie longer than about a minute YouTube asks for a check, which the
+  browser computes in the background while the movie plays. A fast Amiga is
+  done before it is needed; on a slower one the movie stops there once and
+  waits (about a minute on a 100 MHz 68060), then plays on to the end. A
+  25 MHz 68040 is too slow: it waits for minutes and the sound stutters.
+  It needs a build with JavaScript and video - Amelinium_040_JS, _060_JS,
+  _080_JS and the AROS, OS4, MorphOS and PowerPC card versions. Settings -> Video quality
+  sets the picture: 144p (the default) decodes fastest. "Key frames only" in
+  Settings -> Video playback saves the most processor time, but shows a new
+  picture only every few seconds. Without JavaScript (Amelinium_040,
+  Amelinium_060) a long film comes as 360p whatever you choose, and the page
+  says so. The page links to the original youtube.com page as well, which has
+  YouTube's own player - a much heavier program, meant for fast Amigas.
 
   WWW -> Video -> "YouTube search (Invidious)" opens a search page that renders
   without JavaScript. Opening one of its videos asks whether to play it in
@@ -365,6 +376,10 @@ Acknowledgments:
     Present in the same executables as the Helix decoder. License text:
     libavc-LICENSE.txt next to this readme.
     Sources: github.com/ittiam-systems/libavc
+  videocodec.library headers (emu68-vchiq-library contributors,
+    BSD-3-Clause) - to hand MP4 video to the VideoCore of a Raspberry Pi
+    on a PiStorm. License text: videocodec-LICENSE.txt next to this
+    readme. github.com/rondoval/videocodec-library
   minimp3 by lieff (public domain, CC0) - plays MP3 internet radio;
     same executables as the Helix decoder. github.com/lieff/minimp3
   pdf.js 3.11.174 by Mozilla (Apache 2.0) - the PDF viewer of the
@@ -408,6 +423,219 @@ Acknowledgments:
     QR code encoder in the Page menu is Amelinium's own code.
 
 History:
+
+  2.0.4
+  - New build Amelinium_080_JS for the Apollo 68080 (Vampire), with
+    JavaScript: code made for the 68080, and its AMMX unit draws see-through
+    images, decodes JPEG colours and converts video frames
+  - Plugins come in 68080 versions too
+  - New setting "Mouse wheel: double step per notch": each wheel notch
+    moves the page twice as many lines (not faster, just a bigger step)
+  - Images that load as they come into view no longer stop scrolling every
+    few lines: they load when scrolling pauses, laying out the page once
+  - Drop-down menus opened by the mouse pointer and images that arrive
+    after the page has loaded lay out only their own part of the page
+  - A long re-layout caused by arriving images no longer freezes the page:
+    you can scroll the current view while it runs, and Esc stops it,
+    keeping the page as it was
+  - A script adding or removing an element directly in a long page no
+    longer lays out the whole page again
+  - Empty blocks with negative margins at the end of a page no longer
+    leave a few pixels too much space below it
+  - On a PiStorm with a Raspberry Pi 4 and Emu68, videos and large JPEG
+    pictures are decoded by the Pi's VideoCore when videocodec.library is
+    installed; Settings -> Use VideoCore (shown only when it works) turns
+    it off. With it, videos start at 720p, play their sound through AHI
+    (videocore.audio) unless chosen otherwise, and 1080p can be picked
+
+  2.0.3
+  - Pages that animate a canvas (snow, games) redraw only the canvas instead
+    of laying out the whole page again for every frame
+  - Content added by a script at the end of a page no longer restyles or
+    lays out the whole page again
+  - A script changing many small parts of a page at once lays out only
+    those parts instead of the whole page
+  - Pages whose monitoring script wraps the network requests show their
+    content again; a bank login page stayed empty
+  - Enter in a form field clicks the form's submit button first, as the
+    HTML rules say, so pages that log in from a script no longer reload
+  - A script moving elements at the start of a page or switching a :has()
+    rule restyles only the elements concerned, not whole sections
+  - Scripts measuring text on a page whose body is positioned no longer
+    lay out the whole page again for every measurement
+  - The bottom margin of the last element on a page no longer adds extra
+    height below the content
+  - Rewriting an element's class list without changing its classes no
+    longer lays out the whole page again
+  - Old style sheet hacks for other browsers no longer make every change
+    at the start of a page restyle the whole page
+  - Scripts changing hidden drop-down menus no longer lay out the whole page
+  - Changes inside a page widget's shadow tree no longer restyle the
+    elements next to it
+  - Laying out an embedded frame no longer forces the next change on the
+    page to lay out the whole page again
+  - Feature tests of common script libraries and pop-up windows shown by
+    a script no longer lay out the whole page again
+  - Pages with image maps or large script-built sections lay out only what
+    a script changed
+  - Fixed a crash on some script-heavy sites (seen on AmigaOS 4) when a
+    text replacement callback reused the same regular expression
+  - Scripts reading the size or style of an element inside a web component
+    right after changing it now get the new values
+  - Positioned elements added by a script outside the page body now have a
+    size, which some script libraries check when they start
+  - A script adding or removing an element at the very top of a page moves
+    the page instead of laying it out again
+  - A script moving an element to another place on a page lays out only that
+    element again
+  - Pages with large hidden menus or empty markers between sections lay
+    out only what a script changed
+  - Switching a page between light and dark themes no longer lays out the
+    whole page again
+  - Text and links placed directly in the page body no longer force a full
+    layout when a script changes them
+  - Fixed a crash on pages whose scripts assign a function's prototype to
+    itself
+  - Very large films on FFS hard disk partitions play instead of reporting
+    not enough memory
+
+  2.0.2
+  - YouTube films have their controls back under the picture: play and pause,
+    the position bar, the time and the full screen button
+  - Toolbar: the buttons, the tabs and set quality use the same light font as
+    the address bar, national letters included; the buttons are a little
+    taller and rounded at the top as well as at the bottom; a switch that is
+    on (img, ttf, aa, ...) has a bold label
+  - AmigaOS 2.x: the full browser and Emalinium start there again instead of
+    stopping with a software failure when the window opens
+  - AmigaOS 2.04 to 3.9: the page scrollers now sit in the window border, like
+    in Workbench windows, as they already did on AmigaOS 3.2
+  - Pages whose scripts keep changing small things work much faster: only the
+    changed part of the page is styled and laid out again, not the whole page
+  - Boxes whose content a script replaces keep the icons and the spacing that
+    the style sheet adds before and after it
+  - Style rules that name a neighbour by its id and class together apply only
+    while the neighbour really has that class
+  - Icons and spacing that a style sheet adds before or after a box go away
+    again when a script takes the class off that box
+  - An empty block at the end of a box no longer counts its margin twice,
+    which moved the content below it by a few pixels
+  - Style rules that depend on a neighbour of an outer box follow the change
+    when a script gives that neighbour another class
+  - A style sheet cut short by low memory is no longer kept in the disk cache,
+    so the page gets its full look on the next visit
+  - Table cells with a height in percent never get lower than their content
+  - Page grids: items that state only their row, only their column or a span go
+    where other browsers put them, also when the grid fills by columns
+  - Page grids: columns share the space of an item that spans several of them
+    the way the CSS rules say, so narrow columns are not stretched
+  - Scripts can set over 90 more style properties by name, among them the
+    columns and rows of a grid and the margins of the text direction
+  - SVG: drawings longer than 60000 characters are drawn, they were left blank
+  - SVG: a colour filter on a clipped group inside a clipped group works,
+    and a clipped shape with its own transform is cut in the right place
+  - SVG: layers hidden with display or visibility are no longer drawn
+  - SVG: a drawing without its own size keeps its exact proportions; its
+    height no longer changes by a pixel with the width of the window
+  - JavaScript: fixed a crash that could hit any page with scripts after a
+    while, and lists of page elements that could lose some of their items
+  - A block pushed below floating boxes no longer gets its top margin added
+    below them, and no longer moves the whole section down
+  - Background pictures of rules that ask for an attribute on an outer element
+    (section[role=x] a) are drawn only inside that element
+  - Style rules with a case-insensitive attribute test on an outer box work
+  - Frames: scripts in a frame of a classic frameset see the mouse, so menus
+    that change their buttons under the pointer work
+  - Addresses with | ^ { } after the question mark are sent like other browsers
+    do, so old visitor counters show the right picture
+
+  2.0.1
+  - Tabs menu: close all tabs to the right or to the left of the current one
+  - The "Set quality" button lines up with the toolbar buttons above it
+  - Scripts read outline, border and column-rule values in the same word
+    order as current browsers, and background-blend-mode lists in full
+  - Scripts load addresses that start with two slashes from the right
+    server, so more page features and statistics calls work
+  - Scripts that ask which iframe sandbox options are supported get an
+    answer instead of an error
+  - Built-in functions called on a wrong object report an error, as the web
+    standards require, instead of quietly returning a value
+  - Privacy: other servers get only the site name of the page you came from,
+    not its full address
+  - JavaScript: document.referrer works, malformed addresses passed to
+    decodeURIComponent are reported as errors
+  - YouTube films with automatic dubbing start again, with the original
+    sound track
+  - JavaScript: symbols and the constructors of async and generator functions
+    keep working on every page of a session, not only on the first one
+  - JavaScript: asking for the prototype of a Proxy object no longer damages
+    the object behind it, which could break a page's stored data
+  - JavaScript: outerWidth and outerHeight follow changes of the window
+  - JavaScript in the 68020 version: comparing two negative numbers that are
+    very close to each other no longer gives the opposite answer
+  - Web video players that stream in pieces (Media Source Extensions) work:
+    the film plays inside the page's own player, with its own controls, on
+    builds that can play films (68040 and 68060 with JavaScript, AROS, OS4,
+    MorphOS, PowerPC cards)
+  - Long YouTube movies play to the end again in Amelinium's own player, in
+    every quality
+  - YouTube movies whose authors do not allow embedding play as well
+  - The picture of high quality movies no longer freezes for good while the
+    sound plays on
+  - Movies show motion by default instead of only the key frames
+    (Settings -> Video playback; a choice you have already saved stays)
+  - The status line keeps showing what the movie does while page scripts
+    work, also when it plays in the page's own player
+  - The area of a movie that has no picture yet shows the page behind it when
+    the page has its own player controls
+  - Pages with scripts open faster after the first one, and so do frames with
+    scripts: the built-in script library is prepared only once per run (when
+    there is enough free memory; it is given back when memory runs short)
+  - Faster arithmetic on negative and large numbers and faster building of long
+    texts in page scripts; long loops switch to machine code while running
+  - Busy pages no longer starve the network: downloads, pictures and video keep
+    going while the page scripts work, and background work of a page waits for
+    the important one
+  - The remainder of a division by a negative number is right in page scripts
+  - Links take the colour of the surrounding text when a page asks for it with
+    "currentColor" instead of staying blue
+  - Scripts inside frames run in the same order of steps as on a normal page,
+    so embedded players and widgets start where they used to stop
+  - Page scripts that split their work into small pieces finish much sooner,
+    and animation frames keep coming while a page is busy
+  - The browser no longer claims to support WebGPU, which made some players
+    stop early
+  - navigator.userActivation tells the truth about clicks and key presses
+  - Binary files fetched by scripts arrive unchanged even if the server
+    labels them as text
+  - JavaScript: changing a constant and deleting a property of undefined are
+    reported as errors; error reports name functions and positions like
+    current browsers do
+  - Pictures ordered by a page script appear before the scripts the page
+    adds later, so picture-heavy script pages no longer stay empty for long
+  - Page scripts run faster: function calls, variables, names, sparse lists
+    and comparisons cost less, and busy pages switch to machine code sooner
+  - The sound of films takes much less of the processor on 68060, so more of
+    it is left for the picture and for the page
+  - Pages with large styles added by scripts open faster from the second visit
+  - JavaScript: getters and setters named by a symbol are called, and classes
+    derived from Array keep their type in slice, map, concat and flat
+  - JavaScript: sorting, filling or pushing to a frozen or sealed array
+    reports an error instead of silently doing nothing or breaking its length
+  - Emalinium: sent messages are kept in the account's own Sent folder,
+    whatever its name, exactly as they went out, with date and attachments;
+    POP3 accounts get a Sent folder on the disk
+  - Emalinium: folders with national letters in their names can be opened
+  - Emalinium: a paper clip in the message list marks messages with
+    attachments, without opening them
+  - Emalinium: larger text of the folder and message lists, and of the window
+    for writing, on large screens (Settings -> Font still overrides it)
+  - Emalinium: when writing, dragging past the edge scrolls the text and keeps
+    selecting, Del removes the selection, Shift with the cursor keys selects
+    whole lines and the mouse wheel scrolls
+  - Emalinium: letters with accents can be typed into a message, and subjects
+    with accents arrive intact
+  - Emalinium: replies quote long messages in full
 
   2.0.0
   - New "Set quality" button at the right end of the tab bar: five levels

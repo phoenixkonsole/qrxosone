@@ -281,12 +281,13 @@ static uint32_t dt_fail(qrx_mos_t *m)
 
 /* ------------------------------------------------------------ picture objects */
 
-/* NewDTObjectA on a picture (PNG, JPEG, ILBM: the decoders QRXOS4 and the SDL images use): a
+/* NewDTObjectA on a picture (PNG, JPEG, ILBM, GIF: the decoders QRXOS4 and the SDL images use): a
  * BOOPSI object in guest memory whose class's h_Entry is the bridge's gate, so DoMethod reaches
  * qrx_mos_dtpic_dispatch; the bitmap (24-bit, AROS) is made on the first PDTA_(Dest)BitMap. */
 uint8_t *qrx_mos_sdl_png_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
 uint8_t *qrx_mos_sdl_jpeg_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h);
 extern uint8_t *qrx_os4_ilbm_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h) __attribute__((weak));
+extern uint8_t *qrx_os4_gif_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h) __attribute__((weak));
 uint32_t qrx_mos_gui_argb_bitmap(qrx_mos_t *m, const uint8_t *argb, uint32_t w, uint32_t h);
 
 #define DTA_Dummy 0x80001000u
@@ -356,6 +357,8 @@ static uint8_t *pic_decode(const uint8_t *d, size_t n, uint32_t *w, uint32_t *h)
     if (n > 12 && !memcmp(d, "FORM", 4) && (!memcmp(d + 8, "ILBM", 4) || !memcmp(d + 8, "PBM ", 4)) &&
         qrx_os4_ilbm_decode)
         return qrx_os4_ilbm_decode(d, n, w, h);
+    if (n > 13 && !memcmp(d, "GIF8", 4) && qrx_os4_gif_decode)
+        return qrx_os4_gif_decode(d, n, w, h);
     return NULL;
 }
 
